@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "compilation_persistence.hpp"
 #include "compilation_reuse.hpp"
 #include "../compiler.hpp"
@@ -69,6 +52,7 @@ void CompilationPersistence::loadGlBinary(const std::filesystem::path& jsonPath)
     int loadedTotal = 0;
     int maxImpl = -1, maxExist = -1, maxAnd = -1, maxOr = -1;
     std::vector<std::string> loadedNamed;
+    std::vector<std::string> loadedNumbered;
 
     for (auto it = root.begin(); it != root.end(); ++it) {
         const std::string& name = it.key();
@@ -130,6 +114,10 @@ void CompilationPersistence::loadGlBinary(const std::filesystem::path& jsonPath)
             LogicalEntity le(category, elements, signature, arity, definedSet);
             le.implications = implications;
             le.integrationImplications = std::move(integrationImplications);
+            if (entry.contains("case_table")) {
+                assert(category == "or" && "loadGlBinary: \"case_table\" on an entry that is no or");
+                le.caseTable = entry.at("case_table").get<bool>();
+            }
             if (entry.contains("conjunction_refutations")) {
                 const auto& auxiliary = entry.at("conjunction_refutations");
                 assert(auxiliary.at("version") == 1);
@@ -204,11 +192,7 @@ void CompilationPersistence::loadGlBinary(const std::filesystem::path& jsonPath)
         else if (category == "and"         && n > maxAnd)   maxAnd   = n;
         else if (category == "or"          && n > maxOr)    maxOr    = n;
 
-        // A numbered entry is keyed like a fresh registration: by the
-        // canonical form of its stored elements, under its category (so an
-        // implication and an existence with the same elements keep distinct
-        // names), the canonical slots mapped to its own u_<i> signature slots.
-        compilationReuse.registerStoredCompilation(name, false);
+        loadedNumbered.push_back(name);
         ++loadedSpontaneous;
     }
 
@@ -218,9 +202,17 @@ void CompilationPersistence::loadGlBinary(const std::filesystem::path& jsonPath)
     if (maxOr    >= 0) definitions.orCounter        = std::max(definitions.orCounter,        maxOr    + 1);
 
     loadCompilationState(jsonPath);
-    // Install all definitions before deriving public reuse and retirement.
+    // Install all definitions before deriving public reuse and retirement:
+    // an existence key reads the numbered entities its chain applies, and a
+    // key reads an alias application as its winner's. The public names
+    // register first, each after the public names its body applies, which
+    // decides every alias; then each numbered entry is keyed like a fresh
+    // registration, by its body as the registry reads it under its category
+    // (an implication and an existence with the same elements keep distinct
+    // names), its canonical slots mapped to its own u_<i> signature slots.
     // Shared files omit atomic entries; splitCompilationKey uses source arities.
-    for (const auto& name : loadedNamed) compilationReuse.registerLoadedNamedCompilation(name);
+    compilationReuse.registerLoadedNamedCompilations(loadedNamed);
+    for (const auto& name : loadedNumbered) compilationReuse.registerStoredCompilation(name, false);
     compilationReuse.finalizeCompilationReplacements();
 
 #if 0
@@ -287,6 +279,13 @@ void CompilationPersistence::exportCompiledExpressionsJSON(const std::filesystem
                 && "exportCompiledExpressionsJSON: an integration set outside and and existence");
         }
 
+        // A case table (D-807) says so; every other entry
+        // omits the key.
+        if (compExpr.caseTable) {
+            assert(compExpr.category == "or"
+                && "exportCompiledExpressionsJSON: a case table that is no or");
+            entry["case_table"] = true;
+        }
         if (compExpr.contrapositionPrepared || compExpr.contrapositionAuxiliary
             || !compExpr.contrapositives.empty()) {
             nlohmann::json rules = nlohmann::json::array();

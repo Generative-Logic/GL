@@ -1,13 +1,17 @@
 GENERATIVE LOGIC COMMERCIAL LICENSE AGREEMENT
+Template version 2026-12, for Generative Logic v0.14.0 and later.
+
 This Commercial License Agreement ("Agreement") is entered into by and between Generative Logic UG (haftungsbeschränkt), 
 a company organized under the laws of Germany, registered office in Sachsenheim, Germany, commercial register no. 
 HRB 800805 ("Licensor"), and [Licensee Legal Name], a [jurisdiction] company, reg. no. [●], with registered office at [address] ("Licensee"). 
 Licensor and Licensee are each a "Party" and together the "Parties".
 
 1. Definitions
-"Software" means the Generative Logic Python project (including any C++ binaries or services expressly delivered under this Agreement), in source or object code form, together with related scripts, configuration files, and documentation provided by Licensor but excluding any open-source components separately licensed under their own terms.
+"Software" means the Generative Logic software (its native and Python components, including the prover, the graphical interface, the hardware compiler, the hardware check and the reverse compiler, and any services expressly delivered under this Agreement), in source or object code form, together with related scripts, configuration files, and documentation provided by Licensor but excluding any third-party components separately licensed under their own terms.
 
-"Open-Source Version" means the version of the Software distributed by Licensor under the GNU Affero General Public License v3.0 ("AGPL").
+"Public Version" means a version of the Software that Licensor makes publicly available under a "Public License": the Business Source License 1.1 with Licensor's parameters ("BSL") for versions from v0.14.0, and the GNU Affero General Public License v3.0 or later ("AGPL") for versions up to and including v0.13.0, and for any version after its Change Date under the BSL.
+
+"Output" means the results Licensee produces by Use of the Software, including proofs, theorem lists, hardware descriptions, circuit descriptions and check results.
 
 "Confidential Information" means all non-public information disclosed by one Party to the other, whether in oral, written, or electronic form, that is identified as confidential or that should reasonably be understood to be confidential given the nature of the information.
 
@@ -22,7 +26,7 @@ Licensor and Licensee are each a "Party" and together the "Parties".
 2. License Grant
 2.1 Commercial License. Subject to Licensee’s full and ongoing compliance with this Agreement and the applicable Order Form, Licensor grants Licensee a non-exclusive, non-transferable (except as permitted in Section 16.3), non-sublicensable license to Use the Software in the Territory during the Term.
 
-2.2 AGPL Alternative. Licensee may, at its option, instead use the Open-Source Version under the AGPL. In that case, the terms of the AGPL govern that use and this Agreement does not apply to such use. Mixing the Open-Source Version and the Software provided under this Agreement in a single deployment may trigger AGPL obligations. Licensee is responsible for ensuring compliance.
+2.2 Public License Alternative. Licensee may, at its option, instead use a Public Version under its Public License, to the extent that license permits the intended use. The BSL does not permit production use, including use in a commercial design or verification flow, without a commercial license. Where Licensee uses a Public Version under its Public License, the terms of that license govern that use and this Agreement does not apply to it. Combining a version under the AGPL with the Software provided under this Agreement in a single deployment may trigger AGPL obligations. Licensee is responsible for ensuring compliance.
 
 2.3 Delivery. Licensor will deliver (or make available for download) the Software and license keys (if any) following execution of the Order Form and receipt of any initial fees.
 
@@ -60,7 +64,9 @@ f. Use the Software in violation of any applicable law, including export control
 6. Intellectual Property Rights
 6.1 Ownership. Licensor and its licensors own all right, title, and interest in and to the Software and all related intellectual property rights. No title or ownership of the Software or any part thereof is transferred to Licensee.
 
-6.2 Feedback. Licensee may provide feedback or suggestions regarding the Software ("Feedback"). Licensor may freely use, disclose, reproduce, license, or otherwise exploit the Feedback without obligation or restriction, provided Licensor does not identify Licensee as the source without permission.
+6.2 Output. As between the Parties, Licensee owns the Output it produces during the Term. Licensee may use that Output for any purpose, including in its products and services, during and after the Term, free of any obligation under a Public License. Licensor's rights in the Software itself, including any part of the Software contained in Output, remain with Licensor.
+
+6.3 Feedback. Licensee may provide feedback or suggestions regarding the Software ("Feedback"). Licensor may freely use, disclose, reproduce, license, or otherwise exploit the Feedback without obligation or restriction, provided Licensor does not identify Licensee as the source without permission.
 
 7. Confidentiality
 7.1 Obligations. Each Party agrees to protect the other Party’s Confidential Information with at least the same care it uses to protect its own similar information (but not less than reasonable care), and not to use or disclose it except as necessary to perform under this Agreement.

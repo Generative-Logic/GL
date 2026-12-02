@@ -1,27 +1,11 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "unary_rule_memory.hpp"
+#include "theorem_store.hpp"
 #include "../memory_infra/unary_composition.hpp"
 #include "../proof/worker_context.hpp"
 namespace gl {
@@ -151,10 +135,11 @@ void UnaryRuleMemory::wakeUnaryCompositionDemands(Memory& mb) {
         /// @param levels Sorted supporting levels.
         /// @param levelCount Number of supporting levels.
         /// @param local Whether the installation belongs to the local rule instances.
+        /// @param sharedArrival Whether this support is owned by a shared theorem source.
         /// @return Nothing.
 void UnaryRuleMemory::rememberUnaryImplication(Memory& mb, const StrSpan* premises, int premiseCount,
         StrSpan head, StrSpan proof, StrSpan parent, StrSpan scope,
-        const int* levels, int32_t levelCount, bool local) {
+        const int* levels, int32_t levelCount, bool local, bool sharedArrival) {
         auto& store = mb.lbMemory.unaryComposition;
         if (store.rebuilding) return;
         assert(levelCount >= 0 && levelCount <= 256);
@@ -165,7 +150,8 @@ void UnaryRuleMemory::rememberUnaryImplication(Memory& mb, const StrSpan* premis
         ScratchString normalizedPremise, normalizedHead;
         normalizeCompositionChain(strings, premises, premiseCount, head, normalizedPremise, normalizedHead);
         const UnaryRuleInfo info{mb.ruleInterner.encode(normalizedPremise),
-            mb.ruleInterner.encode(normalizedHead), mb.ruleInterner.encode(proof), mb.nameMap.encode(scope), local ? 1u : 0u,
+            mb.ruleInterner.encode(normalizedHead), mb.ruleInterner.encode(proof), mb.nameMap.encode(scope),
+            (local ? UnaryRuleInfo::kLocal : 0u) | (sharedArrival ? UnaryRuleInfo::kSharedOnly : 0u),
             premiseCount};
         int32_t key[260];
         key[0] = info.premise; key[1] = info.head; key[2] = info.scope; key[3] = levelCount;
@@ -183,14 +169,28 @@ void UnaryRuleMemory::rememberUnaryImplication(Memory& mb, const StrSpan* premis
                 store.sourceActive.push_back(1);
             } else {
                 store.sourceActive.setAt(source-1, 1);
-                if (local && !store.sourceInfo[source-1].local) {
-                    auto promoted = store.sourceInfo[source-1]; promoted.local = 1;
-                    store.sourceInfo.setAt(source-1, promoted);
-                }
+                auto promoted = store.sourceInfo[source-1];
+                const uint32_t before = promoted.local;
+                if (local) promoted.local |= UnaryRuleInfo::kLocal;
+                if (!sharedArrival) promoted.local &= ~UnaryRuleInfo::kSharedOnly;
+                if (promoted.local != before) store.sourceInfo.setAt(source-1, promoted);
             }
             key[0] = canonicalPremiseId; key[1] = canonicalHeadId;
         }
-        if (store.rules.lookup(keyBytes) != 0) return;
+        const int32_t existingRule = store.rules.lookup(keyBytes);
+        if (existingRule != 0) {
+            auto supported = store.ruleInfo[existingRule-1];
+            const uint32_t before = supported.local;
+            if (local) supported.local |= UnaryRuleInfo::kLocal;
+            if (!sharedArrival) supported.local &= ~UnaryRuleInfo::kSharedOnly;
+            if (supported.local != before) store.ruleInfo.setAt(existingRule-1, supported);
+            if (mb.theoremStore != nullptr && mb.theoremStore->hasWithdrawals()) {
+                // An equivalent new support can reactivate a cached shared-only rule.
+                store.pending.push_back(existingRule);
+                store.transferWalked = false;
+            }
+            return;
+        }
         const int32_t rule = store.rules.mint(keyBytes);
         assert(rule == store.ruleInfo.size()+1);
         store.ruleInfo.push_back(info);
@@ -208,6 +208,43 @@ void UnaryRuleMemory::rememberUnaryImplication(Memory& mb, const StrSpan* premis
         for(int32_t i=1;i<=mb.intToBeProved.count();++i)
             indexUnaryCompositionGoal(mb,rule,mb.intToBeProved.keyAt(i));
     }
+
+/// @brief Qualify a unary cache entry against current shared ownership.
+/// @details Withdrawal leaves local derived state and history intact. Only a
+/// shared-only input without a surviving equivalent support becomes unavailable
+/// for new composition or admission transfer. Alternate support keeps the
+/// established proof citation and requires identical scope and supporting levels.
+/// @param mb Resident owning block.
+/// @param ruleId Existing normalized unary-rule ordinal.
+/// @return Whether a currently usable support exists.
+/// @invariant No mutation, allocation or proof-history read.
+bool UnaryRuleMemory::unaryRuleAvailable(const Memory& mb, int32_t ruleId) const {
+    const auto& unary = mb.lbMemory.unaryComposition;
+    assert(ruleId > 0 && ruleId <= unary.ruleInfo.size()
+        && "unary availability requires an existing rule");
+    const UnaryRuleInfo rule = unary.ruleInfo[ruleId - 1];
+    if ((rule.local & UnaryRuleInfo::kSharedOnly) == 0) return true;
+    assert(mb.theoremStore != nullptr && mb.theoremStoreStream != nullptr
+        && "shared unary availability requires a source binding");
+    const TheoremStore& source = *mb.theoremStore;
+    if (!source.hasWithdrawals()) return true;
+    if (source.hasActiveRule(*mb.theoremStoreStream, mb.ruleInterner.decodeView(rule.proof))) return true;
+    const StrSpan normalizedKey = unary.rules.keyAt(ruleId);
+    assert(normalizedKey.len >= 16);
+    for (int32_t id = 1; id <= unary.sources.count(); ++id) {
+        if (!unary.sourceActive[id - 1]) continue;
+        const UnaryRuleInfo other = unary.sourceInfo[id - 1];
+        if (other.premise != rule.premise || other.head != rule.head || other.scope != rule.scope
+            || other.premiseCount != rule.premiseCount) continue;
+        const StrSpan sourceKey = unary.sources.keyAt(id);
+        if (sourceKey.len != normalizedKey.len || std::memcmp(sourceKey.ptr + 12,
+            normalizedKey.ptr + 12, static_cast<size_t>(sourceKey.len - 12)) != 0) continue;
+        if ((other.local & UnaryRuleInfo::kSharedOnly) == 0
+            || source.hasActiveRule(*mb.theoremStoreStream, mb.ruleInterner.decodeView(other.proof)))
+            return true;
+    }
+    return false;
+}
 
 /// @brief Retire the roots owned by a removed implication.
         /// @details The next drain rebuilds derived closure from remaining roots.

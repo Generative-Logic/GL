@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
@@ -55,8 +38,10 @@ namespace tests { struct ContradictionDemandFixture; }
 /// chain; afterwards a newly known fact is matched against the chains the
 /// scopes have already seen, and a newly installed chain against the facts
 /// in the derived fact index (`ContradictionFactIndex`), so every (scope,
-/// chain, fact) triple is decided once. Nothing runs while no contradiction
-/// scope is registered.
+/// chain, fact) triple is decided once. A candidate's filters before the
+/// deferral do not read the scope, so a fact or a (chain, fact) pair without
+/// a candidate is left after its first scope in a drain. Nothing runs while
+/// no contradiction scope is registered.
 ///
 /// @see ImplicationSubproofs::deferContradictionDemand,
 ///      ImplicationSubproofs::prepareNegatedCompoundContradiction,
@@ -99,7 +84,10 @@ ContradictionDemand(const CompiledDefinitionRegistry& definitions, const ProverP
 /// 5. The mark becomes the chain count at entry, and the staged ready
 ///    demands are integrated in decoded (compound, scope) order, each once.
 /// Work the integrations cause (facts, chains, scopes) waits for the next
-/// drain.
+/// drain. Whether a candidate passes the filters before the deferral does not
+/// depend on the scope (`decideCandidate`): a fact without a candidate in
+/// steps 2 and 3, and a (chain, fact) pair without one in step 4, is left
+/// after its first scope (D-785).
 ///
 /// @param mb Owning block.
 /// @return Nothing.
@@ -198,7 +186,10 @@ void fileFact(Memory& mb, int64_t fact);
 /// @details
 /// The fact's negation with every argument `u_`-prefixed is the head-match
 /// input; the chains whose head matches it (`collectHeadMatchChains`,
-/// ascending) are decided in turn (`decideCandidate`).
+/// ascending) are decided in turn (`decideCandidate`). Whether a candidate
+/// passes the filters before the deferral does not depend on the scope, so
+/// the answer holds for every scope matching the same fact against the same
+/// ranges, and for every sub-range of them.
 ///
 /// @param mb         Owning block; its head index is built.
 /// @param scopeId    The contradiction scope; it sees the fact.
@@ -206,10 +197,19 @@ void fileFact(Memory& mb, int64_t fact);
 /// @param firstChain Smallest chain id to match; at least 1.
 /// @param lastChain  Largest chain id to match; below @p firstChain the range
 ///                   is empty.
-/// @return Nothing.
+/// @param firstStoreChain Smallest chain id of the block's theorem store to
+///                   match; at least 1 (D-663).
+/// @param lastStoreChain  Largest store chain id to match; below
+///                   @p firstStoreChain, or in the private-index test oracle, the
+///                   store range is empty. The store's candidates are decided
+///                   after the block's.
+/// @return True iff some candidate reached the deferral (`decideCandidate`
+///         returned true); false when no chain in the ranges can make the
+///         fact demand anything at any scope.
 /// @invariant Zero heap.
 /// @see IntegrationProcessor::collectHeadMatchChains, decideCandidate.
-void matchFact(Memory& mb, NameId scopeId, int64_t fact, int32_t firstChain, int32_t lastChain);
+bool matchFact(Memory& mb, NameId scopeId, int64_t fact, int32_t firstChain, int32_t lastChain,
+               int32_t firstStoreChain, int32_t lastStoreChain);
 
 /// @brief Decide one (scope, chain, fact) candidate.
 ///
@@ -220,16 +220,23 @@ void matchFact(Memory& mb, NameId scopeId, int64_t fact, int32_t firstChain, int
 /// bound argument, as CNFE's premise loop (D-534), or that reads
 /// `!(=[Y,Y])` and can never hold (D-535), leaves the candidate out of
 /// scope. The clean premises go to `deferContradictionDemand`, and a ready
-/// compound is staged.
+/// compound is staged. Every test before the deferral reads only the block,
+/// the chain and the input, never the scope.
 ///
 /// @param mb      Owning block.
+/// @param src     The chain's rule source: @p mb, or the block's theorem
+///                store block, whose chain and rule ids are its own
+///                (D-663).
 /// @param scopeId The contradiction scope.
-/// @param chainId A chain whose head matches @p input.
+/// @param chainId A chain of @p src whose head matches @p input.
 /// @param input   The fact's negation with every argument `u_`-prefixed.
-/// @return Nothing.
+/// @return True iff the candidate reached `deferContradictionDemand`; false
+///         when it was left before (a store chain the block does not own, no
+///         demandable compound premise, an unbound or impossible premise).
+///         The answer is the same for every scope.
 /// @invariant Zero heap; a park mints its key and record.
 /// @see ImplicationSubproofs::deferContradictionDemand.
-void decideCandidate(Memory& mb, NameId scopeId, int32_t chainId, StrSpan input);
+bool decideCandidate(Memory& mb, const Memory& src, NameId scopeId, int32_t chainId, StrSpan input);
 
 /// @brief The head-match input of a fact: its negation with every argument
 ///        `u_`-prefixed, on the string-scratch arena.

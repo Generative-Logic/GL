@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Direct unit tests for the ordinary-type GL-to-Lean proof exporter."""
@@ -20,12 +20,12 @@ from pathlib import Path
 
 from proof_export.certificate import (
     _constructed_or_definition,
+    _negated_premises_last,
     _or_construction_disjuncts,
     _or_disjunct_positions,
     _chapter_certificate,
     _defined_output_totality,
     _schema3_action_metadata,
-    _validate_theorem_adaptation,
     build_certificate,
     write_certificate,
 )
@@ -44,6 +44,8 @@ from proof_export.lean import (
     _chapter_copy_sources,
     _chapter_replacements,
     _or_parent_arguments,
+    _or_case_heads,
+    _or_elimination_case_split,
     _context_application,
     _context_signature,
     _definition_body,
@@ -53,8 +55,10 @@ from proof_export.lean import (
     _external_reference_interfaces,
     _helper_free_tokens,
     _render_reformulated_theorem,
+    _order_scope_projections,
     _render_scoped_proposition,
     _scope_entry_and_specializations,
+    _scope_entry_with_guards,
     _scope_inheritance_proof,
     _scoped_dependency,
     _scoped_expression,
@@ -81,14 +85,14 @@ LEAN_FIXTURES = REPOSITORY_ROOT / "tests" / "fixtures" / "lean_certificates"
 FULL_CERTIFICATE = LEAN_FIXTURES / "lean_full_65.json"
 GAUSS_CERTIFICATE = LEAN_FIXTURES / "lean_gauss_main_29.json"
 LIVE_MAIN_EXPORT = Path(os.environ.get(
-    "GL_TEST_LEAN_EXPORT", str(REPOSITORY_ROOT / "files/full_proof_graph/lean_export")))
+    "GL_TEST_LEAN_EXPORT", str(REPOSITORY_ROOT / "files/runs/main/full_proof_graph/lean_export")))
 FTA_CERTIFICATE = LIVE_MAIN_EXPORT / "certificates/fta/certificate.json"
 live_exports_present = unittest.skipUnless(
     FTA_CERTIFICATE.is_file()
     and (LIVE_MAIN_EXPORT / "GLExport/Generated/Peano.lean").is_file(),
-    "No full-run Lean export on disk (run main.py --GPU with Lean installed)",
+    "No full-run Lean export on disk (run main.py with Lean installed)",
 )
-PEANO_CONFIG = REPOSITORY_ROOT / "files" / "config" / "ConfigPeano.json"
+PEANO_CONFIG = REPOSITORY_ROOT / "files" / "runs" / "main" / "configs" / "ConfigPeano.json"
 PEANO_BINARY = (
     REPOSITORY_ROOT
     / "tests"
@@ -241,6 +245,16 @@ class LeanOrdinaryTypeTests(unittest.TestCase):
         self.assertEqual(lean_name("+"), "add")
         self.assertEqual(lean_name("1"), "x_1")
         self.assertEqual(lean_name("theorem"), "glv_theorem")
+        # The proof books' names: a subscript index stays, the bound mark is escaped; one name per variable.
+        self.assertEqual(lean_name("a"), "a")
+        self.assertEqual(lean_name("a₁"), "a₁")
+        self.assertEqual(lean_name("ã"), "«ã»")
+        self.assertEqual(lean_name("ã₂"), "«ã₂»")
+        self.assertEqual(lean_name("P₁_copy"), "P₁_copy")
+        names = ["a", "a₁", "a₂", "ã", "ã₁", "b"]
+        self.assertEqual(len({lean_name(n) for n in names}), len(names))
+        with self.assertRaises(AssertionError):
+            lean_name("ab₁")
         body = _definition_body(
             "sample",
             {
@@ -570,6 +584,208 @@ class OrParentArgumentTests(unittest.TestCase):
             with self.subTest(order=order), self.assertRaises(AssertionError):
                 _or_parent_arguments(self.LAYERS, 1, order)
 
+    def test_a_binder_named_before_its_case_precedes_the_layer_proof(self) -> None:
+        # The parent binds x at its negated premise; the theorem binds it at
+        # its third layer.
+        order = [["premise", 0], ["premise", 1], ["binder", [2, 0]], ["case", 1], ["proof", 2]]
+        self.assertEqual(_or_parent_arguments(self.LAYERS, 1, order), [
+            "n", "or_parent_premise_1", "M", "or_parent_premise_2",
+            "x", "or_case_1", "or_parent_premise_3"])
+
+    def test_binders_named_twice_or_not_at_all_are_rejected(self) -> None:
+        for order in ([["premise", 0], ["premise", 1], ["case", 1], ["proof", 2]],
+                      [["premise", 0], ["binder", [1, 0]], ["premise", 1], ["case", 1], ["premise", 2]]):
+            with self.subTest(order=order), self.assertRaises(AssertionError):
+                _or_parent_arguments(self.LAYERS, 1, order)
+
+
+class NegatedPremisesLastTests(unittest.TestCase):
+    """The prover's reshuffle of an or parent, on parsed layers."""
+
+    @staticmethod
+    def _layers(expression: str) -> list[tuple[list[str], object]]:
+        layers = []
+        cursor = parse_mpl(expression)
+        while isinstance(cursor, Implication):
+            layers.append((list(cursor.bound_variables), cursor.premise))
+            cursor = cursor.conclusion
+        return layers
+
+    def test_an_ordered_chain_keeps_its_order(self) -> None:
+        layers = self._layers(
+            "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])"
+            "(>[x](in[x,N])(>[]!(=[i0,x])(preorder[N,+,i1,x]))))")
+        self.assertEqual(_negated_premises_last(layers),
+                         ([0, 1, 2], [["N", "i0", "s", "+", "*", "i1"], ["x"], []]))
+
+    def test_a_negated_premise_moves_last_and_its_binder_to_the_first_use(self) -> None:
+        layers = self._layers(
+            "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])"
+            "(>[x]!(=[i1,x])(>[](preorder[N,+,i1,x])(preorder[N,+,i0,x]))))")
+        self.assertEqual(_negated_premises_last(layers),
+                         ([0, 2, 1], [["N", "i0", "s", "+", "*", "i1"], ["x"], []]))
+
+
+class OrEliminationCaseSplitTests(unittest.TestCase):
+    """Render an or elimination by cases on totality, typing its variables from in2 or in3 premises."""
+
+    ANCHOR = "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
+    BINARIES = {
+        "AnchorFTA": {"signature": ["set", "element", "binary_relation", "ternary_relation", "ternary_relation",
+                                    "element", "element", "binary_relation"], "category": "and",
+                      "elements": ["(NaturalNumbers[u_1,u_2,u_3,u_4,u_5])", "(in2[u_2,u_6,u_3])",
+                                   "(in2[u_6,u_7,u_3])", "(identity[u_1,u_8])"]},
+        "NaturalNumbers": {"signature": ["set", "element", "binary_relation", "ternary_relation", "ternary_relation"], "category": "and",
+                           "elements": ["(in[u_2,u_1])", "(fXY[u_3,u_1,u_1])", "(fXYZ[u_4,u_1,u_1,u_1])",
+                                        "(fXYZ[u_5,u_1,u_1,u_1])"]},
+        "fXYZ": {"signature": ["ternary_relation", "set", "set", "set"], "category": "and",
+                 "elements": ["(implication11[u_1,u_2])", "(implication12[u_1,u_3])", "(implication13[u_1,u_4])",
+                              "(implication18[u_2,u_3,u_4,u_1])"]},
+        "implication11": {"elements": ["(in3[1,2,3,u_1])", "(in[1,u_2])"]},
+        "implication12": {"elements": ["(in3[1,2,3,u_1])", "(in[2,u_2])"]},
+        "implication13": {"elements": ["(in3[1,2,3,u_1])", "(in[3,u_2])"]},
+        "implication18": {"elements": ["(in[1,u_1])"]},
+        "fXY": {"signature": ["binary_relation", "set", "set"], "category": "and",
+                "elements": ["(implication0[u_1,u_2])", "(implication1[u_1,u_3])",
+                             "(implication6[u_2,u_3,u_1])", "(implication7[u_2,u_1])"]},
+        "implication0": {"elements": ["(in2[1,2,u_1])", "(in[1,u_2])"]},
+        "implication1": {"elements": ["(in2[1,2,u_1])", "(in[2,u_2])"]},
+        "implication6": {"elements": ["(in[1,u_1])", "(existence0[u_2,1,u_3])"]},
+        "implication7": {"elements": ["(in[1,u_1])", "(in2[1,2,u_2])", "(in2[1,3,u_2])", "(=[2,3])"]},
+        "or12": {"signature": ["set", "ternary_relation", "element", "element"], "category": "or",
+                 "elements": ["(preorder[u_1,u_2,u_3,u_4])", "(preorder[u_1,u_2,u_4,u_3])"]},
+        "or8": {"signature": ["element", "element", "set", "ternary_relation"], "category": "or",
+                "elements": ["(=[u_1,u_2])", "(strictOrder[u_3,u_4,u_1,u_2])"]},
+        "or20": {"signature": ["set", "ternary_relation", "element", "element", "element"], "category": "or",
+                 "elements": ["(preorder[u_1,u_2,u_3,u_4])", "!(=[u_5,u_3])"]},
+        "or21": {"signature": ["element", "element", "set", "ternary_relation"], "category": "or",
+                 "elements": ["(=[u_1,u_2])", "(preorder[u_3,u_4,u_1,u_2])"]},
+    }
+
+    def citations(self, merged, guard_a, guard_b, head):
+        variant = lambda guard: parse_mpl(self.ANCHOR + f"(>[w1,w2,w3](in3[w1,w2,w3,+])(>[]({guard})({head}))))")
+        license_ = parse_mpl(self.ANCHOR + "(>[w1](in[w1,N])(>[w2](in[w2,N])(or12[N,+,w1,w2]))))")
+        return parse_mpl(self.ANCHOR + merged + ")"), [variant(guard_a), variant(guard_b), license_]
+
+    def test_totality_split_types_both_variables_and_closes_each_case(self) -> None:
+        merged, citations = self.citations("(>[v1,v2,v3](in3[v1,v2,v3,+])(preorder[N,+,v1,v3]))",
+                                           "preorder[N,+,w2,w3]", "preorder[N,+,w3,w2]", "preorder[N,+,w1,w3]")
+        lines = _or_elimination_case_split(merged, citations, "or12", self.BINARIES, {})
+        self.assertEqual(lines, [
+            "    classical",
+            "    intro v1", "    intro v2", "    intro v3", "    intro or_elimination_premise_1",
+            "    have or_elim_naturals : gl_NaturalNumbers N zero succ add mul := anchor.1.1.1",
+            "    have or_elim_structure_add : gl_fXYZ add N N N := or_elim_naturals.1.2",
+            "    have or_elim_structure_add_slot_2 : gl_implication12 add N := or_elim_structure_add.1.1.2",
+            "    have or_elim_typing_v2 : N v2 := or_elim_structure_add_slot_2 v1 v2 v3 or_elimination_premise_1",
+            "    have or_elim_structure_add_slot_3 : gl_implication13 add N := or_elim_structure_add.1.2",
+            "    have or_elim_typing_v3 : N v3 := or_elim_structure_add_slot_3 v1 v2 v3 or_elimination_premise_1",
+            "    have or_elim_cases := or_elim_parent_3 v2 or_elim_typing_v2 v3 or_elim_typing_v3",
+            "    simp only [gl_or12] at or_elim_cases",
+            "    rcases or_elim_cases with or_case_1 | or_case_2",
+            "    · exact or_elim_parent_1 v1 v2 v3 or_elimination_premise_1 or_case_1",
+            "    · exact or_elim_parent_2 v1 v2 v3 or_elimination_premise_1 or_case_2",
+        ])
+
+    def test_successor_premise_types_both_variables(self) -> None:
+        # A13's s(a) = b => a != b: the merged theorem's only premise is the
+        # successor in2[v1,v2,s], so both variables of the totality or are
+        # typed through the fXY structure of s.
+        merged = parse_mpl(self.ANCHOR + "(>[v1,v2](in2[v1,v2,s])!(=[v1,v2])))")
+        variant = lambda guard: parse_mpl(self.ANCHOR + f"(>[w1,w2](in2[w1,w2,s])(>[]({guard})!(=[w1,w2]))))")
+        license_ = parse_mpl(self.ANCHOR + "(>[w1](in[w1,N])(>[w2](in[w2,N])(or12[N,+,w1,w2]))))")
+        lines = _or_elimination_case_split(
+            merged, [variant("preorder[N,+,w1,w2]"), variant("preorder[N,+,w2,w1]"), license_],
+            "or12", self.BINARIES, {})
+        self.assertEqual(lines, [
+            "    classical",
+            "    intro v1", "    intro v2", "    intro or_elimination_premise_1",
+            "    have or_elim_naturals : gl_NaturalNumbers N zero succ add mul := anchor.1.1.1",
+            "    have or_elim_structure_succ : gl_fXY succ N N := or_elim_naturals.1.1.2",
+            "    have or_elim_structure_succ_slot_1 : gl_implication0 succ N := or_elim_structure_succ.1.1.1",
+            "    have or_elim_typing_v1 : N v1 := or_elim_structure_succ_slot_1 v1 v2 or_elimination_premise_1",
+            "    have or_elim_structure_succ_slot_2 : gl_implication1 succ N := or_elim_structure_succ.1.1.2",
+            "    have or_elim_typing_v2 : N v2 := or_elim_structure_succ_slot_2 v1 v2 or_elimination_premise_1",
+            "    have or_elim_cases := or_elim_parent_3 v1 or_elim_typing_v1 v2 or_elim_typing_v2",
+            "    simp only [gl_or12] at or_elim_cases",
+            "    rcases or_elim_cases with or_case_1 | or_case_2",
+            "    · exact or_elim_parent_1 v1 v2 or_elimination_premise_1 or_case_1",
+            "    · exact or_elim_parent_2 v1 v2 or_elimination_premise_1 or_case_2",
+        ])
+
+    def test_guard_order_sets_the_or_instantiation(self) -> None:
+        merged, citations = self.citations("(>[v1,v2,v3](in3[v1,v2,v3,+])(preorder[N,+,v1,v3]))",
+                                           "preorder[N,+,w3,w2]", "preorder[N,+,w2,w3]", "preorder[N,+,w1,w3]")
+        lines = _or_elimination_case_split(merged, citations, "or12", self.BINARIES, {})
+        self.assertEqual(lines[-5], "    have or_elim_cases := or_elim_parent_3 v3 or_elim_typing_v3 v2 or_elim_typing_v2")
+        self.assertEqual(lines[-2:], ["    · exact or_elim_parent_1 v1 v2 v3 or_elimination_premise_1 or_case_1",
+                                      "    · exact or_elim_parent_2 v1 v2 v3 or_elimination_premise_1 or_case_2"])
+
+    def test_asymmetric_or_swaps_the_cases(self) -> None:
+        merged = parse_mpl(self.ANCHOR + "(>[v1,v2,v3](in3[v1,v2,v3,+])(preorder[N,+,v1,v3])))")
+        variant = lambda guard: parse_mpl(
+            self.ANCHOR + f"(>[w1,w2,w3](in3[w1,w2,w3,+])(>[]({guard})(preorder[N,+,w1,w3]))))")
+        license_ = parse_mpl(self.ANCHOR + "(>[w1](in[w1,N])(>[w2](in[w2,N])(or8[w1,w2,N,+]))))")
+        lines = _or_elimination_case_split(
+            merged, [variant("strictOrder[N,+,w2,w3]"), variant("=[w2,w3]"), license_], "or8", self.BINARIES, {})
+        self.assertEqual(lines[-5], "    have or_elim_cases := or_elim_parent_3 v2 or_elim_typing_v2 v3 or_elim_typing_v3")
+        self.assertEqual(lines[-4], "    simp only [gl_or8] at or_elim_cases")
+        self.assertEqual(lines[-2:], ["    · exact or_elim_parent_2 v1 v2 v3 or_elimination_premise_1 or_case_1",
+                                      "    · exact or_elim_parent_1 v1 v2 v3 or_elimination_premise_1 or_case_2"])
+
+    def test_or_premise_without_a_typing_source_asserts(self) -> None:
+        merged = parse_mpl(self.ANCHOR + "(>[v1,v2,v3](in3[v1,v2,v3,+])(preorder[N,+,v1,v3])))")
+        variant = lambda guard: parse_mpl(
+            self.ANCHOR + f"(>[w1,w2,w3](in3[w1,w2,w3,+])(>[]({guard})(preorder[N,+,w1,w3]))))")
+        license_ = parse_mpl(self.ANCHOR + "(>[w1](in[w1,N])(>[w2](in2[w2,w1,s])(or12[N,+,w1,w2]))))")
+        with self.assertRaises(AssertionError):
+            _or_elimination_case_split(merged, [variant("preorder[N,+,w2,w3]"), variant("preorder[N,+,w3,w2]"),
+                                                license_], "or12", self.BINARIES, {})
+
+    def typed_merge_citations(self):
+        # The 2026-11-12 FTA1 merge of x != m, m <= x => 0 <= m and
+        # x != m, x <= m => 0 <= m over totality: no shared premise types x
+        # or m, so the merged theorem states both typings in the guard's
+        # place (D-684).
+        variant = lambda guard: parse_mpl(
+            self.ANCHOR + f"(>[w1,w2]!(=[w1,w2])(>[]({guard})(preorder[N,+,i0,w2]))))")
+        license_ = parse_mpl(self.ANCHOR + "(>[w1](in[w1,N])(>[w2](in[w2,N])(or12[N,+,w1,w2]))))")
+        return [variant("preorder[N,+,w2,w1]"), variant("preorder[N,+,w1,w2]"), license_]
+
+    def test_stated_typings_discharge_the_or_premises(self) -> None:
+        merged = parse_mpl(self.ANCHOR + "(>[v1,v2]!(=[v1,v2])(>[](in[v2,N])(>[](in[v1,N])(preorder[N,+,i0,v2])))))")
+        lines = _or_elimination_case_split(merged, self.typed_merge_citations(), "or12", self.BINARIES, {})
+        self.assertEqual(lines, [
+            "    classical",
+            "    intro v1", "    intro v2", "    intro or_elimination_premise_1",
+            "    intro or_elimination_premise_2", "    intro or_elimination_premise_3",
+            "    have or_elim_cases := or_elim_parent_3 v2 or_elimination_premise_2 v1 or_elimination_premise_3",
+            "    simp only [gl_or12] at or_elim_cases",
+            "    rcases or_elim_cases with or_case_1 | or_case_2",
+            "    · exact or_elim_parent_1 v1 v2 or_elimination_premise_1 or_case_1",
+            "    · exact or_elim_parent_2 v1 v2 or_elimination_premise_1 or_case_2",
+        ])
+
+    def test_merged_premise_past_the_shared_ones_that_is_no_typing_asserts(self) -> None:
+        merged = parse_mpl(self.ANCHOR + "(>[v1,v2]!(=[v1,v2])(>[](preorder[N,+,v1,v2])(preorder[N,+,i0,v2]))))")
+        with self.assertRaises(AssertionError):
+            _or_elimination_case_split(merged, self.typed_merge_citations(), "or12", self.BINARIES, {})
+
+    def test_leaves_that_are_not_the_guards_assert(self) -> None:
+        merged, citations = self.citations("(>[v1,v2,v3](in3[v1,v2,v3,+])(preorder[N,+,v1,v3]))",
+                                           "preorder[N,+,w2,w3]", "preorder[N,+,w1,w3]", "preorder[N,+,w1,w3]")
+        with self.assertRaises(AssertionError):
+            _or_elimination_case_split(merged, citations, "or12", self.BINARIES, {})
+
+    def test_case_heads_select_the_renderer(self) -> None:
+        self.assertEqual(_or_case_heads(self.BINARIES, {"or_definition_head": "or12"}), {"preorder"})
+        self.assertEqual(_or_case_heads(self.BINARIES, {"or_definition_head": "or8"}), {"=", "strictOrder"})
+        # Only the positive or over an equality and a preorder takes the dedicated proof.
+        self.assertEqual(_or_case_heads(self.BINARIES, {"or_definition_head": "or21"}), {"=", "preorder"})
+        self.assertEqual(_or_case_heads(self.BINARIES, {"or_definition_head": "or20"}), {"preorder", "!="})
+        with self.assertRaises(AssertionError):
+            _or_case_heads(self.BINARIES, {"or_definition_head": "fXYZ"})
+
 
 class ConstructedOrDefinitionTests(unittest.TestCase):
     """Reconstruct OR operators from processed rows, negated disjuncts included."""
@@ -624,7 +840,7 @@ class ConstructedOrDefinitionTests(unittest.TestCase):
             "(>[](=[w1,w3])(=[w2,w4])))))"
         )
         definition = _constructed_or_definition(
-            self._or_theorem_record(head, parent_a, parent_b), {}
+            self._or_theorem_record(head, parent_a, parent_b), {}, {}
         )
         self.assertEqual(definition["head"], "or0")
         self.assertEqual(definition["elements"], ["(=[u_1,u_2])", "!(=[u_3,u_4])"])
@@ -645,7 +861,7 @@ class ConstructedOrDefinitionTests(unittest.TestCase):
             "(>[w1](in[w1,N])(>[]!(in2[i0,w1,s])(=[w1,i0]))))"
         )
         definition = _constructed_or_definition(
-            self._or_theorem_record(head, parent_a, parent_b), {}
+            self._or_theorem_record(head, parent_a, parent_b), {}, {}
         )
         self.assertEqual(definition["head"], "or1")
         self.assertEqual(
@@ -706,6 +922,29 @@ class ConstructedOrDefinitionTests(unittest.TestCase):
                          ["(hasMinimum[N,+,V1])", "!(preorder[N,+,v2,v1])"])
         self.assertEqual(order, [["premise", 0], ["premise", 1], ["case", 1], ["premise", 2]])
 
+    # x ≠ 1, 1 ≤ x ⇒ 0 ≤ x: the negated premise binds x, which the or theorem
+    # binds at 1 ≤ x; the replay names x before the case.
+    MOVED_BINDER_HEAD = (
+        "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])"
+        "(>[v1](preorder[N,+,i1,v1])(or77[i1,v1,N,+,i0])))"
+    )
+    MOVED_BINDER_PARENTS = (
+        "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])"
+        "(>[w1]!(=[i1,w1])(>[](preorder[N,+,i1,w1])(preorder[N,+,i0,w1]))))",
+        "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])"
+        "(>[w1](preorder[N,+,i1,w1])(>[]!(preorder[N,+,i0,w1])(=[i1,w1]))))",
+    )
+
+    def test_a_negated_premise_binding_a_shared_variable_names_it_first(self) -> None:
+        record = self._or_theorem_record(self.MOVED_BINDER_HEAD, *self.MOVED_BINDER_PARENTS)
+        or_atom, disjuncts, order = _or_construction_disjuncts(
+            record.expression, record.chapters[0].rows[0]
+        )
+        self.assertEqual(or_atom.head, "or77")
+        self.assertEqual([to_mpl(item) for item in disjuncts],
+                         ["(=[i1,v1])", "(preorder[N,+,i0,v1])"])
+        self.assertEqual(order, [["binder", [0, 0]], ["case", 1], ["proof", 0]])
+
     def test_a_parent_missing_a_shared_premise_is_rejected(self) -> None:
         source, companion = self.REORDERED_PARENTS
         record = self._or_theorem_record(
@@ -725,14 +964,23 @@ class ConstructedOrDefinitionTests(unittest.TestCase):
 
     def test_stored_operator_keeps_its_order_for_a_reversed_construction(self) -> None:
         record = self._or_theorem_record(self.PERMUTED_HEAD, *self.PERMUTED_PARENTS)
-        definition = _constructed_or_definition(record, {"or1": self.STORED_OR1})
+        definition = _constructed_or_definition(record, {"or1": self.STORED_OR1}, {})
         self.assertEqual(definition["elements"], self.STORED_OR1["elements"])
         self.assertEqual(definition["signature"], "(or1[u_1,u_2,u_3])")
         self.assertEqual(definition["arguments"], ["i0", "v1", "s"])
         # Without GL's entry the theorem must define the operator itself, in
         # its own order; a reordered head then contradicts it.
         with self.assertRaises(AssertionError):
-            _constructed_or_definition(record, {})
+            _constructed_or_definition(record, {}, {})
+
+    def test_shared_binary_supplies_a_head_the_batch_binary_lacks(self) -> None:
+        # The Peano certificate meets FTA's or heads: the batch binary lacks
+        # them, the run's shared binary holds GL's stored order.
+        record = self._or_theorem_record(self.PERMUTED_HEAD, *self.PERMUTED_PARENTS)
+        definition = _constructed_or_definition(record, {}, {"or1": self.STORED_OR1})
+        self.assertEqual(definition["elements"], self.STORED_OR1["elements"])
+        self.assertEqual(definition["signature"], "(or1[u_1,u_2,u_3])")
+        self.assertEqual(definition["arguments"], ["i0", "v1", "s"])
 
 
 class LeanFullCertificateTests(unittest.TestCase):
@@ -1248,6 +1496,77 @@ def _dependency(namespace: str) -> dict:
     return {"namespace": namespace, "step": "chapter_1_line_9"}
 
 
+def _scope_record(position: int, fact: str, witnesses: tuple, guards: tuple, existential: bool) -> tuple:
+    """Return one same-scope record as the scope entry orders it."""
+    return (position, _dependency("boundary"), fact, (), witnesses, guards, existential)
+
+
+class ProjectionOrderTests(unittest.TestCase):
+    """Order a row's cited projections by the witnesses their guards name."""
+
+    def test_projection_follows_the_projection_establishing_its_guard_witness(self) -> None:
+        guarded = _scope_record(1, "row_2", ("b1", "e"), (), False)
+        needs_e = _scope_record(2, "row_7", ("b1",), ("e",), True)
+        free = _scope_record(3, "row_9", ("u",), (), True)
+        states_e = _scope_record(4, "row_20", ("e",), (), True)
+        ordered = _order_scope_projections([guarded, needs_e, free, states_e], set())
+        # Only e's projection moves: it is placed before the projection that
+        # needs it; the independent projection keeps its cited place.
+        self.assertEqual([record[2] for record in ordered], ["row_20", "row_7", "row_9", "row_2"])
+
+    def test_cited_order_is_kept_when_nothing_depends_on_it(self) -> None:
+        first = _scope_record(1, "row_5", ("v",), (), True)
+        second = _scope_record(2, "row_6", ("w",), ("v",), True)
+        fact = _scope_record(3, "row_8", ("v", "w"), (), False)
+        records = [fact, first, second]
+        self.assertEqual(_order_scope_projections(records, set()), [first, second, fact])
+
+    def test_a_guard_the_entry_introduced_orders_nothing(self) -> None:
+        # Both projections name each other's witness, but the row's own
+        # witness v is already guarded, so only w's projection is needed first.
+        needs_w = _scope_record(1, "row_5", ("x",), ("v", "w"), True)
+        states_v = _scope_record(2, "row_6", ("v",), ("x",), True)
+        states_w = _scope_record(3, "row_7", ("w",), (), True)
+        ordered = _order_scope_projections([needs_w, states_v, states_w], {"v"})
+        self.assertEqual([record[2] for record in ordered], ["row_7", "row_5", "row_6"])
+
+    def test_projections_guarding_each_other_are_rejected(self) -> None:
+        needs_w = _scope_record(1, "row_5", ("v",), ("w",), True)
+        needs_v = _scope_record(2, "row_6", ("w",), ("v",), True)
+        with self.assertRaisesRegex(AssertionError, "form a cycle"):
+            _order_scope_projections([needs_w, needs_v], set())
+
+    def test_a_transitive_chain_is_placed_from_its_end(self) -> None:
+        # A needs B's witness, B needs C's: C, then B, then A.
+        needs_y = _scope_record(1, "row_a", ("x",), ("y",), True)
+        needs_z = _scope_record(2, "row_b", ("y",), ("z",), True)
+        states_z = _scope_record(3, "row_c", ("z",), (), True)
+        ordered = _order_scope_projections([needs_y, needs_z, states_z], set())
+        self.assertEqual([record[2] for record in ordered], ["row_c", "row_b", "row_a"])
+
+    def test_a_guard_naming_two_later_witnesses_follows_both(self) -> None:
+        needs_two = _scope_record(1, "row_a", ("x",), ("y", "z"), True)
+        states_y = _scope_record(2, "row_b", ("y",), (), True)
+        states_z = _scope_record(3, "row_c", ("z",), (), True)
+        ordered = _order_scope_projections([needs_two, states_y, states_z], set())
+        self.assertEqual([record[2] for record in ordered], ["row_b", "row_c", "row_a"])
+
+    def test_the_first_cited_projection_of_a_witness_establishes_it(self) -> None:
+        # A and B both state w; A, cited first, establishes it. A's guard needs
+        # x, whose projection C needs w: a cycle through A, although B could
+        # state w without a guard.
+        first_w = _scope_record(1, "row_a", ("w",), ("x",), True)
+        second_w = _scope_record(2, "row_b", ("w",), (), True)
+        states_x = _scope_record(3, "row_c", ("x",), ("w",), True)
+        with self.assertRaisesRegex(AssertionError, "form a cycle"):
+            _order_scope_projections([first_w, second_w, states_x], set())
+
+    def test_a_projection_guarded_by_its_own_witness_is_rejected(self) -> None:
+        own = _scope_record(1, "row_a", ("w",), ("w",), True)
+        with self.assertRaisesRegex(AssertionError, "form a cycle"):
+            _order_scope_projections([own], set())
+
+
 class ScopeEntryTests(unittest.TestCase):
     """Exercise scope entry, cited-fact instantiation, and witness sharing."""
 
@@ -1343,6 +1662,20 @@ class ScopeEntryTests(unittest.TestCase):
                 {},
             )
 
+    def test_projection_guarded_by_a_witness_no_cited_projection_states_is_rejected(self) -> None:
+        with self.assertRaisesRegex(
+            AssertionError,
+            re.escape("row_7 needs witness 'e' that no cited row establishes"),
+        ):
+            _scope_entry_and_specializations(
+                "boundary",
+                _scope_contexts(),
+                (),
+                (),
+                [(_dependency("boundary"), "row_7", (), ("b1",), ("e",), True)],
+                {},
+            )
+
     def test_dependency_record_carries_prefix_witness_and_projection_flag(self) -> None:
         record = _scoped_dependency(
             _dependency("boundary"),
@@ -1384,6 +1717,43 @@ class ScopeEntryTests(unittest.TestCase):
                 "    obtain ⟨inner, witness_guard_2⟩ := "
                 "row_8 v2 v5 scope_premise_1 outer witness_guard_1"
             ),
+        )
+
+    def test_projection_guarded_by_a_later_cited_projection_is_obtained_after_it(self) -> None:
+        # A guarded fact over b1 and e, the projection of b1 (guarded by e) and
+        # the projection of e, cited in that order. The guard map numbers the
+        # witnesses in the order they are obtained.
+        dependencies = [
+            (_dependency("boundary"), "row_2", (), ("b1", "e"), (), False),
+            (_dependency("boundary"), "row_7", (), ("b1",), ("e",), True),
+            (_dependency("boundary"), "row_20", (), ("e",), (), True),
+        ]
+        entry_lines, guards = _scope_entry_with_guards("boundary", _scope_contexts(), (), (), dependencies, {})
+        self.assertEqual(guards, {"e": "witness_guard_1", "b1": "witness_guard_2"})
+        self.assertEqual(
+            entry_lines,
+            _scope_entry_and_specializations("boundary", _scope_contexts(), (), (), dependencies, {}),
+        )
+        self.assertEqual(_scope_entry_with_guards("main", _scope_contexts(), (), (), [], {}), ([], {}))
+        lines = _scope_entry_and_specializations(
+            "boundary",
+            _scope_contexts(),
+            (),
+            (),
+            [
+                (_dependency("boundary"), "row_2", (), ("b1", "e"), (), False),
+                (_dependency("boundary"), "row_7", (), ("b1",), ("e",), True),
+                (_dependency("boundary"), "row_20", (), ("e",), (), True),
+            ],
+            {},
+        )
+        self.assertEqual(
+            lines[-3:],
+            [
+                "    obtain ⟨e, witness_guard_1⟩ := row_20 v2 v5 scope_premise_1",
+                "    obtain ⟨b1, witness_guard_2⟩ := row_7 v2 v5 scope_premise_1 e witness_guard_1",
+                "    have scoped_fact_1 := row_2 v2 v5 scope_premise_1 b1 witness_guard_2 e witness_guard_1",
+            ],
         )
 
     @staticmethod
@@ -1503,7 +1873,12 @@ class ExplicitRowReplayTests(unittest.TestCase):
 
     @live_exports_present
     def test_theorem_or_elimination_splits_the_external_parent(self) -> None:
-        """The FTA OR elimination must apply all three external interfaces."""
+        """Every FTA OR elimination applies all three external interfaces.
+
+        Antisymmetry types its OR parent's argument through the multiplicative
+        preorder witness; every other split closes each case with a distinct
+        guard variant.
+        """
 
         source = _generated_module("FTA.lean").read_text(
             encoding="utf-8"
@@ -1516,14 +1891,24 @@ class ExplicitRowReplayTests(unittest.TestCase):
             ):
                 continue
             emitted += 1
-            self.assertRegex(source[index + 1], r"have row_1 : \(∀ \(v1 : α\)")
+            # The merged statement quantifies over α first; binders carry the
+            # book's variable names (a, x, n, ...), not generic v1, v2.
+            self.assertRegex(source[index + 1], r"have row_1 : \(∀ \([^\s:()]+ : α\)")
             body = []
             for part in source[index + 2 :]:
                 if not part.startswith("    "):
                     break
                 body.append(part)
             proof = "\n".join(body)
-            self.assertIn("multiplication_output_closed", proof, line)
+            if "preorder_witness" in proof:
+                self.assertIn("multiplication_output_closed", proof, line)
+            else:
+                self.assertIn("have or_elim_cases := or_elim_parent_3 ", proof, line)
+                self.assertIn("rcases or_elim_cases with or_case_1 | or_case_2", proof, line)
+                closes = re.findall(r"^    · exact or_elim_parent_([12]) .* or_case_([12])$", proof, re.M)
+                self.assertEqual(len(closes), 2, line)
+                self.assertEqual({parent for parent, _ in closes}, {"1", "2"}, line)
+                self.assertEqual({case for _, case in closes}, {"1", "2"}, line)
             self.assertIn("rcases or_elim_cases", proof, line)
             for parent in range(1, 4):
                 self.assertIn(f"or_elim_parent_{parent}", proof, line)
@@ -2075,24 +2460,37 @@ class ScopeInheritanceTests(unittest.TestCase):
         self.assertIn("explicit ancestor-scope inheritance", json.dumps(manifest))
 
     def test_processed_graph_keeps_zoom_in_expression_and_scope_pairs(self) -> None:
+        from unittest import mock
+        import process_proof_graphs
         from configuration_reader import configuration_reader
         from process_proof_graphs import create_processed_proof_graph
         from verifier import check_zoom_in
         from tests.test_harness import make_proof_line, make_state_minimal
-        theorem = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(in[7,1])))"
-        with tempfile.TemporaryDirectory() as temporary:
+        fixed_point = process_proof_graphs.process_to_fixed_point
+
+        def with_fixture_registries(theorems, stacks, filename_groups_for, external_theorems, binary_dir, anchor_batches=None,
+                                    sections=None):
+            # A checkout holds the run's anchor registries only after a run; the tracked fixtures stand in.
+            return fixed_point(theorems, stacks, filename_groups_for, external_theorems,
+                               REPOSITORY_ROOT / "tests/fixtures/GL_binaries", anchor_batches=anchor_batches,
+                               sections=sections)
+
+        # The goal is the given first premise (a typing proof); the zoomed fact is the second premise.
+        theorem = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(>[8](in[8,1])(in[7,1]))))"
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(
+                process_proof_graphs, "process_to_fixed_point", side_effect=with_fixture_registries):
             root = Path(temporary)
             raw = root / "raw"
             raw.mkdir()
             (raw / "global_theorem_list.txt").write_text(theorem + "\tsingle chapter proof\t-1\n", encoding="utf-8")
-            fact = "(in[7,1])"
-            goal_row = "\t".join([theorem, "main", "task formulation"])
+            fact = "(in[8,1])"
+            goal_row = "\t".join(["(in[7,1])", "main", "task formulation"])
             parent_row = "\t".join([fact, "main", "task formulation"])
             child_row = "\t".join([fact, "main_boundary_child", "zoom in", fact, "main"])
             (raw / "0_single_chapter_proof.txt").write_text(
                 goal_row + "\n" + parent_row + "\n" + child_row + "\n", encoding="utf-8")
             processed = root / "processed"
-            create_processed_proof_graph(configuration_reader(REPOSITORY_ROOT / "files/config/ConfigVisu.json"),
+            create_processed_proof_graph(configuration_reader(REPOSITORY_ROOT / "files/runs/main/configs/ConfigVisu.json"),
                                          raw_dir=raw, proc_dir=processed, theorems_dir=root / "theorems")
             rows = [line.split("\t") for line in (processed / "0_single_chapter_proof.txt").read_text(encoding="utf-8").splitlines()]
             self.assertEqual(rows[0][1], "main")
@@ -2109,28 +2507,54 @@ class ScopeInheritanceTests(unittest.TestCase):
                 child_row + "\n" + parent_row + "\n", encoding="utf-8")
             with self.assertRaises(AssertionError):
                 create_processed_proof_graph(
-                    configuration_reader(REPOSITORY_ROOT / "files/config/ConfigVisu.json"),
+                    configuration_reader(REPOSITORY_ROOT / "files/runs/main/configs/ConfigVisu.json"),
                     raw_dir=raw, proc_dir=root / "invalid_processed", theorems_dir=root / "invalid_theorems")
 
     def test_certificate_records_exact_parent_dependency(self) -> None:
+        # The child scope is an implication subproof opened as a chapter opens
+        # one (template, premise element, discharge): a schema-2 chapter with a
+        # row outside main records its scope contexts through the scope pass,
+        # which asserts on a scope that nothing opened.
         expression = parse_scoped_expression("(in[x,N])")
+        child_scope = "main_boundary_(implication99[x,y,N])"
+        template = parse_scoped_expression("(>[](in[y,N])(in[x,N]))_integration_goal")
+        openers = (
+            ProofRow(3, template, "main", "expansion for integration",
+                     (Dependency(parse_scoped_expression("(implication99[x,y,N])_integration_goal"), "main"),)),
+            ProofRow(4, parse_scoped_expression("(in[y,N])"), child_scope, "premise element",
+                     (Dependency(template, "main"),)),
+            ProofRow(5, parse_scoped_expression("(implication99[x,y,N])"), "main", "validity name",
+                     (Dependency(expression, child_scope),)),
+        )
+        entries = {"implication99": {"arity": 3, "category": "implication",
+                                     "elements": ["(in[u_2,u_3])", "(in[u_1,u_3])"],
+                                     "signature": "(implication99[u_1,u_2,u_3])"}}
+        signatures = {"in": (ELEMENT, SET), "implication99": (ELEMENT, ELEMENT, SET)}
         parent = ProofRow(1, expression, "main", "task formulation", ())
-        child = ProofRow(2, expression, "main_boundary_child", "zoom in",
+        child = ProofRow(2, expression, child_scope, "zoom in",
                          (Dependency(expression, "main"),))
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "zoom.txt"
             path.write_text("(in[x,N])\tmain\ttask formulation\n", encoding="utf-8")
-            chapter = Chapter(path, 0, "single_chapter_proof", (child, parent))
-            certificate = _chapter_certificate(chapter, {"in": (ELEMENT, SET)}, {}, {}, certificate_schema=2)
+            chapter = Chapter(path, 0, "single_chapter_proof", (openers[2], child, openers[1], openers[0], parent))
+            certificate = _chapter_certificate(chapter, signatures, {}, {}, certificate_schema=2,
+                                               binary_entries=entries)
             zoom = next(step for step in certificate["steps"] if step["source_tag"] == "zoom in")
             self.assertEqual(zoom["action"], "scope_inherit")
             self.assertEqual(zoom["dependencies"][0]["namespace"], "main")
             self.assertEqual(zoom["dependencies"][0]["source_kind"], "local_step")
-            malformed = ProofRow(2, parse_scoped_expression("(in[y,N])"), "main_boundary_child", "zoom in",
-                                 (Dependency(expression, "main"),))
+            self.assertEqual([context["namespace"] for context in certificate["scope_contexts"]], [child_scope])
+            other = ProofRow(6, parse_scoped_expression("(in[y,N])"), "main", "task formulation", ())
+            malformed = ProofRow(2, expression, child_scope, "zoom in",
+                                 (Dependency(parse_scoped_expression("(in[y,N])"), "main"),))
             with self.assertRaises(AssertionError):
-                _chapter_certificate(Chapter(path, 0, "single_chapter_proof", (parent, malformed)),
-                                     {"in": (ELEMENT, SET)}, {}, {}, certificate_schema=2)
+                _chapter_certificate(Chapter(path, 0, "single_chapter_proof",
+                                             (openers[2], malformed, openers[1], openers[0], parent, other)),
+                                     signatures, {}, {}, certificate_schema=2, binary_entries=entries)
+            # The same zoom in a scope that nothing opened asserts in the scope pass.
+            with self.assertRaises(AssertionError):
+                _chapter_certificate(Chapter(path, 0, "single_chapter_proof", (child, parent)),
+                                     signatures, {}, {}, certificate_schema=2, binary_entries=entries)
 
 
 if __name__ == "__main__":

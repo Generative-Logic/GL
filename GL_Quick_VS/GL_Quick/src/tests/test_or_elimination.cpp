@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for `gl::tests::ProverFixture::constructOrEliminationInRun` —
@@ -28,10 +11,12 @@
 ///        licensing, pending-pair retry, dedup, and literal polarity.
 
 #include "../memory.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <utility>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "or_elimination_builder_fixture.hpp"
 #include "theorem_publisher_fixture.hpp"
 
 
@@ -223,6 +208,93 @@ TEST(or_elimination, level_refused_registration_lands_in_tier) {
               static_cast<int>(rows));
 }
 
+// A lemma the equivalence merge added only as a bridge lands in the
+// proved-not-broadcast tier whatever its level verdict: no compaction, no or
+// theorem from it; the prover counts it, and a bridge-only lemma an induction
+// proved, as proved for the merge (D-770). A level-refused
+// tier row outside the set counts for neither.
+TEST(or_elimination, bridge_only_registration_lands_in_tier) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.theoremPublisher.bridgeOnlyConjectures.insert(kBridge);
+    const std::size_t compactionsBefore = ea.pendingCompactionQueue.size();
+    gl::tests::TheoremPublisherFixture::updateGlobalSingleChapter(ea.theoremPublisher, kBridge, /*coreId=*/-1, &ea.body,
+                          /*registerGlobally=*/true);
+    ASSERT_EQ(static_cast<int>(ea.globalTheoremList.size()), 1);
+    ASSERT_TRUE(std::get<1>(ea.globalTheoremList.back()) == std::string("proved not broadcast"));
+    ASSERT_EQ(static_cast<int>(ea.pendingCompactionQueue.size()), static_cast<int>(compactionsBefore));
+    ea.orTheoremBuilder.constructOrTheoremsInRun();
+    ASSERT_EQ(static_cast<int>(ea.globalTheoremList.size()), 1);
+    ASSERT_TRUE((ea.provedBridgeOnlyRows() == std::vector<std::string>{ kBridge }));
+    ASSERT_TRUE((ea.publishedProvedRows() == std::vector<std::string>{ kBridge }));
+
+    ea.theoremPublisher.bridgeOnlyInductionProofs.push_back(kVariantA);
+    std::vector<std::string> both = { kBridge, kVariantA };
+    std::sort(both.begin(), both.end());
+    ASSERT_TRUE(ea.provedBridgeOnlyRows() == both);
+
+    // A level-refused tier row outside the set is no proved bridge and no
+    // proved row of the merge.
+    gl::tests::TheoremPublisherFixture::updateGlobalSingleChapter(ea.theoremPublisher, kVariantB, /*coreId=*/-1, &ea.body,
+                          /*registerGlobally=*/false);
+    ASSERT_TRUE(std::get<1>(ea.globalTheoremList.back()) == std::string("proved not broadcast"));
+    ASSERT_TRUE(ea.provedBridgeOnlyRows() == both);
+    ASSERT_TRUE(ea.publishedProvedRows() == both);
+}
+
+// A direct proof at the grid build of a lemma added only as a bridge lands in
+// the proved-not-broadcast tier with its full-list mirror; any other direct
+// proof registers first-class, once (D-770).
+TEST(or_elimination, direct_proof_of_a_bridge_only_lemma_lands_in_tier) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.theoremPublisher.bridgeOnlyConjectures.insert(kVariantB);
+    ASSERT_FALSE(ea.theoremPublisher.publishDirectProof(kVariantB, &ea.body));
+    ASSERT_TRUE(std::get<0>(ea.globalTheoremList.back()) == std::string(kVariantB));
+    ASSERT_TRUE(std::get<1>(ea.globalTheoremList.back()) == std::string("proved not broadcast"));
+    ASSERT_TRUE(std::get<0>(ea.fullTheoremList.back()) == std::string(kVariantB));
+    ASSERT_TRUE(std::get<1>(ea.fullTheoremList.back()) == std::string("proved not broadcast"));
+    ASSERT_TRUE(ea.theoremPublisher.publishDirectProof(kVariantA, &ea.body));
+    ASSERT_TRUE(std::get<0>(ea.globalTheoremList.back()) == std::string(kVariantA));
+    ASSERT_TRUE(std::get<1>(ea.globalTheoremList.back()) == std::string("single chapter proof"));
+    ASSERT_FALSE(ea.theoremPublisher.publishDirectProof(kVariantA, &ea.body));
+    ASSERT_EQ(static_cast<int>(ea.globalTheoremList.size()), 2);
+    ASSERT_TRUE((ea.provedBridgeOnlyRows() == std::vector<std::string>{ kVariantB }));
+}
+
+// The pre-split merge never takes a lemma added only as a bridge as a guard
+// variant: with 13a first-class, the bridge-only 13b in the tier and the or
+// license minted, nothing files and nothing merges; the row stays unmarked
+// (D-770).
+TEST(or_elimination, merge_skips_bridge_only_variant) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kBridge, "single chapter proof", "-1", "-1"));
+    ea.orTheoremBuilder.constructOrTheoremsInRun();
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantA, "single chapter proof", "-1", "-1"));
+    ea.theoremPublisher.bridgeOnlyConjectures.insert(kVariantB);
+    gl::tests::TheoremPublisherFixture::updateGlobalSingleChapter(ea.theoremPublisher, kVariantB, /*coreId=*/-1, &ea.body,
+                          /*registerGlobally=*/true);
+    ASSERT_TRUE(std::get<1>(ea.globalTheoremList.back()) == std::string("proved not broadcast"));
+    const std::size_t rows = ea.globalTheoremList.size();
+
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+
+    ASSERT_EQ(static_cast<int>(ea.globalTheoremList.size()), static_cast<int>(rows));
+    ASSERT_TRUE(ea.orElimPendingPairs.empty());
+    ASSERT_EQ(static_cast<int>(ea.orElimInRunScannedRows.count(kVariantB)), 0);
+    ASSERT_EQ(static_cast<int>(ea.orElimInRunScannedRows.count(kVariantA)), 1);
+}
+
+// A first-class registration ends with the mail flush through the memory
+// steward, which lives only inside prove(): called outside it, the function
+// asserts. tests/test_equivalence_round.py runs this test alone with
+// GL_TEST_PUBLISHER_STEWARD set. Without it the test does nothing.
+TEST(or_elimination, first_class_registration_outside_prove_assertion_probe) {
+    if (gl::tests::testEnvironment("GL_TEST_PUBLISHER_STEWARD").value_or("") != "outside_prove") return;
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    gl::tests::TheoremPublisherFixture::updateGlobalSingleChapter(ea.theoremPublisher, kVariantB, /*coreId=*/0,
+                          /*producer=*/nullptr, /*registerGlobally=*/true);
+    ASSERT_TRUE(false);
+}
+
 // The pre-split merge accepts a tier row as a guard variant: 13a
 // first-class, 13b proved-not-broadcast, the or license minted normally —
 // the merged theorem lands as a first-class derived row.
@@ -294,4 +366,321 @@ TEST(or_elimination, compressor_mode_noop) {
     ASSERT_TRUE(ea.orElimInRunScannedRows.empty());
     ASSERT_TRUE(ea.orElimPendingPairs.empty());
     ASSERT_TRUE(std::get<1>(ea.globalTheoremList.back()) != std::string("or elimination"));
+}
+
+// The bucket key masks exactly the variables the alignment binds: it is
+// blind to their names and to the order of the pair, and keeps polarity,
+// anchor slots and operator names. Aligned expressions share a key; a
+// shared key does not imply alignment (the key is a necessary condition).
+TEST(or_elimination, pair_key_masks_bound_variables) {
+    using Fx = gl::tests::OrEliminationBuilderFixture;
+    const std::string key = Fx::orEliminationPairKey(std::string("(=[2,9])"),
+                                                     std::string("(preorder[1,4,6,10])"));
+    ASSERT_TRUE(key == std::string("(=[2,#])\x1f(preorder[1,4,6,#])"));
+    ASSERT_TRUE(key == Fx::orEliminationPairKey(std::string("(preorder[1,4,6,11])"),
+                                                std::string("(=[2,12])")));
+    ASSERT_TRUE(key != Fx::orEliminationPairKey(std::string("!(=[2,9])"),
+                                                std::string("(preorder[1,4,6,10])")));
+    ASSERT_TRUE(key != Fx::orEliminationPairKey(std::string("(=[3,9])"),
+                                                std::string("(preorder[1,4,6,10])")));
+    ASSERT_TRUE(key != Fx::orEliminationPairKey(std::string("(=[2,9])"),
+                                                std::string("(preorder[1,5,6,10])")));
+    ASSERT_TRUE(Fx::orEliminationPairKey(std::string("(=[u_1,9])"), std::string("(in[9,1])"))
+        == std::string("(=[u_1,#])\x1f(in[#,1])"));
+
+    std::map<std::string, std::string> forward;
+    std::map<std::string, std::string> reverse;
+    ASSERT_TRUE(Fx::alignOrEliminationExprs(std::string("(preorder[1,4,6,9])"),
+                                            std::string("(preorder[1,4,6,10])"), forward, reverse));
+    ASSERT_TRUE(Fx::orEliminationPairKey(std::string("(preorder[1,4,6,9])"), std::string("(=[2,9])"))
+        == Fx::orEliminationPairKey(std::string("(preorder[1,4,6,10])"), std::string("(=[2,10])")));
+
+    forward.clear();
+    reverse.clear();
+    ASSERT_FALSE(Fx::alignOrEliminationExprs(std::string("(=[9,9])"), std::string("(=[9,10])"),
+                                             forward, reverse));
+    ASSERT_TRUE(Fx::orEliminationPairKey(std::string("(=[9,9])"), std::string("(=[2,9])"))
+        == Fx::orEliminationPairKey(std::string("(=[9,10])"), std::string("(=[2,9])")));
+}
+
+// The candidate index holds the rows whose head is a two-leaf or, with the
+// leaves instantiated by the head's arguments, under the bucket of the
+// guards they license; an extension reads only the rows appended since.
+TEST(or_elimination, candidate_index_buckets_two_leaf_or_rows) {
+    using Fx = gl::tests::OrEliminationBuilderFixture;
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kBridge, "single chapter proof", "-1", "-1"));
+    ea.orTheoremBuilder.constructOrTheoremsInRun();
+    const std::string orThm = std::get<0>(ea.globalTheoremList.back());
+    ASSERT_TRUE(std::get<1>(ea.globalTheoremList.back()) == std::string("or theorem"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantA, "single chapter proof", "-1", "-1"));
+
+    gl::OrEliminationCandidateIndex index;
+    Fx::indexOrEliminationCandidates(ea.orEliminationBuilder, index);
+    ASSERT_EQ(static_cast<int>(index.indexedRows), static_cast<int>(ea.globalTheoremList.size()));
+    ASSERT_FALSE(index.candidates.empty());
+    std::size_t orThmPosition = index.candidates.size();
+    for (std::size_t i = 0; i < index.candidates.size(); ++i) {
+        ASSERT_TRUE(index.candidates[i].row != std::string(kBridge));
+        ASSERT_TRUE(index.candidates[i].row != std::string(kVariantA));
+        if (index.candidates[i].row == orThm) orThmPosition = i;
+    }
+    ASSERT_TRUE(orThmPosition < index.candidates.size());
+    const gl::OrEliminationCandidate& candidate = index.candidates[orThmPosition];
+    ASSERT_TRUE(candidate.leaf0.find("u_") == std::string::npos);
+    ASSERT_TRUE(candidate.leaf1.find("u_") == std::string::npos);
+    const auto bucket = index.buckets.find(Fx::orEliminationPairKey(
+        std::string("(preorder[1,4,6,10])"), std::string("(=[2,10])")));
+    ASSERT_TRUE(bucket != index.buckets.end());
+    bool held = false;
+    for (const std::size_t position : bucket->second) held = held || position == orThmPosition;
+    ASSERT_TRUE(held);
+    std::vector<std::string> typings{"stale"};
+    ASSERT_TRUE(Fx::findOrEliminationLicense(ea.orEliminationBuilder,
+        std::string("(preorder[1,4,6,10])"), std::string("(=[2,10])"),
+        std::vector<std::string>{"(AnchorPeano[1,2,3,4,5,6])", "(preorder[1,5,9,10])",
+                                 "(preorder[1,5,10,9])"}, index,
+        std::string(kVariantA), std::string(kVariantA), typings) == orThm);
+    // The license's typing of 10 follows from 9 * k = 10: nothing is added.
+    ASSERT_TRUE(typings.empty());
+    // Guards of another shape have no bucket: the defined no-license verdict.
+    ASSERT_TRUE(Fx::findOrEliminationLicense(ea.orEliminationBuilder,
+        std::string("(preorder[1,5,6,10])"), std::string("(=[2,10])"),
+        std::vector<std::string>{"(AnchorPeano[1,2,3,4,5,6])", "(preorder[1,5,9,10])",
+                                 "(preorder[1,5,10,9])"}, index,
+        std::string(kVariantA), std::string(kVariantA), typings).empty());
+
+    const std::size_t candidates = index.candidates.size();
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantB, "single chapter proof", "-1", "-1"));
+    Fx::indexOrEliminationCandidates(ea.orEliminationBuilder, index);
+    ASSERT_EQ(static_cast<int>(index.indexedRows), static_cast<int>(ea.globalTheoremList.size()));
+    ASSERT_EQ(static_cast<int>(index.candidates.size()), static_cast<int>(candidates));
+}
+
+// The last probe stays current while no row text is new to it and the
+// registry keeps its entry count; a removed or returning row keeps it
+// current, a new row or a new registry entry ends it.
+TEST(or_elimination, probe_current_until_row_or_registry_changes) {
+    using Fx = gl::tests::OrEliminationBuilderFixture;
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ASSERT_FALSE(Fx::orEliminationProbeIsCurrent(ea.orEliminationBuilder));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantA, "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantB, "single chapter proof", "-1", "-1"));
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+    ASSERT_EQ(static_cast<int>(ea.orElimPendingPairs.size()), 1);
+    ASSERT_TRUE(Fx::orEliminationProbeIsCurrent(ea.orEliminationBuilder));
+
+    // A retracted row only removes a candidate.
+    for (std::size_t i = 0; i < ea.globalTheoremList.size(); ++i) {
+        if (std::get<0>(ea.globalTheoremList[i]) != std::string(kVariantB)) continue;
+        ea.globalTheoremList.erase(ea.globalTheoremList.begin() + static_cast<std::ptrdiff_t>(i));
+        ea.globalTheoremProducers.erase(ea.globalTheoremProducers.begin() + static_cast<std::ptrdiff_t>(i));
+        ea.globalTheoremStrings.erase(std::string(kVariantB));
+        break;
+    }
+    ASSERT_TRUE(Fx::orEliminationProbeIsCurrent(ea.orEliminationBuilder));
+
+    // A row the probe saw may return; a row new to it ends it, and the
+    // next probe loop records the rows again.
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantB, "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(Fx::orEliminationProbeIsCurrent(ea.orEliminationBuilder));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kBridge, "single chapter proof", "-1", "-1"));
+    ASSERT_FALSE(Fx::orEliminationProbeIsCurrent(ea.orEliminationBuilder));
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+    ASSERT_EQ(static_cast<int>(ea.orElimPendingPairs.size()), 1);
+    ASSERT_TRUE(Fx::orEliminationProbeIsCurrent(ea.orEliminationBuilder));
+
+    // A new registry entry ends it.
+    ea.orRuleCompiler.findOrMintOrOperator(
+        std::vector<std::string>{"(=[u_1,u_2])", "(preorder[u_3,u_4,u_5,u_2])"}, 5);
+    ASSERT_FALSE(Fx::orEliminationProbeIsCurrent(ea.orEliminationBuilder));
+}
+
+// A skipped invocation changes nothing and executes no probe loop (the
+// record is not rebuilt); the next change runs the loop again.
+TEST(or_elimination, skipped_probe_changes_nothing) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantA, "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantB, "single chapter proof", "-1", "-1"));
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+    ASSERT_EQ(static_cast<int>(ea.orElimPendingPairs.size()), 1);
+
+    const auto pending = ea.orElimPendingPairs;
+    const std::size_t rows = ea.globalTheoremList.size();
+    const std::size_t compactions = ea.pendingCompactionQueue.size();
+    const std::size_t built = ea.orElimBuiltByPair.size();
+    // A text no row carries: a probe loop would rebuild the record without it.
+    const std::string marker = "(=[skipped,probe])";
+    ea.orElimProbeRecord.rows.insert(marker);
+
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+    ASSERT_TRUE(ea.orElimPendingPairs == pending);
+    ASSERT_EQ(static_cast<int>(ea.globalTheoremList.size()), static_cast<int>(rows));
+    ASSERT_EQ(static_cast<int>(ea.pendingCompactionQueue.size()), static_cast<int>(compactions));
+    ASSERT_EQ(static_cast<int>(ea.orElimBuiltByPair.size()), static_cast<int>(built));
+    ASSERT_EQ(static_cast<int>(ea.orElimProbeRecord.rows.count(marker)), 1);
+
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kBridge, "single chapter proof", "-1", "-1"));
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+    ASSERT_EQ(static_cast<int>(ea.orElimProbeRecord.rows.count(marker)), 0);
+    ASSERT_EQ(static_cast<int>(ea.orElimPendingPairs.size()), 1);
+}
+
+// A license can arrive through the registry alone: a row whose head names
+// an or not yet registered licenses nothing; once the or is registered the
+// probe runs again, with no new row and no new pair, and merges.
+TEST(or_elimination, registry_entry_reopens_probe) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string orName = "or" + std::to_string(ea.definitions.nextOr());
+    const std::string license = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[9](in[9,1])(" + orName + "[2,9,1,4,6])))";
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(license, "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantA, "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kVariantB, "single chapter proof", "-1", "-1"));
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+    ASSERT_EQ(static_cast<int>(ea.orElimPendingPairs.size()), 1);
+
+    const std::string minted = ea.orRuleCompiler.findOrMintOrOperator(
+        std::vector<std::string>{"(=[u_1,u_2])", "(preorder[u_3,u_4,u_5,u_2])"}, 5);
+    ASSERT_TRUE(minted == orName);
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+
+    ASSERT_TRUE(ea.orElimPendingPairs.empty());
+    const auto& last = ea.globalTheoremList.back();
+    ASSERT_TRUE(std::get<0>(last) == std::string(kMerged));
+    ASSERT_TRUE(std::get<1>(last) == std::string("or elimination"));
+    const auto cit = ea.orElimCitedOrByMerged.find(kMerged);
+    ASSERT_TRUE(cit != ea.orElimCitedOrByMerged.end());
+    ASSERT_TRUE(cit->second == license);
+}
+
+namespace {
+// A totality pre-split pair whose shared premise types nothing: m != n with
+// the guards n <= m and m <= n, concluding 0 <= m (D-684).
+const char* kUntypedVariantA =
+    "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+    "(>[9,10]!(=[9,10])(>[](preorder[1,4,10,9])(preorder[1,4,2,9]))))";
+const char* kUntypedVariantB =
+    "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+    "(>[9,10]!(=[9,10])(>[](preorder[1,4,9,10])(preorder[1,4,2,9]))))";
+
+/// Register the totality or theorem `9, 10 in N => 9 <= 10 or 10 <= 9` and
+/// return its row.
+std::string registerTotality(gl::tests::ProverFixture& ea) {
+    const std::string orName = ea.orRuleCompiler.findOrMintOrOperator(
+        std::vector<std::string>{"(preorder[u_1,u_2,u_3,u_4])", "(preorder[u_1,u_2,u_4,u_3])"}, 4);
+    const std::string totality = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[9](in[9,1])(>[10](in[10,1])(" + orName + "[1,4,9,10]))))";
+    const bool appended = ea.theoremPublisher.appendGlobalTheorem(totality, "single chapter proof", "-1", "-1");
+    assert(appended && "registerTotality: the totality row is new");
+    (void)appended;
+    return totality;
+}
+
+/// Mark a statement known at main of the fixture's body.
+void knowAtMain(gl::tests::ProverFixture& ea, const std::string& statement) {
+    gl::upsertStatementKey(ea.body.intKnownStatements,
+        gl::packStatementKey(ea.body.nameMap.encode(statement), gl::NameMap::MAIN_ID), true, false);
+}
+}
+
+// A premise implies a membership through the compiled definitions: the
+// typing itself, a slot of an operator on N (anchor -> NaturalNumbers ->
+// fXYZ slot rule), an existence such as <= (9 * k = 10 types 9 and 10). An
+// equality and a negation type nothing: (1) is the universe, N a subset.
+TEST(or_elimination, premises_type_variable_through_definitions) {
+    using Fx = gl::tests::OrEliminationBuilderFixture;
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string anchor = "(AnchorPeano[1,2,3,4,5,6])";
+    const auto typed = [&](const std::vector<std::string>& premises, const char* v, const char* set) {
+        return Fx::premisesTypeVariable(premises, std::string(v), std::string(set), ea.definitions);
+    };
+    ASSERT_TRUE(typed({anchor, "(in[9,1])"}, "9", "1"));
+    ASSERT_FALSE(typed({anchor, "(in[9,1])"}, "10", "1"));
+    ASSERT_TRUE(typed({anchor, "(in3[9,10,11,4])"}, "11", "1"));
+    ASSERT_TRUE(typed({anchor, "(in3[9,10,11,4])"}, "9", "1"));
+    ASSERT_TRUE(typed({anchor, "(preorder[1,5,9,10])"}, "10", "1"));
+    ASSERT_TRUE(typed({anchor, "(preorder[1,5,9,10])"}, "9", "1"));
+    ASSERT_FALSE(typed({anchor, "(preorder[1,5,9,10])"}, "11", "1"));
+    ASSERT_FALSE(typed({anchor, "!(=[9,10])"}, "9", "1"));
+    ASSERT_FALSE(typed({anchor, "(=[9,10])"}, "10", "1"));
+    ASSERT_FALSE(typed({anchor, "!(preorder[1,5,9,10])"}, "9", "1"));
+    // Without the anchor no slot rule is known.
+    ASSERT_FALSE(typed({"(in3[9,10,11,4])"}, "11", "1"));
+}
+
+// The goal-block record holds the typings the goal block knows at main over
+// the theorem's names, made when the row registers; the merge reads only the
+// record, so a block discharged later is never reloaded (I-112). A row whose
+// goal block is missing or discharged gets no new record.
+TEST(or_elimination, goal_block_typings_are_recorded_at_registration) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kUntypedVariantA, "single chapter proof", "-1", "-1",
+                                                        &ea.body));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kUntypedVariantB, "single chapter proof", "-1", "-1"));
+    ASSERT_FALSE(ea.theoremPublisher.typingKnownAtGoalBlock(kUntypedVariantA, "(in[10,1])"));
+    knowAtMain(ea, "(in[10,1])");
+    knowAtMain(ea, "(in[77,1])");        // a block-local name, not the theorem's
+    knowAtMain(ea, "(in3[9,10,11,4])");  // no membership
+    const std::vector<std::string> typings =
+        gl::TheoremPublisher::goalBlockMainTypings(ea.body, kUntypedVariantA);
+    ASSERT_EQ(static_cast<int>(typings.size()), 1);
+    ASSERT_TRUE(typings[0] == std::string("(in[10,1])"));
+    // Knowledge the block gains is read only by a registration's record.
+    ASSERT_FALSE(ea.theoremPublisher.typingKnownAtGoalBlock(kUntypedVariantA, "(in[10,1])"));
+    ea.theoremPublisher.recordGoalBlockTypings(kUntypedVariantA, &ea.body);
+    ASSERT_TRUE(ea.theoremPublisher.typingKnownAtGoalBlock(kUntypedVariantA, "(in[10,1])"));
+    ASSERT_FALSE(ea.theoremPublisher.typingKnownAtGoalBlock(kUntypedVariantA, "(in[9,1])"));
+    ASSERT_FALSE(ea.theoremPublisher.typingKnownAtGoalBlock(kUntypedVariantA, "(in[77,1])"));
+    // A theorem whose chain has no goal block records nothing.
+    ea.theoremPublisher.recordGoalBlockTypings(kUntypedVariantB, nullptr);
+    ASSERT_FALSE(ea.theoremPublisher.typingKnownAtGoalBlock(kUntypedVariantB, "(in[10,1])"));
+    // A discharged goal block is not read; the record made before stays.
+    knowAtMain(ea, "(in[9,1])");
+    ea.body.dischargedForever = true;
+    ea.theoremPublisher.recordGoalBlockTypings(kUntypedVariantA, &ea.body);
+    ea.body.dischargedForever = false;
+    ASSERT_FALSE(ea.theoremPublisher.typingKnownAtGoalBlock(kUntypedVariantA, "(in[9,1])"));
+    ASSERT_TRUE(ea.theoremPublisher.typingKnownAtGoalBlock(kUntypedVariantA, "(in[10,1])"));
+}
+
+// The totality merge of m != n, n <= m => 0 <= m and m != n, m <= n => 0 <= m:
+// m != n types neither variable, so the merge waits until a variant's goal
+// block knows both typings, and then states them in the guard's place.
+TEST(or_elimination, untyped_merge_states_the_goal_block_typings) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string totality = registerTotality(ea);
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kUntypedVariantA, "single chapter proof", "-1", "-1",
+                                                        &ea.body));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kUntypedVariantB, "single chapter proof", "-1", "-1",
+                                                        &ea.body));
+    // The drain records the goal block's typings at registration: none yet.
+    ea.theoremPublisher.recordGoalBlockTypings(kUntypedVariantA, &ea.body);
+    ea.theoremPublisher.recordGoalBlockTypings(kUntypedVariantB, &ea.body);
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+    // No typing known: no merge; the occurrence of 9 and 10 in m != n is no typing.
+    ASSERT_EQ(static_cast<int>(ea.orElimPendingPairs.size()), 1);
+    ASSERT_TRUE(std::get<1>(ea.globalTheoremList.back()) != std::string("or elimination"));
+
+    knowAtMain(ea, "(in[9,1])");
+    knowAtMain(ea, "(in[10,1])");
+    // Variant A's goal block knew both typings when it registered (a tier
+    // row's upgrade records again).
+    ea.theoremPublisher.recordGoalBlockTypings(kUntypedVariantA, &ea.body);
+    // A new row reopens the probe.
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(kBridge, "single chapter proof", "-1", "-1"));
+    ea.orEliminationBuilder.constructOrEliminationInRun();
+    ASSERT_TRUE(ea.orElimPendingPairs.empty());
+    const auto& last = ea.globalTheoremList.back();
+    const std::string& merged = std::get<0>(last);
+    ASSERT_TRUE(std::get<1>(last) == std::string("or elimination"));
+    ASSERT_TRUE(merged.find("!(=[9,10])") != std::string::npos);
+    ASSERT_TRUE(merged.find("(in[9,1])") != std::string::npos);
+    ASSERT_TRUE(merged.find("(in[10,1])") != std::string::npos);
+    ASSERT_TRUE(merged.find("(preorder[1,4,2,9])") != std::string::npos);
+    ASSERT_TRUE(merged.find("!(=[9,10])") < merged.find("(in[9,1])"));
+    ASSERT_TRUE(merged.find("(in[10,1])") < merged.find("(preorder[1,4,2,9])"));
+    const auto cit = ea.orElimCitedOrByMerged.find(merged);
+    ASSERT_TRUE(cit != ea.orElimCitedOrByMerged.end());
+    ASSERT_TRUE(cit->second == totality);
 }

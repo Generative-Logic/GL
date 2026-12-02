@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../logical_block/statement_registry_operations.hpp"
 #include "../logical_block/scope_syntax.hpp"
@@ -40,7 +23,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -105,6 +88,7 @@
 #include <vector>
 namespace gl {
 class AdmissionMemory;
+class BracketOpeningProcessor;
 class CaseLedger;
 class CaseProcessor;
 class CompactRuleProcessor;
@@ -142,8 +126,9 @@ public:
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
 /// @param unaryIntegrationProcessor Borrowed UnaryIntegrationProcessor interface or state; must outlive this component.
 /// @param watchProcessor Borrowed WatchProcessor interface or state; must outlive this component.
+/// @param bracketOpening Borrowed BracketOpeningProcessor (the door's record of the witnesses a forced bracket head mints); must outlive this component.
 /// @return None; construction binds the supplied references.
-StatementMemory(AdmissionPolicy& admissionPolicy, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, CaseProcessor& caseProcessor, CompactRuleProcessor& compactRuleProcessor, DisintegrationProcessor& disintegrationProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, EquivalenceQueries& equivalenceQueries, IntegrationProcessor& integrationProcessor, OrImplicationProcessor& orImplicationProcessor, ProofHistory& proofHistory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor);
+StatementMemory(AdmissionPolicy& admissionPolicy, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, CaseProcessor& caseProcessor, CompactRuleProcessor& compactRuleProcessor, DisintegrationProcessor& disintegrationProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, EquivalenceQueries& equivalenceQueries, IntegrationProcessor& integrationProcessor, OrImplicationProcessor& orImplicationProcessor, ProofHistory& proofHistory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor, BracketOpeningProcessor& bracketOpening);
 
 public:
 
@@ -192,7 +177,8 @@ public:
 /// @details
 /// Every expression that lands in any LB goes through this function:
 /// fresh statements from the prover loop, mail-in deposits from the
-/// hash burst, head emissions from `checkLocalEncodedMemoryStatic`,
+/// hash burst, head emissions of the firing records
+/// (`HashRuleEvaluator::applyFiringRecords`),
 /// and disintegration products from `disintegrateExpr2`. The function
 /// dispatches by expression shape:
 ///
@@ -427,6 +413,7 @@ OrImplicationProcessor& orImplicationProcessor;
 ProofHistory& proofHistory;
 UnaryIntegrationProcessor& unaryIntegrationProcessor;
 WatchProcessor& watchProcessor;
+BracketOpeningProcessor& bracketOpening;
 };
 }
 #include "../logical_block/admission_memory.hpp"
@@ -482,6 +469,10 @@ inline void
                 assert(canonicalizer.isNegatedEquality(expr) && !activateOrSource);
                 *negatedExpansionReady = false;
             }
+            // No statement of a join batch states `x = x`; the deposit door
+            // refuses it (D-864).
+            assert(!(parameters.inference_engine == InferenceEngine::join && isReflexiveEquality(expr))
+                && "addStatement: no statement of a join batch states x = x");
             // `newStatements` is the caller-owned id-form out-param — PagedVector is
             // non-movable, so addStatement appends in place instead of returning.
             // Each row's decoded (originalId, validityId) IS the former
@@ -629,8 +620,8 @@ inline void
             // `if (status != 2)`. `addStatement` has exactly one call
             // site (prover.cpp::addExprToMemoryBlock at the post-
             // disintegration `stmts` loop) and only statuses 0, 1, 3
-            // reach that loop (status 2 and status 4 return from the
-            // kernel before it), so no gate is needed here. The two
+            // reach that loop (status 2 returns from the kernel before
+            // it), so no gate is needed here. The two
             // helpers stay as private members; this is the single
             // dispatch entry.
             if (canonicalizer.isEquality(expr)) {

@@ -1,26 +1,10 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
+#include "theorem_store.hpp"
 #include "integration_processor.hpp"
 namespace gl {
 /// @brief Bind inputs for integration processor.
@@ -40,8 +24,9 @@ namespace gl {
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @param unaryIntegrationProcessor Borrowed UnaryIntegrationProcessor interface or state; must outlive this component.
 /// @param compactRuleProcessor Borrowed CompactRuleProcessor interface or state; must outlive this component.
+/// @param equivalenceQueries Borrowed EquivalenceQueries interface (the class-aware known probe of the known-part checks); must outlive this component.
 /// @return None; construction binds the supplied references.
-IntegrationProcessor::IntegrationProcessor(AdmissionPolicy& admissionPolicy, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, ScopeTypeResolver& scopeTypes, AdmissionMemory& admissionMemory, DisintegrationProcessor& disintegrationProcessor, HashRuleInstaller& hashRuleInstaller, ImplicationSubproofs& implicationSubproofs, RejectedSourceReplay& rejectedSourceReplay, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, CompactRuleProcessor& compactRuleProcessor) : admissionPolicy(admissionPolicy), canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), definitions(definitions), integrationBuilder(integrationBuilder), parameters(parameters), scopeTypes(scopeTypes), admissionMemory(admissionMemory), disintegrationProcessor(disintegrationProcessor), hashRuleInstaller(hashRuleInstaller), implicationSubproofs(implicationSubproofs), rejectedSourceReplay(rejectedSourceReplay), statementMemory(statementMemory), unaryIntegrationProcessor(unaryIntegrationProcessor), compactRuleProcessor(compactRuleProcessor) {}
+IntegrationProcessor::IntegrationProcessor(AdmissionPolicy& admissionPolicy, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, ScopeTypeResolver& scopeTypes, AdmissionMemory& admissionMemory, DisintegrationProcessor& disintegrationProcessor, HashRuleInstaller& hashRuleInstaller, ImplicationSubproofs& implicationSubproofs, RejectedSourceReplay& rejectedSourceReplay, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, CompactRuleProcessor& compactRuleProcessor, EquivalenceQueries& equivalenceQueries) : admissionPolicy(admissionPolicy), canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), definitions(definitions), integrationBuilder(integrationBuilder), parameters(parameters), scopeTypes(scopeTypes), admissionMemory(admissionMemory), disintegrationProcessor(disintegrationProcessor), hashRuleInstaller(hashRuleInstaller), implicationSubproofs(implicationSubproofs), rejectedSourceReplay(rejectedSourceReplay), statementMemory(statementMemory), unaryIntegrationProcessor(unaryIntegrationProcessor), compactRuleProcessor(compactRuleProcessor), equivalenceQueries(equivalenceQueries) {}
 
 /// @brief Whether any rule head can match an input under CNFE's head match,
 ///        judged by the input's operator alone.
@@ -90,7 +75,7 @@ bool IntegrationProcessor::headMatchPossible(StrSpan inputName, int32_t inputArg
 /// @return The key as a span over @p keyBuf, or an empty span.
 /// @invariant Reads only; mints nothing.
 /// @see ensureOriginalsHeadIndexBuilt, maskedHeadKey, OriginalsHeadIndex.
-StrSpan IntegrationProcessor::maskedKeyOfChain(Memory& mb, int32_t chainId, char* keyBuf,
+StrSpan IntegrationProcessor::maskedKeyOfChain(const Memory& mb, int32_t chainId, char* keyBuf,
                                                int32_t cap) const {
     assert(chainId >= 1 && chainId <= mb.overallHashMemory.originals.count()
         && "maskedKeyOfChain: chain id outside the rule-chain map");
@@ -161,6 +146,368 @@ void IntegrationProcessor::ensureOriginalsHeadIndexBuilt(Memory& mb) const {
         });
 }
 
+/// @brief Whether a rule's premises compute one of its variables by
+///        function values at determined arguments
+///        (D-893).
+///
+/// @details
+/// @p premises are a rule's premises after its head was bound: an argument
+/// the head fixes is spelled `u_`. Determined are the `u_` names, every
+/// argument of an anchor premise, and the outputs the walk adds. A premise
+/// evaluates when it is a positive atomic configured expression (a function
+/// application `in2`, an operation `in3`; its compiled entity is atomic or
+/// absent) with one output slot that the configuration lists as uniquely
+/// definable, holding a name that is not determined yet, while its other
+/// arguments are determined; its output is then determined. The walk repeats
+/// until no premise evaluates. The premises compute @p variable when every
+/// premise, the anchor aside, was evaluated and @p variable is determined:
+/// the rule is a recipe of atomic function values, each at arguments already
+/// known, ending in the value. A premise that evaluates nothing (a typing, a
+/// relation, a negated premise, an operator whose output is already
+/// determined, a compound operator) makes the answer false. A compound
+/// premise does not evaluate: its value is not read off, it has to be
+/// constructed, and a rule over such values cannot stand in for a
+/// definition (ENT2's lemma "powSeq, fold give power" is no recipe).
+///
+/// @param premises The bound premises, in rule order (at most 64).
+/// @param premiseN Their number.
+/// @param variable The rule variable asked for (the head's open output).
+/// @return True iff the premises compute @p variable.
+/// @invariant Pure read of the texts and the configuration; 0% heap.
+/// @see ruleComputesCompound, forEachGoalDemandVariant.
+bool IntegrationProcessor::premisesComputeVariable(const StrSpan* premises, int32_t premiseN,
+        StrSpan variable) const {
+    assert(premiseN >= 0 && premiseN <= 64 && "premisesComputeVariable: a rule of at most 64 premises");
+    const auto fixed = [](StrSpan arg) { return startsWithSpan(arg, "u_", 2); };
+    const auto isAnchor = [](StrSpan e) {
+        return e.len >= 7 && equalSpans(StrSpan(e.ptr, 7), StrSpan("(Anchor", 7));
+    };
+    constexpr int32_t kDeterminedCap = 64 * ExecutionParameters::MAX_ARITY;
+    StrSpan determined[kDeterminedCap];
+    int32_t determinedN = 0;
+    const auto isDetermined = [&](StrSpan arg) {
+        if (fixed(arg)) return true;
+        for (int32_t d = 0; d < determinedN; ++d)
+            if (equalSpans(determined[d], arg)) return true;
+        return false;
+    };
+    const auto determine = [&](StrSpan arg) {
+        if (isDetermined(arg)) return;
+        assert(determinedN < kDeterminedCap && "premisesComputeVariable: determined names exceed their table");
+        determined[determinedN++] = arg;
+    };
+    bool used[64] = {};
+    for (int32_t k = 0; k < premiseN; ++k) {
+        if (!isAnchor(premises[k])) continue;
+        used[k] = true;
+        StrSpan args[ExecutionParameters::MAX_ARITY];
+        const int32_t argN = getArgsSpans(premises[k], args, ExecutionParameters::MAX_ARITY);
+        for (int32_t a = 0; a < argN; ++a) determine(args[a]);
+    }
+    for (bool progress = true; progress;) {
+        progress = false;
+        for (int32_t k = 0; k < premiseN; ++k) {
+            if (used[k]) continue;
+            const StrSpan premise = premises[k];
+            if (premise.len == 0 || premise.ptr[0] != '(') continue;
+            const ce::CoreExpressionConfig* config = this->definitions.coreConfig(extractExpressionSpan(premise));
+            if (config == nullptr || config->outputIndices.size() != 1) continue;
+            const int32_t out = config->outputIndices[0];
+            if (std::find(config->uniquelyDefinableIndices.begin(), config->uniquelyDefinableIndices.end(), out)
+                == config->uniquelyDefinableIndices.end()) continue;
+            // Only an atomic function value is read off at known arguments;
+            // a compound's value has to be constructed.
+            const LogicalEntity* entity = this->definitions.compiledEntity(extractExpressionSpan(premise));
+            if (entity != nullptr && entity->category != "atomic") continue;
+            StrSpan args[ExecutionParameters::MAX_ARITY];
+            const int32_t argN = getArgsSpans(premise, args, ExecutionParameters::MAX_ARITY);
+            assert(out >= 0 && out < argN && "premisesComputeVariable: a configured output lies within the premise");
+            if (isDetermined(args[out])) continue;
+            bool evaluates = true;
+            for (int32_t a = 0; a < argN && evaluates; ++a) {
+                if (a == out) continue;
+                evaluates = isDetermined(args[a]);
+            }
+            if (!evaluates) continue;
+            used[k] = true;
+            determine(args[out]);
+            progress = true;
+        }
+    }
+    for (int32_t k = 0; k < premiseN; ++k)
+        if (!used[k]) return false;
+    return isDetermined(variable);
+}
+
+/// @brief Whether a visible rule computes a compound operator's value from
+///        the operator's fixed arguments alone (D-893).
+///
+/// @details
+/// @p signature must be a compound operator whose only open argument is its
+/// uniquely definable output (`AdmissionPolicy::goalShotSlotQualifies`: a
+/// positive configured operator with a compiled entity that is not atomic,
+/// every other argument `u_`). It is read in its canonical form at @p scope
+/// (`CanonicalTemplateMatcher::canonicalAdmissionText`), so an argument the
+/// scope's classes equate with a rule's fixed argument binds: a zero block
+/// reads the induction variable as the zero. A rule computes it when
+/// - its head carries the operator, an owner of it is visible at @p scope
+///   (`forEachVisibleHeadChain`: the block's own chains, then the received
+///   chains of its theorem store), every fixed `u_` argument of the head
+///   equals the signature's argument at its slot, every rule variable of the
+///   head binds one argument of the signature consistently, and the head's
+///   output slot holds a rule variable that occurs nowhere else in the head;
+/// - its premises, bound by the head, compute the head's output variable
+///   (`premisesComputeVariable`): the anchor aside, they can be taken in an
+///   order in which each is a positive atomic configured expression with one
+///   output slot that the configuration lists as uniquely definable, holding a rule
+///   variable that is not yet determined, while every other argument is
+///   determined (a `u_` name, an argument of the anchor premise, a variable
+///   the head binds, an earlier premise's output), and the head's output
+///   variable is determined at the end.
+/// Such a rule is a recipe: atomic function values at known arguments, one
+/// after the other, ending in the operator's value. Rung 1.4a of HWD1 is one
+/// (`A(0) = d`, `W(0) = w`, `d * w = t` give `placeVal(0, W, A, t)`); rung
+/// 1.4b is not, since its first premise asks for the predecessor of the
+/// index.
+///
+/// @param mb        The owning block (single-threaded seam).
+/// @param signature The instruction part's signature, `u_` form.
+/// @param scope     The scope the rule must be visible at (registered).
+/// @return True iff @p signature has the shape and such a rule is visible.
+/// @invariant Writes no proof container; mints only into the head index's
+///            derived interners; 0% heap (the slot's scratch arenas).
+/// @see holdDefinitionsOfComputedCompounds, forEachVisibleHeadChain,
+///      AdmissionPolicy::goalShotSlotQualifies.
+bool IntegrationProcessor::ruleComputesCompound(Memory& mb, StrSpan signature, NameId scope) {
+    assert(scope != 0 && "ruleComputesCompound: expected a registered scope");
+    if (!admissionPolicy.goalShotSlotQualifies(&signature, 1, 0)) return false;
+    const StrSpan operatorName = extractExpressionSpan(signature);
+    const ce::CoreExpressionConfig* config = this->definitions.coreConfig(operatorName);
+    assert(config != nullptr && config->outputIndices.size() == 1
+        && "ruleComputesCompound: a compound operator has one output slot");
+    const int32_t outputSlot = config->outputIndices[0];
+    ensureOriginalsHeadIndexBuilt(mb);
+    const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+        ? static_cast<unsigned>(gl::WorkerContext::coreId())
+        : scratchArenas().slotCount() - 1;
+    ScratchArena& strArena = scratchArenas().forSlot(slot);
+    ScratchArena& genArena = genScratchArenas().forSlot(slot);
+    ScratchScope strFrame(strArena);
+    // The signature as the scope's classes read it.
+    const ScratchString canonical = canonicalTemplates.canonicalAdmissionText(mb, signature, scope, strArena, true);
+    StrSpan signatureArgs[ExecutionParameters::MAX_ARITY];
+    const int32_t signatureArgN = getArgsSpans(StrSpan(canonical), signatureArgs, ExecutionParameters::MAX_ARITY);
+    const auto fixed = [](StrSpan arg) { return startsWithSpan(arg, "u_", 2); };
+    bool computes = false;
+    forEachVisibleHeadChain(mb, operatorName, scope, strArena, genArena,
+        [&](const StrSpan* elems, int32_t count) {
+            if (computes) return;
+            const StrSpan head = elems[count - 1];
+            if (head.len == 0 || head.ptr[0] != '(') return;
+            StrSpan headArgs[ExecutionParameters::MAX_ARITY];
+            const int32_t headArgN = getArgsSpans(head, headArgs, ExecutionParameters::MAX_ARITY);
+            assert(headArgN == signatureArgN
+                && "ruleComputesCompound: a head of the operator with another arity");
+            // Bind the head to the signature.
+            StrReplacement bind[ExecutionParameters::MAX_ARITY];
+            int32_t bindN = 0;
+            StrSpan openVariable;
+            for (int32_t i = 0; i < headArgN; ++i) {
+                const StrSpan h = headArgs[i];
+                if (i == outputSlot) {
+                    if (fixed(h)) return;
+                    openVariable = h;
+                    continue;
+                }
+                if (fixed(h)) {
+                    if (!equalSpans(h, signatureArgs[i])) return;
+                    continue;
+                }
+                int32_t prior = -1;
+                for (int32_t b = 0; b < bindN && prior < 0; ++b)
+                    if (equalSpans(bind[b].key, h)) prior = b;
+                if (prior >= 0) {
+                    if (!equalSpans(bind[prior].value, signatureArgs[i])) return;
+                    continue;
+                }
+                bind[bindN++] = StrReplacement{ h, signatureArgs[i] };
+            }
+            assert(openVariable.len > 0 && "ruleComputesCompound: the output slot lies within the head");
+            for (int32_t b = 0; b < bindN; ++b)
+                if (equalSpans(bind[b].key, openVariable)) return;
+            // The premises with the head's bindings: every argument the
+            // head fixes is spelled `u_`.
+            const int32_t premiseN = count - 1;
+            StrSpan bound[64];
+            for (int32_t k = 0; k < premiseN; ++k)
+                bound[k] = StrSpan(replaceKeysScratch(strArena, elems[k], bind, bindN));
+            computes = premisesComputeVariable(bound, premiseN, openVariable);
+        });
+    return computes;
+}
+
+/// @brief Hold every part of an instruction that is reachable only through
+///        the definition of a compound operator whose value a visible rule
+///        computes (D-893).
+///
+/// @details
+/// A part whose signature `ruleComputesCompound` accepts is a computed
+/// compound: the rule gives its value as a fact, which fills the compound's
+/// own key, so its definition is not opened for construction. The walk
+/// starts at the parts no other part lists and that are not held already
+/// (`holdConsumersOfUnprovedOutputs` runs first), descends from every part
+/// it reaches into the parts its elements name, and does not descend from a
+/// computed compound. A part the walk never reaches is held: the entity loop
+/// of `prepareIntegrationCore2` opens no subproof, installs no compact and
+/// files no key for it. A part that a free part also lists stays free, and
+/// the computed compound itself stays free (its key is filed).
+///
+/// @param wi      The rewritten instruction; read only.
+/// @param mb      The owning block.
+/// @param scopeId The preparation scope (registered).
+/// @param held    In: the parts held already. Out: those and the parts held
+///                here (at least `wi.entityCount()` slots).
+/// @return True iff a part was newly held.
+/// @invariant Reads only; creates no proof row, park or key.
+/// @see ruleComputesCompound, prepareIntegrationCore2,
+///      retireInstructionsInsideComputedCompounds.
+bool IntegrationProcessor::holdDefinitionsOfComputedCompounds(const WorkInstruction& wi, Memory& mb,
+        NameId scopeId, bool* held) {
+    constexpr int32_t kMax = ExecutionParameters::MAX_INSTRUCTION_ENTITIES;
+    const int32_t entityN = wi.entityCount();
+    assert(entityN <= kMax && "holdDefinitionsOfComputedCompounds: entity count exceeds the instruction table");
+    assert(scopeId != 0 && "holdDefinitionsOfComputedCompounds: expected a registered scope");
+    bool computed[kMax] = {};
+    bool any = false;
+    for (int32_t e = 0; e < entityN; ++e) {
+        if (held[e] || !ruleComputesCompound(mb, wi.signature(e), scopeId)) continue;
+        computed[e] = true;
+        any = true;
+    }
+    if (!any) return false;
+    // The entity an element names (its signature), or -1.
+    const auto entityOf = [&](StrSpan element) -> int32_t {
+        for (int32_t c = 0; c < entityN; ++c)
+            if (equalSpans(wi.signature(c), element)) return c;
+        return -1;
+    };
+    bool listed[kMax] = {};
+    for (int32_t p = 0; p < entityN; ++p)
+        for (int32_t j = 0; j < wi.elemCount(p); ++j) {
+            const int32_t c = entityOf(wi.elemAt(p, j));
+            if (c >= 0 && c != p) listed[c] = true;
+        }
+    bool reached[kMax] = {};
+    bool expanded[kMax] = {};
+    for (int32_t e = 0; e < entityN; ++e) reached[e] = !listed[e] && !held[e];
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int32_t p = 0; p < entityN; ++p) {
+            if (!reached[p] || expanded[p]) continue;
+            expanded[p] = true;
+            changed = true;
+            if (computed[p]) continue;
+            for (int32_t j = 0; j < wi.elemCount(p); ++j) {
+                const int32_t c = entityOf(wi.elemAt(p, j));
+                if (c >= 0 && !held[c]) reached[c] = true;
+            }
+        }
+    }
+    bool newlyHeld = false;
+    for (int32_t e = 0; e < entityN; ++e) {
+        if (held[e] || reached[e]) continue;
+        held[e] = true;
+        newlyHeld = true;
+    }
+    return newlyHeld;
+}
+
+/// @brief Remove the filed integration instructions whose key lies inside
+///        the definition of a compound operator that a visible rule now
+///        computes (D-893).
+///
+/// @details
+/// A key filed before the computing rule became visible (a theorem of the
+/// same batch reaches the block through its theorem store in a later burst)
+/// would go on catching candidates for the definition's inner objects. When
+/// the block's visible rules have changed since the last check
+/// (`Memory::computedCompoundRulesStamp`: the count of
+/// `overallHashMemory.originals` and `theoremStoreCursor`) or its class view
+/// has (`Memory::computedCompoundClassVersion`), every key of
+/// `admissionMapIntegration` is visited in key order: each stored
+/// instruction whose part with the key's text is held by
+/// `holdDefinitionsOfComputedCompounds` at the key's scope is removed, the
+/// others stay with their consumed values, and a key left without an
+/// instruction is erased. Called at the start of phase 1, after the theorem
+/// store cursor moved and before the mail absorb.
+///
+/// @param mb The owning block (single-threaded seam).
+/// @return The number of removed instructions.
+/// @invariant Writes only `admissionMapIntegration` and the stamp; an
+///            instruction whose key part is not held is kept with its
+///            values; 0% heap.
+/// @see holdDefinitionsOfComputedCompounds, prepareIntegrationCore2.
+int32_t IntegrationProcessor::retireInstructionsInsideComputedCompounds(Memory& mb) {
+    auto& filed = mb.overallHashMemory.admissionMapIntegration;
+    const int64_t stamp = packInt32Pair(mb.overallHashMemory.originals.count(), mb.theoremStoreCursor);
+    const int32_t classVersion = mb.lbMemory.canonicalUses.version;
+    if (stamp == mb.computedCompoundRulesStamp && classVersion == mb.computedCompoundClassVersion) return 0;
+    mb.computedCompoundRulesStamp = stamp;
+    mb.computedCompoundClassVersion = classVersion;
+    const int32_t keyN = filed.count();
+    if (keyN == 0) return 0;
+    RT_SCOPE_HERE("COMPUTED_COMPOUND_RETIRE");
+    const unsigned slot = gl::WorkerContext::coreId() >= 0
+        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+    ScratchArena& arena = genScratchArenas().forSlot(slot);
+    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchScope frame(arena), textFrame(strings);
+    DirtyState dirty = DirtyState::Clean;
+    PagedVector<int64_t> keys(&arena, &dirty);
+    for (int32_t id = 1; id <= keyN; ++id) keys.push_back(filed.keyAt(id));
+    int32_t removed = 0;
+    for (int32_t i = 0; i < keys.size(); ++i) {
+        const int64_t pk = keys[i];
+        if (filed.lookup(pk) == 0) continue;
+        ScratchScope keyFrame(arena), keyTextFrame(strings);
+        const StatementKey key = Codec<StatementKey>::decode(pk);
+        // Owned copy of the key's text, independent of every later mint.
+        const StrSpan keyView = mb.templateInterner.decodeView(key.orig);
+        const ScratchString keyText = ScratchString::copyFrom(strings, keyView.ptr, keyView.len);
+        ArenaIntegrationMap snapshot(&arena, &mb.valueInterner);
+        snapshot.buildFromCold(filed, pk);
+        int32_t n = 0;
+        const int32_t* order = snapshot.sortedIndexArray(n);
+        ArenaIntegrationMap kept(&arena, &mb.valueInterner);
+        int32_t dropped = 0;
+        for (int32_t r = 0; r < n; ++r) {
+            WorkInstruction record(&arena);
+            snapshot.loadInstructionInto(order[r], record, mb.valueInterner);
+            int32_t keyEntity = -1;
+            for (int32_t e = 0; e < record.entityCount() && keyEntity < 0; ++e)
+                if (equalSpans(record.signature(e), StrSpan(keyText))) keyEntity = e;
+            bool held[ExecutionParameters::MAX_INSTRUCTION_ENTITIES] = {};
+            if (keyEntity >= 0 && holdDefinitionsOfComputedCompounds(record, mb, key.validity, held)
+                    && held[keyEntity]) {
+                ++dropped;
+                continue;
+            }
+            const int32_t keptEntry = kept.findOrEmplaceWork(record, mb.valueInterner);
+            for (int32_t node = snapshot.entries[order[r]].valHead; node != -1;
+                    node = snapshot.valNodes[node].prev)
+                kept.pushValue(keptEntry, snapshot.valNodes[node].valueId);
+        }
+        if (dropped == 0) continue;
+        removed += dropped;
+        filed.eraseBlobIf([pk](int64_t k) { return k == pk; });
+        if (kept.entries.size() > 0) {
+            kept.writeToCold(filed, pk);
+            mb.lbMemory.canonicalUses.integrationDemands.changed(pk);
+        }
+    }
+    return removed;
+}
+
 /// @brief Serve one near-miss of a goal's flat integration rule: install
 ///        the goal-driven marked-head implications for the missing
 ///        expression (D-574).
@@ -174,15 +521,20 @@ void IntegrationProcessor::ensureOriginalsHeadIndexBuilt(Memory& mb) const {
 /// (`HashRuleInstaller::installGoalDemandVariant`) once:
 /// `LbMemory::goalDemandInstalls` holds the rule owner (identity text,
 /// scope) of every implication installed, since a marker LMV run appends
-/// without dedup. Under `ban_disintegration` (the compressor) nothing is
-/// served, as in CNFE: the witness a demand wakes needs the disintegration
-/// the compressor bans.
+/// without dedup. Under `ban_disintegration` (the compressor included)
+/// nothing is served: the witness a demand wakes needs a disintegration such
+/// a batch bans.
+///
+/// A goal shot (D-892) is served the same way:
+/// `AdmissionMemory::drainDeferredIntegrationPreps` passes the shot's marked
+/// expression (one `marker` at its operator's output), and the search
+/// demands the premise that carries the value the shot asks for.
 ///
 /// @param mb         The owning LB (single-threaded seam, I-83).
-/// @param expression The ground missing expression; span stable across
-///                   the call.
-/// @param validity   The scope the near-miss fired at, an existing scope
-///                   name; span stable across the call.
+/// @param expression The ground missing expression, or a goal shot's marked
+///                   expression; span stable across the call.
+/// @param validity   The scope the near-miss or the shot fired at, an
+///                   existing scope name; span stable across the call.
 /// @return Nothing.
 /// @invariant Each (implication, scope) pair is installed at most once per
 ///            block; 0% heap.
@@ -223,7 +575,8 @@ void IntegrationProcessor::serveGoalNearMiss(Memory& mb, StrSpan expression, Str
 ///
 /// @param genericInput The input with every argument `u_`-prefixed (span over
 ///                     a caller-stable buffer).
-/// @param mb           The owning LB.
+/// @param mb           The block whose head index is probed: a grid block,
+///                     or a theorem store block (D-663).
 /// @param firstChainId The smallest chain id to collect; `>= 1`.
 /// @param lastChainId  The largest chain id to collect.
 /// @param ocArena      The gen-scratch arena holding the candidate run; the
@@ -232,7 +585,7 @@ void IntegrationProcessor::serveGoalNearMiss(Memory& mb, StrSpan expression, Str
 /// @return The number of chain ids appended.
 /// @invariant Zero heap; reads the index only.
 /// @see checkNecessityForEquality, maskedHeadKey.
-int32_t IntegrationProcessor::collectHeadMatchChains(StrSpan genericInput, Memory& mb,
+int32_t IntegrationProcessor::collectHeadMatchChains(StrSpan genericInput, const Memory& mb,
         int32_t firstChainId, int32_t lastChainId, ScratchArena& ocArena,
         PagedVector<int32_t>& chainIdx) const {
     assert(firstChainId >= 1 && "collectHeadMatchChains: chain ids start at 1");
@@ -375,9 +728,17 @@ int32_t IntegrationProcessor::headMatchConstantSlots(StrSpan headView, StrSpan i
 /// held Y as a fixed argument), unless Y is already in an equivalence class at
 /// the goal's scope; with two constants each gets its own verdict and copy
 /// (D-483). The class test reads Y by its block name and the copy is written
-/// at the goal's scope (D-536); an anchor argument whose
+/// at the goal's scope (D-536). Once a chain's copies are written, each of
+/// its determined OR premises shaped like a registered equality
+/// introduction's head requests that introduction's instance, spelled with
+/// the copies (`RejectedSourceReplay::requestEqualityIntroductions`,
+/// D-815); a copy an earlier visit
+/// wrote counts as written; an anchor argument whose
 /// anchor slot is not `(1)` is never a copy target (asserted,
-/// I-327). Only chains with an id of at least
+/// I-327). In a join batch no copy verdict is
+/// taken and nothing is requested: the premise is prepared as it reads,
+/// since the join binds two variables to one name
+/// (D-863). Only chains with an id of at least
 /// @p firstChainId are visited: the goal door passes `1`, the goal rescan
 /// passes the first chain its previous rescans left unvisited, since a
 /// repeated visit of a (goal, chain) pair changes nothing. The candidate list
@@ -393,12 +754,19 @@ int32_t IntegrationProcessor::headMatchConstantSlots(StrSpan headView, StrSpan i
 /// @param mb           The owning LB.
 /// @param validityName The goal's scope (span over a caller-stable buffer).
 /// @param firstChainId The smallest chain id to visit; `>= 1`.
+/// @param firstStoreChainId The smallest chain id of the block's theorem
+///                     store to visit; `>= 1`. With shared theorem storage the
+///                     store's chains the block has received are visited after
+///                     the block's own, through the store's head index and
+///                     rule interner (D-663).
 /// @return Nothing.
-/// @invariant Zero heap; visits candidates in ascending chain-id order.
+/// @invariant Zero heap; visits the block's candidates, then the store's, each
+///            in ascending chain-id order.
 /// @see OriginalsHeadIndex, maskedHeadKey, prepareIntegration.
 void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memory& mb, StrSpan validityName,
-                                                   int32_t firstChainId) {
+                                                   int32_t firstChainId, int32_t firstStoreChainId) {
     assert(firstChainId >= 1 && "checkNecessityForEquality: chain ids start at 1");
+    assert(firstStoreChainId >= 1 && "checkNecessityForEquality: store chain ids start at 1");
 
     if (parameters.ban_disintegration) return;
     unaryIntegrationProcessor.transferUnaryIntegrationDemands(mb);
@@ -456,7 +824,12 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
             mb.overallHashMemory.originals.count(), ocArena, chainIdx);
     }
     RT_NOTE_ITERATIONS_HERE(chainN);
-    for (int32_t cix = 0; cix < chainN; ++cix) {
+    // One chain of a rule source: the block itself, or the block's theorem
+    // store (D-663), whose chain ids and rule ids are the
+    // store's; the preparations still write into the block.
+    const auto visitChain = [&](const Memory& src, int32_t chainId, bool fromStore) {
+        if (fromStore && !mb.theoremStore->cumulativeSide(mb).allowsOwners(
+                src.overallHashMemory.originals, chainId)) return;
         // Per-cix scope (mirrors the former chain.clear()): chainSpans + the
         // premise-loop temporaries are freed each iteration; genericInput /
         // inputArgs (below the mark) survive.
@@ -467,7 +840,7 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
         int32_t chainIds[64];
         int32_t count;
         {
-            const StrSpan kb = mb.overallHashMemory.originals.inner().keyAt(chainIdx[cix]);
+            const StrSpan kb = src.overallHashMemory.originals.inner().keyAt(chainId);
             const IdVecKeyView kv = viewIdVecKey(kb);
             count = kv.count();
             assert(count <= 64 && "checkNecessityForEquality: chain exceeds 64");
@@ -480,8 +853,8 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
         // head -- the last element of the implication chain (D10) -- is
         // inspected through a raw decodeView span and the chain is copied onto
         // sArena only after them.
-        const StrSpan headView = mb.ruleInterner.decodeView(chainIds[count - 1]);
-        assert(chainIdx[cix] >= firstChainId
+        const StrSpan headView = src.ruleInterner.decodeView(chainIds[count - 1]);
+        assert(chainId >= (fromStore ? firstStoreChainId : firstChainId)
             && "checkNecessityForEquality: a chain below the floor reached the walk");
         StrSpan headArgs[ExecutionParameters::MAX_ARITY];
         const int32_t headArgN = getArgsSpans(headView, headArgs,
@@ -504,7 +877,7 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
         // those mints.
         StrSpan chainSpans[64];
         for (int32_t i = 0; i < count; ++i) {
-            const StrSpan dv = mb.ruleInterner.decodeView(chainIds[i]);
+            const StrSpan dv = src.ruleInterner.decodeView(chainIds[i]);
             chainSpans[i] = StrSpan(ScratchString::copyFrom(sArena, dv.ptr, dv.len));
         }
         const StrSpan headStr = chainSpans[count - 1];
@@ -524,6 +897,25 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
         }
 
         bool conditionMet[2] = { false, false };
+
+        // Determined OR premises shaped like an equality introduction's head
+        // (D-815): each requests the
+        // introduction's instance once the copies below are written. Spans on
+        // sArena, held under cixScope.
+        const bool introductions = parameters.inference_engine == InferenceEngine::hash
+            && DemandBuiltRuleRegistry::instance().hasEqualityIntroductions();
+        StrSpan introductionPremises[64];
+        int32_t introductionPremiseN = 0;
+
+        // Every premise after the head match, for the necessity wait of a
+        // compound premise on the chain's determined atomic premises
+        // (D-731).
+        ScratchString instantiatedAll[64];
+        StrSpan instantiatedSpans[64];
+        for (int32_t k = 0; k + 1 < count; ++k) {
+            instantiatedAll[k] = replaceKeysScratch(sArena, chainSpans[k], rp, constantCount);
+            instantiatedSpans[k] = StrSpan(instantiatedAll[k]);
+        }
 
         // Iterate over premises (all elements except the last one)
         for (int32_t k = 0; k + 1 < count; ++k) {
@@ -563,10 +955,13 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
                 && !mb.phase3IgnoresScope(goalScope)
                 && mb.intToBeProved.lookup(packStatementKey(goalId, goalScope)) != 0) {
                 bool visibleOwner = false;
-                const int32_t ownerCount = mb.overallHashMemory.originals.runLen(chainIdx[cix]);
+                const int32_t ownerCount = src.overallHashMemory.originals.runLen(chainId);
                 for (int32_t o = 0; o < ownerCount && !visibleOwner; ++o) {
-                    const RuleOwner owner = mb.overallHashMemory.originals.recordAt(chainIdx[cix], o).owner;
+                    const RuleOwner owner = src.overallHashMemory.originals.recordAt(chainId, o).owner;
                     const NameId ownerScope = static_cast<NameId>(static_cast<uint64_t>(owner) & 0xffffffffu);
+                    // A store rule's scope is the store's main, the block's main.
+                    assert((!fromStore || ownerScope == NameMap::MAIN_ID)
+                        && "checkNecessityForEquality: a store chain owned below main");
                     visibleOwner = !mb.phase3IgnoresScope(ownerScope)
                         && (ownerScope == goalScope || mb.nameMap.isStrictAncestor(ownerScope, goalScope));
                 }
@@ -608,6 +1003,12 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
             }
             const ScratchString removed =
                 gl::DefinitionExpansion::removeUPrefixScratch(sArena, preparationPremise);
+            if (introductions && !projectionWitness
+                && DemandBuiltRuleRegistry::instance().hasOrTrigger(StrSpan(removed), DemandBuiltTrigger::Goal)) {
+                assert(introductionPremiseN < 64
+                    && "checkNecessityForEquality: more OR premises than a chain holds");
+                introductionPremises[introductionPremiseN++] = StrSpan(removed);
+            }
             // argsSet: sorted-unique StrSpan run over `removed` (the prepareIntegration
             // span core's @pre); spans into `removed` (on sArena, held).
             StrSpan removedArgs[ExecutionParameters::MAX_ARITY];
@@ -637,7 +1038,8 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
                     parameters.maxIterationNumberVariable, parameters.standardMaxSecondaryNumber,
                     false, validityName);
                 rejectedSourceReplay.revisitRejected2(StrSpan(removed), mb, validityName);
-            } else {
+            } else if (!deferNecessityPremise(StrSpan(removed), instantiatedSpans, count - 1, k, mb,
+                           StrSpan(validityName), inputExprStr)) {
                 RT_SCOPE_HERE("CNFE_PREPARE_INTEGRATION");
                 prepareIntegration(StrSpan(removed), argsSet, argsSetN, mb, StrSpan(validityName), inputExprStr);
             }
@@ -667,6 +1069,21 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
             }
         }
 
+        // In a join batch a premise that repeats a goal argument is prepared
+        // as it reads: the join binds two variables to one name, so no copy
+        // and no introduction request spelled with one is written
+        // (D-863).
+        if (parameters.inference_engine == InferenceEngine::join) return;
+
+        // The copies the equality-introduction requests spell: each copied
+        // goal argument with its copy, and each argument whose verdict holds
+        // while an equivalence class already holds it and no copy of it is
+        // known (D-815).
+        StrSpan copiedNames[2];
+        StrSpan copyNames[2];
+        int32_t copiedN = 0;
+        StrSpan uncopiedNames[2];
+        int32_t uncopiedN = 0;
         for (int32_t t = 0; t < constantCount; ++t) {
             if (!conditionMet[t]) continue;
             const StrSpan targetVar = targetVars[t];
@@ -675,6 +1092,10 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
             assert(targetVar.len > 2 && startsWithSpan(targetVar, "u_", 2)
                 && "checkNecessityForEquality: a copy target without its u_ prefix");
             const StrSpan copiedName(targetVar.ptr + 2, targetVar.len - 2);
+            char* copyBytes = sArena.allocBytes(copiedName.len + 5);
+            std::memcpy(copyBytes, copiedName.ptr, static_cast<size_t>(copiedName.len));
+            std::memcpy(copyBytes + copiedName.len, "_copy", 5);
+            const StrSpan copyName(copyBytes, copiedName.len + 5);
             // A copy target sits at a (1) slot of the goal, so it names a
             // natural number. An anchor argument outside a (1) slot (the set
             // N, the successor, the operations) reaches that slot only through
@@ -738,8 +1159,27 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
                 }
             }
 
-            // If yes, do not add a new copy
+            // If yes, do not add a new copy. A request still spells a copy an
+            // earlier visit wrote.
             if (hasExistingEquality) {
+                if (introductionPremiseN > 0) {
+                    const int32_t knownLength = 6 + copiedName.len + copyName.len;
+                    char* knownBytes = sArena.allocBytes(knownLength);
+                    std::memcpy(knownBytes, "(=[", 3);
+                    std::memcpy(knownBytes + 3, copiedName.ptr, static_cast<size_t>(copiedName.len));
+                    knownBytes[3 + copiedName.len] = ',';
+                    std::memcpy(knownBytes + 4 + copiedName.len, copyName.ptr, static_cast<size_t>(copyName.len));
+                    std::memcpy(knownBytes + 4 + copiedName.len + copyName.len, "])", 2);
+                    const NameId copyEquality = mb.nameMap.lookup(StrSpan(knownBytes, knownLength));
+                    const NameId goalScope = mb.nameMap.lookup(validityName);
+                    if (copyEquality != 0 && goalScope != 0
+                        && gl::StatementKnowledge::ancestorKnown(mb, copyEquality, goalScope, true)) {
+                        copiedNames[copiedN] = copiedName;
+                        copyNames[copiedN++] = copyName;
+                    } else {
+                        uncopiedNames[uncopiedN++] = copiedName;
+                    }
+                }
                 continue;
             }
 
@@ -782,6 +1222,26 @@ void IntegrationProcessor::checkNecessityForEquality(StrSpan inputExprStr, Memor
                 -1, // auxyIndex
                 validityName,
                 false);
+            copiedNames[copiedN] = copiedName;
+            copyNames[copiedN++] = copyName;
+        }
+        for (int32_t i = 0; i < introductionPremiseN; ++i)
+            rejectedSourceReplay.requestEqualityIntroductions(mb, introductionPremises[i], copiedNames,
+                copyNames, copiedN, uncopiedNames, uncopiedN, validityName);
+    };
+    for (int32_t cix = 0; cix < chainN; ++cix) visitChain(mb, chainIdx[cix], false);
+    // The store's chains the block has received, after the block's own.
+    if (theoremStoreMode() == 1 && mb.theoremStore != nullptr) {
+        const Memory* storeBlock = mb.theoremStore->storeBlock(*mb.theoremStoreStream);
+        const int32_t storeEnd =
+            mb.theoremStore->chainEndOfSegment(*mb.theoremStoreStream, mb.theoremStoreCursor);
+        if (storeBlock != nullptr && firstStoreChainId <= storeEnd) {
+            DirtyState storeIdxDirty = DirtyState::Clean;
+            PagedVector<int32_t> storeIdx(&ocArena, &storeIdxDirty);
+            const int32_t storeN = collectHeadMatchChains(StrSpan(genericInput), *storeBlock,
+                firstStoreChainId, storeEnd, ocArena, storeIdx);
+            for (int32_t k = 0; k < storeN; ++k) visitChain(*storeBlock, storeIdx[k], true);
+            storeIdx.clear();
         }
     }
     chainIdx.clear();
@@ -812,7 +1272,17 @@ void IntegrationProcessor::rescanGoalsAgainstNewChains(Memory& memoryBlock) {
     const int32_t chainsAtStart = goalScanHm.originals.count();
     assert(firstNewChain <= chainsAtStart + 1
         && "rescanGoalsAgainstNewChains: goal-rescan floor above the chain count");
-    if (firstNewChain > chainsAtStart) {
+    // The theorem store's chains the block has received carry their own
+    // floor (D-663).
+    const bool readsStore = theoremStoreMode() == 1 && memoryBlock.theoremStore != nullptr;
+    const int32_t firstNewStoreChain = memoryBlock.storeGoalScanChainMark + 1;
+    const int32_t storeChainsAtStart = readsStore
+        ? memoryBlock.theoremStore->chainEndOfSegment(*memoryBlock.theoremStoreStream,
+                                                      memoryBlock.theoremStoreCursor)
+        : 0;
+    assert((!readsStore || firstNewStoreChain <= storeChainsAtStart + 1)
+        && "rescanGoalsAgainstNewChains: store goal-rescan floor above the store's chain count");
+    if (firstNewChain > chainsAtStart && (!readsStore || firstNewStoreChain > storeChainsAtStart)) {
         if (memoryBlock.intToBeProved.count() > 0)
             unaryIntegrationProcessor.transferUnaryIntegrationDemands(memoryBlock);
     } else {
@@ -840,7 +1310,7 @@ void IntegrationProcessor::rescanGoalsAgainstNewChains(Memory& memoryBlock) {
             const ScratchString validity =
                 ScratchString::copyFrom(goalStrArena, vs.ptr, vs.len);
             checkNecessityForEquality(StrSpan(original), memoryBlock, StrSpan(validity),
-                                            firstNewChain);
+                                            firstNewChain, firstNewStoreChain);
         }
     }
     // Every goal of the snapshot has now visited chains up to chainsAtStart;
@@ -850,6 +1320,8 @@ void IntegrationProcessor::rescanGoalsAgainstNewChains(Memory& memoryBlock) {
         && "rescanGoalsAgainstNewChains: the chain map shrank during the goal rescan");
     if (goalScanHm.goalScanChainMark < chainsAtStart)
         goalScanHm.goalScanChainMark = chainsAtStart;
+    if (readsStore && memoryBlock.storeGoalScanChainMark < storeChainsAtStart)
+        memoryBlock.storeGoalScanChainMark = storeChainsAtStart;
 }
 
 }

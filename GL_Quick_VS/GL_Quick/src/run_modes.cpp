@@ -1,28 +1,13 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschr�nkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
+#include "infra/system_load.hpp"
 #include "project_paths.hpp"
 #include "run_modes.hpp"
+#include "conjecturer.hpp"
 #include "prover.hpp"
 #include "infra/diagnostics_log.hpp"
 #include "infra/memory_census.hpp"
@@ -30,9 +15,12 @@
 #include <vector>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <unordered_set>
 #include <set>
 #include <utility>
+#include <unordered_map>
+#include <memory>
 #include <algorithm>
 #include <cassert>
 #include <cstdlib>
@@ -47,11 +35,12 @@ namespace run_modes {
     inline const std::filesystem::path PROJECT_ROOT =
         gl::projectRoot();
 
-    inline std::filesystem::path RAW_PROOF_DIR =
-        PROJECT_ROOT / "files" / "raw_proof_graph";
+    // Every output folder lies below the process's output root
+    // (`gl::outputDirectory`, the run's folder or its shortcut folder).
+    inline std::filesystem::path RAW_PROOF_DIR = gl::outputFolder("raw_proof_graph");
 
     // Mutable: may be overridden by config (e.g. incubator mode)
-    inline std::filesystem::path THEOREMS_FOLDER = PROJECT_ROOT / "files" / "theorems";
+    inline std::filesystem::path THEOREMS_FOLDER = gl::outputFolder("theorems");
     inline std::filesystem::path THEOREMS_FILE = THEOREMS_FOLDER / "conjectures.txt";
     inline std::filesystem::path PROVED_THEOREMS_FILE = THEOREMS_FOLDER / "theorems.txt";
     inline std::filesystem::path COMPRESSED_EXTERNAL_THEOREMS_FILE =
@@ -80,28 +69,202 @@ namespace run_modes {
         return lines;
     }
 
+    /**
+     * @brief Read theorem rows from files and bring them to a batch's compiled
+     *        names.
+     *
+     * @details The files' rows are joined (`loadLinesFromFile`), rewritten to
+     * the batch's compiled names, sorted and made unique: the proved and
+     * external theorems `fullRun` and `ceOnlyRun` read
+     * (D-757).
+     * @param files The files to read, in any order.
+     * @param replacements The batch's compiled-name replacements.
+     * @return The rows, sorted and unique.
+     */
+    std::vector<std::string> loadTheoremRows(const std::vector<std::filesystem::path>& files,
+        const gl::CompilationReplacements& replacements) {
+        std::unordered_set<std::string> joined;
+        for (const std::filesystem::path& file : files) {
+            std::unordered_set<std::string> rows = loadLinesFromFile(file);
+            joined.insert(rows.begin(), rows.end());
+        }
+        std::vector<std::string> theorems(joined.begin(), joined.end());
+        for (std::string& theorem : theorems)
+            theorem = gl::rewriteCompilationReferences(theorem, replacements);
+        std::sort(theorems.begin(), theorems.end());
+        theorems.erase(std::unique(theorems.begin(), theorems.end()), theorems.end());
+        return theorems;
+    }
+
+    /**
+     * @brief Read a batch's supplied conjectures, spelled as the batch reads
+     *        its conjectures.
+     *
+     * @details The pipeline appends the rows of a batch's supplied file
+     * (`external_conjectures_file`, relative to the project root) to the
+     * batch's `conjectures.txt` (`run_modes._prepare_batch_conjectures` in
+     * Python), so the batch's conjecture list no longer tells them from the
+     * generated rows. The conjecture filter's fewer-premise test never drops
+     * a supplied conjecture (D-766), so the batch
+     * drivers read the file again: its rows, rewritten to the batch's
+     * compiled names, sorted and unique (`loadTheoremRows`), as `fullRun`
+     * and `ceOnlyRun` read the conjectures; `ceOnlyRun` also merges them
+     * into its conjecture list. A batch whose config names no supplied file
+     * has none.
+     * @param configuredFile The config's `external_conjectures_file`, empty
+     *        when the config names none; relative to the project root or
+     *        absolute.
+     * @param replacements The batch's compiled-name replacements.
+     * @return The supplied conjectures, sorted and unique; empty without a
+     *         supplied file.
+     * @invariant A named file exists (asserted), as the pipeline asserts
+     *            before the batch starts.
+     */
+    std::vector<std::string> loadSuppliedConjectures(const std::string& configuredFile,
+        const gl::CompilationReplacements& replacements) {
+        if (configuredFile.empty()) return {};
+        const std::filesystem::path file = PROJECT_ROOT / configuredFile;
+        assert(std::filesystem::is_regular_file(file)
+            && "loadSuppliedConjectures: the supplied-conjectures file the config names exists");
+        return loadTheoremRows({ file }, replacements);
+    }
+
+    /**
+     * @brief Read a bridge list the equivalence merge left to a batch's main
+     *        run, spelled as the batch reads its conjectures.
+     *
+     * @details See the declaration: `equivalence_bridges.txt` or
+     * `equivalence_added_bridges.txt` of the batch's theorems folder, read
+     * like the batch's other rows (`loadTheoremRows`) (D-770).
+     * @param file The bridge list.
+     * @param replacements The batch's compiled-name replacements.
+     * @return The bridges, sorted and unique.
+     * @invariant The file exists (asserted).
+     */
+    std::vector<std::string> loadEquivalenceBridges(const std::filesystem::path& file,
+        const gl::CompilationReplacements& replacements) {
+        assert(std::filesystem::is_regular_file(file)
+            && "loadEquivalenceBridges: the equivalence merge wrote the batch's bridge list");
+        return loadTheoremRows({ file }, replacements);
+    }
+
+    /**
+     * @brief Build the equivalence merge of a batch's main run
+     *        (D-770): its rule check and its merge step.
+     *
+     * @details See the declaration. The conjecturer, the candidates, the
+     * round's rows and their keys are read once and shared by every call;
+     * the rule check remembers the key of every row it keyed.
+     * @param anchorId The batch tag.
+     * @param theoremsFolder The batch's theorems folder.
+     * @return The rule check and the merge step.
+     * @invariant The candidates and the round's theorems file exist
+     *            (asserted).
+     */
+    std::pair<EquivalenceRuleCheck, EquivalenceMergeStep> equivalenceMergeSteps(const std::string& anchorId,
+        const std::filesystem::path& theoremsFolder) {
+        const std::filesystem::path candidatesFile = theoremsFolder / conj::kEquivalenceCandidatesFile;
+        const std::filesystem::path roundTheoremsFile = theoremsFolder / conj::kEquivalenceRoundTheoremsFile;
+        assert(std::filesystem::is_regular_file(candidatesFile)
+            && std::filesystem::is_regular_file(roundTheoremsFile)
+            && "equivalenceMergeSteps: the batch's conjecturer and round wrote their files");
+        const auto conjecturer = std::make_shared<const conj::Conjecturer>(anchorId);
+        std::set<std::string> addons;
+        const auto members = std::make_shared<const std::vector<conj::EquivalenceMember>>(
+            conj::readEquivalenceCandidatesFile(candidatesFile, addons));
+        const std::unordered_set<std::string> rows = loadLinesFromFile(roundTheoremsFile);
+        std::vector<std::string> sortedRows(rows.begin(), rows.end());
+        std::sort(sortedRows.begin(), sortedRows.end());
+        const auto roundTheorems = std::make_shared<const std::vector<std::string>>(std::move(sortedRows));
+        std::set<std::string> roundKeySet;
+        for (const std::string& row : *roundTheorems) roundKeySet.insert(conjecturer->equivalenceKey(row));
+        const auto roundKeys = std::make_shared<const std::set<std::string>>(std::move(roundKeySet));
+        const auto keyOf = std::make_shared<std::unordered_map<std::string, std::string>>();
+        EquivalenceRuleCheck rules = [conjecturer, members, roundKeys, keyOf](const std::vector<std::string>& proved) {
+            std::set<std::string> keys = *roundKeys;
+            for (const std::string& row : proved) {
+                auto known = keyOf->find(row);
+                if (known == keyOf->end()) known = keyOf->emplace(row, conjecturer->equivalenceKey(row)).first;
+                keys.insert(known->second);
+            }
+            std::vector<std::pair<bool, bool>> directions;
+            return conjecturer->mergeRuleMembers(*members, keys, directions);
+        };
+        EquivalenceMergeStep step = [conjecturer, members, roundTheorems](const std::vector<std::string>& open,
+                                                                          const std::vector<std::string>& proved) {
+            std::vector<std::tuple<std::string, std::string, std::string>> drops;
+            for (const conj::MergeDrop& drop : conjecturer->sessionMerge(open, proved, *members, *roundTheorems))
+                drops.emplace_back(drop.row, drop.reason, drop.cited);
+            return drops;
+        };
+        return { std::move(rules), std::move(step) };
+    }
+
+    /**
+     * @brief Write the rows an equivalence round proved.
+     *
+     * @details Every published row except the `proved not broadcast` tier
+     * (I-198: recorded evidence, never a circulating fact), sorted and unique,
+     * one per line: the merge (`conj::Conjecturer::mergeEquivalentConjectures`)
+     * counts a lemma as proved when one of these rows has its key. Written
+     * after the vacuity classification and before the or construction, which
+     * removes the parents an or theorem consumes from every other file.
+     * @param published The batch's published rows (theorem, method, ...).
+     * @param file The round's theorems file.
+     * @return None.
+     * @invariant The file opens and is written completely (asserted).
+     */
+    void writeRoundTheorems(
+        const std::vector<std::tuple<std::string, std::string, std::string, std::string>>& published,
+        const std::filesystem::path& file) {
+        std::vector<std::string> rows;
+        for (const auto& row : published)
+            if (std::get<1>(row) != "proved not broadcast") rows.push_back(std::get<0>(row));
+        std::sort(rows.begin(), rows.end());
+        rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+        std::ofstream out(file, std::ios::out | std::ios::trunc);
+        assert(out.is_open() && "writeRoundTheorems: the round's theorems file opens");
+        for (const std::string& row : rows) out << row << "\n";
+        out.flush();
+        assert(out.good() && "writeRoundTheorems: the round's theorems file is written");
+    }
+
 
     /**
      * @brief Run one configured proof batch through its complete native stages.
      *
-     * @details The configured theorem pool provides prior results. The
-     * development shortcut uses its independent pool and raw graph directories;
-     * explicit input files are resolved after the directory selection.
+     * @details The configured theorem pool provides prior results. Every
+     * output folder the config names lies below the process's output root
+     * (`gl::outputFolder`): the run's folder, or its shortcut folder when the
+     * shortcut replays the batch. Explicit input files are resolved after the
+     * directory selection.
+     *
+     * The equivalence round (`--equivalence-round`, D-763)
+     * is the same run on the round's list: no supplied conjectures and no
+     * compression. Its rows are saved to `theorems.txt` as an uncompressed
+     * batch saves them, a proved row and its head switch as one or theorem,
+     * so the batch's main run loads them as earlier theorems. Its prover lines
+     * and frame stages are named apart, and its proved rows, before the or
+     * construction, go to the round's theorems file (`writeRoundTheorems`).
      * @param anchor_id Configuration suffix selecting the batch.
      * @param conjecturesFileOverride Optional explicit conjecture input file.
      * @param externalsFileOverride Optional explicit external theorem input file.
-     * @param phase2Backend Explicit processor or CUDA selection, or configured default.
-     * @param shortcutMode Select the independent FTA development output tree.
+     * @param equivalenceRound Whether this run is the batch's equivalence round.
      * @return None.
+     * @invariant An equivalence round names its conjecture list (asserted).
      */
     void fullRun(const std::string& anchor_id,
                  const std::string& conjecturesFileOverride,
                  const std::string& externalsFileOverride,
-                 const std::string& phase2Backend,
-                 bool shortcutMode) {
+                 bool equivalenceRound) {
         using namespace std;
         namespace fs = std::filesystem;
         using FrameClock = std::chrono::steady_clock;
+        assert((!equivalenceRound || !conjecturesFileOverride.empty())
+               && "fullRun: the equivalence round runs on the list --conjectures-file names");
+        // The round's frame stages sit below its own pipeline stage, so the
+        // batch's main stages do not add them up.
+        const std::string frameParent = "native." + anchor_id + (equivalenceRound ? ".equivalence_round" : "");
 
         const auto fullRunStarted = FrameClock::now();
         const auto frameSecondsSince = [](FrameClock::time_point started) {
@@ -134,7 +297,7 @@ namespace run_modes {
             timing << "{\"batch\":\"" << anchor_id
                    << "\",\"count\":" << count
                    << ",\"excluded\":" << (excluded ? "true" : "false")
-                   << ",\"parent\":\"native." << anchor_id
+                   << ",\"parent\":\"" << frameParent
                    << "\",\"seconds\":" << std::setprecision(12) << seconds
                    << ",\"stage\":\"" << stage << "\"}\n";
             timing.flush();
@@ -142,76 +305,81 @@ namespace run_modes {
         };
 
         if (!anchor_id.empty()) {
-            std::cout << "\n[fullRun] Processing Tag/Anchor: " << anchor_id << "\n";
+            std::cout << "\n[fullRun] Processing Tag/Anchor: " << anchor_id
+                      << (equivalenceRound ? " (equivalence round)" : "") << "\n";
         }
 
         // --- Read config JSON for path overrides ---
         bool skipCompression = false;
         bool skipProofGraph = false;
-        // The batch's anchor: every AnchorFTA batch (FTA, FTA2) extends the
-        // paired theorem pool and may replay in shortcut mode.
+        // The batch's anchor: every AnchorFTA batch (FTA1, FTA2) extends the
+        // paired theorem pool.
         std::string configAnchorName;
+        // The batch's supplied-conjectures file as its config names it
+        // (`external_conjectures_file`); empty for a batch without one.
+        std::string suppliedConjecturesFile;
+        // Whether the batch runs the equivalence round before its main run
+        // (the conjecturer parameter `equivalence_round`, D-763).
+        bool batchHasEquivalenceRound = false;
         {
-            auto configPath = PROJECT_ROOT / "files" / "config" / ("Config" + anchor_id + ".json");
+            auto configPath = gl::batchConfigPath(anchor_id);
             if (fs::exists(configPath)) {
-                try {
-                    std::ifstream f(configPath);
-                    nlohmann::json j;
-                    f >> j;
-                    if (j.contains("anchor_name")) {
-                        configAnchorName = j["anchor_name"].get<std::string>();
+                // A config that does not parse, or a setting of the wrong type, throws: the batch
+                // stops here rather than run with default folders.
+                std::ifstream f(configPath);
+                nlohmann::json j;
+                f >> j;
+                if (j.contains("anchor_name")) {
+                    configAnchorName = j["anchor_name"].get<std::string>();
+                }
+                if (j.contains("parameters") && j["parameters"].contains("equivalence_round")) {
+                    assert(j["parameters"]["equivalence_round"].is_boolean()
+                        && "fullRun: equivalence_round must be true or false");
+                    batchHasEquivalenceRound = j["parameters"]["equivalence_round"].get<bool>();
+                }
+                if (j.contains("external_conjectures_file")) {
+                    suppliedConjecturesFile = j["external_conjectures_file"].get<std::string>();
+                }
+                // Output folders are relative to the output root
+                // (`gl::outputFolder`): the run's folder, or its shortcut
+                // folder when the shortcut replays the batch.
+                if (j.contains("theorems_folder")) {
+                    std::string folder = j["theorems_folder"];
+                    THEOREMS_FOLDER = gl::outputFolder(folder);
+                    THEOREMS_FILE = THEOREMS_FOLDER / "conjectures.txt";
+                    PROVED_THEOREMS_FILE = THEOREMS_FOLDER / "theorems.txt";
+                    COMPRESSED_EXTERNAL_THEOREMS_FILE = THEOREMS_FOLDER / "compressed_external_theorems.txt";
+                }
+                if (j.contains("raw_proof_graph_folder")) {
+                    std::string folder = j["raw_proof_graph_folder"];
+                    RAW_PROOF_DIR = gl::outputFolder(folder);
+                }
+                if (j.contains("background_theorems_folder")) {
+                    std::string bgFolder = j["background_theorems_folder"];
+                    BACKGROUND_PROVED_THEOREMS_FILE = gl::outputFolder(bgFolder) / "theorems.txt";
+                } else {
+                    BACKGROUND_PROVED_THEOREMS_FILE = PROVED_THEOREMS_FILE;
+                }
+                if (j.contains("prover_parameters")) {
+                    auto& pp = j["prover_parameters"];
+                    if (pp.contains("ban_disintegration") && pp["ban_disintegration"].get<bool>()) {
+                        skipCompression = true;
                     }
-                    if (j.contains("theorems_folder")) {
-                        std::string folder = j["theorems_folder"];
-                        THEOREMS_FOLDER = PROJECT_ROOT / folder;
-                        THEOREMS_FILE = THEOREMS_FOLDER / "conjectures.txt";
-                        PROVED_THEOREMS_FILE = THEOREMS_FOLDER / "theorems.txt";
-                        COMPRESSED_EXTERNAL_THEOREMS_FILE = THEOREMS_FOLDER / "compressed_external_theorems.txt";
+                    if (pp.contains("incubator_mode") && pp["incubator_mode"].get<bool>()) {
+                        skipCompression = true;
                     }
-                    if (j.contains("raw_proof_graph_folder")) {
-                        std::string folder = j["raw_proof_graph_folder"];
-                        RAW_PROOF_DIR = PROJECT_ROOT / folder;
+                    // Skip the compressor without the prover-semantics
+                    // changes incubator_mode / ban_disintegration imply.
+                    // Proved theorems are then appended to the configured
+                    // theorems folder by the skipCompression branch below.
+                    if (pp.contains("skip_compression") && pp["skip_compression"].get<bool>()) {
+                        skipCompression = true;
                     }
-                    if (j.contains("background_theorems_folder")) {
-                        std::string bgFolder = j["background_theorems_folder"];
-                        BACKGROUND_PROVED_THEOREMS_FILE = PROJECT_ROOT / bgFolder / "theorems.txt";
-                    } else {
-                        BACKGROUND_PROVED_THEOREMS_FILE = PROVED_THEOREMS_FILE;
-                    }
-                    if (j.contains("prover_parameters")) {
-                        auto& pp = j["prover_parameters"];
-                        if (pp.contains("ban_disintegration") && pp["ban_disintegration"].get<bool>()) {
-                            skipCompression = true;
-                        }
-                        if (pp.contains("incubator_mode") && pp["incubator_mode"].get<bool>()) {
-                            skipCompression = true;
-                        }
-                        // Shortcut mode: skip the compressor without the
-                        // prover-semantics changes incubator_mode /
-                        // ban_disintegration imply. Proved theorems are then
-                        // appended to the configured theorems folder by the
-                        // skipCompression branch below, keeping
-                        // saveProvedTheoremsFiltered's canonical
-                        // files/theorems/ write path untouched.
-                        if (pp.contains("skip_compression") && pp["skip_compression"].get<bool>()) {
-                            skipCompression = true;
-                        }
-                    }
-                } catch (...) {}
+                }
             }
         }
 
-        if (shortcutMode) {
-            assert(configAnchorName == "AnchorFTA" && "Shortcut runs the AnchorFTA batches only");
-            THEOREMS_FOLDER = PROJECT_ROOT / "files" / "shortcut" / "theorems";
-            RAW_PROOF_DIR = PROJECT_ROOT / "files" / "shortcut" / "raw_proof_graph";
-            THEOREMS_FILE = THEOREMS_FOLDER / "conjectures.txt";
-            PROVED_THEOREMS_FILE = THEOREMS_FOLDER / "theorems.txt";
-            BACKGROUND_PROVED_THEOREMS_FILE = PROVED_THEOREMS_FILE;
-            COMPRESSED_EXTERNAL_THEOREMS_FILE = THEOREMS_FOLDER / "compressed_external_theorems.txt";
-        }
-
-        // Command-line file overrides (shortcut mode). Applied after the
+        // Command-line file overrides (the shortcut's first batch). Applied after the
         // config sniff so an explicit path wins over the
         // theorems_folder-derived defaults. Relative paths resolve against
         // the project root.
@@ -225,48 +393,49 @@ namespace run_modes {
             if (p.is_relative()) p = PROJECT_ROOT / p;
             COMPRESSED_EXTERNAL_THEOREMS_FILE = p.lexically_normal();
         }
-
-        assert((phase2Backend.empty() || phase2Backend == "cpu"
-                || phase2Backend == "cuda")
-               && "phase2 backend override must be empty, cpu, or cuda");
-        std::optional<gl::Phase2Backend> selectedPhase2Backend;
-        if (!phase2Backend.empty()) {
-            selectedPhase2Backend = phase2Backend == "cuda"
-                ? gl::Phase2Backend::cuda : gl::Phase2Backend::cpu;
-        }
+        // The equivalence round appends its proved rows to theorems.txt, where
+        // the batch's main run loads them as earlier theorems: a compression
+        // would rewrite the file with its survivors only.
+        if (equivalenceRound) skipCompression = true;
 
         // ====== PHASE 1: FULL PROVE ======
         gl::Prover expressionAnalyzer(
-            anchor_id, selectedPhase2Backend,
-            PROJECT_ROOT / "files" / "GL_binaries" / ("GL_binary_" + anchor_id + ".json"));
-        // FTA replay uses the same capacity profile as its full-run source.
-        expressionAnalyzer.setPhase2ShortcutProfile(false);
-        if (shortcutMode)
-            expressionAnalyzer.setFilteredConjecturesDirectory(THEOREMS_FOLDER);
+            anchor_id,
+            gl::outputFolder("GL_binaries") / ("GL_binary_" + anchor_id + ".json"));
+        // The counterexample filter reads mirror_pairs.txt and writes
+        // filtered_conjectures.txt in the batch's theorems folder: the folder
+        // its config names below the output root (`theorems` by default; a
+        // shortcut's output root is the run's shortcut folder).
+        expressionAnalyzer.setFilteredConjecturesDirectory(THEOREMS_FOLDER);
+
+        // The GUI's "System load" window: main.py names the status file; the
+        // writer samples RAM, SSD deload and CPU load once per second
+        // and writes a final sample when the batch ends.
+        std::optional<gl::SystemLoadWriter> systemLoadWriter;
+        if (const std::string statusPath = gl::environmentSetting("GL_MEMORY_STATUS_PATH");
+            !statusPath.empty())
+            systemLoadWriter.emplace(statusPath, anchor_id);
 
         std::cout << "Loading proved theorems..." << std::endl;
-        std::unordered_set<std::string> proved_set = loadLinesFromFile(PROVED_THEOREMS_FILE);
-        // Also load background theorems if different
-        if (BACKGROUND_PROVED_THEOREMS_FILE != PROVED_THEOREMS_FILE) {
-            auto bg_set = loadLinesFromFile(BACKGROUND_PROVED_THEOREMS_FILE);
-            proved_set.insert(bg_set.begin(), bg_set.end());
-        }
-
-        std::vector<std::string> proved_lst(proved_set.begin(), proved_set.end());
-        for (auto& expression : proved_lst)
-            expression = gl::rewriteCompilationReferences(expression, expressionAnalyzer.compiledNames().replacements());
-        std::sort(proved_lst.begin(), proved_lst.end());
-        proved_lst.erase(std::unique(proved_lst.begin(), proved_lst.end()), proved_lst.end());
+        // The background pool's theorems join the batch's own when it differs.
+        std::vector<fs::path> provedFiles{ PROVED_THEOREMS_FILE };
+        if (BACKGROUND_PROVED_THEOREMS_FILE != PROVED_THEOREMS_FILE)
+            provedFiles.push_back(BACKGROUND_PROVED_THEOREMS_FILE);
+        std::vector<std::string> proved_lst =
+            loadTheoremRows(provedFiles, expressionAnalyzer.compiledNames().replacements());
         std::cout << "Loaded " << proved_lst.size() << " proved theorems." << std::endl;
 
         std::cout << "Loading external theorems (incl. mirrors)..." << std::endl;
-        std::unordered_set<std::string> external_set = loadLinesFromFile(COMPRESSED_EXTERNAL_THEOREMS_FILE);
-        std::vector<std::string> external_lst(external_set.begin(), external_set.end());
-        for (auto& expression : external_lst)
-            expression = gl::rewriteCompilationReferences(expression, expressionAnalyzer.compiledNames().replacements());
-        std::sort(external_lst.begin(), external_lst.end());
-        external_lst.erase(std::unique(external_lst.begin(), external_lst.end()), external_lst.end());
+        std::vector<std::string> external_lst = loadTheoremRows(
+            { COMPRESSED_EXTERNAL_THEOREMS_FILE }, expressionAnalyzer.compiledNames().replacements());
         std::cout << "Loaded " << external_lst.size() << " external theorems." << std::endl;
+        // Spelled as the batch's conjectures below: compiled names rewritten.
+        // The equivalence round proves its lemmas only; the supplied
+        // conjectures belong to the batch's main run.
+        const std::vector<std::string> supplied_lst = equivalenceRound
+            ? std::vector<std::string>()
+            : loadSuppliedConjectures(suppliedConjecturesFile, expressionAnalyzer.compiledNames().replacements());
+        std::cout << "Loaded " << supplied_lst.size() << " supplied conjectures." << std::endl;
 
         if (!fs::exists(THEOREMS_FILE)) {
             std::cerr << "[full_run] Missing theorems file: " << THEOREMS_FILE << "\n";
@@ -280,52 +449,64 @@ namespace run_modes {
         std::sort(tmp_lst.begin(), tmp_lst.end());
         tmp_lst.erase(std::unique(tmp_lst.begin(), tmp_lst.end()), tmp_lst.end());
 
-        // Load OR pairs if present
-        {
-            auto orPairsPath = THEOREMS_FOLDER / "or_pairs.txt";
-            if (fs::exists(orPairsPath)) {
-                std::ifstream orIn(orPairsPath);
-                std::string line;
-                while (std::getline(orIn, line)) {
-                    line = trim_copy(line);
-                    if (line.empty()) continue;
-                    auto tabPos = line.find('\t');
-                    if (tabPos != std::string::npos) {
-                        gl::OrCandidate oc;
-                        oc.existenceTheorem = gl::rewriteCompilationReferences(
-                            line.substr(0, tabPos), expressionAnalyzer.compiledNames().replacements());
-                        oc.companionTheorem = gl::rewriteCompilationReferences(
-                            line.substr(tabPos + 1), expressionAnalyzer.compiledNames().replacements());
-                        expressionAnalyzer.orConstruction().addCandidate(oc);
-                    }
-                }
-                std::cout << "Loaded " << expressionAnalyzer.orConstruction().candidateCount() << " OR pairs." << std::endl;
-            }
-        }
-
         recordFrameTiming(
             "native.setup", frameSecondsSince(fullRunStarted), false);
 
+        // The round's completion lines read "Runtime prover (equivalence
+        // round): ..." so the run report counts the batch's main run only.
+        if (equivalenceRound) expressionAnalyzer.setRunLabel(" (equivalence round)");
         const auto proverStarted = FrameClock::now();
-        expressionAnalyzer.analyzeExpressions(tmp_lst, proved_lst, external_lst);
+        gl::Prover::CompressionStep compressionStep;
+        if (!skipCompression && gl::theoremStoreMode() == 1) {
+            compressionStep = [&](const std::vector<std::string>& pool) {
+                gl::Compressor compressor(expressionAnalyzer, pool, THEOREMS_FOLDER);
+                return compressor.run();
+            };
+        }
+        // Bridge goals (D-770): the round protects every
+        // lemma row of its list before proof; the batch's main run protects
+        // the lemmas the round left to it, proves those added only as bridges
+        // without broadcast, and merges again after every burst whose proofs
+        // complete a class.
+        const bool bridgeGoals = !equivalenceRound && batchHasEquivalenceRound;
+        if (equivalenceRound) {
+            expressionAnalyzer.setProtectedConjectures(tmp_lst);
+        } else if (bridgeGoals) {
+            const auto& replacements = expressionAnalyzer.compiledNames().replacements();
+            expressionAnalyzer.setProtectedConjectures(
+                loadEquivalenceBridges(THEOREMS_FOLDER / conj::kEquivalenceBridgesFile, replacements));
+            expressionAnalyzer.setBridgeOnlyConjectures(
+                loadEquivalenceBridges(THEOREMS_FOLDER / conj::kEquivalenceAddedBridgesFile, replacements));
+            auto [rules, step] = equivalenceMergeSteps(anchor_id, THEOREMS_FOLDER);
+            expressionAnalyzer.setEquivalenceMerge(std::move(rules), std::move(step));
+        }
+        expressionAnalyzer.analyzeExpressions(tmp_lst, proved_lst, external_lst, supplied_lst, compressionStep);
         const double analyzeSeconds = frameSecondsSince(proverStarted);
         // The start-up stages before the prover run count as outside the
         // prover; `native.prover` keeps the rest of the call
         // (D-533).
         const auto& startup = expressionAnalyzer.startupTimings;
         recordFrameTiming("native.extent_purge", startup.extentPurgeSeconds, false);
+        recordFrameTiming("native.uniqueness_probe", startup.uniquenessProbeSeconds, false);
         recordFrameTiming("native.ce_filter", startup.ceFilterSeconds, false);
         recordFrameTiming("native.batch_preparation", startup.batchPreparationSeconds, false);
-        const double startupTotal = startup.extentPurgeSeconds + startup.ceFilterSeconds
-            + startup.batchPreparationSeconds;
+        const double startupTotal = startup.extentPurgeSeconds + startup.uniquenessProbeSeconds
+            + startup.ceFilterSeconds + startup.batchPreparationSeconds;
         assert(startupTotal <= analyzeSeconds);
-        recordFrameTiming("native.prover", analyzeSeconds - startupTotal, true);
+        const auto compressionStatus = expressionAnalyzer.compressionStatus();
+        assert(startupTotal + compressionStatus.seconds <= analyzeSeconds);
+        recordFrameTiming("native.prover", analyzeSeconds - startupTotal - compressionStatus.seconds, true);
+        if (compressionStatus.count != 0)
+            recordFrameTiming("native.compressor.intermittent", compressionStatus.seconds,
+                true, compressionStatus.count);
 
-        // Export the load-time compiled twins of the external theorems.
-        // Base-form externals are registry-independent on the wire; the
-        // chapter citations carry these compiled forms, so the processed
-        // graph's external registry needs both (the processor unions this
-        // file into external_theorems.txt).
+        // Export the load-time compiled twins of the external theorems and
+        // the installed spellings that differ from them (the rule of the
+        // compact an external compiled to). Base-form externals are
+        // registry-independent on the wire; the chapter citations carry
+        // these compiled forms, so the processed graph's external registry
+        // needs both (the processor unions this file into
+        // external_theorems.txt).
         if (!expressionAnalyzer.precompiledExternals().empty()) {
             std::ofstream pex(THEOREMS_FOLDER / "precompiled_external_theorems.txt");
             for (const std::string& row :
@@ -351,28 +532,57 @@ namespace run_modes {
         // it (run_modes.cpp:303-305 falls back to globalTheoremList only when
         // fullTheoremList is empty).
         // Post-prove vacuity classification (maintainer-directed): the
-        // premise-contradiction pair certificate retires vacuous truths
-        // BEFORE compression and before every proved-theorem save, so they
-        // never reach theorems.txt / compiled_theorems.txt, never feed a
-        // later batch, and never receive a chapter. The batch's two seed
-        // sets — pair-certified here, producer-retracted during the prove
-        // pass — land in the vacuous_theorems.txt artifact for the
-        // post-batch taint-closure filter (THEOREMS_FOLDER is config-mutable,
-        // so the path resolves at use time).
+        // premise-contradiction pair certificate takes vacuous truths out of
+        // the published list BEFORE compression and before every
+        // proved-theorem save, so they never reach theorems.txt /
+        // compiled_theorems.txt and never feed a later batch. The batch's
+        // two sets — pair-certified here, producer-retracted during the
+        // prove pass — are listed in the vacuous_theorems.txt artifact
+        // (THEOREMS_FOLDER is config-mutable, so the path resolves at use
+        // time) and kept whole in `vacuousRows`: after the save they join
+        // the proof-graph list, so every proof that used a vacuous theorem
+        // inside the batch keeps a resolvable citation
+        // (D-668).
+        std::vector<std::tuple<std::string, std::string, std::string, std::string>> vacuousRows(
+            expressionAnalyzer.results().retractions().begin(),
+            expressionAnalyzer.results().retractions().end());
         {
-            const std::vector<std::string> vacuousPairs =
+            const auto vacuousPairs =
                 expressionAnalyzer.results().classifyVacuousPremisePairs();
-            if (!vacuousPairs.empty()
-                || !expressionAnalyzer.results().retractions().empty()) {
+            if (!vacuousPairs.empty() || !vacuousRows.empty()) {
                 std::ofstream vout(THEOREMS_FOLDER / "vacuous_theorems.txt",
                                    std::ios::app);
-                for (const auto& thm :
-                         expressionAnalyzer.results().retractions())
-                    vout << thm << "\tretracted producer\n";
-                for (const auto& thm : vacuousPairs)
-                    vout << thm << "\tpremise contradiction\n";
+                assert(vout.is_open());
+                for (const auto& row : vacuousRows)
+                    vout << std::get<0>(row) << "\tretracted producer\n";
+                for (const auto& row : vacuousPairs)
+                    vout << std::get<0>(row) << "\tpremise contradiction\n";
+                vout.flush();
+                assert(vout.good());
             }
+            vacuousRows.insert(vacuousRows.end(), vacuousPairs.begin(), vacuousPairs.end());
         }
+        // The lemmas added only as bridges that the session proved without
+        // broadcast, after the vacuity certificate took its rows out of the
+        // published list: a later batch's lookup of earlier lemmas reads them
+        // in compressed_out_theorems.txt, which no batch loads as rules
+        // (D-770). The rows count the head-switched mirrors
+        // too.
+        if (bridgeGoals) {
+            const std::vector<std::string> provedBridges = expressionAnalyzer.provedBridgeOnlyRows();
+            std::ofstream out(THEOREMS_FOLDER / "compressed_out_theorems.txt", std::ios::app);
+            assert(out.is_open() && "fullRun: compressed_out_theorems.txt opens for the proved bridges");
+            for (const std::string& row : provedBridges) out << row << "\n";
+            out.flush();
+            assert(out.good() && "fullRun: the proved bridges are written");
+            std::cout << "Proved rows of the lemmas added only as bridges and of their mirrors, not broadcast: "
+                      << provedBridges.size() << "\n";
+        }
+        // The round's proved rows, before the or construction removes the
+        // parents an or theorem consumes (D-763).
+        if (equivalenceRound)
+            writeRoundTheorems(expressionAnalyzer.results().published(),
+                               THEOREMS_FOLDER / conj::kEquivalenceRoundTheoremsFile);
 
         // Pre-split family collapse (maintainer-directed): a merged
         // theorem's guard variants are graph support, not pool content —
@@ -394,8 +604,8 @@ namespace run_modes {
             // (a) Old proved theorems from prior batches.
             for (const auto& thm : proved_lst) {
                 std::string compiled = thm;
-                expressionAnalyzer.compiler().precompileStructuralOperators(compiled);
-                if (seen.insert(compiled).second) {
+                expressionAnalyzer.compiler().compileLoadedTheorem(compiled);
+                if (!expressionAnalyzer.inputWasCompressedOut(compiled) && seen.insert(compiled).second) {
                     theoremsForCompressor.push_back(compiled);
                 }
             }
@@ -419,7 +629,7 @@ namespace run_modes {
                     }
                     continue;
                 }
-                if (seen.insert(thm).second) {
+                if (!expressionAnalyzer.inputWasCompressedOut(thm) && seen.insert(thm).second) {
                     theoremsForCompressor.push_back(thm);
                 }
                 if (alreadyInFull.insert(thm).second) {
@@ -429,18 +639,22 @@ namespace run_modes {
             // (c) External theorems (mirrors included).
             for (const auto& ext : external_lst) {
                 std::string compiled = ext;
-                expressionAnalyzer.compiler().precompileStructuralOperators(compiled);
-                if (seen.insert(compiled).second) {
+                expressionAnalyzer.compiler().compileLoadedTheorem(compiled);
+                if (!expressionAnalyzer.inputWasCompressedOut(compiled) && seen.insert(compiled).second) {
                     theoremsForCompressor.push_back(compiled);
                 }
             }
             if (theoremsForCompressor.size() > 1) {
                 std::cout << "\nCompressing (" << theoremsForCompressor.size() << " theorems)..." << std::endl;
-                gl::Compressor compressor(expressionAnalyzer, theoremsForCompressor);
+                gl::Compressor compressor(expressionAnalyzer, theoremsForCompressor, THEOREMS_FOLDER);
                 std::vector<std::string> survivors = compressor.run();
                 std::unordered_set<std::string> survivorSet(survivors.begin(), survivors.end());
 
                 expressionAnalyzer.setCompressionSurvivors(survivors);
+                const auto context = expressionAnalyzer.compressionStatus();
+                std::cout << "[COMPRESS] stage=final burst=" << context.proofBursts
+                          << " pool=" << theoremsForCompressor.size() << " kept=" << survivors.size()
+                          << " T=" << context.threshold << std::endl;
 
                 expressionAnalyzer.results().retainCompressionSurvivors(survivorSet, mergeVariantRows);
                 std::cout << "After compression: " << survivors.size() << " essential theorems." << std::endl;
@@ -521,7 +735,16 @@ namespace run_modes {
             recordFrameTiming(
                 "native.save_orchestration", frameSecondsSince(saveStarted), false);
             const auto rawProofStarted = FrameClock::now();
-            expressionAnalyzer.proofWriter().generateRawProofGraph(expressionAnalyzer.results().published(), RAW_PROOF_DIR);
+            // A batch proving without history writes its theorem list only.
+            // With history, the batch's vacuous theorems keep their chapters:
+            // proofs inside the batch may cite them (D-668).
+            if (expressionAnalyzer.configuration().trackHistory) {
+                auto graphRows = expressionAnalyzer.results().published();
+                gl::TheoremPublisher::appendVacuousRowsToProofGraph(vacuousRows, graphRows);
+                expressionAnalyzer.proofWriter().generateRawProofGraph(graphRows, RAW_PROOF_DIR);
+            }
+            else
+                expressionAnalyzer.proofWriter().writeTheoremListOnly(expressionAnalyzer.results().published(), RAW_PROOF_DIR);
             // Grid's last reader done — wipe it so the root's arena-backed
             // encodedMaps don't outlive their arena at process teardown.
             expressionAnalyzer.gridOperations().destroyGrid();
@@ -618,7 +841,8 @@ namespace run_modes {
             // Save proved theorems (essential survivors minus OR-consumed parents,
             // excluding externals).  saveProvedTheoremsFiltered truncates and
             // rewrites both theorems.txt and compiled_theorems.txt.
-            expressionAnalyzer.results().saveProvedTheoremsFiltered(survivingTheorems, survivingExternalSet);
+            expressionAnalyzer.results().saveProvedTheoremsFiltered(survivingTheorems, survivingExternalSet,
+                                                                   THEOREMS_FOLDER);
 
             // Append OR theorems to both proved_theorems files.
             // theorems.txt: expanded form for inter-batch communication.
@@ -657,8 +881,16 @@ namespace run_modes {
                     std::vector<std::string> expr_lst{ "(AnchorPeano[1,2,3,4,5,6])", "(in3[6,7,8,4])", "(in2[rec0,7,3])" };
                     expressionAnalyzer.proofWriter().findEnds(expr_lst, RAW_PROOF_DIR);
                 }
+                else if (expressionAnalyzer.configuration().trackHistory) {
+                    // The batch's vacuous theorems keep their chapters: proofs
+                    // inside the batch may cite them (D-668).
+                    auto graphRows = listForGraph;
+                    gl::TheoremPublisher::appendVacuousRowsToProofGraph(vacuousRows, graphRows);
+                    expressionAnalyzer.proofWriter().generateRawProofGraph(graphRows, RAW_PROOF_DIR);
+                }
                 else {
-                    expressionAnalyzer.proofWriter().generateRawProofGraph(listForGraph, RAW_PROOF_DIR);
+                    // A batch proving without history writes its theorem list only.
+                    expressionAnalyzer.proofWriter().writeTheoremListOnly(listForGraph, RAW_PROOF_DIR);
                 }
                 // Grid's last reader done — wipe it so the root's arena-backed
                 // encodedMaps don't outlive their arena at process teardown.
@@ -669,7 +901,7 @@ namespace run_modes {
         }
 
         // Persist retirement and counters even when this batch has no chapter.
-        expressionAnalyzer.compilationFiles().exportCompiledExpressionsJSON(PROJECT_ROOT / "files" / "GL_binaries");
+        expressionAnalyzer.compilationFiles().exportCompiledExpressionsJSON(gl::outputFolder("GL_binaries"));
         const auto telemetryStarted = FrameClock::now();
 
         // `mailArena` is owned exclusively by MailLog. Its blocks are retained
@@ -757,6 +989,12 @@ namespace run_modes {
                   << " lb_peak_bytes=" << lbPeakBlocks * lbBlockBytes
                   << " lb_capacity_bytes="
                   << gl::lbMemory().totalBlocks() * lbBlockBytes
+                  << " run_peak_blocks=" << gl::runMemory().peakBlocksInUse()
+                  << " run_block_bytes=" << gl::runMemory().blockBytes()
+                  << " run_peak_bytes="
+                  << gl::runMemory().peakBlocksInUse() * gl::runMemory().blockBytes()
+                  << " run_capacity_bytes="
+                  << gl::runMemory().totalBlocks() * gl::runMemory().blockBytes()
                   << std::endl;
 
         std::string memoryLogPath;
@@ -844,13 +1082,121 @@ namespace run_modes {
         writeMailAttributionRow("End-of-batch unattributed",
                                 mailEndUnattributedBlocks,
                                 "End pool minus MailLog and global interner arenas");
-        // Pool attribution by purpose and prover step, process / heap / device
-        // memory, and the CUDA host arenas (the memory playbook's census).
+        // Pool attribution by purpose and prover step, and process and heap
+        // memory (the memory playbook's census).
         gl::memory_census::writeReport(gl::diagnosticsLog(), memoryLog);
         memoryLog.flush();
         assert(memoryLog.good());
         recordFrameTiming(
             "native.telemetry", frameSecondsSince(telemetryStarted), false);
+    }
+
+    /**
+     * @brief Compile the supplied conjectures of a rows file as a batch compiles them.
+     *
+     * @details The check behind `gl_quick.exe --check-conjectures <Tag>
+     * <rows file>`, which the MPL editor's Compile and the start of every run
+     * call. Reads one numbered conjecture per line (blank lines dropped),
+     * builds the batch's prover from `Config<Tag>.json` of the config folder
+     * (`GL_CONFIG_DIR`, else run main's), compiling
+     * its definitions, and runs the compile stage a batch runs on them before
+     * its first burst (`Prover::checkDefinitionCompile`); it writes
+     * `[check-conjectures] ready`, then compiles the conjectures through the
+     * batch's compile stages (`Prover::checkSuppliedConjectures`), one line
+     * per compiled conjecture. A definition or a conjecture a batch would stop
+     * on stops the process at the same assertion, a definition before the
+     * ready line; the caller reads the lines to learn which.
+     * @param anchor_id Configuration suffix selecting the batch.
+     * @param rowsFile The rows file, absolute or relative to the working folder.
+     * @param out Receives the ready line and one line per compiled conjecture.
+     * @return None.
+     * @invariant The file opens and holds at least one conjecture (asserted).
+     */
+    void checkConjecturesRun(const std::string& anchor_id, const std::string& rowsFile, std::ostream& out) {
+        std::ifstream in(rowsFile);
+        assert(in.is_open() && "checkConjecturesRun: the rows file opens");
+        std::vector<std::string> rows;
+        for (std::string line; std::getline(in, line); ) {
+            std::string row = trim_copy(line);
+            if (!row.empty()) rows.push_back(std::move(row));
+        }
+        assert(!rows.empty() && "checkConjecturesRun: the rows file holds a conjecture");
+        gl::Prover checker(anchor_id);
+        checker.checkDefinitionCompile();
+        out << "[check-conjectures] ready" << std::endl;
+        checker.checkSuppliedConjectures(rows, out);
+    }
+
+    /**
+     * @brief Name the anonymous definition bodies of a bodies file through the
+     *        batch's own compiler, and export the resulting registry as a GL
+     *        binary on request.
+     *
+     * @details The run mode behind `gl_quick.exe --reverse-names <Tag>
+     * <GL binary> <bodies file> <report file> [<export folder>]`, the naming
+     * step of the reverse compiler. Reads one body per line (each line
+     * trimmed, blank lines dropped) and creates or truncates the report file,
+     * so a report never holds lines of an earlier call. Builds the batch's
+     * prover as `checkConjecturesRun` does, from `Config<Tag>.json` of the
+     * config folder (`GL_CONFIG_DIR`, else run main's) on the processor
+     * route, its registry seeded from the GL binary (a `GL_binary_<name>.json`
+     * file, with the `GL_compilation_state_<name>.json` beside it when there
+     * is one) or, for `-`, compiled from the configuration alone; then runs
+     * the compile stage a batch runs on its definitions before its first
+     * burst (`Prover::checkDefinitionCompile`). Each body then compiles to its
+     * compact (`Prover::reverseNames`), one report line
+     * `<k>\t<existing|new>\t<compact>` per body. With an export folder the
+     * registry is written there as a batch writes its registry
+     * (`CompilationPersistence::exportCompiledExpressionsJSON`:
+     * `GL_binary_<Tag>.json` and `GL_compilation_state_<Tag>.json`), which a
+     * later prover loads as its GL binary; an export folder that holds the
+     * given binary under the same tag replaces it. A body the compiler cannot
+     * compile stops the process at the compiler's assertion; the report then
+     * holds the lines of the bodies before it and nothing is exported.
+     * @param anchor_id Configuration suffix selecting the batch.
+     * @param glBinary The GL binary seeding the registry, or `-` for none.
+     * @param bodiesFile The bodies file, absolute or relative to the working folder.
+     * @param reportFile The report file, created or truncated.
+     * @param exportFolder The folder the registry is exported to; absent for no export.
+     * @return None.
+     * @invariant The bodies file opens and holds at least one body; a GL binary
+     *            other than `-` is an existing `GL_binary_<name>.json` file;
+     *            the report file opens and is written (asserted).
+     * @see checkConjecturesRun, gl::Prover::reverseNames,
+     *      gl::CompilationPersistence::exportCompiledExpressionsJSON.
+     */
+    void reverseNamesRun(const std::string& anchor_id, const std::string& glBinary,
+                         const std::string& bodiesFile, const std::string& reportFile,
+                         const std::optional<std::string>& exportFolder) {
+        std::ifstream in(bodiesFile);
+        assert(in.is_open() && "reverseNamesRun: the bodies file opens");
+        std::vector<std::string> bodies;
+        for (std::string line; std::getline(in, line); ) {
+            std::string body = trim_copy(line);
+            if (!body.empty()) bodies.push_back(std::move(body));
+        }
+        assert(!bodies.empty() && "reverseNamesRun: the bodies file holds a body");
+        // The loader reads the compilation state beside a GL_binary_<name>.json
+        // file and silently reads nothing from a missing file, so both are
+        // checked here.
+        std::optional<std::filesystem::path> binary;
+        if (glBinary != "-") {
+            binary = std::filesystem::path(glBinary);
+            assert(binary->filename().string().rfind("GL_binary_", 0) == 0
+                && "reverseNamesRun: the GL binary is a GL_binary_<name>.json file");
+            assert(std::filesystem::is_regular_file(*binary)
+                && "reverseNamesRun: the GL binary exists");
+        }
+        std::ofstream report(reportFile, std::ios::binary | std::ios::trunc);
+        assert(report.is_open() && "reverseNamesRun: the report file opens");
+        gl::Prover compiler(anchor_id, binary);
+        compiler.checkDefinitionCompile();
+        compiler.reverseNames(bodies, report);
+        report.flush();
+        assert(report.good() && "reverseNamesRun: the report file is written");
+        if (exportFolder.has_value()) {
+            compiler.compilationFiles().exportCompiledExpressionsJSON(*exportFolder);
+        }
     }
 
     void ceOnlyRun(const std::string& anchor_id) {
@@ -864,30 +1210,43 @@ namespace run_modes {
         // Same config sniff as `fullRun` to honour `theorems_folder` overrides
         // (incubator vs main tags). Only paths matter for the CE-filter step;
         // skipCompression / skipProofGraph are irrelevant here, but the
-        // theorems folder override IS — without it an `IncubatorPeano` tag
-        // would read main's `files/theorems/conjectures.txt` and write its
-        // filtered_conjectures.txt to main's folder.
+        // theorems folder override IS: the filter reads the batch's
+        // conjectures.txt and mirror_pairs.txt there and writes its
+        // filtered_conjectures.txt there, never in the main pool's folder.
+        std::string suppliedConjecturesFile;
         {
-            auto configPath = PROJECT_ROOT / "files" / "config" / ("Config" + anchor_id + ".json");
+            auto configPath = gl::batchConfigPath(anchor_id);
             if (fs::exists(configPath)) {
-                try {
-                    std::ifstream f(configPath);
-                    nlohmann::json j;
-                    f >> j;
-                    if (j.contains("theorems_folder")) {
-                        std::string folder = j["theorems_folder"];
-                        THEOREMS_FOLDER = PROJECT_ROOT / folder;
-                        THEOREMS_FILE = THEOREMS_FOLDER / "conjectures.txt";
-                        PROVED_THEOREMS_FILE = THEOREMS_FOLDER / "theorems.txt";
-                        COMPRESSED_EXTERNAL_THEOREMS_FILE = THEOREMS_FOLDER / "compressed_external_theorems.txt";
-                    }
-                } catch (...) {}
+                // A config that does not parse, or a setting of the wrong type, throws: the batch
+                // stops here rather than run with default folders.
+                std::ifstream f(configPath);
+                nlohmann::json j;
+                f >> j;
+                // The supplied conjectures, which the conjecture filter's
+                // fewer-premise test never drops, as in `fullRun`.
+                if (j.contains("external_conjectures_file"))
+                    suppliedConjecturesFile = j["external_conjectures_file"].get<std::string>();
+                if (j.contains("theorems_folder")) {
+                    std::string folder = j["theorems_folder"];
+                    THEOREMS_FOLDER = gl::outputFolder(folder);
+                    THEOREMS_FILE = THEOREMS_FOLDER / "conjectures.txt";
+                    PROVED_THEOREMS_FILE = THEOREMS_FOLDER / "theorems.txt";
+                    COMPRESSED_EXTERNAL_THEOREMS_FILE = THEOREMS_FOLDER / "compressed_external_theorems.txt";
+                }
+                // The conjecture filter's rules come from the same pools as
+                // in `fullRun`.
+                if (j.contains("background_theorems_folder"))
+                    BACKGROUND_PROVED_THEOREMS_FILE = gl::outputFolder(
+                        j["background_theorems_folder"].get<std::string>()) / "theorems.txt";
+                else
+                    BACKGROUND_PROVED_THEOREMS_FILE = PROVED_THEOREMS_FILE;
             }
         }
 
         gl::Prover expressionAnalyzer(
-            anchor_id, std::nullopt,
-            PROJECT_ROOT / "files" / "GL_binaries" / ("GL_binary_" + anchor_id + ".json"));
+            anchor_id,
+            gl::outputFolder("GL_binaries") / ("GL_binary_" + anchor_id + ".json"));
+        expressionAnalyzer.setFilteredConjecturesDirectory(THEOREMS_FOLDER);
 
         if (!fs::exists(THEOREMS_FILE)) {
             std::cerr << "[ceOnlyRun] Missing theorems file: " << THEOREMS_FILE << "\n";
@@ -896,13 +1255,35 @@ namespace run_modes {
             return;
         }
 
-        std::unordered_set<std::string> theorem_set = loadLinesFromFile(THEOREMS_FILE);
-        std::vector<std::string> tmp_lst(theorem_set.begin(), theorem_set.end());
+        // The conjectures as the batch receives them: the rows of the
+        // conjecture file and the batch's supplied rows, compiled names
+        // rewritten, sorted and unique. A full run appends the supplied rows
+        // to the file (`run_modes._prepare_batch_conjectures` in Python);
+        // `--conjecture <Tag>` writes the generated rows only, and after a
+        // full run the file holds its last batch's rows.
+        const std::vector<std::string> supplied = loadSuppliedConjectures(
+            suppliedConjecturesFile, expressionAnalyzer.compiledNames().replacements());
+        std::vector<std::string> tmp_lst =
+            loadTheoremRows({ THEOREMS_FILE }, expressionAnalyzer.compiledNames().replacements());
+        tmp_lst.insert(tmp_lst.end(), supplied.begin(), supplied.end());
         std::sort(tmp_lst.begin(), tmp_lst.end());
-        std::cout << "[ceOnlyRun] Loaded " << tmp_lst.size()
-                  << " conjectures from " << THEOREMS_FILE << "\n";
+        tmp_lst.erase(std::unique(tmp_lst.begin(), tmp_lst.end()), tmp_lst.end());
+        std::cout << "[ceOnlyRun] Loaded " << tmp_lst.size() << " conjectures from " << THEOREMS_FILE
+                  << " and " << supplied.size() << " supplied conjectures\n";
 
-        std::vector<std::string> survivors = expressionAnalyzer.runCeFilterOnly(tmp_lst);
+        std::vector<fs::path> provedFiles{ PROVED_THEOREMS_FILE };
+        if (BACKGROUND_PROVED_THEOREMS_FILE != PROVED_THEOREMS_FILE)
+            provedFiles.push_back(BACKGROUND_PROVED_THEOREMS_FILE);
+        const std::vector<std::string> proved =
+            loadTheoremRows(provedFiles, expressionAnalyzer.compiledNames().replacements());
+        const std::vector<std::string> external = loadTheoremRows(
+            { COMPRESSED_EXTERNAL_THEOREMS_FILE }, expressionAnalyzer.compiledNames().replacements());
+        // No conjecture is protected here: the equivalence round, its merge
+        // and its bridges run only in a full run, so neither state this mode
+        // reads (the conjecturer's rows, or a full run's last batch) holds
+        // the batch's bridges (D-770).
+        std::vector<std::string> survivors =
+            expressionAnalyzer.runCeFilterOnly(tmp_lst, proved, external, supplied);
         std::cout << "[ceOnlyRun] Final survivors: " << survivors.size() << "\n";
     }
 

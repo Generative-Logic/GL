@@ -1,0 +1,28 @@
+(existence0[N,x,Q])	main	contradiction	(in[x,X])	main	!(in[x,X])	main	!(existence0[N,x,Q])	main
+(=[n,n_copy])	main	variable copy
+(in[x,X])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(in[x̃,X]))	main	(in2[x,y,P])	main
+!(in[x,X])	main	equality1	!(in[x,Y])	main	(=[Y,X])	main
+(=[Y,X])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[L̃](interval[N,+,i0,m̃,L̃])(=[M̃,L̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,n,X])	main	(interval[N,+,i0,n,Y])	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(in[x̃,X]))	main	expansion	(implication0[P,X])	main
+(implication0[P,X])	main	disintegration	(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main
+(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main	expansion	(fXY[P,X,N])	main
+(fXY[P,X,N])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main
+(interval[N,+,i0,n,X])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main
+!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main	expansion	(sequence[N,+,i0,n,P])	main
+(sequence[N,+,i0,n,P])	main	disintegration	(&(&(&(sequence[N,+,i0,n,P])(in[a,N]))(in2[i0,i1,P]))(implication8124[P,N,s,a]))	main
+(&(&(&(sequence[N,+,i0,n,P])(in[a,N]))(in2[i0,i1,P]))(implication8124[P,N,s,a]))	main	expansion	(powSeq[N,s,+,i0,i1,a,n,P])	main
+!(in[x,Y])	main	implication	(>[x̃]!(existence0[N,x̃,Q])!(in[x̃,Y]))	main	!(existence0[N,x,Q])	main
+(>[x̃]!(existence0[N,x̃,Q])!(in[x̃,Y]))	main	contraposition	(>[x̃](in[x̃,Y])(existence0[N,x̃,Q]))	main
+(interval[N,+,i0,n,Y])	main	disintegration	!(>[Y](interval[N,+,i0,n,Y])!(fXY[Q,Y,N]))	main
+(>[x̃](in[x̃,Y])(existence0[N,x̃,Q]))	main	expansion	(implication6[Y,N,Q])	main
+(implication6[Y,N,Q])	main	disintegration	(&(&(&(implication0[Q,Y])(implication1[Q,N]))(implication6[Y,N,Q]))(implication7[Y,Q]))	main
+(&(&(&(implication0[Q,Y])(implication1[Q,N]))(implication6[Y,N,Q]))(implication7[Y,Q]))	main	expansion	(fXY[Q,Y,N])	main
+(fXY[Q,Y,N])	main	disintegration	!(>[Y](interval[N,+,i0,n,Y])!(fXY[Q,Y,N]))	main
+!(>[Y](interval[N,+,i0,n,Y])!(fXY[Q,Y,N]))	main	expansion	(sequence[N,+,i0,n,Q])	main
+(sequence[N,+,i0,n,Q])	main	disintegration	(&(&(&(sequence[N,+,i0,n,Q])(in[a,N]))(in2[i0,i1,Q]))(implication8124[Q,N,s,a]))	main
+(&(&(&(sequence[N,+,i0,n,Q])(in[a,N]))(in2[i0,i1,Q]))(implication8124[Q,N,s,a]))	main	expansion	(powSeq[N,s,+,i0,i1,a,n,Q])	main
+!(existence0[N,x,Q])	main	task formulation
+(in2[x,y,P])	main	task formulation
+(powSeq[N,s,+,i0,i1,a,n,Q])	main	task formulation
+(powSeq[N,s,+,i0,i1,a,n,P])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

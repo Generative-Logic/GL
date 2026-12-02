@@ -1,26 +1,9 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
-#
-# ------------------------------------------------------------------------------
-#
-# This software is also available under a commercial license. For details,
-# see: https://generative-logic.com/license
-#
-# Contributions to this project must be made under the terms of the
-# Contributor License Agreement (CLA). See the project's CONTRIBUTING.md file.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 """Tests for chapter coverage: every manifest theorem must have its chapters.
 
@@ -35,6 +18,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 from tests.test_harness import (  # noqa: E402
     register, make_state_minimal, run_all_tests,
@@ -142,7 +126,7 @@ def test_a_manifest_without_chapters_fails_verification():
         no_manifest = os.path.join(tmp, "no_manifest")
         _graph(no_manifest, None)
         assert get_totals(run_verifier(no_manifest))[1] == 1
-        completed = subprocess.run([sys.executable, os.path.join(_REPO, "verifier.py"), no_chapters],
+        completed = subprocess.run([sys.executable, os.path.join(_REPO, "python", "verifier.py"), no_chapters],
                                    capture_output=True, text=True)
         assert completed.returncode == 1, (completed.returncode, completed.stdout[-300:])
 

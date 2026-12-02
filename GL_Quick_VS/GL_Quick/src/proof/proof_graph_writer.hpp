@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "cached_proof_stack.hpp"
 #include "theorem_usage_graph.hpp"
@@ -72,7 +55,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -110,7 +93,6 @@
 #include "../compiler/compilation_reuse.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
-#include "../proof/or_candidate.hpp"
 #include "../proof/variable_copy_detector.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -178,7 +160,28 @@ public:
 /// @return No value.
 void generateRawProofGraph(
             const std::vector<std::tuple<std::string, std::string, std::string, std::string>>& theoremList,
-            const std::filesystem::path& outDir = std::filesystem::path("files") / "raw_proof_graph");
+            const std::filesystem::path& outDir);
+
+/// @brief Write the theorem list of a batch that proved without history.
+///
+/// @details
+/// The batch's proof chapters need the history, which a batch proving with
+/// `trackHistory` off does not keep; its theorem list does not. This writes
+/// what later pipeline steps read from the raw proof-graph folder without
+/// chapters: the GL binary export that `generateRawProofGraph` also performs,
+/// and one `global_theorem_list.txt` row `name<TAB>method<TAB>var` per theorem,
+/// in list order, exactly the row that `generateRawProofGraph` writes for it.
+/// No chapter file is written and no block is reloaded.
+///
+/// @param theoremList Ordered theorem records (name, method, var, counter).
+/// @param outDir Destination of the mapping file (created if absent).
+/// @return No value.
+/// @invariant Called only for a batch whose prover ran with `trackHistory`
+///            off (asserted).
+/// @see generateRawProofGraph.
+void writeTheoremListOnly(
+            const std::vector<std::tuple<std::string, std::string, std::string, std::string>>& theoremList,
+            const std::filesystem::path& outDir);
 
 /// @brief Whether a block's history records a `vacuous truth` line for a goal
 ///        at main (D-573).

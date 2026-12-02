@@ -1,3 +1,4 @@
+(remainder[N,+,*,a,d,r]) :=
 !(>[q]
 	(in[q,N])
 	(>[t]

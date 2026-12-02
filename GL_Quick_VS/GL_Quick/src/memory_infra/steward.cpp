@@ -1,31 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "steward.hpp"
 
 #include "../memory.hpp"
 #include "deload_stats.hpp"
+#include "deload_disk_budget.hpp"
 #include "scratch_arena.hpp"
 
 #include <algorithm>
@@ -329,10 +313,13 @@ namespace gl {
     /// See the header. Snapshots the open window under the mutex, computes
     /// the kept range from the CURRENT cursor, picks the victim via the
     /// two-tier Belady selector (`pickVictimTwoTier`), and CAS-deloads it
-    /// (`Idle → Busy → Dumped`). A `false` return means nothing qualified —
-    /// the caller reloads anyway, so a genuine pool shortfall surfaces as the
-    /// `static_pool_bytes` exhaustion assert, never a silent wait. The chosen
-    /// LB and the timing are unobservable (deload is content-invisible).
+    /// (`Idle → Busy → Dumped`). When another thread claims the picked victim
+    /// first, the pick is repeated: the
+    /// answer is `false` only when no candidate is left. A `false` return
+    /// means nothing qualified — the caller reloads anyway, so a genuine
+    /// shortfall surfaces as the "RAM exhausted" assert, never a silent wait.
+    /// The chosen LB and the timing are unobservable (deload is
+    /// content-invisible).
     bool MemorySteward::evictOneForReload(const std::string& directory) {
         if (!allowSsdDeload_) return false;
         const std::atomic<std::size_t>* cursor;
@@ -354,38 +341,47 @@ namespace gl {
         const std::size_t keepLo = (cur > margin) ? cur - margin : 0;
         const std::size_t keepHi =
             cur + margin + steward::kLookaheadWorkerMultiple * margin;
-        Memory* victim = pickVictimTwoTier(order, cur, keepLo, keepHi);
-        if (victim == nullptr) return false;
-        uint8_t expected = static_cast<uint8_t>(Memory::StewardClaim::Idle);
-        if (victim->stewardClaim.compare_exchange_strong(
-                expected,
-                static_cast<uint8_t>(Memory::StewardClaim::Busy),
-                std::memory_order_acq_rel)) {
+        // Every worker under pressure picks the same farthest victim, so all
+        // but one lose its claim. A lost claim is not "nothing to evict": the
+        // victim is no longer idle, the next pick skips
+        // it, and the loop ends only when no candidate is left. Each further
+        // round follows a state change another thread made, so it ends.
+        for (;;) {
+            Memory* victim = pickVictimTwoTier(order, cur, keepLo, keepHi);
+            if (victim == nullptr) return false;
+            if (afterVictimPickForTest_) afterVictimPickForTest_(victim);
+            uint8_t expected = static_cast<uint8_t>(Memory::StewardClaim::Idle);
+            if (!victim->stewardClaim.compare_exchange_strong(
+                    expected,
+                    static_cast<uint8_t>(Memory::StewardClaim::Busy),
+                    std::memory_order_acq_rel)) continue;
             // Active-LB eviction uses the near-memcpy v4 RAW image
             // (D-195); the worker's ensureLoaded
             // reload dispatches back to raw automatically. Discharge stays
             // canonical v3 (the threadMain work list).
             victim->deloadStaticContainersRaw(directory);
+            deloadDiskBudget().notePressureDeload();   // the valve or a claim's floor
             victim->stewardClaim.store(
                 static_cast<uint8_t>(Memory::StewardClaim::Dumped),
                 std::memory_order_release);
             return true;
         }
-        return false;
     }
 
     /// @brief The grant-time pressure valve: evict one idle logic block
     ///        behind the open window's cursor (see the header).
     ///
     /// @param directory The deload directory the eviction writes to.
-    /// @return Nothing.
-    void MemorySteward::relieveGrantPressure(const std::string& directory) {
+    /// @return `true` when a logic block was evicted, `false` when no victim
+    ///         qualified (a defined end of relief).
+    bool MemorySteward::relieveGrantPressure(const std::string& directory) {
         const auto evStart = std::chrono::steady_clock::now();
-        if (!evictOneForReload(directory)) return;
+        if (!evictOneForReload(directory)) return false;
         deloadStats().recordWorkerInlineEvict(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - evStart).count());
         deloadStats().emergencyEvictCount.fetch_add(1, std::memory_order_relaxed);
+        return true;
     }
 
     /// @brief The unified per-worker claim+load handshake for all three
@@ -437,8 +433,7 @@ namespace gl {
         // read is a sanctioned pager read (I-114) — content-invisible relief,
         // never a deload-SET decision (I-106).
         if (allowSsdDeload_) {
-            const int64_t total = pressurePool().totalBlocks();
-            const int64_t freeBlocks = total - pressurePool().blocksInUse();
+            const int64_t freeBlocks = pressurePool().freeBlocks();
             if (freeBlocks < reserveBlocks_ / steward::kEmergencyFloorDivisor)
                 emergencyEvict();
         }
@@ -516,14 +511,13 @@ namespace gl {
                         // acquireBlock surfaces genuine exhaustion at its
                         // origin (Rule 19), never a silent wait.
                         if (!evictedThisClaim) {
-                            const int64_t total = pressurePool().totalBlocks();
-                            const int64_t used = pressurePool().blocksInUse();
                             const int64_t blockBytes =
                                 pressurePool().blockBytes();
                             const int64_t needBlocks =
                                 (lb.lastRawImageBytes() + blockBytes - 1)
                                     / blockBytes;
-                            if (total - used < needBlocks) emergencyEvict();
+                            if (pressurePool().freeBlocks() < needBlocks)
+                                emergencyEvict();
                         }
                         const auto loadStart =
                             std::chrono::steady_clock::now();
@@ -756,8 +750,7 @@ namespace gl {
         // exhaustion still asserts at acquireBlock, Rule 19), or the ring
         // fills (designed load-shedding: counted, re-planned next pass).
         const GlobalMemoryManager& pool = pressurePool();
-        const int64_t total = pool.totalBlocks();
-        int64_t projected = total - pool.blocksInUse()
+        int64_t projected = pool.freeBlocks()
                             + inFlightBlocks() + pendingEvictBlocks;
         if (projected >= reserveBlocks_ || n == 0) return;
         const int64_t floors[2] = { minEvictBlocks_, 1 };
@@ -956,8 +949,7 @@ namespace gl {
         else if (lowCount_ == 0) takeHigh = true;
         else {
             const GlobalMemoryManager& pool = pressurePool();
-            const int64_t freeBlocks =
-                pool.totalBlocks() - pool.blocksInUse();
+            const int64_t freeBlocks = pool.freeBlocks();
             const bool lowFirst =
                 freeBlocks < reserveBlocks_ / steward::kEmergencyFloorDivisor;
             takeHigh = !lowFirst;
@@ -1070,6 +1062,7 @@ namespace gl {
                                          std::memory_order_relaxed);
             const auto evStart = std::chrono::steady_clock::now();
             lb->deloadStaticContainersRaw(directory);
+            deloadDiskBudget().notePressureDeload();   // the working-set pager
             deloadStats().recordEviction(
                 held,
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1327,7 +1320,7 @@ namespace gl {
         std::cerr << "[EXHAUSTION] totals: blocksInUse=" << blocksInUse
                   << "/" << totalBlocks << " gridBlocks=" << gridBlocks
                   << " UNATTRIBUTED=" << unattributed
-                  << " (sealed page sets + CE clones + racy skew)"
+                  << " (sealed page sets + racy skew)"
                   << "  <- pinned-set signal if large" << std::endl;
     }
 

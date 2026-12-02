@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
@@ -39,8 +22,8 @@ HashRuleClassifier(const CompiledDefinitionRegistry& definitions);
         ///        premise that is one flattened leaf of its or-category head.
         ///
         /// @details
-        /// The install-time detector behind the `LocalMemoryValue::
-        /// disintegrationAllowed` derivation
+        /// The install-time detector behind the rule data's
+        /// `disintegrationAllowed` derivation
         /// (D-241). An or-intro rule —
         /// `(>[bound](D_k)(or…))`, emitted per flattened leaf by
         /// `disintegrateExprCore2`'s implication branch
@@ -69,7 +52,7 @@ HashRuleClassifier(const CompiledDefinitionRegistry& definitions);
         ///            (Rule 28).
         /// @see `disintegrateExprCore2` — the intro emission;
         ///      `addToHashMemory` — the sole production caller;
-        ///      `LocalMemoryValue::disintegrationAllowed` — the derived flag.
+        ///      `LmvBlobView::disintegrationAllowed` — the derived flag.
 bool isOrIntroInstall(const StrSpan* keyRun, int32_t keyN,
                               StrSpan headSpan);
 
@@ -111,8 +94,8 @@ int32_t flattenRegistryOrLeavesScratch(const LogicalEntity& orLe,
         ///        registered parent or (j = 1..k−2).
         ///
         /// @details
-        /// The install-time detector behind `LocalMemoryValue::
-        /// subsetExclusion` (I-184). A
+        /// The install-time detector behind the rule data's
+        /// `subsetExclusion` (I-184). A
         /// subset-exclusion rule — `!D_i1 & .. & !D_ij -> or(D_rest)` with
         /// a genuine reduced (k−j)-ary or-compact head, emitted at flat or
         /// consumption — must fire PARK-FIRST: its head never carries the
@@ -154,7 +137,7 @@ int32_t flattenRegistryOrLeavesScratch(const LogicalEntity& orLe,
         /// @see `consumeOrLeavesCohort` — the emission;
         ///      `addToHashMemory` — the sole production caller;
         ///      `forEachCompiledOr` — the registry scan fence;
-        ///      `LocalMemoryValue::subsetExclusion` — the derived flag.
+        ///      `LmvBlobView::subsetExclusion` — the derived flag.
 bool isSubsetExclusionInstall(const StrSpan* keyRun, int32_t keyN,
                                       StrSpan headSpan);
 private:

@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Tests for the grey readable captions of the HTML proof export
@@ -16,9 +16,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 import visu_helpers as vh  # noqa: E402
 from proof_export.mpl import Atom, Conjunction, Implication, Negation, parse_mpl  # noqa: E402
+from tests.project_notations import NOTATIONS, ROOT, SLOT_LETTERS  # noqa: E402
+import notation_template  # noqa: E402
 
 # Compiled definitions shaped exactly like the GL binary entries they mirror.
 DEFINITIONS = {
@@ -65,7 +68,12 @@ FTA = "(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])"
 
 
 def renderer() -> vh.ReadableForm:
-    return vh.ReadableForm(DEFINITIONS, ANCHORS)
+    return vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS, slot_letters=SLOT_LETTERS)
+
+
+def only(letters: dict) -> dict:
+    """The project's MPLs without letters but the given ones: a caption reads the slots of every head it meets."""
+    return {**{name: tuple(() for _ in slots) for name, slots in SLOT_LETTERS.items()}, **letters}
 
 
 class TokenTests(unittest.TestCase):
@@ -75,10 +83,47 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(vh.display_token("V3", vh._HTML), "V<sub>3</sub>")
         self.assertEqual(vh.display_token("N", vh._HTML), '<span class="bb-N">ℕ</span>')
         self.assertEqual(vh.display_token("*", vh._TEXT), "·")
-        self.assertEqual(vh.display_token("v1_copy", vh._TEXT), "ṽ₁")
-        self.assertEqual(vh.display_token("i0_copy", vh._TEXT), "0̃")
-        self.assertEqual(vh.display_token("i12_copy", vh._TEXT), "1̃2̃")
+        self.assertEqual(vh.display_token("v1_copy", vh._TEXT), "v₁ᶜ")
+        self.assertEqual(vh.display_token("i0_copy", vh._TEXT), "0ᶜ")
+        self.assertEqual(vh.display_token("i12_copy", vh._TEXT), "12ᶜ")
         self.assertEqual(vh.display_token("rec", vh._TEXT), "rec")
+
+    def test_names_of_the_books(self):
+        # Bound variables display a hat; indexed and unindexed copies carry a superscript c.
+        bound = "ã₁"
+        self.assertEqual(vh.display_token("a", vh._TEXT), "a")
+        self.assertEqual(vh.display_token(bound, vh._TEXT), "â₁")
+        self.assertEqual(vh.display_token(bound, vh._HTML), '<span class="rf-acc">â</span><sub>1</sub>')
+        self.assertEqual(vh.display_token("P₂", vh._HTML), "P<sub>2</sub>")
+        self.assertEqual(vh.display_token("a_copy", vh._TEXT), "aᶜ")
+        with self.assertRaisesRegex(AssertionError, "bound variable cannot be copied"):
+            vh.display_token("b̃_copy", vh._TEXT)
+        self.assertEqual(vh.display_token("s", vh._TEXT), "s")
+        self.assertEqual(vh.display_token("N", vh._TEXT), "ℕ")
+
+    def test_copy_superscripts_keep_indices_and_repeated_copies(self):
+        self.assertEqual(vh.display_token("n_copy", vh._HTML), 'n<sup class="rf-copy">c</sup>')
+        self.assertEqual(vh.display_token("n₁_copy", vh._HTML),
+                         'n<sub>1</sub><sup class="rf-copy">c</sup>')
+        self.assertEqual(vh.display_token("n₁_copy", vh._TEXT), "n₁ᶜ")
+        self.assertEqual(vh.display_token("v12_copy_copy", vh._HTML),
+                         'v<sub>12</sub><sup class="rf-copy">cc</sup>')
+        self.assertEqual(vh.display_token("i12_copy", vh._HTML), '12<sup class="rf-copy">c</sup>')
+        self.assertEqual(vh.display_token("rec_copy", vh._TEXT), "recᶜ")
+        with self.assertRaises(AssertionError):
+            vh._copy_marked("n", -1)
+
+    def test_bound_variables_cannot_be_copied(self):
+        for token in ("ñ₁_copy", "b̃_copy_copy", "w1_copy", "W2_copy"):
+            for spelling in (vh._HTML, vh._TEXT):
+                with self.subTest(token=token, html=spelling.as_html):
+                    with self.assertRaisesRegex(AssertionError, "bound variable cannot be copied"):
+                        vh.display_token(token, spelling)
+
+    def test_text_token_is_the_text_spelling(self):
+        for token, spelled in (("i2", "2"), ("v12", "v₁₂"), ("N", "ℕ"), ("*", "·"), ("+", "+"), ("k1", "k1")):
+            self.assertEqual(vh.text_token(token), spelled)
+            self.assertEqual(vh.text_token(token), vh.display_token(token, vh._TEXT))
 
     def test_spelling_of_both_forms(self):
         self.assertEqual(vh._HTML.text("a<b"), "a&lt;b")
@@ -101,8 +146,8 @@ class TokenTests(unittest.TestCase):
         self.assertEqual(vh._HTML.restriction("f", "≤ n"),
                          '<span class="rf-unit">f|<sub>≤ n</sub></span>')
         self.assertEqual(vh._TEXT.restriction("f", "≤ n"), "f|≤ n")
-        self.assertEqual(vh._TEXT.indexed("w", "4", 0), "w₄")
-        self.assertEqual(vh._TEXT.indexed("w", "4", 1), "w̃₄")
+        self.assertEqual(vh._TEXT.indexed("n", "4", 0), "n₄")
+        self.assertEqual(vh._TEXT.indexed("n", "4", 1), "n₄ᶜ")
         self.assertEqual(vh._HTML.nowrap("a = b"), '<span class="rf-nb">a = b</span>')
         self.assertEqual(vh._TEXT.nowrap("a = b"), "a = b")
         self.assertEqual(vh._HTML.line_break(), "<br>")
@@ -130,9 +175,9 @@ class TokenTests(unittest.TestCase):
 
     def test_copy_mark(self):
         self.assertEqual(vh._copy_marked("1", 0), "1")
-        self.assertEqual(vh._copy_marked("1", 1), "1̃")
-        self.assertEqual(vh._copy_marked("12", 1), "1̃2̃")
-        self.assertEqual(vh._copy_marked("v", 2), "ṽ̃")
+        self.assertEqual(vh._copy_marked("1", 1), "1ᶜ")
+        self.assertEqual(vh._copy_marked("12", 1), "12ᶜ")
+        self.assertEqual(vh._copy_marked("v", 2), "vᶜᶜ")
         self.assertEqual(vh._TEXT.naturals(), "ℕ")
         self.assertEqual(vh._TEXT.label("RULE:", True), "RULE: ")
 
@@ -197,8 +242,6 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(len(vh._conjunction_parts(node)), 3)
         self.assertEqual([atom.head for atom in vh._atoms_of(node)], ["in", "in", "in", "="])
         self.assertEqual(list(vh._binders_of(node)), [("v3",)])
-        self.assertEqual(vh._element_slots(parse_mpl("(in3[a,b,c,+])")), (0, 1, 2))
-        self.assertEqual(vh._element_slots(parse_mpl("(fXY[f,X,Y])")), ())
 
     def test_definitions_drop_duplicates_unused_typing_only_and_collapsing_ones(self):
         def kept(expression):
@@ -259,14 +302,14 @@ class TheoremCaptionTests(unittest.TestCase):
 
     def test_compiled_names_expand(self):
         self.assertEqual(self.caption("(>[v1](in[v1,N])(or1[N,v1,s,i0]))"),
-                         "from v₁ ∈ ℕ follows (∃ y₁ ∈ ℕ: s(y₁) = v₁) ∨ v₁ = 0")
+                         "from v₁ ∈ ℕ follows (∃ x̂ ∈ ℕ: s(x̂) = v₁) ∨ v₁ = 0")
         self.assertEqual(self.caption("(>[v1](in[v1,N])(>[]!(existence3[N,v1,s])(=[v1,i0])))"),
-                         "from v₁ ∈ ℕ, (∄ y₁ ∈ ℕ: s(y₁) = v₁) follows v₁ = 0")
+                         "from v₁ ∈ ℕ, (∄ x̂ ∈ ℕ: s(x̂) = v₁) follows v₁ = 0")
         self.assertEqual(self.caption("(>[v1,V1,V2](limitSequence[N,+,v1,V1,V2])(existence22[N,+,v1,V1,V2]))"),
-                         "from V₂ = V₁|≤ v₁ follows ∃ Y₁: Y₁ = V₁|≤ v₁ ∧ V₂ = Y₁")
+                         "from V₂ = V₁|≤ v₁ follows ∃ ĝ: ĝ = V₁|≤ v₁ ∧ V₂ = ĝ")
         self.assertEqual(self.caption("(>[](implication35[V2,V3])(>[](implication35[V3,V2])(=[V2,V3])))"),
                          "from V₂ ⊆ V₃, V₃ ⊆ V₂ follows V₂ = V₃")
-        self.assertEqual(self.caption("(existence3[N,i1,s])"), "∃ y₁ ∈ ℕ: s(y₁) = 1")
+        self.assertEqual(self.caption("(existence3[N,i1,s])"), "∃ x̂ ∈ ℕ: s(x̂) = 1")
 
     def test_substitution_keeps_premises_with_content(self):
         cases = {
@@ -310,7 +353,66 @@ class TheoremCaptionTests(unittest.TestCase):
 
     def test_missing_compiled_definition_asserts(self):
         with self.assertRaises(AssertionError):
-            vh.ReadableForm({}, ANCHORS).theorem("(>[v1](in[v1,N])(or1[N,v1,s,i0]))")
+            vh.ReadableForm({}, ANCHORS, NOTATIONS).theorem("(>[v1](in[v1,N])(or1[N,v1,s,i0]))")
+
+
+class AppliedResultBindingTests(unittest.TestCase):
+    def test_term_binding_renames_operator_and_function_slots_once(self):
+        term = vh._Operation("op", vh._Apply(vh._Leaf("f"), vh._Leaf("x")),
+                             vh._Big("*", "g", vh._Leaf("lo"), vh._Leaf("hi")))
+        bound = vh._bind_term(term, {"op": "+", "f": "s", "x": "y", "y": "other",
+                                    "g": "P", "lo": "i0", "hi": "n"})
+        self.assertEqual(bound, vh._Operation("+", vh._Apply(vh._Leaf("s"), vh._Leaf("y")),
+                                             vh._Big("*", "P", vh._Leaf("i0"), vh._Leaf("n"))))
+        fold = vh._Fold(tuple(vh._Leaf(token) for token in ("N", "s", "+", "op", "f", "i0", "x")))
+        self.assertEqual(vh._bind_term(fold, {"x": "n", "f": "P"}),
+                         vh._Fold(tuple(vh._Leaf(token) for token in ("N", "s", "+", "op", "P", "i0", "n"))))
+        with self.assertRaises(AssertionError):
+            vh._bind_term(object(), {})
+
+    def test_algebraic_result_does_not_reintroduce_intermediate_names(self):
+        readable = renderer()
+        rule = "(>[x](in[x,N])(>[y](in2[x,y,s])(>[a,c](in3[a,x,c,+])(>[d](in3[a,y,d,+])(in2[c,d,s])))))"
+        premises = ["(in[i0,N])", "(in2[i0,m,s])", "(in3[rec,i0,y2,+])", "(in3[rec,m,k,+])"]
+        caption = readable.rule_application("(in2[y2,k,s])", rule, premises,
+                                            as_html=False, include_result=True)
+        self.assertTrue(caption.endswith("READS: rec + s(0) = s(rec + 0)"), caption)
+        self.assertNotIn("d = k", caption)
+        self.assertNotIn(" = k", caption)
+        self.assertNotIn("y2", caption)
+        self.assertNotIn("y₂", caption)
+        without_result = readable.rule_application("(in2[y2,k,s])", rule, premises, as_html=False)
+        self.assertNotIn("READS:", without_result)
+        self.assertEqual(readable.rule_application("(in2[y2,k,s])", rule, premises,
+                         as_html=False, result_only=True), "rec + s(0) = s(rec + 0)")
+        self.assertEqual(readable.rule_application("(in2[y2,k,s])", rule, premises,
+                         as_html=False, include_result=True), caption)
+
+
+    def test_named_head_uses_the_same_mathematical_rule(self):
+        readable = renderer()
+        rule = "(>[x,y](in2[x,y,s])(>[F](sequence[N,+,i0,y,F])(>[z](in2[y,z,F])(>[G](limitSequence[N,+,x,F,G])(appendToSequence[y,z,G,F])))))"
+        premises = ["(in2[k,m1,P])", "(in2[y2,k,s])", "(limitSequence[N,+,y2,P,f])", "(sequence[N,+,i0,k,P])"]
+        caption = readable.rule_application("(appendToSequence[k,m1,f,P])", rule, premises,
+                                            as_html=False, include_result=True)
+        self.assertTrue(caption.endswith("READS: P = f ∪ {s(y₂) ↦ P(s(y₂))}"), caption)
+        self.assertNotIn("m₁", caption)
+        self.assertNotIn("y = k", caption)
+
+    def test_inclusion_firing_keeps_its_necessary_pointwise_variables(self):
+        readable = renderer()
+        rule = "(>[x,y](in2[x,y,F])(in2[x,y,G]))"
+        caption = readable.rule_application("(in2[a,b,G])", rule, ["(in2[a,b,F])"],
+                                            as_html=False, include_result=True)
+        self.assertIn("RULE: from F(x) = y follows G(x) = y", caption)
+        self.assertIn("APPLIED WITH: x = a, y = b", caption)
+        self.assertTrue(caption.endswith("READS: G(a) = b"), caption)
+        self.assertEqual(readable.theorem(rule, as_html=False), "F ⊆ G")
+
+    def test_caption_binding_does_not_capture_an_actual_variable(self):
+        caption = vh._Caption({}, vh._TEXT, binding={"x": "y", "y": "n", "op": "+"})
+        self.assertEqual(caption.term(vh._Operation("op", vh._Leaf("x"), vh._Leaf("y"))), "y + n")
+        self.assertEqual(caption.token("x"), "y")
 
 
 class RowCaptionTests(unittest.TestCase):
@@ -367,9 +469,9 @@ class RowCaptionTests(unittest.TestCase):
         self.assertEqual(self.readable.reading("!(in2[v1,v2,s])"), "")
         self.assertEqual(self.readable.reading("(AnchorFTA[N,i0,s,+,*,i1,i2,id])"), "")
         self.assertEqual(self.readable.reading("(implication33[V7,s,V6,V1,*])", as_html=False),
-                         "READS: ∀ y₁ ∈ V₇: s(y₁) ∈ V₇ ⇒ V₆(y₁) · V₁(s(y₁)) = V₆(s(y₁))")
+                         "READS: ∀ x̂ ∈ V₇: s(x̂) ∈ V₇ ⇒ V₆(x̂) · V₁(s(x̂)) = V₆(s(x̂))")
         self.assertEqual(self.readable.reading("(implication2525[])", as_html=False),
-                         "READS: ∀ y₁ ∈ ℕ, y₂ ∈ ℕ: y₁ < y₂ ∨ y₁ = y₂ ∨ y₂ < y₁")
+                         "READS: ∀ n̂ ∈ ℕ, m̂ ∈ ℕ: n̂ < m̂ ∨ n̂ = m̂ ∨ m̂ < n̂")
         self.assertEqual(self.readable.reading("!(>[V5](interval[N,+,i0,v2,V5])!(fXY[V1,V5,N]))", as_html=False),
                          "READS: ∃ V₅: V₅ = [0, v₂] ∧ (V₁: V₅ → ℕ)")
         self.assertEqual(self.readable.reading("!(&!(=[i0,v8])!(preorder[N,+,i1,v8]))", as_html=False),
@@ -388,14 +490,15 @@ class RowCaptionTests(unittest.TestCase):
             "!(identity[N,id])": "id is not the identity on ℕ",
             "(implication35[V2,V3])": "V₂ ⊆ V₃",
             "!(implication35[V2,V3])": "V₂ ⊈ V₃",
-            "(or1[N,v1,s,i0])": "(∃ y₁ ∈ ℕ: s(y₁) = v₁) ∨ v₁ = 0",
+            "(or1[N,v1,s,i0])": "(∃ x̂ ∈ ℕ: s(x̂) = v₁) ∨ v₁ = 0",
             "!(&!(or15[N,+,v1,v2])!(=[v1,i0]))": "v₁ < v₂ ∨ v₁ = v₂ ∨ v₂ < v₁ ∨ v₁ = 0",
             "(fXYZ[+,N,N,N])": "+: ℕ × ℕ → ℕ",
             "(split[N,+,i0,v1,V1,V2])": "V₂ = V₁|[0, v₁)",
             "(nontrivialFactor[N,+,*,i2,v1,v2])": "v₂ is a nontrivial factor of v₁",
             "(NaturalNumbers[N,i0,s,+,*])": "Peano axioms (ℕ, 0, s, +, ·)",
             "(fold[N,s,+,+,id,i0,v1,v2])": "∑(i=0..v₁) i = v₂",
-            "(fold[N,s,*,*,V1,i0,v1,v2])": "fold(ℕ, s, ·, ·, V₁, 0, v₁) = v₂",
+            "(fold[N,s,+,op,V1,i0,v1,v2])": "fold(ℕ, s, +, op, V₁, 0, v₁) = v₂",
+            "(fold[N,s,+,*,V1,i0,v1,v2])": "∏(i=0..v₁) V₁(i) = v₂",
             "(&(in[v1,N])(fXY[V1,V2,N]))": "v₁ ∈ ℕ ∧ (V₁: V₂ → ℕ)",
             "(&(strictOrder[N,*,v1,v2])(in[v1,N]))": "v₁ ∣ v₂ ∧ v₁ ≠ v₂ ∧ v₁ ∈ ℕ",
             "(residual[v1,v2,v3,+])": "v₃ + v₂ = v₁",
@@ -412,7 +515,7 @@ class RowCaptionTests(unittest.TestCase):
     def test_mapping_pairs_and_intervals_are_unbreakable_units(self):
         units = {
             "(appendToSequence[v2,v3,V6,V9])": ['v<sub>2</sub> ↦ v<sub>3</sub>'],
-            "(EnumerationRelationSet2[i0,v1,i1,v2,V1])": ['0 ↦ v<sub>1</sub>', '1 ↦ v<sub>2</sub>'],
+            "(EnumerationRelationSet1[i0,v1,V1])": ['0 ↦ v<sub>1</sub>'],
             "(interval[N,+,i0,v2,V5])": ['[0, v<sub>2</sub>]'],
             "(split[N,+,i0,v1,V1,V2])": ['V<sub>1</sub>|<sub>[0, v<sub>1</sub>)</sub>'],
             "(limitSet[N,+,V1,v2,V2])": ['[0, v<sub>2</sub>]'],
@@ -444,22 +547,23 @@ class CompiledDefinitionTests(unittest.TestCase):
         caption = vh._Caption(DEFINITIONS, vh._TEXT)
         category, parts, anchor, names = vh._instantiate(
             DEFINITIONS["existence3"], parse_mpl("(existence3[N,v1,s])"),
-            lambda _digit, element: caption.fresh(element), ANCHORS)
+            lambda _digit: caption.fresh(), ANCHORS)
         self.assertEqual(category, "existence")
         self.assertEqual(anchor, [])
-        self.assertEqual(caption.token(names[0]), "y₁")
+        caption.prefer(names[0], ("x", "y"))
+        self.assertEqual(caption.token(names[0]), "x̂")
         self.assertEqual(parts[1], Atom("in2", (names[0], "v1", "s")))
         _category, parts, anchor, names = vh._instantiate(
             DEFINITIONS["implication2525"], parse_mpl("(implication2525[])"),
-            lambda digit, _element: "x" + digit, ANCHORS)
+            lambda digit: "x" + digit, ANCHORS)
         self.assertEqual(anchor, list(ANCHORS["AnchorFTA"]))
         self.assertEqual(names, ["x9", "x10"])
         with self.assertRaises(AssertionError):
             vh._instantiate(DEFINITIONS["implication2525"], parse_mpl("(implication2525[])"),
-                            lambda digit, _element: digit, {})
+                            lambda digit: digit, {})
         with self.assertRaises(AssertionError):
             vh._instantiate(DEFINITIONS["existence3"], parse_mpl("(existence3[N,v1])"),
-                            lambda digit, _element: digit, ANCHORS)
+                            lambda digit: digit, ANCHORS)
 
     def test_expanded_atoms_follow_compiled_names_and_signs(self):
         found = list(vh._expanded_atoms(parse_mpl("!(or8[v1,v2,V6,v3,v4])"), DEFINITIONS, ANCHORS))
@@ -468,13 +572,36 @@ class CompiledDefinitionTests(unittest.TestCase):
         implied = list(vh._expanded_atoms(parse_mpl("(>[](in[v1,N])(=[v1,v2]))"), DEFINITIONS, ANCHORS))
         self.assertEqual([positive for _atom, positive in implied], [False, True])
 
-    def test_fresh_names_are_numbered_in_order_of_display(self):
+    def test_fresh_names_take_the_first_free_letter_in_order_of_display(self):
         caption = vh._Caption(DEFINITIONS, vh._TEXT)
-        first, second, third = caption.fresh(True), caption.fresh(False), caption.fresh(True)
-        self.assertEqual(caption.token(third), "y₁")
-        self.assertEqual(caption.token(first), "y₂")
-        self.assertEqual(caption.token(second), "Y₁")
-        self.assertEqual(caption.token(third), "y₁")
+        first, second, third, fourth = (caption.fresh() for _ in range(4))
+        for name, letters in ((first, ("x",)), (second, ("X",)), (third, ("x",)), (fourth, ("x", "y"))):
+            caption.prefer(name, letters)
+        caption.prefer(fourth, ("z",))   # the first slot giving letters wins
+        self.assertEqual(caption.token(third), "x̂")
+        self.assertEqual(caption.token(first), "x̂₁")
+        self.assertEqual(caption.token(second), "X̂")
+        self.assertEqual(caption.token(fourth), "ŷ")
+        self.assertEqual(caption.token(third), "x̂")
+
+    def test_a_fresh_name_keeps_only_its_own_letter_from_the_readings(self):
+        # A reading's own letters stay free unless a book name or the letter a fresh name takes holds them.
+        caption = vh._Caption(DEFINITIONS, vh._TEXT, taken={"n"})
+        first, second = caption.fresh(), caption.fresh()
+        caption.prefer(first, ("n", "m", "k"))
+        self.assertEqual(caption.avoided_letters(), {"n"})
+        caption.prefer(second, ("m", "k"))
+        self.assertEqual(caption.avoided_letters(), {"n", "m"})
+        self.assertEqual(caption.token(second), "m̂")
+        self.assertEqual(caption.token(first), "n̂")
+        self.assertEqual(caption.avoided_letters(), {"n", "m"})
+
+    def test_a_fresh_name_no_slot_names_stops_the_caption(self):
+        caption = vh._Caption(DEFINITIONS, vh._TEXT)
+        with self.assertRaises(AssertionError):
+            caption.token(caption.fresh())
+        with self.assertRaises(AssertionError):
+            caption.prefer("§99", ("x",))
 
     def test_load_compiled_definitions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -543,56 +670,53 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(vh._inclusion(self.chain("(>[w1,w2](in2[w1,w2,V2])(in2[w1,w2,V2]))")))
         self.assertIsNone(vh._inclusion(self.chain("(>[w1,w2](in[w1,N])(>[](in2[w1,w2,V2])(in2[w1,w2,V3])))")))
 
-    def test_has_template_and_element_slots(self):
-        for head in ("=", "in2", "fold", "interval", "prime", "NaturalNumbers", "AnchorFTA",
-                     "EnumerationSet3", "EnumerationRelationSet1"):
-            self.assertTrue(vh._has_template(head), head)
+    def test_notations(self):
+        readable = renderer()
+        for head in ("=", "in", "in2", "in3", "fold", "interval", "prime", "NaturalNumbers", "AnchorFTA",
+                     "EnumerationSet3", "EnumerationRelationSet1", "residual", "hasPrimeFactorization"):
+            self.assertIn(head, readable.notations, head)
         for head in ("or1", "implication33", "existence3", "and27"):
-            self.assertFalse(vh._has_template(head), head)
-        for head in vh._NAMED_TEMPLATES:
-            self.assertTrue(vh._has_template(head), head)
-        self.assertEqual(vh._element_slots(Atom("preorder", ("N", "+", "1", "2"))), (2, 3))
-        self.assertEqual(vh._element_slots(Atom("fold", tuple("NsxyFabc"))), (5, 6, 7))
-        self.assertEqual(vh._element_slots(Atom("fXY", ("1", "X", "Y"))), ())
+            self.assertNotIn(head, readable.notations, head)
 
     def test_formula_reads_plain_relations_too(self):
         readable = renderer()
         self.assertEqual(readable.formula("(in3[i2,v4,v3,*])", as_html=False), "2 · v₄ = v₃")
         self.assertEqual(readable.formula("(or1[N,v1,s,i0])", as_html=False),
-                         "(∃ y₁ ∈ ℕ: s(y₁) = v₁) ∨ v₁ = 0")
+                         "(∃ x̂ ∈ ℕ: s(x̂) = v₁) ∨ v₁ = 0")
 
     def test_check_arity(self):
-        vh._check_arity(parse_mpl("(in3[v1,v2,v3,+])"))
-        vh._check_arity(parse_mpl("(EnumerationSet3[i0,i1,i2,V1])"))
-        vh._check_arity(parse_mpl("(residual[v1,v2,v3,+])"))
+        readable = renderer()
+        readable._check_arity(parse_mpl("(in3[v1,v2,v3,+])"))
+        readable._check_arity(parse_mpl("(EnumerationSet3[i0,i1,i2,V1])"))
+        readable._check_arity(parse_mpl("(residual[v1,v2,v3,+])"))
         with self.assertRaises(AssertionError):
-            vh._check_arity(parse_mpl("(in3[v1,v2,v3])"))
+            readable._check_arity(parse_mpl("(in3[v1,v2,v3])"))
         with self.assertRaises(AssertionError):
-            vh._check_arity(parse_mpl("(limitSet[N,+,V1,v2])"))
+            readable._check_arity(parse_mpl("(limitSet[N,+,V1,v2])"))
+        with self.assertRaises(AssertionError):
+            vh._output_definition(parse_mpl("(fold[N,s,+,+,f,v1,v2])"))
 
-    def test_order_relations(self):
-        def term(token):
-            return vh.display_token(token, vh._TEXT)
-        self.assertEqual(vh._order_relation("preorder", ("N", "+", "v1", "v2"), False, term, vh._TEXT)[0], "v₁ ≤ v₂")
-        self.assertEqual(vh._order_relation("preorder", ("N", "*", "v1", "v2"), True, term, vh._TEXT)[0], "v₁ ∤ v₂")
-        self.assertEqual(vh._order_relation("strictOrder", ("N", "+", "v1", "v2"), True, term, vh._TEXT)[0],
-                         "v₁ ≮ v₂")
-        self.assertEqual(vh._order_relation("strictOrder", ("N", "*", "v1", "v2"), True, term, vh._TEXT)[0],
-                         "¬(v₁ ∣ v₂ ∧ v₁ ≠ v₂)")
-        self.assertIn("&lt;", vh._order_relation("strictOrder", ("N", "+", "v1", "v2"), False, term, vh._HTML)[0])
-        with self.assertRaises(AssertionError):
-            vh._order_relation("preorder", ("N", "s", "v1", "v2"), False, term, vh._TEXT)
+    def test_orders_read_by_their_operation(self):
+        readable = renderer()
+        self.assertEqual(readable.formula("(preorder[N,+,v1,v2])", as_html=False), "v₁ ≤ v₂")
+        self.assertEqual(readable.formula("!(preorder[N,*,v1,v2])", as_html=False), "v₁ ∤ v₂")
+        self.assertEqual(readable.formula("!(strictOrder[N,+,v1,v2])", as_html=False), "v₁ ≮ v₂")
+        self.assertEqual(readable.formula("!(strictOrder[N,*,v1,v2])", as_html=False), "¬(v₁ ∣ v₂ ∧ v₁ ≠ v₂)")
+        self.assertIn("&lt;", readable.formula("(strictOrder[N,+,v1,v2])"))
+        with self.assertRaises(AssertionError):   # the order's notation has no reading on s
+            readable.formula("(preorder[N,s,v1,v2])", as_html=False)
 
     def test_function_types(self):
-        def term(token):
-            return vh.display_token(token, vh._TEXT)
-        self.assertEqual(vh._function_type("fXY", ("f", "X", "N"), term, vh._TEXT), "f: X → ℕ")
-        self.assertEqual(vh._function_type("sequence", ("N", "+", "i0", "v1", "V1"), term, vh._TEXT),
-                         "V₁: [0, v₁] → ℕ")
-        self.assertEqual(vh._function_type("sequence", ("N", "+", "i0", "v1", "V1"), term, vh._HTML),
-                         'V₁: <span class="rf-unit">[0, v₁]</span> → ℕ')
+        readable = renderer()
+        self.assertEqual(readable.formula("(fXY[f,X,N])", as_html=False), "f: X → ℕ")
+        self.assertEqual(readable.formula("(sequence[N,+,i0,v1,V1])", as_html=False), "V₁: [0, v₁] → ℕ")
+        self.assertEqual(readable.formula("(sequence[N,+,i0,v1,V1])"),
+                         '<span class="rf-nb">V<sub>1</sub>: <span class="rf-unit">[0, v<sub>1</sub>]</span> → '
+                         '<span class="bb-N">ℕ</span></span>')
+        self.assertEqual(readable.formula("!(fXY[f,X,N])", as_html=False), "¬(f: X → ℕ)")
+        self.assertEqual(readable._atom(parse_mpl("(fXY[f,X,N])"), False, {}, vh._Caption({}, vh._TEXT))[1], vh._TYPE)
         with self.assertRaises(AssertionError):
-            vh._function_type("fXY", ("f", "X"), term, vh._TEXT)
+            readable.formula("(fXY[f,X])", as_html=False)
 
     def test_formula_strengths(self):
         readable = renderer()
@@ -624,7 +748,7 @@ class GeneratorCaptionTests(unittest.TestCase):
         from configuration_reader import configuration_reader
         self.gen = gen
         root = Path(__file__).resolve().parents[1]
-        expression_utils.set_configuration(configuration_reader(root / "files/config/ConfigVisu.json"))
+        expression_utils.set_configuration(configuration_reader(root / "files/runs/main/configs/ConfigVisu.json"))
         self.saved = gen._readable_form_for_render
         gen._readable_form_for_render = renderer()
 
@@ -710,7 +834,7 @@ class NamedTemplateTests(unittest.TestCase):
     """Every named definition reads through its own template, never unfolded."""
 
     def setUp(self):
-        self.readable = vh.ReadableForm(dict(DEFINITIONS, **NAMED_INSIDE), ANCHORS)
+        self.readable = vh.ReadableForm(dict(DEFINITIONS, **NAMED_INSIDE), ANCHORS, NOTATIONS, slot_letters=SLOT_LETTERS)
 
     def read(self, expression, as_html=False):
         return self.readable.formula(expression, as_html=as_html)
@@ -778,7 +902,7 @@ class NamedTemplateTests(unittest.TestCase):
 
     def test_numbered_unfolding_stops_at_named_definitions(self):
         self.assertEqual(self.read("(existence40[N])"),
-                         "∃ y₁ ∈ ℕ: (∃ primes p₀ ≥ p₁ ≥ … ≥ pₖ: y₁ = ∏(i=0..k) pᵢ)")
+                         "∃ n̂ ∈ ℕ: (∃ primes p₀ ≥ p₁ ≥ … ≥ pₖ: n̂ = ∏(i=0..k) pᵢ)")
         self.assertEqual(self.read("(and41[N,V1,v1])"), "V₁ is non-increasing ∧ v₁ is a value of V₁")
 
     def test_named_definition_without_template_asserts(self):
@@ -790,8 +914,10 @@ class NamedTemplateTests(unittest.TestCase):
     def test_html_keeps_relations_and_units_whole(self):
         html = self.read("(divisorSet[N,+,*,i2,v1,V1])", as_html=True)
         self.assertTrue(html.startswith('<span class="rf-nb">'))
-        self.assertIn('<span class="rf-unit">{d ∈ <span class="bb-N">ℕ</span> : 2 ≤ d ≤ v<sub>1</sub>, '
-                      'd ∣ v<sub>1</sub>}</span>', html)
+        # A long set may break between its conditions, each kept whole.
+        self.assertIn('<span class="rf-unit">{d ∈ <span class="bb-N">ℕ</span> :</span> '
+                      '<span class="rf-unit">2 ≤ d ≤ v<sub>1</sub>,</span> '
+                      '<span class="rf-unit">d ∣ v<sub>1</sub>}</span>', html)
         factorization = self.read("(hasPrimeFactorization[N,s,+,*,i0,i1,i2,v1])", as_html=True)
         self.assertIn("p<sub>0</sub>", factorization)
         self.assertIn("p<sub>k</sub>", factorization)
@@ -806,10 +932,10 @@ class NamedTemplateTests(unittest.TestCase):
                       'V<sub>1</sub>(i)', product)
 
     def test_template_bound_names_never_meet_page_names(self):
-        # A name a template binds comes from the template letters, which no
-        # proof page uses for a variable (v, w, V, W, y, Y with digits, a
-        # fold's index i); every page-style name in a reading is an argument.
-        # A template's product binds its own index i, as every fold does.
+        # A name a notation binds is never a letter the proof pages use for a
+        # variable (v, w, V, W, y, Y with digits; Compile refuses them), so
+        # every page-style name in a reading is an argument. A notation's
+        # product binds its own index i, as every fold does.
         samples = {
             "residual": "(residual[v1,v2,v3,+])", "infiniteSequence": "(infiniteSequence[V1,N])",
             "constSeq": "(constSeq[N,+,V1,i0,v1,V2,v2])", "nonInterval": "(nonInterval[N,s,+,V1,v1,V2,v2,v3])",
@@ -823,7 +949,6 @@ class NamedTemplateTests(unittest.TestCase):
             "hasPrimeFactorization": "(hasPrimeFactorization[N,s,+,*,i0,i1,i2,v1])",
             "limitSet": "(limitSet[N,+,V1,v2,V2])",
         }
-        self.assertEqual(set(samples) - {"limitSet"}, set(vh._NAMED_TEMPLATES))
         page_name = re.compile(r"[vwyVWY][₀₁₂₃₄₅₆₇₈₉]+")
         for head, expression in samples.items():
             arguments = {vh.display_token(token, vh._TEXT) for token in parse_mpl(expression).arguments}
@@ -835,18 +960,278 @@ class NamedTemplateTests(unittest.TestCase):
                     self.assertIsNone(re.search(r"(?<!\w)[vwyVWYi](?!\w)", bare), text)
                     bound = [group for group in re.findall(r"[∃∄] (?:primes )?([^:]+):", text)]
                     bound += re.findall(r"\{(\w) ∈", text)
+                    # A reading's own letters never are those of the expression's variables.
+                    variable_letters = {token[0] for token in parse_mpl(expression).arguments if token[:1].isalpha()}
                     for group in bound:
                         letters = set(re.findall(r"[A-Za-z]", group.split("∈")[0]))
-                        self.assertTrue(letters <= vh._TEMPLATE_LETTERS, text)
+                        self.assertFalse(letters & variable_letters, text)
 
-    def test_subscript_spelling(self):
-        self.assertEqual(vh._TEXT.subscript("p", "0"), "p₀")
-        self.assertEqual(vh._TEXT.subscript("p", "k"), "pₖ")
-        self.assertEqual(vh._HTML.subscript("p", "k"), "p<sub>k</sub>")
+    def test_script_spelling(self):
+        self.assertEqual(vh._TEXT.script("0", False), "₀")
+        self.assertEqual(vh._TEXT.script("k", False), "ₖ")
+        self.assertEqual(vh._TEXT.script("2", True), "²")
+        self.assertEqual(vh._HTML.script("k", False), "<sub>k</sub>")
+        self.assertEqual(vh._HTML.script("2", True), "<sup>2</sup>")
         with self.assertRaises(AssertionError):
-            vh._TEXT.subscript("p", "m")
+            vh._TEXT.script("q", False)
+
+
+class NotationLayoutTests(unittest.TestCase):
+    """A notation's template laid out with an atom's arguments (`ReadableForm._read` and its helpers)."""
+
+    def setUp(self):
+        self.notations = vh.reading_notations([
+            ("pair", ["a", "b", "M"], {"reads": r"{M} = \mbox{\{{a}, {b}\}}"}),
+            ("both", ["f", "a", "b"], {"reads": r"{f}({a}) = {b} \land {a} \in {b}", "negated": r"\neg {a}"}),
+            ("lines", ["n", "P", "k"], {"reads": r"{n} = \prod_{j=0}^{{k}} {P}(j) \\ \text{with } {P}(0) \ge {P}({k})"}),
+            ("quantified", ["a", "b"], {"reads": r"\exists m: {a} \cdot m = {b}"}),
+            ("restricted", ["f", "n", "g"], {"reads": r"{g} = {f}|_{\le {n}}"}),
+            ("arith", ["a", "b", "c", "op"], {"reads": r"{a} {op} {b} \cdot {c} = 0"}),
+            ("sentence", ["a"], {"reads": r"{a} \text{ is odd}"}),
+            ("total", ["f", "n", "m", "p"], {"reads": r"\sum_{i={n}}^{{m}} {f}(i) = {p}"}),
+            ("scripted", ["x"], {"reads": r"p_0 \le {x}^2"}),
+        ])
+        self.text = vh.ReadableForm({}, {}, self.notations)
+        self.html = vh.ReadableForm({}, {}, self.notations, structured_implications=True)
+        self.caption = vh._Caption({}, vh._TEXT)
+
+    def reads(self, name):
+        return self.notations[name][1]["reads"]
+
+    def test_reading_notations(self):
+        self.assertEqual(self.notations["in"][0], ("1", "2"))
+        self.assertEqual(self.notations["pair"][0], ("a", "b", "M"))
+        self.assertEqual(self.reads("sentence"),
+                         (notation_template.Slot("a"), notation_template.Space(), notation_template.Words(" is odd")))
         with self.assertRaises(AssertionError):
-            vh._TEXT.subscript("y", "1")
+            vh.reading_notations([("bad", ["a"], {"reads": r"\foo {a}"})])
+
+    def test_atom_reading_and_units(self):
+        self.assertEqual(self.text.atom_reading("pair", ["v1", "i2", "V1"], as_html=False), "V₁ = {v₁, 2}")
+        self.assertEqual(self.html.atom_reading("pair", ["v1", "i2", "V1"]),
+                         '<span class="rf-nb">V<sub>1</sub> = <span class="rf-unit">{v<sub>1</sub>, 2}</span></span>')
+        self.assertEqual(self.text.atom_reading("pair", ["a", "b", "M"], negated=True, as_html=False), "¬(M = {a, b})")
+
+    def test_parts_lines_binders_and_strengths(self):
+        self.assertEqual(self.text._read(self.reads("both"), {"f": "s", "a": "v1", "b": "V1"}, {}, self.caption),
+                         ("s(v₁) = V₁ ∧ v₁ ∈ V₁", vh._AND))
+        html = self.html.atom_reading("both", ["s", "v1", "V1"])
+        self.assertIn("rf-conjunction", html)
+        self.assertEqual(html.count('<span class="rf-nb">'), 2)
+        self.assertEqual(self.text.atom_reading("both", ["s", "v1", "V1"], negated=True, as_html=False), "¬ v₁")
+        self.assertEqual(self.text._read(self.reads("lines"), {"n": "v1", "P": "V1", "k": "v2"}, {}, self.caption),
+                         ("v₁ = ∏(j=0..v₂) V₁(j) with V₁(0) ≥ V₁(v₂)", vh._AND))
+        self.assertIn("rf-continued", self.html.atom_reading("lines", ["v1", "V1", "v2"]))
+        self.assertEqual(self.text._read(self.reads("quantified"), {"a": "v1", "b": "v2"}, {}, self.caption),
+                         ("∃ m: v₁ · m = v₂", vh._QUANTIFIED))
+        self.assertEqual(self.html.atom_reading("quantified", ["v1", "v2"]).count('<span class="rf-nb">'), 2)
+        self.assertEqual(self.text._read(self.reads("restricted"), {"f": "V1", "n": "v1", "g": "V2"}, {}, self.caption,
+                                         negate=True), ("¬(V₂ = V₁|≤ v₁)", vh._RELATION))
+        self.assertIn('<span class="rf-unit">V<sub>1</sub>|<sub>≤ v<sub>1</sub></sub></span>',
+                      self.html.atom_reading("restricted", ["V1", "v1", "V2"]))
+
+    def test_terms_operations_and_words(self):
+        sums = {"v1": vh._Operation("+", vh._Leaf("v2"), vh._Leaf("v3"))}
+        arith = self.reads("arith")
+        self.assertEqual(self.text._read(arith, {"a": "v1", "b": "v4", "c": "v5", "op": "+"}, sums, self.caption)[0],
+                         "(v₂ + v₃) + v₄ · v₅ = 0")
+        self.assertEqual(self.text._read(arith, {"a": "v1", "b": "v4", "c": "v5", "op": "f"}, sums, self.caption)[0],
+                         "f(v₂ + v₃, v₄) · v₅ = 0")
+        self.assertEqual(self.text._read(self.reads("sentence"), {"a": "v1"}, sums, self.caption)[0], "(v₂ + v₃) is odd")
+        self.assertEqual(self.text._read(self.reads("sentence"), {"a": "v9"}, sums, self.caption)[0], "v₉ is odd")
+        self.assertEqual(self.text._word(vh._Apply(vh._Leaf("s"), vh._Leaf("v1")), self.caption), "s(v₁)")
+        self.assertEqual(self.text._word(vh._Big("+", "f", vh._Leaf("i0"), vh._Leaf("v1")), self.caption),
+                         "(∑(i=0..v₁) f(i))")
+        total = self.reads("total")
+        self.assertEqual(self.text._read(total, {"f": "id", "n": "i1", "m": "v1", "p": "v2"}, {}, self.caption)[0],
+                         "∑(i=1..v₁) i = v₂")
+        self.assertEqual(self.text._read(total, {"f": "V1", "n": "i1", "m": "v1", "p": "v2"}, {}, self.caption)[0],
+                         "∑(i=1..v₁) V₁(i) = v₂")
+        self.assertEqual(self.text._read(self.reads("scripted"), {"x": "v1"}, {}, self.caption)[0], "p₀ ≤ v₁²")
+        self.assertIn("<sub>0</sub>", self.html.atom_reading("scripted", ["v1"]))
+
+    def test_side_operand_and_tree(self):
+        nodes = list(notation_template.parse(r"{f}({a}) + 2 \cdot {b} = 0", ["f", "a", "b"])[0])
+        arguments = {"f": "s", "a": "v1", "b": "v2"}
+        term, end = self.text._side(nodes, 0, arguments, {})
+        self.assertEqual(term, vh._Operation("+", vh._Apply(vh._Leaf("s"), vh._Leaf("v1")),
+                                             vh._Operation("*", vh._Leaf("2"), vh._Leaf("v2"))))
+        self.assertEqual(nodes[vh._skip_spaces(nodes, end)], notation_template.Glyph("="))
+        self.assertEqual(self.text._operand(nodes, 0, arguments, {"v1": vh._Leaf("v7")}),
+                         (vh._Apply(vh._Leaf("s"), vh._Leaf("v7")), 4))
+        leaves = [vh._Leaf("a"), vh._Leaf("b"), vh._Leaf("c")]
+        self.assertEqual(vh._operation_tree(leaves, ["+", "+"]),
+                         vh._Operation("+", vh._Operation("+", leaves[0], leaves[1]), leaves[2]))
+        self.assertEqual(vh._operation_tree(leaves, ["+", "*"]),
+                         vh._Operation("+", leaves[0], vh._Operation("*", leaves[1], leaves[2])))
+
+    def test_big_body(self):
+        nodes = list(notation_template.parse(r"\sum_{i=0}^{{m}} {f}(i) = 1", ["f", "m"])[0])
+        self.assertEqual(self.text._big_body(nodes, 1, nodes[0], {"f": "id", "m": "v1"}, {}, self.caption), ("i", 6))
+        self.assertEqual(self.text._big_body(nodes, 1, nodes[0], {"f": "V1", "m": "v1"}, {}, self.caption), ("V₁(i)", 6))
+
+    def test_template_helpers(self):
+        nodes = list(notation_template.parse(r"\exists m: ({a} \land {b}) \land {c} : {a} \to {b}", ["a", "b", "c"])[0])
+        binder, body = vh._template_binder(nodes)
+        self.assertEqual(binder[-1], notation_template.Glyph(":"))
+        parts = vh._template_split(body, notation_template.Glyph("∧"))
+        self.assertEqual(len(parts), 2)   # the ∧ inside the brackets does not split
+        self.assertTrue(vh._template_type(parts[1]))
+        self.assertFalse(vh._template_type(parts[0]))
+        self.assertEqual(vh._template_binder([notation_template.Slot("a")]), (None, [notation_template.Slot("a")]))
+        lines = notation_template.parse(r"{a} \\ {b}", ["a", "b"])[0]
+        self.assertEqual(vh._template_split(lines, notation_template.Break()),
+                         [[notation_template.Slot("a")], [notation_template.Slot("b")]])
+        self.assertEqual(vh._bracket_step(notation_template.Glyph("[")), 1)
+        self.assertEqual(vh._bracket_step(notation_template.Glyph(")")), -1)
+        self.assertEqual(vh._bracket_step(notation_template.Slot("a")), 0)
+        self.assertTrue(vh._starts_operand(notation_template.Letters("m")))
+        self.assertFalse(vh._starts_operand(notation_template.Glyph("(")))
+        words = list(notation_template.parse(r"{a} \text{ is } {b}", ["a", "b"])[0])
+        self.assertEqual(vh._skip_spaces(words, 1), 2)
+        self.assertTrue(vh._beside_words(words, 0, 1))
+        self.assertTrue(vh._beside_words(words, 4, -1))
+        self.assertFalse(vh._beside_words(words, 0, -1))
+        self.assertEqual(vh._template_operator([notation_template.Name("mod")], 0, {}), "mod")
+        self.assertEqual(vh._template_operator([notation_template.Slot("op")], 0, {"op": "*"}), "*")
+        self.assertIsNone(vh._template_operator([notation_template.Glyph("=")], 0, {}))
+        self.assertIsNone(vh._template_operator([], 0, {}))
+
+    def test_continued_lines_and_product_index(self):
+        html = vh._continued_lines(["a", "b", "c"])
+        self.assertEqual(html.count("rf-continued"), 2)
+        self.assertTrue(html.startswith("<span class='rf-lines'><span class='rf-line'>a</span>"))
+        with self.assertRaises(AssertionError):
+            vh._continued_lines(["a"])
+        self.assertEqual(vh._TEXT.big_operator("∏", "0", "k", "p", "j"), "∏(j=0..k) p")
+        self.assertIn('<span class="rf-big-lo">j = 0</span>', vh._HTML.big_operator("∏", "0", "k", "p", "j"))
+
+
+
+class BookNameCaptionTests(unittest.TestCase):
+    """Captions name bound variables as the books do: slot letters with the bound mark (D-669)."""
+
+    T = "̂"
+
+    def test_an_expansion_names_its_witness_by_its_slot(self):
+        # existence3[N,n,s]: some witness typed in N whose successor is n; it fills in2's input.
+        form = vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS, slot_letters=only({"in2": (("x",), ("y",), ())}))
+        text = form.formula("(existence3[N,n,s])", as_html=False)
+        self.assertIn("x" + self.T, text)
+        self.assertNotRegex(text, r"[yY][₀-₉]")
+
+    def test_a_taken_name_gets_the_next_free_letter_then_an_index(self):
+        taken = "x" + vh.TILDE
+        expression = "(>[" + taken + "](in[" + taken + ",N])(existence3[N," + taken + ",s]))"
+        form = vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS, slot_letters=only({"in2": (("x",), ("y",), ())}))
+        self.assertIn("x" + self.T + "₁", form.formula(expression, as_html=False))
+        form = vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS, slot_letters=only({"in2": (("x", "z"), ("y",), ())}))
+        text = form.formula(expression, as_html=False)
+        self.assertIn("z" + self.T, text)
+        self.assertNotIn("x" + self.T + "₁", text)
+
+    def test_the_slots_of_in_and_equality_name_last(self):
+        # The witness stands in in's first slot before in2's input; in2's letters name it all the same.
+        form = vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS,
+                               slot_letters=only({"in": (("t",), ("X",)), "in2": (("x",), ("y",), ())}))
+        text = form.formula("(existence3[N,n,s])", as_html=False)
+        self.assertIn("x" + self.T, text)
+        self.assertNotIn("t" + self.T, text)
+
+    def test_without_slot_letters_a_caption_stops(self):
+        form = vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS, slot_letters=only({}))
+        with self.assertRaises(AssertionError) as stop:
+            form.formula("(existence3[N,n,s])", as_html=False)
+        self.assertIn("stands in no named slot", str(stop.exception))
+        # A head that is neither a configured MPL nor a compiled name stops it too.
+        with self.assertRaises(AssertionError):
+            vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS).formula("(existence3[N,n,s])", as_html=False)
+
+    def test_a_readings_own_letters_are_numbered_beside_the_variables(self):
+        form = vh.ReadableForm(DEFINITIONS, ANCHORS, NOTATIONS)
+        # bez1 reads "∃ m, n ∈ ℕ: a · m = b · n ± 1"; its arguments n and m make the reading number its m and n.
+        self.assertEqual(form.formula("(bez1[N,+,*,i1,n,m])", as_html=False), "∃ m₁, n₁ ∈ ℕ: n · m₁ = m · n₁ ± 1")
+        # The index skips one a variable of the caption holds.
+        self.assertEqual(form.formula("(bez1[N,+,*,i1,n,m₁])", as_html=False), "∃ m₂, n₁ ∈ ℕ: n · m₂ = m₁ · n₁ ± 1")
+        self.assertEqual(form.formula("(bez1[N,+,*,i1,a,b])", as_html=False), "∃ m, n ∈ ℕ: a · m = b · n ± 1")
+
+    def test_a_letter_in_a_script_is_numbered_inside_it(self):
+        nodes, problems = notation_template.parse(r"\exists p_k: {a} = k", ("a",))
+        self.assertEqual(problems, [])
+        mapping = vh._reading_letter_map(nodes, {"k"}, {"k", "k₁"})
+        self.assertEqual(mapping, {"k": 2})
+        renamed = vh._renamed_template(nodes, mapping)
+        self.assertIn(notation_template.Script("k2", False), renamed)
+        self.assertIn(notation_template.Letters("k₂"), renamed)
+        self.assertEqual(vh._reading_letter_map(nodes, {"q"}, set()), {})
+
+    def test_names_in_expressions(self):
+        self.assertEqual(vh._names_in(parse_mpl("(>[a](in[a,N])!(in2[a,b,s]))")), {"a", "N", "b", "s"})
+
+    def test_slot_letters_from_the_config(self):
+        self.assertEqual(vh.reading_letters([("in3", ("1", "2", "3", "4"), {"1": ("a", "b"), "2": ("b",), "3": ("c",)}),
+                                             ("in", ("1", "2"), {})]),
+                         {"in3": (("a", "b"), ("b",), ("c",), ()), "in": ((), ())})
+
+
+class HyphenatedWordTests(unittest.TestCase):
+    """The words of a notation's `\\text{…}`: a hyphenated word never breaks at its hyphen (`_Spelling.words`)."""
+
+    def setUp(self):
+        self.notations = vh.reading_notations([
+            ("adder", ["a", "b"], {"reads": r"{a} \text{ is a ripple-carry adder on } {b}"}),
+            ("minus", ["a", "b"], {"reads": r"{b} = {a} - 1"}),
+            ("tight", ["a", "b"], {"reads": r"{b} = {a}-1"}),
+        ])
+        self.html = vh.ReadableForm({}, {}, self.notations, structured_implications=True)
+        self.text = vh.ReadableForm({}, {}, self.notations)
+
+    def test_a_hyphenated_word_is_one_unit_in_html(self):
+        self.assertEqual(vh._HTML.words(" is a ripple-carry adder on "),
+                         ' is a <span class="rf-unit">ripple-carry</span> adder on ')
+        self.assertEqual(vh._HTML.words("ripple-carry"), '<span class="rf-unit">ripple-carry</span>')
+        self.assertEqual(vh._HTML.words("an end-to-end 4-bit path"),
+                         'an <span class="rf-unit">end-to-end</span> <span class="rf-unit">4-bit</span> path')
+        self.assertIn('is a <span class="rf-unit">ripple-carry</span> adder on',
+                      self.html.atom_reading("adder", ["v1", "V1"]))
+
+    def test_other_hyphens_and_plain_words_are_literal_text(self):
+        for words in (" is odd", " -n ", "n - 1", "odd -", "a - b < c"):
+            self.assertEqual(vh._HTML.words(words), vh._HTML.text(words))
+        self.assertEqual(vh._HTML.words("a - b < c"), "a - b &lt; c")
+        self.assertEqual(vh._TEXT.words(" is a ripple-carry adder on "), " is a ripple-carry adder on ")
+        self.assertEqual(self.text.atom_reading("adder", ["v1", "V1"], as_html=False), "v₁ is a ripple-carry adder on V₁")
+
+    def test_a_minus_in_a_formula_is_unchanged(self):
+        for name, formula in (("minus", "v<sub>2</sub> = v<sub>1</sub> - 1"), ("tight", "v<sub>2</sub> = v<sub>1</sub>-1")):
+            html = self.html.atom_reading(name, ["v1", "v2"])
+            self.assertIn(formula, html)
+            self.assertNotIn("rf-unit", html)
+
+
+class MarkSpellingTests(unittest.TestCase):
+    """Marked letters and digits on the pages: marks stand clear of the base (D-669)."""
+
+    def test_marked_letters_take_a_placing_font_and_keep_their_marks(self):
+        T, H = "̃", "̂"
+        self.assertEqual(vh._html_marks("X" + T), '<span class="rf-acc">X' + T + "</span>")
+        self.assertEqual(vh._html_marks("a" + H + T + " &amp; b"), '<span class="rf-acc">a' + H + T + "</span> &amp; b")
+        self.assertEqual(vh._HTML.indexed("x" + T, "1", 0), '<span class="rf-acc">x' + T + "</span><sub>1</sub>")
+        self.assertEqual(vh._TEXT.text("X" + T), "X" + T)
+
+    def test_marked_digits_are_drawn_with_spacing_marks(self):
+        self.assertEqual(vh._html_marks("1̂"), '<span class="rf-acc-digit" data-acc="ˆ">1</span>')
+        self.assertEqual(vh._html_marks("12 x"), "12 x")
+
+    def test_the_books_read_slot_letters_from_the_configuration(self):
+        import expression_utils
+        import generate_full_proof_graph as gen
+        from configuration_reader import configuration_reader
+        expression_utils.set_configuration(configuration_reader(ROOT / "files" / "runs" / "main" / "configs" / "ConfigVisu.json"))
+        letters = gen._slot_letters()
+        self.assertEqual(letters, SLOT_LETTERS)
+        self.assertEqual(letters["fXY"], (("f", "g", "h"), ("X", "Y", "Z"), ("Y", "Z", "X")))
+        self.assertEqual(letters["in3"][3], ())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,28 @@
+(preorder[N,+,i1,m])	main	implication	(>[b](in[b,N])(>[](in3[i1,b,m,+])(preorder[N,+,i1,m])))	main	(in3[i1,c,m,+])	main	(in[c,N])	main
+(>[b](in[b,N])(>[](in3[i1,b,m,+])(preorder[N,+,i1,m])))	main	expansion	(implication39[N,i1,m,+])	main
+(implication39[N,i1,m,+])	main	reformulation for integration >[bound]	!(>[d](in[d,N])!(in3[i1,d,m,+]))_integration_goal	main
+!(>[d](in[d,N])!(in3[i1,d,m,+]))_integration_goal	main	expansion for integration	(preorder[N,+,i1,m])_integration_goal	main
+(in3[i1,c,m,+])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,c̃](in3[ã,i1,c̃,+])(in3[i1,ã,c̃,+])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[c,i1,m,+])	main
+(in3[c,i1,m,+])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x̃,ỹ](in2[x̃,ỹ,s])(in3[x̃,i1,ỹ,+])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in2[c,m,s])	main
+(in[c,N])	main	disintegration	!(>[c](in[c,N])!(in2[c,m,s]))	main
+(in2[c,m,s])	main	disintegration	!(>[c](in[c,N])!(in2[c,m,s]))	main
+!(>[c](in[c,N])!(in2[c,m,s]))	main	expansion	(inSequence[N,m,s])	main
+(inSequence[N,m,s])	main	implication	(>[]!(=[i0,m])(inSequence[N,m,s]))	main	!(=[i0,m])	main
+(>[]!(=[i0,m])(inSequence[N,m,s]))	main	expansion	(implication5099[i0,m,N,s])	main
+(implication5099[i0,m,N,s])	main	disintegration	!(&!(inSequence[N,m,s])!(=[i0,m]))	main
+!(&!(inSequence[N,m,s])!(=[i0,m]))	main	expansion	(or3[N,m,s,i0])	main
+(or3[N,m,s,i0])	main	equality1	(or3[N,m_copy,s,i0])	main	(=[m_copy,m])	main
+(=[m_copy,m])	main	symmetry of equality	(=[m,m_copy])	main
+(or3[N,m_copy,s,i0])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[p̃](in[p̃,N])(or3[N,p̃,s,i0])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in[m_copy,N])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[](NaturalNumbers[N,i0,s,+,*])(>[](in2[i0,i1,s])(AnchorPeano[N,i0,s,+,*,i1])))	main	(NaturalNumbers[N,i0,s,+,*])	main	(in2[i0,i1,s])	main
+(>[](NaturalNumbers[N,i0,s,+,*])(>[](in2[i0,i1,s])(AnchorPeano[N,i0,s,+,*,i1])))	main	expansion	(implication36[N,i0,s,+,*,i1])	main
+(implication36[N,i0,s,+,*,i1])	main	reformulation for integration and	(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))_integration_goal	main
+(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))_integration_goal	main	expansion for integration	(AnchorPeano[N,i0,s,+,*,i1])_integration_goal	main
+(in[m_copy,N])	main	equality1	(in[m,N])	main	(=[m,m_copy])	main
+(=[m,m_copy])	main	variable copy
+!(=[i0,m])	main	task formulation
+(in[m,N])	main	task formulation
+(NaturalNumbers[N,i0,s,+,*])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(in2[i0,i1,s])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

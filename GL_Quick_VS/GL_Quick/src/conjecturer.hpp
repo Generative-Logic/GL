@@ -2,26 +2,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschraenkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 #include <string>
@@ -31,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <tuple>
+#include <utility>
 #include <regex>
 #include <filesystem>
 #include <atomic>
@@ -338,8 +322,7 @@ using BinarySeqsMap = std::map<int, std::vector<std::vector<int>>>;
 /// `in3`, `fold`, ...). Carries the structural shape (arity,
 /// definition-set types per position, MPL text), the combinatorial
 /// budget (count caps, size caps), and the per-expression policy
-/// flags (negation allowed, may-constitute-existence-head,
-/// existence-variable position, allowed-for-existence positions).
+/// flag (negation allowed).
 ///
 /// @see `Conjecturer::loadConfiguration` (`conjecturer.cpp`) for
 ///      the JSON parser.
@@ -368,13 +351,13 @@ struct ExpressionDescription {
     /// @brief Cap on copies of this expression in one conjecture.
     int max_count_per_conjecture = 0;
 
-    /// @brief Pre-existence size cap. Applies at current
+    /// @brief Chain size cap while a candidate grows. Applies at the
     ///        `checkComplexityPerOp` call sites.
-    int max_size_expression_before_existence = 0;
+    int max_size_expression_building = 0;
 
-    /// @brief Post-existence size cap. Applies after
-    ///        `reformulateToExistenceHead`, pre-emission.
-    int max_size_expression_after_existence = 0;
+    /// @brief Size cap of the anchored candidate, checked before
+    ///        emission (`passesMaxSizeFinished`).
+    int max_size_expression_finished = 0;
 
     /// @brief Minimum size for an expression carrying this head.
     int min_size_expression = 1;
@@ -393,20 +376,28 @@ struct ExpressionDescription {
     ///        `definition_sets`.
     std::vector<int> indices_output_args;
 
-    /// @brief May this expression appear negated as `!(...)`?
+    /// @brief May a premise of this expression appear negated as
+    ///        `!(...)`? (`generateNegatedPremiseVariants`)
     bool allow_negation = false;
 
-    /// @brief May this expression head an existence?
-    bool allow_to_constitute_existence = false;
+    /// @brief May a conclusion of this expression appear negated as
+    ///        `!(...)`? (`generateNegatedConclusionVariants`,
+    ///        D-647)
+    bool allow_negated_conclusion = false;
 
-    /// @brief Which 1-based position carries the bound variable in
-    ///        an existence node. `-1` means unset.
-    int existence_variable_position = -1;
+    /// @brief May a premise of this expression stand positive? When
+    ///        false, the expression is a premise only in negated form
+    ///        (`holdsBarredPositivePremise`,
+    ///        D-709); its conclusions are not
+    ///        affected.
+    bool allow_positive_premise = true;
 
-    /// @brief 1-based positions eligible to be existentially
-    ///        wrapped when this expression is an ungrounded
-    ///        operator head.
-    std::vector<int> allowed_for_existence;
+    /// @brief For a relation (two input arguments, no output): does it
+    ///        keep its meaning when its two inputs are exchanged? Read
+    ///        from the config's `symmetric` field, which every relation
+    ///        states; `false` for every other expression. Read by the
+    ///        totality addon (`totalityQualifyingRelations`).
+    bool symmetric = false;
 };
 
 /// @brief Top-level conjecturer parameters loaded from
@@ -416,21 +407,11 @@ struct ExpressionDescription {
 /// One instance per `Conjecturer` (immutable after construction).
 /// Drives every cascade-filter threshold: how many simple
 /// expressions per conjecture, how big a single arg-mapping table
-/// may be, per-def-set complexity caps pre- and post-existence, and
+/// may be, per-def-set complexity caps while building and of the finished conjecture, and
 /// a small handful of policy flags.
-///
-/// @warning `apply_in_premise_filter` is **dead code** — declared
-///          and loaded but never consulted by `passesInPremiseFilter`
-///          or its callsites. SwDD `OPEN-9` records the gap. Until
-///          either the flag is reconnected or removed, treat its
-///          value as informational only.
 ///
 /// @see `Conjecturer::loadConfiguration` (`conjecturer.cpp`) for
 ///      the JSON loader.
-/// @see `Conjecturer::passesInPremiseFilter` (`conjecturer.cpp`)
-///      for the `in[...]` cnt-shape rules and the
-///      [D-23](../../docs/agentic_swdd/40_decisions.md#d-23)
-///      anchor-membership-axiom rejection.
 struct ConfigurationParameters {
     /// @brief Lower bound for `nse` iteration. Setting `1` enables
     ///        the preliminary single-expression-anchor pass
@@ -465,11 +446,11 @@ struct ConfigurationParameters {
     ///        gate consumed by `checkDefSetsPriorToConnection`).
     std::map<std::string, int> max_values_for_def_sets_prior_connection;
 
-    /// @brief Per-type complexity cap pre-existence reformulation
+    /// @brief Per-type complexity cap while candidates grow
     ///        (consumed by `checkComplexityLevelForDefSets`).
-    std::map<std::string, int> max_complexity_if_anchor_parameter_connected_before_existence;
+    std::map<std::string, int> max_complexity_if_anchor_parameter_connected_building;
 
-    /// @brief Per-type after-existence cap as a 2-tuple
+    /// @brief Per-type cap of the finished conjecture as a 2-tuple
     ///        `[complexity, arity_sum]`.
     ///
     /// @details
@@ -483,9 +464,9 @@ struct ConfigurationParameters {
     /// arity-sums) to disable the new dimension for that type.
     /// JSON shape: `[a, b]`; legacy int values auto-promote to
     /// `[int, 100]`. See SwDD chapter `02_conjecturer.md` section
-    /// *passesComplexityAfterExistence* and decision
+    /// *passesComplexityFinished* and decision
     /// [D-23](../../docs/agentic_swdd/40_decisions.md#d-23).
-    std::map<std::string, std::pair<int, int>> max_complexity_if_anchor_parameter_connected_after_existence;
+    std::map<std::string, std::pair<int, int>> max_complexity_if_anchor_parameter_connected_finished;
 
     /// @brief Length cap for binary-sequence enumeration in
     ///        negation variants.
@@ -503,21 +484,6 @@ struct ConfigurationParameters {
     ///        `Conjecturer::run` are taken.
     bool incubator_mode = false;
 
-    /// @brief Gate for `passesInPremiseFilter` — the Peano-motivated
-    ///        `(in[x, X])` shape restriction.
-    ///
-    /// @warning Currently **dead code**. The flag is loaded but
-    ///          never consulted; `passesInPremiseFilter` always
-    ///          runs when `hasIn` is true regardless of this flag.
-    ///          See SwDD `OPEN-9` for history. Configs (e.g.
-    ///          `ConfigGauss.json`) that set this to `false` rely
-    ///          on Gauss conjectures carrying `in[...]` only at the
-    ///          head — where `hasIn` short-circuits the function —
-    ///          for the restriction to appear inactive.
-    ///          Reconnecting the gate is a one-line fix at the top
-    ///          of `passesInPremiseFilter`.
-    bool apply_in_premise_filter = true;
-
     /// @brief Per-def-set cap on the number of DISTINCT anchor-slot
     ///        values of that type allowed to appear as arguments in
     ///        non-anchor leaves of a conjecture.
@@ -532,6 +498,58 @@ struct ConfigurationParameters {
     /// keep double-digit identities alive. Consumed by
     /// `passesMaxDistinctAnchorValuesPerType`.
     std::map<std::string, int> max_distinct_anchor_values_per_type;
+
+    /// @brief Anchor arguments the batch declares commutative
+    ///        operators (`commutative_operators`, e.g. `+`, `*`).
+    ///
+    /// @details
+    /// A declared operator makes the two inputs of an operator atom
+    /// over it interchangeable. The conjecturer then keeps one
+    /// conjecture per class of equal statements
+    /// (`Conjecturer::foldEquivalentConjectures`: input swaps and
+    /// contrapositive pairs), and an open premise argument must be an
+    /// input of such an atom (`Conjecturer::openPremiseArgumentQualifies`).
+    /// The run's compile supplies each law as a conjecture of the
+    /// batch, and the pipeline asserts that the batch proved it.
+    /// Empty: no fold, and open inputs of every operator as before
+    /// (D-626).
+    std::vector<std::string> commutative_operators;
+
+    /// @brief Units the batch declares for its operators
+    ///        (`operator_units`, entries `op=e`, e.g. `+=i0`, `*=i1`).
+    ///
+    /// @details
+    /// Each entry names two anchor arguments: an operator and the number
+    /// that is its unit on both sides, `e op x = x` and `x op e = x` for
+    /// every number `x`. With `operator_zeros` it switches on the settled
+    /// shapes (`Conjecturer::settledShape`): conjectures whose conclusion or
+    /// a premise holds for every number, or whose conclusion the definition
+    /// settles through a premise beside further premises. Empty together
+    /// with `operator_zeros`: no settled shapes (D-764).
+    std::vector<std::string> operator_units;
+
+    /// @brief Zeros the batch declares for its operators
+    ///        (`operator_zeros`, entries `op=z`, e.g. `*=i0`).
+    ///
+    /// @details
+    /// Each entry names two anchor arguments: an operator and the number
+    /// that absorbs it on both sides, `z op x = z` and `x op z = z` for every
+    /// number `x`. See `operator_units` (D-764).
+    std::vector<std::string> operator_zeros;
+
+    /// @brief Whether the batch proves the equivalences of its literals in a
+    ///        round of its own and merges its conjectures through them
+    ///        (`equivalence_round`, D-763).
+    ///
+    /// @details
+    /// On: the conjecturer writes the candidate lemmas of the literal classes
+    /// its pool shows on the fact table (`Conjecturer::writeEquivalenceCandidates`),
+    /// the pipeline proves them in a round of the batch's prover before its
+    /// main run, and the merge mode (`Conjecturer::mergeEquivalentConjectures`)
+    /// keeps one conjecture per statement up to the classes proved both ways.
+    /// Off: none of this. Never on in an incubator batch (the run compile
+    /// refuses it).
+    bool equivalence_round = false;
 };
 
 /// @brief Aggregate configuration record for one conjecturer batch.
@@ -543,9 +561,37 @@ struct ConfigurationParameters {
 /// block lists, the anchor identity, and the I/O folder paths.
 /// Constructed once by `Conjecturer::loadConfiguration`; immutable
 /// thereafter.
+/// @brief The value rule of one argument slot of an MPL: the anchor
+///        arguments the slot never takes, or the only ones it takes.
+///
+/// @details
+/// Written by the run configurator into the compiled config
+/// (`slot_values`) from the batch's slot rules "never" and "only", beside
+/// the exclusion pattern compiled from the same rule. A `never` slot may
+/// still hold a variable of the conjecture; an `only` slot holds one of the
+/// listed anchor arguments and nothing else. Values are anchor argument
+/// numbers: the anchor's `k`-th argument is `k` (counting from one), the
+/// numbering the exclusion patterns use.
+struct SlotValueRule {
+    /// @brief `true` for an `only` rule, `false` for a `never` rule.
+    bool only = false;
+
+    /// @brief The listed anchor argument numbers, ascending.
+    std::vector<int> values;
+};
+
 struct ConfigurationData {
     /// @brief Expression name -> description.
     std::map<std::string, ExpressionDescription> data;
+
+    /// @brief MPL name -> 1-based argument slot -> its value rule
+    ///        (`slot_values` of the compiled config; absent = none).
+    std::map<std::string, std::map<int, SlotValueRule>> slot_values;
+
+    /// @brief MPL name -> 1-based argument slots that hold the same
+    ///        object in every atom of the MPL in one conjecture
+    ///        (`uniform_slots` of the compiled config; absent = none).
+    std::map<std::string, std::vector<int>> uniform_slots;
 
     /// @brief JSON key insertion order; preserved for deterministic
     ///        enumeration in `Conjecturer::run`.
@@ -721,10 +767,9 @@ bool repetitionsExist(const std::string& s);
 /// written only to the archival `reshuffled_mirrored_conjectures.txt`, and the
 /// prover fabricated the reverse direction post-proof as an unproved
 /// `mirrored statement` row. This helper instead folds the mirrors into the
-/// actual prove pool (`conjectures.txt`), exactly as the OR existence/companion
-/// pairs are folded in, so each mirror passes through the counterexample
-/// filter — a false mirror is discarded there — and is proved by the normal
-/// engine. The reverse direction therefore becomes an explicit, genuine proof
+/// actual prove pool (`conjectures.txt`), so each mirror passes through the
+/// counterexample filter — a false mirror is discarded there — and is proved
+/// by the normal engine. The reverse direction therefore becomes an explicit, genuine proof
 /// rather than an assertion.
 ///
 /// Entries are appended in input order, skipping two defined cases that are
@@ -741,6 +786,26 @@ bool repetitionsExist(const std::string& s);
 /// @see D-112 — the decision this helper implements.
 int mergeMirrorConjecturesIntoPool(std::vector<std::string>& pool,
                                    const std::vector<std::string>& mirrors);
+
+/// @brief Bind the one open premise argument of an anchored candidate
+///        at the premise that carries it.
+///
+/// @details
+/// `connectExpressionsInt` binds a chain argument only where two joined
+/// expressions share it, and the anchor attachment binds the anchor's
+/// arguments. A candidate whose anchor mapping leaves one premise
+/// argument unmapped (`Conjecturer::openPremiseArgumentQualifies`)
+/// therefore carries exactly one argument that no block binds. This
+/// helper adds it to the bound list of the first block whose atom
+/// mentions it, keeping that block's bound list in the order the
+/// atom's arguments first mention them, so the candidate binds every
+/// variable (I-4) at the premise where it first occurs
+/// (D-626).
+///
+/// @param buf Block-encoded anchored candidate, rewritten in place.
+/// @pre Exactly one argument of `buf` occurs in an atom and in no
+///      block's bound list, and its atom is not the head block.
+void bindOpenPremiseArgument(IntConjBuf& buf);
 
 /// @brief Parse a definition-set text into a tree plus the list of
 ///        argument ids it references.
@@ -1031,6 +1096,222 @@ int getNumberRemovableArgs(const std::map<std::string,std::string>& mapping);
 ///         otherwise.
 bool mappingGood(const std::map<std::string,std::string>& mapping);
 
+/// @brief Decide whether a generating batch's cleanup of its theorems
+///        folder keeps a file.
+///
+/// @details
+/// Before it writes its lists, the conjecturer empties the batch's
+/// theorems folder of the previous batch's products. Two kinds of file
+/// outlive that cleanup until the run ends: the run-cumulative theorem
+/// records (`theorems.txt`, `compiled_theorems.txt`,
+/// `compressed_out_theorems.txt` with every theorem a compression of the
+/// run removed, which a later batch's `earlierTheoremKeys` reads, the two
+/// externals files, `vacuous_theorems.txt`) and each earlier batch's kept
+/// conjecture lists, `conjectures_<tag>.txt` and
+/// `filtered_conjectures_<tag>.txt`, which `run_modes._keep_batch_lists`
+/// copies after the batch's native run (several batches share one
+/// theorems folder, and a later batch rewrites the plain lists). The run
+/// start clears the kept lists (`run_modes._setup_theorem_folder`).
+///
+/// @param name File name inside the theorems folder (no directory part).
+/// @return `true` when the cleanup keeps the file; `false` when it
+///         removes it.
+bool keptByTheoremsFolderCleanup(const std::string& name);
+
+// ============================================================================
+// Equivalent literals: candidates, round and merge (D-763)
+// ============================================================================
+
+/// @brief The conjecturer's list of the round's candidates: the literal
+///        classes, their lemmas and the addon rows (`writeEquivalenceCandidatesFile`).
+inline constexpr const char* kEquivalenceCandidatesFile = "equivalence_candidates.txt";
+
+/// @brief The round's conjecture list: the lemmas no earlier batch proved,
+///        then the anchor connections the pipeline appends.
+inline constexpr const char* kEquivalenceRoundConjecturesFile = "equivalence_round_conjectures.txt";
+
+/// @brief The round's proved rows, written by the round's prover process
+///        (`run_modes::writeRoundTheorems`) and read by the merge.
+inline constexpr const char* kEquivalenceRoundTheoremsFile = "equivalence_round_theorems.txt";
+
+/// @brief The batch's bridges: every lemma direction the round left
+///        unproved, written by the merge (`Conjecturer::mergeEquivalentConjectures`)
+///        and protected in the batch's main run until it is proved.
+inline constexpr const char* kEquivalenceBridgesFile = "equivalence_bridges.txt";
+
+/// @brief The bridges the merge added to the batch's conjectures as lemma
+///        rows (no conjecture states them): the main run proves them without
+///        broadcast, for the merge alone (D-770).
+inline constexpr const char* kEquivalenceAddedBridgesFile = "equivalence_added_bridges.txt";
+
+/// @brief One premise or the conclusion of a chain of atoms: an atom
+///        `(name[args])` or a negated atom.
+struct ChainLiteral {
+    /// @brief Whether the atom is negated (`!(name[args])`).
+    bool negated = false;
+    /// @brief The atom's expression.
+    std::string name;
+    /// @brief The atom's arguments, in slot order.
+    std::vector<std::string> args;
+};
+
+/// @brief Whether two literals are the same text.
+///
+/// @details
+/// Equal sign, expression and arguments.
+///
+/// @param a One literal.
+/// @param b The other literal.
+/// @return True when the two literals read the same.
+bool operator==(const ChainLiteral& a, const ChainLiteral& b);
+
+/// @brief The MPL text of a literal.
+///
+/// @details
+/// `(name[a,b])`, with a leading `!` when negated: the spelling of a premise
+/// or conclusion in a conjecture row.
+///
+/// @param literal The literal.
+/// @return Its text.
+std::string literalText(const ChainLiteral& literal);
+
+/// @brief Read a literal from its text.
+///
+/// @details
+/// The inverse of `literalText`: an optional `!`, then `(`, the name, `[`,
+/// the comma-separated arguments, `]` and `)`, with nothing after. Reads the
+/// shapes of the candidates file.
+///
+/// @param text A literal's text.
+/// @return The literal.
+/// @invariant A text that is not one literal asserts.
+ChainLiteral parseLiteralText(const std::string& text);
+
+/// @brief Whether an argument of a shape is a shape variable.
+///
+/// @details
+/// A shape (`Conjecturer::literalShape`) keeps the anchor arguments, which
+/// are numbers in a normalized conjecture, and names its variables `x0`,
+/// `x1`, ...: an argument is a variable when it is `x` followed by digits.
+///
+/// @param arg An argument of a shape.
+/// @return True for a shape variable.
+bool isShapeVariable(const std::string& arg);
+
+/// @brief A batch's counterexample facts as truth values of ground atoms.
+///
+/// @details
+/// Read from the anchor's fact files (`parseFactTable`). Every number of a
+/// fact, whatever its copy letter (`i4`, `j4`, `l4`), is written as its
+/// decimal value, so `(preorder[N,+,i4,j4])` is the key `preorder[N,+,4,4]`.
+struct FactTable {
+    /// @brief The largest number of the facts: the largest file suffix.
+    int bound = 0;
+    /// @brief Per anchor slot (0-based): the value the facts give it, a
+    ///        decimal number (`0`, `1`, `2`) or a name (`N`, `+`, `s`).
+    std::vector<std::string> anchorValues;
+    /// @brief Ground atom `name[args]` → its truth value.
+    std::map<std::string, bool> facts;
+};
+
+/// @brief Read the truth values of a batch's counterexample facts.
+///
+/// @details
+/// Every non-empty line of every file is an atom or a negated atom, as the
+/// counterexample filter's fact join reads them (`CeFactJoin::build`
+/// asserts it), and gives its atom's value. An argument made of a letter followed by digits is a number. The
+/// first fact of the batch's anchor gives the slot values; every other fact
+/// of the anchor gives the same ones. The bound is the largest file suffix.
+///
+/// @param files `(suffix, lines)` per fact file (`gl::simpleFactsFilesIn`).
+/// @param anchorName The batch's anchor, for example `AnchorFTA`.
+/// @return The table.
+/// @invariant No files, a line that is no atom or negated atom, no fact of
+///            the anchor, two facts of the anchor with different values, or
+///            an atom true in one line and false in another assert.
+FactTable parseFactTable(const std::vector<std::pair<int, std::vector<std::string>>>& files,
+                         const std::string& anchorName);
+
+/// @brief One member of a literal class and the two lemmas that tie it to
+///        the class's representative.
+///
+/// @details
+/// Shapes are literals over anchor arguments and the variables `x0`, `x1`,
+/// ... in first-occurrence order. The correspondence maps member variable
+/// `i` to the representative's variable `correspondence[i]`: the two shapes
+/// then have the same truth table.
+struct EquivalenceMember {
+    /// @brief The class's number, from 0.
+    int classIndex = 0;
+    /// @brief The class's representative, as a shape.
+    std::string representative;
+    /// @brief The member, as a shape.
+    std::string member;
+    /// @brief Member variable `i` → representative variable.
+    std::vector<int> correspondence;
+    /// @brief Whether an earlier batch proved `forward`.
+    bool forwardEarlier = false;
+    /// @brief The lemma row representative ⇒ member.
+    std::string forward;
+    /// @brief Whether an earlier batch proved `backward`.
+    bool backwardEarlier = false;
+    /// @brief The lemma row member ⇒ representative.
+    std::string backward;
+};
+
+/// @brief Write the candidates file.
+///
+/// @details
+/// One tab-separated line per addon row, `addon<TAB><row>`, then one per
+/// member, `member<TAB><class><TAB><representative><TAB><member><TAB>
+/// <correspondence><TAB><earlier|round><TAB><forward><TAB><earlier|round>
+/// <TAB><backward>`, the correspondence comma-separated.
+///
+/// @param file The file to write.
+/// @param members The classes' members.
+/// @param addons The addon rows of the pool, which take no part in the merge.
+/// @invariant The file opens and is written completely (asserted).
+void writeEquivalenceCandidatesFile(const std::filesystem::path& file,
+                                    const std::vector<EquivalenceMember>& members,
+                                    const std::set<std::string>& addons);
+
+/// @brief Read the candidates file.
+///
+/// @details
+/// The inverse of `writeEquivalenceCandidatesFile`.
+///
+/// @param file The file to read.
+/// @param addons Receives the addon rows.
+/// @return The members, in file order.
+/// @invariant A missing file or a line of another shape asserts.
+std::vector<EquivalenceMember> readEquivalenceCandidatesFile(const std::filesystem::path& file,
+                                                             std::set<std::string>& addons);
+
+/// @brief A conjecture the merge drops, with its reason.
+struct MergeDrop {
+    /// @brief The dropped row.
+    std::string row;
+    /// @brief `twin` (another row states the same up to the classes) or
+    ///        `lemma` (its conclusion equals a premise up to the classes).
+    std::string reason;
+    /// @brief The kept row for `twin`; `<representative>|<member>` of the
+    ///        class for `lemma`.
+    std::string cited;
+};
+
+/// @brief The mirror pairs both of whose rows a pool keeps.
+///
+/// @details
+/// A row `source<TAB>mirror` stays when the pool holds both texts; the fold
+/// of equal statements and the merge drop the pairs of removed rows.
+///
+/// @param rows The `mirror_pairs.txt` rows.
+/// @param pool The kept conjectures.
+/// @return The rows that stay, in their order.
+/// @invariant A row without its tab asserts.
+std::vector<std::string> pruneMirrorPairRows(const std::vector<std::string>& rows,
+                                             const std::set<std::string>& pool);
+
 // ============================================================================
 // Main class
 // ============================================================================
@@ -1073,7 +1354,7 @@ public:
     ///
     /// @details
     /// Steps performed:
-    /// 1. Locate `files/config/Config<anchorId>.json` via
+    /// 1. Locate the batch config `gl::batchConfigPath(anchorId)` via
     ///    search-path walk (the same default search list as the
     ///    prover).
     /// 2. Load the JSON via `loadConfiguration`, populating
@@ -1097,7 +1378,7 @@ public:
     ///                 `"Gauss"`, `"IncubatorPeano"`). The
     ///                 `"Anchor"` prefix is prepended internally
     ///                 where the full name is needed.
-    /// @pre  `files/config/Config<anchorId>.json` exists and is
+    /// @pre  The batch config `gl::batchConfigPath(anchorId)` exists and is
     ///       well-formed JSON.
     /// @post `config_`, `anchor_`, `mappingsMap_`,
     ///       `mappingsMapAnchor_`, `binarySeqsMap_`,
@@ -1116,21 +1397,129 @@ public:
     /// `parameters.max_number_simple_expressions`; for each `nse`
     /// enumerates candidate combinations, runs them through the
     /// filter cascade, reshuffles survivors into canonical form,
-    /// generates mirror variants, and emits OR conjectures via
-    /// `generateOrConjectures()` (config-derived from
-    /// per-expression `allow_to_constitute_existence` flags).
-    /// Final write to:
+    /// generates mirror variants, and adds the typed second
+    /// conjectures (`buildTypedSecondConjecture`). Final write to:
     ///
     /// - `conjectures.txt` — raw survivors.
     /// - `reshuffled_conjectures.txt` — canonical-form survivors.
     /// - `reshuffled_mirrored_conjectures.txt` — mirror variants.
-    /// - `or_pairs.txt` — OUTPUT artefact recording the
-    ///   `(existence, companion)` pairs emitted this run; opened
-    ///   with `std::ios::out` and overwritten each invocation. Not
-    ///   an input. Existing content is replaced.
+    /// - `mirror_pairs.txt` — the counterexample filter's
+    ///   mirror-refutation input.
     ///
     /// Equivalent to Python's `create_expressions_parallel(config)`.
     void run();
+
+    /// @brief Merge the batch's conjectures through the literal classes the
+    ///        round proved (`--merge-conjectures <Tag>`).
+    ///
+    /// @details
+    /// Reads the folder's `conjectures.txt`, `mirror_pairs.txt`, the
+    /// candidates file the batch's conjecturer wrote and the round's proved
+    /// rows. A member whose two lemmas are each proved (by an earlier batch,
+    /// or by a round row with the lemma's `equivalenceKey`) is a merge rule
+    /// (`provedMergeRules`); `mergeEquivalentRows` then keeps one conjecture
+    /// per statement up to the rules. Every lemma direction of a member that
+    /// is no merge rule and that no one proved becomes a bridge for the
+    /// batch's main run (`bridgeRows`): the pool row with its statement, or
+    /// the lemma row appended to the pool. Rewrites `conjectures.txt`
+    /// (sorted) and `mirror_pairs.txt` (pairs of kept rows), writes the
+    /// bridges to `equivalence_bridges.txt` and those added only as bridges
+    /// to `equivalence_added_bridges.txt`, one `[CONJ-MERGE]` line per
+    /// dropped row and one `[CONJ-BRIDGE]` line per bridge to the run
+    /// diagnostics log and its counts to the run log (D-763,
+    /// D-770).
+    ///
+    /// @param folder The batch's theorems folder (`theoremsFolder`).
+    /// @invariant The four input files exist (asserted); the switch
+    ///            `equivalence_round` is on and the batch is no incubator.
+    void mergeEquivalentConjectures(const std::filesystem::path& folder);
+
+    /// @brief Key shared by every spelling of the same statement.
+    ///
+    /// @details
+    /// Splits a pool conjecture into its anchor, premises and head. A
+    /// conjecture that is not a chain of atoms under its anchor keeps
+    /// itself as key. Otherwise the key is the smallest text over
+    /// every premise order and every input order of the operator atoms
+    /// over a declared commutative operator (an atom whose expression
+    /// has two inputs, one output and its remaining argument a declared
+    /// anchor position), with the non-anchor variables renamed in
+    /// first-occurrence order (`x0`, `x1`, ...). When the last premise
+    /// is negated and the head is not, the contrapositive (that
+    /// premise's atom as head, the negated head as last premise) is
+    /// one more spelling: the two state the same disjunction, and one
+    /// proved direction licenses the or theorem
+    /// (`OrTheoremBuilder::constructOrTheoremsFromPairs`).
+    ///
+    /// @param conj Pool conjecture text.
+    /// @return The key; equal keys mean equal statements.
+    /// @pre `commutativeAnchorIds_` is resolved.
+    std::string equivalenceKey(const std::string& conj) const;
+
+    /// @brief The members that are merge rules when the rows with the given
+    ///        keys are proved.
+    ///
+    /// @details
+    /// A lemma is proved when an earlier batch proved it (its candidates
+    /// mark) or @p provedKeys holds its `equivalenceKey`, so its
+    /// contrapositive spelling counts too. A member is a merge rule when
+    /// both its lemmas are (D-763). The prover asks after each burst that
+    /// published a proof whether a rule is new: the proof event the
+    /// equivalence merge of the main run waits for (D-770).
+    ///
+    /// @param members The candidates file's members.
+    /// @param provedKeys The keys of the proved rows.
+    /// @param proved Out: per member, whether its forward and its backward
+    ///        lemma are proved.
+    /// @return The indices of the members that are merge rules, ascending.
+    std::vector<std::size_t> mergeRuleMembers(const std::vector<EquivalenceMember>& members,
+                                              const std::set<std::string>& provedKeys,
+                                              std::vector<std::pair<bool, bool>>& proved) const;
+
+    /// @brief The conjectures the batch's main run retires through the merge
+    ///        rules its session's proofs completed.
+    ///
+    /// @details
+    /// The merge before the run uses the classes the round proved both ways
+    /// (and the earlier batches). The main run may prove a missing direction
+    /// later, a bridge among them (D-770): after every burst
+    /// whose proofs complete a rule (`mergeRuleMembers`), the rules are
+    /// computed again from @p roundTheorems and @p provedRows
+    /// (`provedMergeRules`). When no rule is new, nothing is retired. When
+    /// one is, every row of @p open that the merge can read (a chain of
+    /// atoms of the batch's expressions) gets its keys under the new rules
+    /// (`mergeSpellings`); a row is touched when its keys or its stated
+    /// lemma differ from those under the rules before the run. Rows that
+    /// share a key form groups (union over all keys); a group with a touched
+    /// row is acted on: when one of its keys is a key of a proved row, every
+    /// row of the group is covered and retires (`twin`, citing the proved
+    /// row); otherwise the row with the fewest premises, then the most
+    /// literals already in representative spelling, then the smallest text
+    /// stays and the others retire (`twin`, citing it). A touched row whose
+    /// mapped conclusion equals a mapped premise retires as `lemma`. Rows
+    /// the merge cannot read take no part. The caller leaves protected rows
+    /// out of @p open and guards the negated-head siblings
+    /// (`Prover::runIntermittentEquivalenceMerge`).
+    ///
+    /// @param open The open conjectures of the session, as registered.
+    /// @param provedRows The rows the session published so far.
+    /// @param members The candidates file's members.
+    /// @param roundTheorems The rows the round proved.
+    /// @return The rows to retire, in @p open order, with their reasons.
+    std::vector<MergeDrop> sessionMerge(const std::vector<std::string>& open,
+                                     const std::vector<std::string>& provedRows,
+                                     const std::vector<EquivalenceMember>& members,
+                                     const std::vector<std::string>& roundTheorems) const;
+
+    /// @brief The batch's theorems folder below the output root.
+    ///
+    /// @details
+    /// The folder the config names (`theorems_folder`), `theorems` when it
+    /// names none (`gl::outputFolder`): where `run` writes its lists and the
+    /// merge reads them.
+    ///
+    /// @return The folder.
+    std::filesystem::path theoremsFolder() const;
 
 private:
     /// @brief Test-only access shim. Defined inside
@@ -1197,6 +1586,43 @@ private:
     /// @brief Encoded anchor def-set map.
     IntDefSetMap anchorDefSetsInt_;
 
+    /// @brief 1-based anchor positions of the declared commutative
+    ///        operators (`ConfigurationParameters::commutative_operators`),
+    ///        ascending. Filled by `resolveCommutativeOperators`.
+    std::vector<int16_t> commutativeAnchorIds_;
+
+    /// @brief 1-based anchor position of each declared operator's unit, by
+    ///        the operator's 1-based anchor position
+    ///        (`ConfigurationParameters::operator_units`). Filled by
+    ///        `resolveOperatorConstants`.
+    std::map<int, int> operatorUnits_;
+
+    /// @brief 1-based anchor position of each declared operator's zero, by
+    ///        the operator's 1-based anchor position
+    ///        (`ConfigurationParameters::operator_zeros`). Filled by
+    ///        `resolveOperatorConstants`.
+    std::map<int, int> operatorZeros_;
+
+    /// @brief What an expression says of an argument that is an object no
+    ///        relation names.
+    ///
+    /// @details
+    /// One entry per argument position, in the expression's interface
+    /// order. `falseFor[j]`: the expression is false whenever argument `j`
+    /// is such an object, whatever the other arguments are. `trueFor[j]`:
+    /// it is then true. An argument may be neither. Filled for every
+    /// expression of the batch by `computeUnrelatedArguments`.
+    struct UnrelatedObjectArguments {
+        /// @brief Per position: the expression is false for such an object there.
+        std::vector<bool> falseFor;
+        /// @brief Per position: the expression is true for such an object there.
+        std::vector<bool> trueFor;
+    };
+
+    /// @brief `UnrelatedObjectArguments` of every expression of the batch
+    ///        configuration, by name. Filled at construction.
+    std::map<std::string, UnrelatedObjectArguments> unrelatedArguments_;
+
     /// @brief nameMap ids of the entries in `operators_`.
     std::vector<int16_t> operatorNameIds_;
 
@@ -1208,7 +1634,7 @@ private:
     ///
     /// @details
     /// One entry per expression name. Stores arity, count cap,
-    /// handle id, size caps before / after existence, min size,
+    /// handle id, size caps while building / finished, min size,
     /// and the input / output argument index lists as fixed-size
     /// int16_t arrays so a hot-path filter can fetch the record
     /// with a single indexed read.
@@ -1225,17 +1651,19 @@ private:
         /// @brief nameMap id of the handle string.
         int16_t handleId = 0;
 
-        /// @brief Size cap pre-existence reformulation.
-        int16_t maxSizeExprBeforeEx = 0;
+        /// @brief Size cap while candidates grow
+        ///        (`max_size_expression_building`).
+        int16_t maxSizeExprBuilding = 0;
 
-        /// @brief Size cap post-existence reformulation.
-        int16_t maxSizeExprAfterEx = 0;
+        /// @brief Size cap of the finished conjecture
+        ///        (`max_size_expression_finished`).
+        int16_t maxSizeExprFinished = 0;
 
         /// @brief Minimum size cap.
         int16_t minSizeExpr = 1;
 
         /// @brief 0-based input-arg positions.
-        int16_t indicesInputArgs[16];
+        int16_t indicesInputArgs[gl::ExecutionParameters::MAX_ARITY];
 
         /// @brief Active entries in `indicesInputArgs`.
         int16_t numInputArgs = 0;
@@ -1248,16 +1676,16 @@ private:
 
         /// @brief Definition-set `nameMap_` id of argument position
         ///        `i` (the `definition_sets` key `i + 1`).
-        int16_t positionDefSetId[16];
+        int16_t positionDefSetId[gl::ExecutionParameters::MAX_ARITY];
 
         /// @brief Combinable flag (0 or 1) of argument position `i`.
-        int16_t positionCombinable[16];
+        int16_t positionCombinable[gl::ExecutionParameters::MAX_ARITY];
 
         /// @brief Connectable flag (0 or 1) of argument position `i`.
-        int16_t positionConnectable[16];
+        int16_t positionConnectable[gl::ExecutionParameters::MAX_ARITY];
 
         /// @brief Bit `i` set when `definition_sets` has the key `i + 1`.
-        uint16_t positionPresent = 0;
+        uint32_t positionPresent = 0;
 
         /// @brief Every `definition_sets` key is a decimal position.
         ///        `reshuffleInt` requires it: the string path adds
@@ -1269,6 +1697,36 @@ private:
         ///        handle — the condition under which `reshuffle` pins
         ///        a chain entry at permutation position 0.
         bool leafHasAnchorHandle = false;
+
+        /// @brief Bit `k` set when argument position `i` may take the
+        ///        anchor's `k`-th argument (`slot_values`; every anchor
+        ///        argument when the slot has no value rule).
+        uint32_t slotAnchorValues[gl::ExecutionParameters::MAX_ARITY];
+
+        /// @brief Argument position `i` may hold a variable of the
+        ///        conjecture (false under an `only` rule).
+        bool slotVariableAllowed[gl::ExecutionParameters::MAX_ARITY];
+
+        /// @brief Argument position `i` holds the same object in every
+        ///        atom of this MPL in one conjecture (`uniform_slots`).
+        bool slotUniform[gl::ExecutionParameters::MAX_ARITY];
+    };
+
+    /// @brief What the slot rules let each open argument of one connected
+    ///        chain become at the anchor step.
+    ///
+    /// @details
+    /// Indexed by the chain's own argument ids (before the anchor step
+    /// shifts them past the anchor's). Filled by `anchorSlotDomainsInt` and
+    /// read by `makeAllConnectionMapsInt`, which then builds only the
+    /// anchor maps whose every assignment the slot rules admit.
+    struct AnchorSlotDomains {
+        /// @brief Bit `k` set when the argument may become the anchor's
+        ///        `k`-th argument.
+        uint32_t anchorValues[MAX_CONJ_ARGS * 2];
+
+        /// @brief The argument may stay a variable of the conjecture.
+        bool mayStayOpen[MAX_CONJ_ARGS * 2];
     };
 
     /// @brief Per-expression config table indexed by nameId.
@@ -1286,7 +1744,7 @@ private:
     /// @brief Per-defSetId prior-connection cap.
     std::vector<int16_t> maxForDefSetsPrior_;
 
-    /// @brief Per-defSetId pre-existence complexity cap.
+    /// @brief Per-defSetId complexity cap while building.
     std::vector<int16_t> maxComplexityAnchorConn_;
 
     // ---- Configuration loading ----
@@ -1485,11 +1943,11 @@ private:
     bool checkDefSets(const DefSetMap& argMap) const;
 
     /// @brief Reject when any def-set type's complexity exceeds
-    ///        the configured pre-existence cap.
+    ///        the configured cap while building.
     ///
     /// @details
     /// Consults
-    /// `parameters.max_complexity_if_anchor_parameter_connected_before_existence`.
+    /// `parameters.max_complexity_if_anchor_parameter_connected_building`.
     /// String-path twin of `checkComplexityLevelInt`.
     bool checkComplexityLevelForDefSets(const DefSetMap& argMap, int complexityLevel) const;
 
@@ -1696,6 +2154,35 @@ private:
         const std::vector<std::vector<std::string>>& outputArgsList,
         int index, std::set<int>& visited) const;
 
+    /// @brief Whether a conjecture's operator atoms form one term
+    ///        structure: one group, two atoms joined when they share a
+    ///        node.
+    ///
+    /// @details
+    /// The nodes of an operator atom are its input and output arguments,
+    /// variables and constants alike (`x`, `y`, `z` of `x + y = z`, or
+    /// `x` and `1` of `s(x) = 1`); its operation or set slot is no node.
+    /// Two arguments that a positive equality premise identifies count as
+    /// one node, since the premise only renames a variable or names a
+    /// constant. Two terms that share no node (`x + y = z`, `u + v = w`)
+    /// are related only through relations between their parts; such a
+    /// conjecture combines statements about one term each through an
+    /// intermediate term, and the counterexample filter must enumerate
+    /// every pair of the two terms' instances in its model. Called by
+    /// `evaluateOperatorExprs2` once the anchor is attached
+    /// (D-760).
+    ///
+    /// @param atomNodes   The nodes of each operator atom, one list per
+    ///                    atom.
+    /// @param identified  Argument pairs that a positive equality premise
+    ///                    identifies.
+    /// @return `true` when the atoms form at most one group; `false` when
+    ///         two atoms are not joined through shared nodes.
+    /// @see evaluateOperatorExprs2
+    static bool operatorTermsConnected(
+        const std::vector<std::vector<std::string>>& atomNodes,
+        const std::vector<std::pair<std::string, std::string>>& identified);
+
     /// @brief Collect tertiary (third-tier) bound variables from
     ///        `chain` (those not directly cited in the head's
     ///        input positions).
@@ -1715,19 +2202,16 @@ private:
     /// *Reshuffle pipeline*):
     /// 1. Flat-walk rename — first-occurrence numbering of the
     ///    arg-id space.
-    /// 2. Existence-head pinning — extract the outermost existence
-    ///    bv-list before the flat-walk so existence bvs land at
-    ///    canonical positions.
-    /// 3. Contiguous-arg renumber post-connect — drop holes left
+    /// 2. Contiguous-arg renumber post-connect — drop holes left
     ///    by `connectExpressionsInt`'s subMap.
-    /// 4. Anchor position-0 pin — anchor args are never permuted.
+    /// 3. Anchor position-0 pin — anchor args are never permuted.
     ///
     /// Each stage's output feeds the next; skipping any stage
     /// produces drift in the canonical form vs the `_mirrored`
     /// companion.
     ///
     /// @param expr Source expression.
-    /// @param deep Descend into nested existence heads when true.
+    /// @param deep Passed to the `renameVariablesInExpr` fallback.
     /// @return Tuple `(canonical, defSets, renameMap)`.
     std::tuple<std::string, DefSetMap, std::map<std::string,std::string>>
         reshuffle(const std::string& expr, bool deep) const;
@@ -1799,9 +2283,18 @@ private:
     ///        twin of `countOperatorOccurrencesInt`.
     int countOperatorOccurrences(const std::string& s) const;
 
-    /// @brief Test whether the output variable of `headExpr`
-    ///        survives in `fullExpr` after the conjecture is
-    ///        constructed.
+    /// @brief Test whether `fullExpr` is an operator atom whose
+    ///        output argument is the variable `headExpr`.
+    ///
+    /// @details
+    /// `createReshuffledMirrored` uses it to find the premise that
+    /// produces the head's output variable.
+    ///
+    /// @param fullExpr One atom of the conjecture.
+    /// @param headExpr Variable id (as string) at the head
+    ///                 operator's output position.
+    /// @return `true` when `fullExpr` is an operator atom with that
+    ///         variable at its output position.
     bool staysOutputVariable(const std::string& fullExpr, const std::string& headExpr) const;
 
     // ---- Worker functions ----
@@ -1850,28 +2343,26 @@ private:
     /// returned otherwise.
     std::string reformulateOperatorHead(const std::string& conjecture) const;
 
-    /// @brief Per-expression after-existence size cap.
+    /// @brief Per-expression size cap of the finished conjecture.
     ///
     /// @details
-    /// Returns true iff every leaf expression in the
-    /// pre-reformulation `conj` has
-    /// `max_size_expression_after_existence >= leafCount`.
-    /// Intended to be called on the post-anchor-attach,
-    /// pre-existence-reformulation string; a single disintegrate
-    /// pass yields the flat chain + head and we check each leaf
-    /// once (no descent into any nested structure).
+    /// Returns true iff every leaf expression in `conj` has
+    /// `max_size_expression_finished >= leafCount` (a cap
+    /// of 0 is no limit). Called on the post-anchor-attach
+    /// conjecture; a single disintegrate pass yields the flat
+    /// chain + head and we check each leaf once (no descent into
+    /// any nested structure).
     ///
-    /// @param conj      Post-anchor-attach,
-    ///                  pre-existence-reformulation string.
+    /// @param conj      Post-anchor-attach conjecture.
     /// @param leafCount Already-available leaf count (typically
     ///                  `nse + 1`).
-    bool passesMaxSizeAfterExistence(const std::string& conj, int leafCount) const;
+    bool passesMaxSizeFinished(const std::string& conj, int leafCount) const;
 
-    /// @brief Post-existence per-type 2-tuple cap.
+    /// @brief Per-type 2-tuple cap of the finished conjecture.
     ///
     /// @details
     /// Mirror of `checkComplexityLevelForDefSets` but keyed by
-    /// `max_complexity_if_anchor_parameter_connected_after_existence`.
+    /// `max_complexity_if_anchor_parameter_connected_finished`.
     /// Operates on the pre-reformulation post-anchor-attach
     /// string; gathers every def-set type that appears on any leaf
     /// via the static per-expression definition, then rejects when,
@@ -1879,9 +2370,9 @@ private:
     /// exceeds T's complexity cap, arity-sum exceeds T's
     /// arity-sum cap, AND a slot of type T appears in non-anchor
     /// leaves. See SwDD chapter `02_conjecturer.md` section
-    /// *passesComplexityAfterExistence* (post-D-23 3-condition
+    /// *passesComplexityFinished* (post-D-23 3-condition
     /// rule).
-    bool passesComplexityAfterExistence(const std::string& conj) const;
+    bool passesComplexityFinished(const std::string& conj) const;
 
     /// @brief Per-type cap on distinct anchor-slot values appearing
     ///        in non-anchor leaves.
@@ -1897,29 +2388,25 @@ private:
     /// full body, not just the top-level chain.
     bool passesMaxDistinctAnchorValuesPerType(const std::string& conj) const;
 
-    /// @brief `(in[...])`-premise shape filter.
+    /// @brief Rejects a conjecture with an `(in[...])` premise the
+    ///        anchor itself states.
     ///
     /// @details
-    /// Top-of-function gate — anchor-membership-axiom rejection
-    /// ([D-23](../../docs/agentic_swdd/40_decisions.md#d-23)). Reject any
-    /// `(in[v, X])` premise (positive or negated) where BOTH `v`
-    /// AND `X` are anchor-slot values, since the anchor's own
-    /// axioms already entail it.
+    /// Anchor-membership-axiom rejection
+    /// ([D-23](../../docs/agentic_swdd/40_decisions.md#d-23)): a premise
+    /// `(in[v, X])` or `!(in[v, X])` whose arguments `v` and `X` are both
+    /// anchor-slot values (`i0 ∈ N`) repeats one of the anchor's own
+    /// axioms, so the conjecture is vacuous in it.
     ///
-    /// Cnt-shape rules (post-anchor-membership gate). When `hasIn`
-    /// is true, accept iff one of:
-    /// 1. `cnt == 1` AND head is an existence form
-    ///    `!(>[...]...)`.
-    /// 2. `cnt == 2` AND at least one of the two non-anchor
-    ///    premises is negated.
-    /// 3. `cnt == 2` AND there exists a positive `(in[v, X])`
-    ///    premise whose first arg `v` participates elsewhere
-    ///    (neutralisation rule).
+    /// Where a typing premise `(in[v, X])` may stand otherwise — alone,
+    /// beside other premises, typing a head variable — is decided by the
+    /// batch's configuration (counts, forbidden pairs, never-a-conclusion
+    /// list), not here
+    /// ([D-645](../../docs/agentic_swdd/40_decisions.md#d-645)).
     ///
-    /// `cnt >= 3` is rejected unconditionally.
-    ///
-    /// @warning `parameters.apply_in_premise_filter` is dead code;
-    ///          this function ignores it. SwDD `OPEN-9`.
+    /// @param conj Post-anchor-attach conjecture text.
+    /// @return `false` when a chain premise is such an anchor
+    ///         membership; `true` otherwise.
     bool passesInPremiseFilter(const std::string& conj) const;
 
     /// @brief Emit one negated-premise variant per negatable
@@ -1930,45 +2417,951 @@ private:
     /// `allow_negation = true` in the config, emit one new
     /// conjecture where that single premise is wrapped in
     /// `!(...)`. The head of the outer implication is never
-    /// negated (which implicitly excludes the `!(>[...])`
-    /// existence-head form when it sits at head position).
-    /// Multiple negatable premises -> one new variant per premise
-    /// (never co-negated). The original is NOT included in the
-    /// returned list.
+    /// negated. Multiple negatable premises -> one new variant per
+    /// premise (never co-negated). The original is NOT included in
+    /// the returned list. The conclusion's own negation is
+    /// `generateNegatedConclusionVariants`.
     std::vector<std::string> generateNegatedPremiseVariants(const std::string& conj) const;
 
-    /// @brief Existence-head reformulation eligibility test.
+    /// @brief Emit the negated-conclusion variants of a conjecture and
+    ///        of its negated-premise variants.
     ///
     /// @details
-    /// True iff the ungrounded-operator-head filter rejection hits
-    /// AND the candidate qualifies for existence reformulation:
-    /// head `coreExpr` has non-empty `allowed_for_existence`,
-    /// chain contains `(in[x, X])` for `x` at an allowed position,
-    /// and `x` occurs nowhere else in chain besides `P_x` and the
-    /// head. Caller runs `reformulateToExistenceHead` in lieu of
-    /// rejecting the candidate when this returns true.
-    bool triggersExistenceReformulation(const std::string& theorem) const;
+    /// The conclusion has its own switch, `allow_negated_conclusion`
+    /// (D-647), apart from the premises'
+    /// `allow_negation`: when the core expression of `conj`'s conclusion
+    /// has `allow_negated_conclusion = true` in the config, the result
+    /// holds `conj` with its conclusion wrapped in `!(...)`,
+    /// followed by the same for each negated-premise variant in
+    /// `premiseVariants`, in their order. A premise and the conclusion
+    /// are thus negated together where both allow it; premises are
+    /// still never negated together. Otherwise the result is empty.
+    ///
+    /// The rows come from a conjecture that passed the filter cascade
+    /// and the never-a-conclusion list; like the negated-premise
+    /// variants, each is then checked against `patterns_to_exclude` at
+    /// the call site, where a pattern with a leading `!` bars a negated
+    /// atom only (D-705).
+    ///
+    /// @param conj Source conjecture, with a positive atom as its
+    ///        conclusion.
+    /// @param premiseVariants The negated-premise variants of `conj`, as
+    ///        `generateNegatedPremiseVariants(conj)` returned them.
+    /// @return The negated-conclusion variants: `conj` first, then the
+    ///         premise variants in order; empty when the conclusion's
+    ///         core expression does not allow a negated conclusion.
+    /// @invariant `conj` and every premise variant end in the same
+    ///            positive conclusion, followed only by closing brackets.
+    /// @see generateNegatedPremiseVariants
+    std::vector<std::string> generateNegatedConclusionVariants(
+        const std::string& conj, const std::vector<std::string>& premiseVariants) const;
 
-    /// @brief Rebuild the candidate with the allowed arg wrapped
-    ///        in a negated-universal existence head.
-    /// @pre `triggersExistenceReformulation(theorem)` was true at
-    ///      the same state.
-    std::string reformulateToExistenceHead(const std::string& theorem) const;
+    // ---- Open premise argument ----
 
-    // ---- OR theorem conjecture generation ----
-
-    /// @brief Generate `(existence, companion)` pairs for OR-shaped
-    ///        conjectures from config flags.
+    /// @brief Decide whether an argument the anchor step leaves
+    ///        unmapped may stay open in the conjecture.
     ///
     /// @details
-    /// Replaces the older `generateOrConjectures` path that read
-    /// `or_pairs.txt`. The current implementation derives pairs
-    /// directly from per-expression
-    /// `allow_to_constitute_existence` flags. Pairs are emitted
-    /// into `conjectures.txt` alongside ordinary conjectures and the
-    /// prover treats them via the `or disintegration` /
-    /// `or convergence` tags.
-    std::vector<std::pair<std::string,std::string>> generateOrConjectures() const;
+    /// The anchor step maps every open argument of a connected chain
+    /// onto an anchor slot of its type. At most one argument may stay
+    /// unmapped instead: a premise variable no other atom shares
+    /// (D-626). It qualifies when its
+    /// definition set is `(1)`, it occurs in exactly one block of
+    /// `chain`, that block is not the head (the last block), and that
+    /// block's expression is an operator (input and output arguments,
+    /// `in2` / `in3`). An operator premise types the variable through
+    /// the anchor's function definitions and is never negated by
+    /// `generateNegatedPremiseVariants` (operators carry no
+    /// `allow_negation`), so the variable stays a typed, universally
+    /// bound premise variable. The argument must be an input of its
+    /// operator: an open output only states that the inputs are
+    /// numbers. When the batch declares commutative operators, the
+    /// operator atom must also have two inputs and an operation
+    /// argument that the anchor step maps onto a declared operator, so
+    /// the open input can trade places with the other input; an open
+    /// `in2` input is then rejected (`inSequence` states it without an
+    /// open variable). Both results are defined outcomes: a candidate
+    /// whose unmapped argument does not qualify is dropped.
+    ///
+    /// @param chain        Block encoding of the reshuffled connected
+    ///                     chain (positive atoms only).
+    /// @param chainDefSets Definition-set map of `chain`'s open
+    ///                     arguments.
+    /// @param arg          Argument id in `chain`'s id space.
+    /// @param anchorMap    The anchor step's connection map; its ids
+    ///                     are `chain`'s ids shifted past the anchor's.
+    /// @return `true` when `arg` may stay open.
+    /// @pre `arg` is an entry of `chainDefSets`.
+    bool openPremiseArgumentQualifies(const IntConjBuf& chain,
+                                      const IntDefSetMap& chainDefSets,
+                                      int16_t arg,
+                                      const IntConnMap& anchorMap) const;
+
+    // ---- Fold of equal statements ----
+
+    /// @brief Resolve the declared commutative operators to anchor
+    ///        positions.
+    ///
+    /// @details
+    /// Reads `config_.parameters.commutative_operators` and the
+    /// anchor's own argument names (`anchor_.short_mpl_raw`) and fills
+    /// `commutativeAnchorIds_` with the 1-based positions of the
+    /// declared names, ascending. A declared name that is not an
+    /// argument of the anchor, or is declared twice, asserts: the run
+    /// compile already rejects both, so either is a broken config.
+    ///
+    /// @post `commutativeAnchorIds_` holds one position per declared
+    ///       operator.
+    void resolveCommutativeOperators();
+
+
+    /// @brief Keep one conjecture per statement in the final pool.
+    ///
+    /// @details
+    /// Groups `pool` by `equivalenceKey` and keeps the lexicographically
+    /// smallest text of each group, so the result does not depend on
+    /// the order the pool was built in. Runs only when the batch
+    /// declares commutative operators; otherwise `pool` is unchanged.
+    /// The declared laws themselves are supplied conjectures and never
+    /// pass through the pool.
+    ///
+    /// @param pool Final pool; sorted on return.
+    /// @return Number of conjectures removed.
+    int foldEquivalentConjectures(std::vector<std::string>& pool) const;
+
+    /// @brief Split a conjecture into its anchor, premises and conclusion.
+    ///
+    /// @details
+    /// The parser of `equivalenceKey`: a conjecture is a chain of atoms under
+    /// the batch's anchor when it is a nest of implications `(>[vars]...`
+    /// whose first premise is the positive anchor atom, every further premise
+    /// an atom or a negated atom, and the innermost body one such literal,
+    /// closed by one `)` per implication. Both results are defined: a
+    /// conjecture of another shape (a compound premise or conclusion, an
+    /// anchor bridge to another anchor) is no chain.
+    ///
+    /// @param conj Conjecture text.
+    /// @param anchorArgs Out: the anchor's arguments, in slot order.
+    /// @param premises Out: the premises after the anchor, in order.
+    /// @param head Out: the conclusion.
+    /// @return True when the conjecture is a chain of atoms under the batch's anchor.
+    bool readLiteralChain(const std::string& conj, std::vector<std::string>& anchorArgs,
+                          std::vector<ChainLiteral>& premises, ChainLiteral& head) const;
+
+    /// @brief Smallest spelling of premises ⇒ conclusion.
+    ///
+    /// @details
+    /// The text `literal|literal|...|` over every premise order and every
+    /// input order of the atoms over a declared commutative operator
+    /// (`commutativeInputSlots`), the conclusion last, with the variables
+    /// that are no anchor argument renamed `x0`, `x1`, ... in first-occurrence
+    /// order; the smallest text wins. `equivalenceKey` is the smaller of this
+    /// spelling and, for a negated last premise and a positive conclusion, its
+    /// contrapositive's.
+    ///
+    /// @param body The premises.
+    /// @param last The conclusion.
+    /// @param anchorArgs The anchor's arguments, which keep their names.
+    /// @return The smallest spelling.
+    std::string smallestSpelling(const std::vector<ChainLiteral>& body, const ChainLiteral& last,
+                                 const std::vector<std::string>& anchorArgs) const;
+
+    // ---- Equivalent literals (D-763) ----
+
+    /// @brief The variables the premises show to be numbers.
+    ///
+    /// @details
+    /// A premise types a variable when it is false for an object no relation
+    /// names at the variable's position (`UnrelatedObjectArguments`): a
+    /// positive premise whose expression is false there, a negated premise
+    /// whose expression is true there. An equality `a = b` types `a` when `b`
+    /// is a number of the anchor (an anchor argument of definition set `(1)`)
+    /// or a typed variable, and the other way round, to a fixpoint; a negated
+    /// equality types nothing. Stricter than the reading of
+    /// `conclusionNamesUntypedVariable`, for which a premise that is neither
+    /// true nor false there counts: a merge needs a proof that the variable
+    /// is a number. The proof is as good as the analysis's trust in the
+    /// definition sets (`analyzeUnrelatedArguments`): an atomic `in`, `in2`
+    /// or `in3` counts as false for such an object in every argument.
+    ///
+    /// @param premises The premises, the anchor excluded.
+    /// @param anchorArgs The anchor's arguments.
+    /// @return The typed variables.
+    std::set<std::string> numberTypedVariables(const std::vector<ChainLiteral>& premises,
+                                               const std::vector<std::string>& anchorArgs) const;
+
+    /// @brief A literal's shape: its text with its variables renamed.
+    ///
+    /// @details
+    /// The anchor arguments keep their names; every other argument is a
+    /// variable, renamed `x0`, `x1`, ... in first-occurrence order. Two
+    /// literals with the same shape differ only by the names of their
+    /// variables.
+    ///
+    /// @param literal The literal.
+    /// @param anchorArgs The anchor's arguments.
+    /// @param variables Out: the literal's variables, in first-occurrence order.
+    /// @return The shape's text.
+    std::string literalShape(const ChainLiteral& literal, const std::vector<std::string>& anchorArgs,
+                             std::vector<std::string>& variables) const;
+
+    /// @brief Whether every variable of a shape stands at a number slot.
+    ///
+    /// @details
+    /// Each argument `x<i>` of the shape stands at a slot whose definition
+    /// set is `(1)` in the expression's configuration. Only such shapes get
+    /// a truth table: the fact table names numbers only.
+    ///
+    /// @param shape A shape (`literalShape`), read as a literal.
+    /// @return True when every variable is a number variable.
+    /// @invariant An expression without its configuration, or a slot without
+    ///            a definition set, asserts.
+    bool numberShape(const ChainLiteral& shape) const;
+
+    /// @brief The number of number constants of a shape.
+    ///
+    /// @details
+    /// Counts the arguments that are anchor arguments at a slot of
+    /// definition set `(1)` of the anchor (FTA: 0, 1, 2). The representative
+    /// of a class has the fewest.
+    ///
+    /// @param shape A shape, read as a literal.
+    /// @return The count.
+    int numberConstantCount(const ChainLiteral& shape) const;
+
+    /// @brief A shape's truth table on the fact table.
+    ///
+    /// @details
+    /// One character per assignment of numbers 0 to the bound to the shape's
+    /// variables `x0`, ..., in lexicographic order (`x0` most significant):
+    /// `T` when the fact table holds the literal, `F` when it holds its
+    /// negation, `?` when the table has no row for the atom (an operator atom
+    /// whose result lies beyond the bound). Anchor arguments take the values
+    /// the facts give the anchor's slots.
+    ///
+    /// @param shape A number shape, read as a literal.
+    /// @param variableCount The number of its variables.
+    /// @param table The fact table.
+    /// @return The table.
+    /// @invariant An anchor argument the batch's anchor does not have asserts.
+    std::string truthTable(const ChainLiteral& shape, int variableCount, const FactTable& table) const;
+
+    /// @brief The literal classes of a pool on the fact table.
+    ///
+    /// @details
+    /// Collects the shapes of every premise and conclusion of the pool's
+    /// chains of atoms, addon rows excluded. A shape takes part when it is a
+    /// number shape whose table holds both `T` and `F` (a constant shape,
+    /// such as `x ∈ ℕ` or `1 ∣ x`, never does). Two shapes with the same
+    /// number of variables are linked when one correspondence of their
+    /// variables makes their tables equal cell by cell; a class is a
+    /// connected group of two or more shapes. Its representative is the
+    /// positive shape first, then the one with fewer number constants, then
+    /// an equality, then the smaller text. Each other member gets its
+    /// correspondence to the representative and its two lemma rows
+    /// (`lemmaRow`). Members are ordered by class, then by shape.
+    ///
+    /// @param pool The batch's final pool.
+    /// @param addons The pool's addon rows (typed second, totality,
+    ///        trichotomy and asymmetry conjectures).
+    /// @param table The fact table.
+    /// @param shapeCount Out: the number of shapes that took part.
+    /// @return One entry per member that is no representative.
+    std::vector<EquivalenceMember> literalClasses(const std::vector<std::string>& pool,
+                                                  const std::set<std::string>& addons,
+                                                  const FactTable& table, int& shapeCount) const;
+
+    /// @brief The lemma row premise ⇒ conclusion.
+    ///
+    /// @details
+    /// Both literals are over the same variables. The row starts with the
+    /// anchor implication, then one typing premise `in[v,N]` for every
+    /// variable the premise does not type (`numberTypedVariables`; `N` the
+    /// anchor's number set), bound there, then the premise, which binds the
+    /// other variables, then the conclusion. Variables are numbered from the
+    /// anchor's arity plus one in first-occurrence order:
+    /// `x∈ℕ, ¬(0 = x) ⇒ 1 ≤ x` is
+    /// `(>[1,…,8](AnchorFTA[1,…,8])(>[9](in[9,1])(>[]!(=[2,9])(preorder[1,4,6,9]))))`.
+    ///
+    /// @param premise The premise, over shape variables.
+    /// @param head The conclusion, over the same variables.
+    /// @return The row.
+    /// @invariant An anchor without a number set (`anchorNumberSet_` 0) asserts.
+    std::string lemmaRow(const ChainLiteral& premise, const ChainLiteral& head) const;
+
+    /// @brief An earlier batch's theorem written over the batch's anchor.
+    ///
+    /// @details
+    /// An earlier theorem starts with its anchor implication. A theorem of
+    /// the batch's own anchor stays as it is. A theorem of another anchor
+    /// serves only when that anchor is among `connected` (anchors a proved
+    /// connection row maps slot by slot, `earlierTheoremKeys`) and its
+    /// arguments are among the batch anchor's (slot positions): slot k is
+    /// slot k, the theorem's prefix becomes the batch's anchor implication
+    /// and its other variables move up by the difference of the arities.
+    /// Both results are defined: a theorem of an anchor the batch's is not
+    /// proved to extend cannot serve it.
+    ///
+    /// @param theorem An earlier batch's theorem row.
+    /// @param connected The anchors other than the batch's whose theorems
+    ///        may serve it.
+    /// @param mapped Out: the row over the batch's anchor.
+    /// @return True when the theorem serves the batch.
+    /// @invariant A row that does not start with an anchor implication asserts.
+    bool onBatchAnchor(const std::string& theorem, const std::set<std::string>& connected,
+                       std::string& mapped) const;
+
+    /// @brief The `equivalenceKey`s of the earlier batches' theorems.
+    ///
+    /// @details
+    /// Reads the batch's `theorems.txt` and, beside it,
+    /// `compressed_out_theorems.txt` before the batch proves anything: every
+    /// theorem an earlier batch proved, also one its compression removed
+    /// (a bridge proved in an earlier batch still counts, D-770).
+    /// An earlier anchor counts when a row of the files connects the batch's
+    /// anchor to it slot by slot, the anchor connection
+    /// `(>[1,…,n](AnchorB[1,…,n])(AnchorE[1,…,k]))` an earlier batch of anchor
+    /// B proved; theorems of the batch's own anchor count always. Each theorem
+    /// that serves the batch is written over the batch's anchor
+    /// (`onBatchAnchor`) and keyed. An anchor that merely has fewer slots is no
+    /// anchor the batch extends: a run may hold unrelated theories, whose
+    /// connection conjecture fails.
+    ///
+    /// @param theoremsFile The batch's `theorems.txt`.
+    /// @return The keys.
+    /// @invariant A missing file asserts (the run start creates both).
+    std::set<std::string> earlierTheoremKeys(const std::filesystem::path& theoremsFile) const;
+
+    /// @brief The batch's fact table.
+    ///
+    /// @details
+    /// The anchor's files in a facts folder (`gl::simpleFactsFilesIn`; the
+    /// run's `simple_facts` folder), read by `parseFactTable`.
+    ///
+    /// @param factsFolder The folder of the fact files.
+    /// @return The table.
+    /// @invariant A file that does not open asserts; so does a folder
+    ///            without the anchor's files (`parseFactTable`).
+    FactTable readFactTable(const std::filesystem::path& factsFolder) const;
+
+    /// @brief Write the round's candidates after the batch's generation.
+    ///
+    /// @details
+    /// The literal classes of the final pool (`literalClasses`) with each
+    /// member's two lemmas, marked when an earlier batch proved them
+    /// (`earlierTheoremKeys` of the folder's `theorems.txt`), go to the
+    /// candidates file; the lemmas no earlier batch proved go to the round's
+    /// conjecture list, sorted. Prints one line with the counts.
+    ///
+    /// @param pool The batch's final pool.
+    /// @param addons The pool's addon rows.
+    /// @param folder The batch's theorems folder.
+    /// @param table The batch's fact table.
+    /// @invariant Both files open and are written completely (asserted).
+    void writeEquivalenceCandidates(const std::vector<std::string>& pool, const std::set<std::string>& addons,
+                                    const std::filesystem::path& folder, const FactTable& table) const;
+
+    /// @brief The members proved both ways: the merge rules.
+    ///
+    /// @details
+    /// A lemma is proved when an earlier batch proved it or a row the round
+    /// proved has its `equivalenceKey` (so its contrapositive spelling, which
+    /// the prover's head switch proves, counts too). A member is a merge rule
+    /// when both its lemmas are.
+    ///
+    /// @param members The candidates file's members.
+    /// @param roundTheorems The rows the round proved.
+    /// @param proved Out: per member, whether its forward and its backward
+    ///        lemma are proved.
+    /// @return The members that are merge rules, in order.
+    std::vector<EquivalenceMember> provedMergeRules(const std::vector<EquivalenceMember>& members,
+                                                    const std::vector<std::string>& roundTheorems,
+                                                    std::vector<std::pair<bool, bool>>& proved) const;
+
+    /// @brief A merge rule read for matching.
+    struct ParsedMergeRule {
+        /// @brief The representative shape.
+        ChainLiteral representative;
+        /// @brief The member shape.
+        ChainLiteral member;
+        /// @brief Member variable `i` → representative variable.
+        std::vector<int> correspondence;
+        /// @brief `<representative>|<member>`, cited by a `lemma` drop.
+        std::string cited;
+    };
+
+    /// @brief Map a literal to its class's representative.
+    ///
+    /// @details
+    /// The literal matches a rule's member shape when sign, expression and
+    /// arity agree, each anchor argument of the shape stands in the literal
+    /// and the shape's variables bind distinct variables of the literal. When
+    /// every bound variable is typed, the literal becomes the representative
+    /// over the variables the correspondence gives it.
+    ///
+    /// @param literal The literal; rewritten when mapped.
+    /// @param rules The merge rules.
+    /// @param typed The variables the spelling's premises type.
+    /// @param anchorArgs The anchor's arguments.
+    /// @return The index of the rule that mapped it, or -1 when none did
+    ///         (both defined outcomes).
+    int mapLiteral(ChainLiteral& literal, const std::vector<ParsedMergeRule>& rules,
+                   const std::set<std::string>& typed, const std::vector<std::string>& anchorArgs) const;
+
+    /// @brief What the merge reads of one conjecture.
+    struct MergeSpellings {
+        /// @brief The number of premises after the anchor.
+        int premises = 0;
+        /// @brief Literals of the conjecture as written that no rule maps.
+        int unchanged = 0;
+        /// @brief The rule under which a spelling's conclusion equals one of
+        ///        its premises, or -1.
+        int statingRule = -1;
+        /// @brief Per spelling, the smallest spelling of its mapped form, or of
+        ///        its form as written when the mapped form loses a typing.
+        std::vector<std::string> keys;
+    };
+
+    /// @brief The mapped spellings of a chain of atoms.
+    ///
+    /// @details
+    /// The spellings are the conjecture as written and, when its last
+    /// premise is negated and its conclusion is not, its contrapositive.
+    /// In each, every literal whose variables the spelling's premises type is
+    /// mapped (`mapLiteral`) and a premise repeated by the mapping is kept
+    /// once. The mapped form is the spelling's statement only when its own
+    /// premises still type every variable a rule bound
+    /// (`numberTypedVariables`): then each rule's two lemmas apply in both
+    /// directions, so the spelling and its mapped form imply each other. The
+    /// key is the `smallestSpelling` of the mapped form then, of the
+    /// spelling as written otherwise (a representative that types fewer
+    /// variables than its member, such as `x = y` for `0 + x = y`, would
+    /// otherwise let a row stand for one it does not imply). A spelling
+    /// whose mapped conclusion equals a mapped premise states the rule's
+    /// lemma; that needs the spelling's own typing only.
+    ///
+    /// @param conj A chain of atoms under the batch's anchor.
+    /// @param rules The merge rules.
+    /// @return Its spellings' keys and counts.
+    /// @pre `readLiteralChain(conj)` holds.
+    MergeSpellings mergeSpellings(const std::string& conj, const std::vector<ParsedMergeRule>& rules) const;
+
+    /// @brief Keep one conjecture per statement up to the merge rules.
+    ///
+    /// @details
+    /// Rows that share a key of their spellings (`mergeSpellings`) state the
+    /// same, since every key is a spelling equivalent to its row (union over
+    /// all keys of all rows). In each group the row with the fewest premises
+    /// stays, then the one with the most literals already in representative
+    /// spelling, then the smallest text; the others drop as `twin`. A row
+    /// with a spelling that states a lemma drops as `lemma`. Addon rows and
+    /// rows that are no chain of atoms take no part. The pool is sorted on
+    /// return.
+    ///
+    /// @param pool The batch's conjectures; the dropped rows are removed.
+    /// @param addons The addon rows.
+    /// @param rules The merge rules.
+    /// @return The dropped rows, in pool order.
+    std::vector<MergeDrop> mergeEquivalentRows(std::vector<std::string>& pool,
+                                               const std::set<std::string>& addons,
+                                               const std::vector<EquivalenceMember>& rules) const;
+
+    /// @brief The bridges the round leaves to the batch's main run.
+    ///
+    /// @details
+    /// For every member that is no merge rule, each lemma direction no one
+    /// proved (round or earlier batch) is a bridge: a goal of the main run,
+    /// protected there until it is proved (D-770). When a
+    /// row of @p pool has the lemma's `equivalenceKey`, that row is the
+    /// bridge, a conjecture the batch would prove anyway; otherwise the lemma
+    /// row is appended to @p pool and listed in @p added: a lemma added only as
+    /// a bridge, which the main run proves without broadcast, for the merge
+    /// alone. A member whose two directions are proved gives none. The pool is
+    /// sorted on return.
+    ///
+    /// @param members The candidates file's members.
+    /// @param proved Per member, whether its forward and its backward lemma
+    ///        are proved (`provedMergeRules`).
+    /// @param pool The batch's conjectures after the merge; the appended
+    ///        bridges join it.
+    /// @param added Out: the lemma rows appended to @p pool, sorted and unique.
+    /// @return The bridges, sorted and unique, as @p pool spells them.
+    /// @invariant @p proved has one entry per member (asserted).
+    std::vector<std::string> bridgeRows(const std::vector<EquivalenceMember>& members,
+                                        const std::vector<std::pair<bool, bool>>& proved,
+                                        std::vector<std::string>& pool, std::vector<std::string>& added) const;
+
+    /// @brief Whether the merge can read a row: a chain of atoms under the
+    ///        batch's anchor whose every literal is an expression of the batch.
+    ///
+    /// @details
+    /// The merge reads a row's literals through the unrelated-object
+    /// analysis (`numberTypedVariables`), which knows the batch's configured
+    /// expressions only. A proved row of a session may carry a compiled
+    /// name (an or theorem's `or15`, an anchor of a connection); such a row
+    /// takes no part in the merge during the run. Both results are defined.
+    ///
+    /// @param row A conjecture or theorem row.
+    /// @return True when every premise and the conclusion name an expression
+    ///         of the batch's configuration.
+    bool mergeReadable(const std::string& row) const;
+
+    // ---- Typed second conjecture ----
+
+    /// @brief Decide whether a pool conjecture gets a typed second
+    ///        conjecture.
+    ///
+    /// @details
+    /// The core search writes no `in[x,N]` premise, so a variable
+    /// that only a negated definition mentions has no type. A
+    /// conjecture qualifies when, besides the anchor, it has exactly
+    /// one premise; that premise is negated; its expression is a
+    /// property (one input argument, no output) whose definition body
+    /// is an existence (`!(>[`) or an implication (`(>[`); and the
+    /// premise names exactly one variable that is not an anchor
+    /// argument. Example: `!(inSequence[N,n,s]) → (=[n,i0])`
+    /// (D-625). Both results are defined
+    /// outcomes.
+    ///
+    /// @param conj Pool conjecture text.
+    /// @return `true` when `buildTypedSecondConjecture(conj)` applies.
+    bool qualifiesForTypedSecondConjecture(const std::string& conj) const;
+
+    /// @brief Build the typed second conjecture of a qualifying
+    ///        conjecture.
+    ///
+    /// @details
+    /// Inserts `(in[n,N])` as the first premise after the anchor, binds
+    /// `n` there, and keeps the negated premise last with an empty
+    /// binder, then the head unchanged: `n∈N, ¬P(n) → H`. The negated
+    /// premise stays last so the barrier's head switch
+    /// (`OrTheoremBuilder::headSwitchOne`) turns the proved conjecture
+    /// into its or theorem. `N` is the anchor argument at the anchor's
+    /// single `P(1)` slot. The original conjecture stays in the pool;
+    /// when the typing is already contained in the definition, the
+    /// typed copy is the redundant one.
+    ///
+    /// @param conj Pool conjecture text.
+    /// @return The typed second conjecture.
+    /// @pre `qualifiesForTypedSecondConjecture(conj)`.
+    std::string buildTypedSecondConjecture(const std::string& conj) const;
+
+    // ---- Untyped conclusion variables ----
+
+    /// @brief Fill `unrelatedArguments_` for every expression of the batch.
+    ///
+    /// @details
+    /// Calls `analyzeUnrelatedArguments` for every expression of
+    /// `config_.data`, the anchors included. Run once by the constructor,
+    /// after the configuration is loaded; the result is read by
+    /// `conclusionNamesUntypedVariable`.
+    ///
+    /// @post `unrelatedArguments_` holds one entry per expression of
+    ///       `config_.data`.
+    void computeUnrelatedArguments();
+
+    /// @brief Work out what an expression says of an argument that is an
+    ///        object no relation names.
+    ///
+    /// @details
+    /// An atomic expression (its definition is the bare atom: `=`, `in`,
+    /// `in2`, `in3`) is false for such an object in every argument and
+    /// never true for it. A defined expression is analysed from its
+    /// definition body (`unrelatedVariables` over `ce::parseExpr` of
+    /// `full_mpl`), after every expression the body names; its interface
+    /// (`short_mpl_raw`) gives the argument order. The analysis trusts the
+    /// definition sets: a bound number variable ranges over numbers, and a
+    /// set, relation or function argument holds numbers only. Examples:
+    /// `preorder` (∃p: n + p = m) is false in every argument, `fold` in
+    /// `N`, `n`, `m` and `p` but not in its function `f`, which the body
+    /// mentions only in premises of implications; `coprime` (an
+    /// implication) is true for such an object in `a` and `b`.
+    ///
+    /// @param name Expression of the batch configuration.
+    /// @param inProgress Expressions whose analysis is under way; a
+    ///        definition that names itself through others asserts.
+    /// @pre `name` is an expression of `config_.data`, and so is every
+    ///      expression its body names.
+    /// @post `unrelatedArguments_` holds `name` and every expression its
+    ///       body names.
+    void analyzeUnrelatedArguments(const std::string& name, std::set<std::string>& inProgress);
+
+    /// @brief The variables a formula is false for, and true for, when
+    ///        they are an object no relation names.
+    ///
+    /// @details
+    /// Recursion over a parsed definition body: a positive atom gives the
+    /// arguments at the positions its expression's
+    /// `UnrelatedObjectArguments` mark; a conjunction is false when either
+    /// part is and true when both are; an implication `P → Q` is false when
+    /// `P` is true and `Q` is false, true when `P` is false or `Q` is true;
+    /// a quantifier removes its bound variables; a negation swaps the two
+    /// sets. Every expression the formula names has its entry already.
+    ///
+    /// @param node Parsed formula (`ce::parseExpr` node).
+    /// @param falseFor Receives the variables the formula is false for.
+    /// @param trueFor Receives the variables the formula is true for.
+    /// @pre `node` is a parsed MPL formula.
+    void unrelatedVariables(const ce::TreeNode1* node, std::set<std::string>& falseFor,
+                            std::set<std::string>& trueFor) const;
+
+    /// @brief The `UnrelatedObjectArguments` of an expression.
+    ///
+    /// @param name Expression of the batch configuration.
+    /// @return Its entry of `unrelatedArguments_`.
+    /// @pre `computeUnrelatedArguments` has filled the entry.
+    const UnrelatedObjectArguments& unrelatedArgumentsOf(const std::string& name) const;
+
+    /// @brief Whether a conjecture concludes a relation of a variable the
+    ///        premises say nothing about.
+    ///
+    /// @details
+    /// The conjecture is a chain of atoms under the anchor with a positive
+    /// conclusion. One of the conclusion's variables (not an anchor
+    /// argument) stands at a position where the conclusion is false for an
+    /// object no relation names, and every premise that mentions the
+    /// variable is true for such an object: a negated premise because its
+    /// expression is false there, a positive one because it is true there
+    /// (`UnrelatedObjectArguments`). Nothing then says that the variable is
+    /// a number: such an object satisfies every premise that mentions it
+    /// and fails the conclusion, so the conjecture is false, or vacuous
+    /// when its other premises cannot hold together. The counterexample
+    /// filter cannot refute it, since its facts name numbers only, and the
+    /// prover cannot prove it. Example: `s(a) = b, ¬(b ≤ c) ⇒ c ≤ a`; with
+    /// `c ∈ ℕ` as a premise the variable is typed and the conjecture is a
+    /// different one. A negated conclusion and a conjecture with a premise
+    /// that is not an atom or a negated atom are not judged. For the
+    /// generator's conjectures (at most one negated premise, every
+    /// variable of a relation in two atoms) a conjecture and its
+    /// contrapositive spelling get the same verdict, so the fold of equal
+    /// statements does not depend on it.
+    ///
+    /// @param conj Pool conjecture text.
+    /// @return `true` when the conclusion names such a variable.
+    /// @pre `conj` starts with the batch anchor.
+    bool conclusionNamesUntypedVariable(const std::string& conj) const;
+
+    /// @brief Drop the conjectures whose conclusion names an untyped
+    ///        variable.
+    ///
+    /// @details
+    /// Removes every conjecture of `pool` for which
+    /// `conclusionNamesUntypedVariable` holds and keeps the order of the
+    /// others. `run` calls it outside incubator mode after the typed
+    /// second conjectures, which type such a variable where the typed
+    /// form applies, and before the fold of equal statements.
+    ///
+    /// @param pool Final pool of the batch; the removed conjectures are
+    ///        erased from it.
+    /// @return Number of conjectures removed.
+    int dropUntypedConclusions(std::vector<std::string>& pool) const;
+
+    // ---- Relation rules (D-705) ----
+
+    /// @brief The operator atom that witnesses a relation's definition.
+    ///
+    /// @details
+    /// A relation whose definition says that some witness makes one
+    /// operator atom true, `!(>[w...](typing premises)!(operator atom))`,
+    /// holds whenever a conjecture states that atom for some value of the
+    /// witness, provided the value meets the typings:
+    /// `preorder[N,+,n,m] := !(>[p](in[p,N])!(in3[n,p,m,+]))` has the
+    /// witness atom `in3[n,p,m,+]`, the witness `p`, the typing set `N` and
+    /// the function slot 3 (`+`).
+    struct DefinitionWitness {
+        /// @brief The relation's interface parameter names, in slot order.
+        std::vector<std::string> params;
+        /// @brief The witness atom's expression, a membership atom with an
+        ///        output (`in2`, `in3`).
+        std::string op;
+        /// @brief The witness atom's arguments: parameter or witness names.
+        std::vector<std::string> args;
+        /// @brief The witness names the definition binds.
+        std::set<std::string> witnesses;
+        /// @brief The parameters the typing premises `in[w,P]` name as `P`.
+        std::set<std::string> typingSets;
+        /// @brief The witness atom's slots (0-based) that are neither inputs
+        ///        nor outputs: the function, each holding a parameter.
+        std::vector<int> functionSlots;
+    };
+
+    /// @brief `DefinitionWitness` of every relation of the batch whose
+    ///        definition has that shape, by name. Filled at construction by
+    ///        `computeDefinitionWitnesses`.
+    std::map<std::string, DefinitionWitness> definitionWitnesses_;
+
+    /// @brief 1-based anchor slot of the anchor's number set, its one
+    ///        argument of definition set `P(1)`; 0 when the anchor has none
+    ///        or several. Set by `computeDefinitionWitnesses`.
+    int anchorNumberSet_ = 0;
+
+    /// @brief Find the relations whose definition one operator atom settles.
+    ///
+    /// @details
+    /// For every expression of the batch with no output argument other than
+    /// the anchor, parses its definition body (`full_mpl`). It qualifies
+    /// when the body is a negated implication whose premises are typings
+    /// `in[w,P]` of its bound names `w` over a parameter `P` and whose head
+    /// is one negated atom of a membership expression with an output (a
+    /// bare atom: `in2`, `in3`) naming every bound name, with a parameter in
+    /// each slot that is neither input nor output (the function). Then the
+    /// relation holds when that atom holds for some values of the bound
+    /// names that meet the typings. A conjecture meets them when the
+    /// function is an anchor argument and every typing set is the anchor's
+    /// number set: the anchor defines its functions over that set
+    /// (`NaturalNumbers`, `identity`), so every value in an atom of such a
+    /// function lies in it (`premiseSettledByDefinition` checks this).
+    /// Fills `definitionWitnesses_` and `anchorNumberSet_`; an anchor with
+    /// no number set or with several settles nothing and leaves both empty.
+    /// Generic over the definitions; on FTA it finds `preorder` (witness
+    /// atom `in3[n,p,m,+]`) and `inSequence` (`in2[i,p,P]`).
+    ///
+    /// @return None.
+    /// @invariant A body naming an expression the batch does not define
+    ///            asserts.
+    void computeDefinitionWitnesses();
+
+    /// @brief Input slots of an atom over a declared commutative operator.
+    ///
+    /// @details
+    /// An atom whose expression has two inputs, one output and an operation
+    /// slot (`ce::twoInputOperationSlot`) holding a declared commutative
+    /// operator (`commutativeAnchorIds_`) may have its two inputs exchanged
+    /// without changing what it states. Shared by the fold of equal
+    /// statements (`equivalenceKey`) and the relation rules
+    /// (`premiseSettledByDefinition`).
+    ///
+    /// @param name The atom's expression.
+    /// @param args The atom's arguments.
+    /// @param anchorArgs The conjecture's anchor arguments, in slot order.
+    /// @param first Out: the first input slot (0-based) when true.
+    /// @param second Out: the second input slot (0-based) when true.
+    /// @return True when the atom is over a declared commutative operator.
+    bool commutativeInputSlots(const std::string& name, const std::vector<std::string>& args,
+                               const std::vector<std::string>& anchorArgs, int& first, int& second) const;
+
+    /// @brief The atoms of a chain of atoms under the anchor.
+    ///
+    /// @details
+    /// Splits a pool conjecture into its anchor's arguments, its premises
+    /// and its conclusion. Each premise and the conclusion must be an atom
+    /// `(name[args])` or a negated atom; otherwise `atoms` is left empty and
+    /// the conjecture is not a chain of atoms (a defined answer: the
+    /// relation rules judge chains of atoms only).
+    ///
+    /// @param conj Pool conjecture text.
+    /// @param anchorArgs Out: the anchor's arguments, in slot order.
+    /// @param atoms Out: premises then conclusion, `!` kept on negated ones.
+    /// @return True when the conjecture is a chain of atoms under the anchor.
+    /// @invariant A conjecture that does not start with the batch's anchor asserts.
+    bool chainOfAtoms(const std::string& conj, std::vector<std::string>& anchorArgs,
+                      std::vector<std::string>& atoms) const;
+
+    /// @brief Relation rule 1: a premise the definition settles through an
+    ///        operator atom of the same conjecture.
+    ///
+    /// @details
+    /// A premise of a relation with a `DefinitionWitness`, positive or
+    /// negated, is settled when a positive premise atom of the conjecture
+    /// is the relation's witness atom with the premise's arguments for the
+    /// relation's parameters and any arguments for the witnesses (the
+    /// inputs exchanged too over a declared commutative operator), and the
+    /// premise gives an anchor argument to each function slot and the
+    /// anchor's number set to each typing set, so the witness values meet
+    /// the typings: beside `a + p = c` the premise `a ≤ c` is redundant and
+    /// `¬(a ≤ c)` contradicts it. The conclusion is not a premise:
+    /// `a + b = c ⇒ a ≤ c` is a lemma. Beside `P(i) = p` for a sequence
+    /// variable `P`, `inSequence[N,p,P]` is not settled: nothing puts `i`
+    /// in `N`. Judges a chain of atoms and negated atoms under the anchor;
+    /// any other conjecture is not settled.
+    ///
+    /// @param conj Pool conjecture text.
+    /// @return True when a premise is settled.
+    /// @pre `computeDefinitionWitnesses` and `resolveCommutativeOperators` ran.
+    bool premiseSettledByDefinition(const std::string& conj) const;
+
+    /// @brief Relation rule 3: in a four-atom conjecture, more comparisons
+    ///        between two variables than operator atoms.
+    ///
+    /// @details
+    /// Counts, among the four atoms besides the anchor (premises and
+    /// conclusion, any sign), the comparisons between two variables (atoms
+    /// of a relation with two inputs, no output and `symmetric: false`
+    /// whose two inputs are not anchor arguments) and the operator atoms
+    /// (atoms of an expression with an output argument). A comparison
+    /// relates terms that operators build; more comparisons than operator
+    /// atoms only chain free variables by order. Conjectures of any other
+    /// size, or with an atom that is not an atom or a negated atom, are not
+    /// judged.
+    ///
+    /// @param conj Pool conjecture text.
+    /// @return True when the conjecture has four atoms and more comparisons
+    ///         between two variables than operator atoms.
+    bool comparisonsOutnumberOperators(const std::string& conj) const;
+
+    /// @brief Drop the conjectures that break relation rule 1 or 3.
+    ///
+    /// @details
+    /// Removes every conjecture of `pool` for which
+    /// `premiseSettledByDefinition` or `comparisonsOutnumberOperators`
+    /// holds and keeps the order of the others. `run` calls it outside
+    /// incubator mode right after the mirror merge, so the mirrors are
+    /// judged too and the addon rows that follow (typed second conjectures,
+    /// typed totality) are not. Rule 2, a negated variant matching an
+    /// exclusion pattern, acts where the variants are built.
+    ///
+    /// @param pool The batch's pool; the removed conjectures are erased.
+    /// @param settled Out: the conjectures removed by rule 1.
+    /// @param comparisons Out: the conjectures removed by rule 3 (and not by rule 1).
+    /// @return Number of conjectures removed.
+    int dropRelationRuleViolations(std::vector<std::string>& pool, int& settled, int& comparisons) const;
+
+    /// @brief Resolve the declared units and zeros of operators to anchor
+    ///        positions.
+    ///
+    /// @details
+    /// Reads `config_.parameters.operator_units` and `operator_zeros`, whose
+    /// entries `op=c` name two arguments of the anchor (`anchor_.short_mpl_raw`):
+    /// an operator and its unit or zero. Fills `operatorUnits_` and
+    /// `operatorZeros_` with the 1-based positions, the operator's as key.
+    /// The run compile already rejects an entry without `=`, a name that is
+    /// no anchor argument and an operator declared twice in one list
+    /// (`check_operator_constants`), so each of these asserts here.
+    ///
+    /// @post `operatorUnits_` and `operatorZeros_` hold one entry per
+    ///       declared entry.
+    void resolveOperatorConstants();
+
+    /// @brief The premise atom through which the definition settles an atom.
+    ///
+    /// @details
+    /// `atom` (without `!`) belongs to a relation with a `DefinitionWitness`.
+    /// A positive premise atom `atoms[j]`, `j` other than `skip`, settles it
+    /// when it is the relation's witness atom with `atom`'s arguments for the
+    /// relation's parameters and any arguments for the witnesses (the inputs
+    /// exchanged too over a declared commutative operator), and `atom` gives
+    /// an anchor argument to each function slot and the anchor's number set
+    /// to each typing set, so the witness values meet the typings: `a + p = c`
+    /// settles `a ≤ c`. Relation rule 1 asks it of every premise, the settled
+    /// shapes of the conclusion (`settledShape`).
+    ///
+    /// @param atom The atom to settle, its `!` removed.
+    /// @param skip Index of `atom` among `atoms` when it is a premise, else
+    ///        `premiseCount`.
+    /// @param atoms The conjecture's premises then its conclusion
+    ///        (`chainOfAtoms`).
+    /// @param premiseCount Number of premises at the front of `atoms`.
+    /// @param anchorArgs The conjecture's anchor arguments, in slot order.
+    /// @return The index of the settling premise, or -1 when none settles
+    ///         `atom` (also when its relation has no witness or its
+    ///         arguments do not meet the typings).
+    /// @pre `computeDefinitionWitnesses` and `resolveCommutativeOperators` ran.
+    int settlingPremise(const std::string& atom, std::size_t skip, const std::vector<std::string>& atoms,
+                        std::size_t premiseCount, const std::vector<std::string>& anchorArgs) const;
+
+    /// @brief Does an atom of an operator's order hold for every number?
+    ///
+    /// @details
+    /// The atom (without `!`) belongs to a relation whose `DefinitionWitness`
+    /// is an operator atom with two inputs and one output, the witness in one
+    /// input: `R(n,m)` holds when `n op p = m` (or `p op n = m`) for some
+    /// number `p`, as `preorder` over `+` (≤) and over `*` (∣). With the
+    /// operator's declared unit `e` and zero `z` (`operatorUnits_`,
+    /// `operatorZeros_`) it holds for every number when `n` is `e`
+    /// (`e op m = m`), when `n` and `m` are one argument (`n op e = n`), or
+    /// when `m` is `z` (`n op z = z`): `1 ∣ x`, `0 ≤ x`, `x ∣ x`, `x ≤ x`,
+    /// `x ∣ 0`. The atom's arguments must meet the witness's typings as for
+    /// relation rule 1.
+    ///
+    /// @param atom The atom, its `!` removed.
+    /// @param anchorArgs The conjecture's anchor arguments, in slot order.
+    /// @return True when the atom holds for every number.
+    /// @pre `computeDefinitionWitnesses` and `resolveOperatorConstants` ran.
+    bool holdsForEveryNumber(const std::string& atom, const std::vector<std::string>& anchorArgs) const;
+
+    /// @brief Shapes of conjectures that say nothing a smaller conjecture
+    ///        does not say.
+    enum class SettledShape {
+        None,                 ///< None of the shapes.
+        UniversalConclusion,  ///< The conclusion holds for every number; a premise besides the typings.
+        UniversalPremise,     ///< A premise, either sign, holds for every number.
+        WitnessedConclusion   ///< A premise settles the conclusion; a further premise besides the typings.
+    };
+
+    /// @brief The settled shape of a conjecture, in the order of
+    ///        `SettledShape`.
+    ///
+    /// @details
+    /// Judges a chain of atoms under the anchor (`chainOfAtoms`) when the
+    /// batch declares a unit or a zero of an operator (`operator_units`,
+    /// `operator_zeros`). A conclusion that holds for every number
+    /// (`holdsForEveryNumber`) follows from its typings alone, so further
+    /// premises only weaken it: `a · b = c, 1 ≤ d ⇒ 1 ∣ d` says less than
+    /// `d ∈ ℕ ⇒ 1 ∣ d`. A positive premise that holds for every number can be
+    /// dropped (`a + b = c, 1 ∣ c ⇒ a ≤ c`); a negated one never holds, so the
+    /// conjecture is vacuous. A conclusion a premise settles through the
+    /// definition (`settlingPremise`) follows from that premise alone, so a
+    /// further premise only weakens the two-atom conjecture
+    /// (`a · b = c, b ≤ a ⇒ a ∣ c`). Typings are the premises `in[x,S]` over
+    /// the anchor's number set `S`. A conjecture of none of the shapes, or no
+    /// chain of atoms, is `None` (D-764).
+    ///
+    /// @param conj Pool conjecture text.
+    /// @return The first shape the conjecture has, or `SettledShape::None`.
+    /// @pre The constructor ran (witnesses, commutative operators, units and zeros resolved).
+    SettledShape settledShape(const std::string& conj) const;
+
+    /// @brief Drop the conjectures of a settled shape.
+    ///
+    /// @details
+    /// Removes every conjecture of `pool` whose `settledShape` is not
+    /// `SettledShape::None` and keeps the order of the others. `run` calls it
+    /// outside incubator mode right after the relation rules, when the batch
+    /// declares a unit or a zero of an operator.
+    ///
+    /// @param pool The batch's pool; the removed conjectures are erased.
+    /// @param universalConclusion Out: removed for a conclusion that holds for every number.
+    /// @param universalPremise Out: removed for a premise that holds for every number.
+    /// @param witnessedConclusion Out: removed for a conclusion a premise settles, with a further premise.
+    /// @return Number of conjectures removed.
+    int dropSettledShapes(std::vector<std::string>& pool, int& universalConclusion, int& universalPremise,
+                          int& witnessedConclusion) const;
+
+    /// @brief Does the conjecture hold a positive premise of an expression
+    ///        that may be a premise only when negated?
+    ///
+    /// @details
+    /// An expression whose usage says `allow_positive_premise = false`
+    /// (the run configurator's "May be a positive premise: no") is a
+    /// premise only in negated form. A positive equality premise only
+    /// renames a variable or names a constant: `a = b, a < c ⇒ b ≤ c` says
+    /// what `a < c ⇒ a ≤ c` says, while `a ≠ b ⇒ …` is a condition of its
+    /// own. The positive row is still built, since the negated variant is
+    /// derived from it (`generateNegatedPremiseVariants`); this judgement
+    /// runs on the pool afterwards. Judges a chain of atoms and negated
+    /// atoms under the anchor; the conclusion is not a premise, and any
+    /// other conjecture is kept.
+    ///
+    /// @param conj Pool conjecture text.
+    /// @return True when a positive premise atom's expression has
+    ///         `allow_positive_premise = false`.
+    /// @invariant An atom of an expression outside the batch config asserts.
+    bool holdsBarredPositivePremise(const std::string& conj) const;
+
+    /// @brief Drop the conjectures with a positive premise of an expression
+    ///        that may be a premise only when negated.
+    ///
+    /// @details
+    /// Removes every conjecture of `pool` for which
+    /// `holdsBarredPositivePremise` holds and keeps the order of the
+    /// others. `run` calls it right after the relation rules when an
+    /// expression of the batch has `allow_positive_premise = false`: the
+    /// negated variants are in the pool by then, the addon rows that
+    /// follow are not judged (D-709).
+    ///
+    /// @param pool The batch's pool; the removed conjectures are erased.
+    /// @return Number of conjectures removed.
+    int dropBarredPositivePremises(std::vector<std::string>& pool) const;
 
     // ---- Template addon: injectivity-contrapositive stumps ----
 
@@ -2028,6 +3421,74 @@ private:
     /// @return Concatenated `WorkerResult` across all qualifying
     ///         operators; empty lists when none qualify.
     WorkerResult generateTemplateConjectures() const;
+
+    // ---- Totality addon: typed totality of non-symmetric relations ----
+
+    /// @brief Names of the relations the totality addon formulates.
+    ///
+    /// @details
+    /// Every relation of the batch (two input arguments, no output) whose
+    /// config states `symmetric: false` (D-677). No
+    /// other rule of the batch applies: neither the relation's count nor
+    /// its negation, head, combination or slot rules. Names are returned
+    /// in `expressionOrder`.
+    ///
+    /// @return Qualifying relation names; empty when the batch has no
+    ///         non-symmetric relation.
+    /// @invariant The two inputs of a non-symmetric relation are numbers
+    ///            (`(1)`): the addon types them with `in[x,N]`.
+    std::vector<std::string> totalityQualifyingRelations() const;
+
+    /// @brief Whether a qualifying relation is the strict part of another
+    ///        non-symmetric relation.
+    ///
+    /// @details
+    /// A relation R is the strict part of a relation Q when R's definition
+    /// is an AND of exactly two parts: a positive, explicit usage of Q — a
+    /// relation other than R that also states `symmetric: false` (two
+    /// inputs, no output) — over R's two inputs, and the negated equality
+    /// of R's two inputs; parts and arguments in either order. A definition
+    /// that writes Q's body out instead of naming Q does not qualify. Such
+    /// an R never relates a number to itself, so besides its plain totality
+    /// `generateTotalityConjectures` formulates its trichotomy
+    /// `a∈N, b∈N, ¬R(a,b), a≠b → R(b,a)`. FTA's `strictOrder[N,+,n,m]` is
+    /// `(preorder[N,+,n,m])` and `!(=[n,m])` (D-682).
+    ///
+    /// @param name A relation of `totalityQualifyingRelations`.
+    /// @return True when its definition has that shape; false for every
+    ///         other definition, an atomic expression's included.
+    /// @invariant Every expression a definition names is defined in the
+    ///            batch config (asserted).
+    /// @see generateTotalityConjectures
+    bool isStrictPartOfRelation(const std::string& name) const;
+
+    /// @brief Formulate the typed totality of every non-symmetric relation.
+    ///
+    /// @details
+    /// The core search writes no `in[x,N]` premise, so it never builds the
+    /// typed totality `a∈N, b∈N, ¬R(a,b) → R(b,a)` of a relation. For each
+    /// relation of `totalityQualifyingRelations` and each filling of its
+    /// other slots with anchor arguments of the slot's type (odometer order
+    /// over the slots), emits
+    /// `(>[anchor](Anchor)(>[a](in[a,N])(>[b](in[b,N])(>[]!(R[..a..b..])(R[..b..a..])))))`
+    /// with `a`, `b` numbered after the anchor's arguments and `N` the
+    /// anchor argument at its single `P(1)` slot. The batch's conjecture
+    /// rules (counts, caps, patterns, heads, combinations) do not apply;
+    /// the CE filter and the prover decide which rows hold. A relation
+    /// whose other slot has no anchor argument of its type has no filling.
+    /// For a relation `isStrictPartOfRelation` names, each filling's plain
+    /// row is followed by its trichotomy
+    /// `(>[anchor](Anchor)(>[a](in[a,N])(>[b](in[b,N])(>[]!(R[..a..b..])(>[]!(=[a,b])(R[..b..a..]))))))`
+    /// (D-682) and then by its asymmetry
+    /// `(>[anchor](Anchor)(>[a,b](R[..a..b..])!(R[..b..a..])))`, in which
+    /// the relation's own atom binds both numbers
+    /// (D-692).
+    ///
+    /// @return The totality conjectures in relation, then filling order, a
+    ///         strict relation's trichotomy and asymmetry right after its
+    ///         plain row; empty when the batch has no non-symmetric relation.
+    /// @pre The config defines `in`; the anchor has exactly one `P(1)` slot.
+    std::vector<std::string> generateTotalityConjectures() const;
 
     // ---- Int-path: encode/decode ----
 
@@ -2124,13 +3585,76 @@ private:
     /// Walks the precomputed `mappingsMap` (or `mappingsMapAnchor_`
     /// when `withAnchor` is true), generating every valid
     /// bijection between the two arg sets. Output appended to
-    /// `outMaps`. Cap on the number of maps written is
-    /// `MAX_CONN_MAPS`; misconfiguration that would blow past
-    /// this triggers a hard cut.
+    /// `outMaps`. With `domains` (the anchor step only), a map in
+    /// which an argument of `argsMap1` takes an anchor argument its slot
+    /// rules bar, or stays a variable where they forbid it, is not
+    /// built; the remaining maps keep their order.
+    ///
+    /// @param argsMap1    Def-set map of the first input (at the anchor
+    ///                    step, the connected chain).
+    /// @param argsMap2    Def-set map of the second input (at the anchor
+    ///                    step, the anchor).
+    /// @param withAnchor  `true` at the anchor step.
+    /// @param mappingsMap Precomputed mapping tables.
+    /// @param outMaps     Receives the maps.
+    /// @param domains     The slot rules' admissible values per argument
+    ///                    of `argsMap1` (`anchorSlotDomainsInt`); nullptr
+    ///                    for no restriction.
+    /// @pre `domains` is nullptr unless `withAnchor`.
     void makeAllConnectionMapsInt(
         const IntDefSetMap& argsMap1, const IntDefSetMap& argsMap2,
         bool withAnchor, const MappingsMap& mappingsMap,
-        std::vector<IntConnMap>& outMaps) const;
+        std::vector<IntConnMap>& outMaps,
+        const AnchorSlotDomains* domains = nullptr) const;
+
+    /// @brief What the slot rules let each open argument of a connected
+    ///        chain become at the anchor step.
+    ///
+    /// @details
+    /// The slot rules "never" and "only" (`ConfigurationData::slot_values`)
+    /// say which anchor arguments an argument slot of an MPL may take; the
+    /// exclusion patterns compiled from the same rules reject a finished
+    /// conjecture that breaks them. This function applies the rules where
+    /// the values are assigned: for each open argument of `chain` (an entry
+    /// of `chainDefSets`) it intersects the admissible anchor arguments of
+    /// every slot that holds it, and lets it stay a variable only when its
+    /// definition set is `(1)` (the one kind of argument the anchor step
+    /// may leave open, `openPremiseArgumentQualifies`) and no slot holding
+    /// it is under an `only` rule. A bound argument of `chain` (one no
+    /// entry of `chainDefSets` lists) in an `only` slot is a variable where
+    /// the rule admits none, so no anchor map can satisfy the rules.
+    ///
+    /// @param chain        Block encoding of the reshuffled connected
+    ///                     chain.
+    /// @param chainDefSets Def-set map of `chain`'s open arguments.
+    /// @param domains      Receives, per open argument id, its admissible
+    ///                     anchor arguments and whether it may stay open.
+    /// @return `false` when a bound argument sits in an `only` slot, or an
+    ///         open argument can neither take an admissible anchor
+    ///         argument nor stay open: the anchor step then builds no
+    ///         candidate from `chain`; `true` otherwise.
+    bool anchorSlotDomainsInt(const IntConjBuf& chain, const IntDefSetMap& chainDefSets,
+                              AnchorSlotDomains& domains) const;
+
+    /// @brief Whether an anchor map keeps every uniform slot of `chain`
+    ///        on one object.
+    ///
+    /// @details
+    /// A uniform slot (`ConfigurationData::uniform_slots`, the run
+    /// configurator's "same in every atom") holds the same object in every
+    /// atom of its MPL; the exclusion pattern compiled from the rule
+    /// rejects a finished conjecture in which two such atoms differ there.
+    /// The object of a chain argument after the anchor step is the anchor
+    /// argument `anchorMap` maps it to, or the argument itself when it
+    /// stays a variable (`anchorMap` leaves it unmapped or maps it to
+    /// itself).
+    ///
+    /// @param chain     Block encoding of the reshuffled connected chain.
+    /// @param anchorMap An anchor map of the chain; its ids are `chain`'s
+    ///                  ids shifted past the anchor's arguments.
+    /// @return `true` when, for every MPL and uniform slot, all atoms of
+    ///         the MPL in `chain` hold one object there.
+    bool uniformSlotsAgreeInt(const IntConjBuf& chain, const IntConnMap& anchorMap) const;
 
     // ---- Int-path: filters ----
 
@@ -2154,7 +3678,7 @@ private:
 
     /// @brief Int-path twin of `checkComplexityLevelForDefSets`.
     ///        Reject if any def-set type's complexity exceeds the
-    ///        configured pre-existence cap (consults
+    ///        configured cap while building (consults
     ///        `maxComplexityAnchorConn_`).
     bool checkComplexityLevelInt(const IntDefSetMap& argMap, int complexityLevel) const;
 

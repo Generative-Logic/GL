@@ -1,0 +1,22 @@
+(=[m,k])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[](preorder[N,+,m̃,ñ])(=[ñ,m̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,+,k,m])	main	(preorder[N,+,m,k])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[](NaturalNumbers[N,i0,s,+,*])(>[](in2[i0,i1,s])(AnchorPeano[N,i0,s,+,*,i1])))	main	(NaturalNumbers[N,i0,s,+,*])	main	(in2[i0,i1,s])	main
+(>[](NaturalNumbers[N,i0,s,+,*])(>[](in2[i0,i1,s])(AnchorPeano[N,i0,s,+,*,i1])))	main	expansion	(implication36[N,i0,s,+,*,i1])	main
+(implication36[N,i0,s,+,*,i1])	main	reformulation for integration and	(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))_integration_goal	main
+(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))_integration_goal	main	expansion for integration	(AnchorPeano[N,i0,s,+,*,i1])_integration_goal	main
+(preorder[N,+,k,m])	main	implication	(>[ñ](in[ñ,M])(preorder[N,+,ñ,m]))	main	(in[k,M])	main
+(>[ñ](in[ñ,M])(preorder[N,+,ñ,m]))	main	expansion	(implication42[M,N,+,m])	main
+(implication42[M,N,+,m])	main	disintegration	(&(&(&(&(implication41[M,N,+,i0])(implication42[M,N,+,m]))(implication43[N,+,i0,m,M]))(in[i0,N]))(in[m,N]))	main
+(&(&(&(&(implication41[M,N,+,i0])(implication42[M,N,+,m]))(implication43[N,+,i0,m,M]))(in[i0,N]))(in[m,N]))	main	expansion	(interval[N,+,i0,m,M])	main
+(preorder[N,+,m,k])	main	implication	(>[ñ](in[ñ,M])(preorder[N,+,ñ,k]))	main	(in[m,M])	main
+(>[ñ](in[ñ,M])(preorder[N,+,ñ,k]))	main	expansion	(implication42[M,N,+,k])	main
+(implication42[M,N,+,k])	main	disintegration	(&(&(&(&(implication41[M,N,+,i0])(implication42[M,N,+,k]))(implication43[N,+,i0,k,M]))(in[i0,N]))(in[k,N]))	main
+(&(&(&(&(implication41[M,N,+,i0])(implication42[M,N,+,k]))(implication43[N,+,i0,k,M]))(in[i0,N]))(in[k,N]))	main	expansion	(interval[N,+,i0,k,M])	main
+(in[m,M])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(in[m̃,M̃])))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,m,M])	main
+(in[k,M])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(in[m̃,M̃])))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,k,M])	main
+(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorGauss[N,i0,s,+,*,i1,i2,id]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(interval[N,+,i0,k,M])	main	task formulation
+(interval[N,+,i0,m,M])	main	task formulation
+(NaturalNumbers[N,i0,s,+,*])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(in2[i0,i1,s])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

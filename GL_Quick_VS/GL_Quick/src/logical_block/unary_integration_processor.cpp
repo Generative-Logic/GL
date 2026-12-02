@@ -1,28 +1,12 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "unary_integration_processor.hpp"
 #include "../memory_infra/unary_composition.hpp"
+#include "theorem_store.hpp"
 namespace gl {
 /// @brief Bind inputs for unary integration processor.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -33,8 +17,9 @@ namespace gl {
 /// @param hashRuleInstaller Borrowed HashRuleInstaller interface or state; must outlive this component.
 /// @param rejectedSourceReplay Borrowed RejectedSourceReplay interface or state; must outlive this component.
 /// @param integrationProcessor Existing shared state or operation interface, borrowed for this component lifetime.
+/// @param definitions Borrowed compiled-definition registry; must outlive this component.
 /// @return None; construction binds the supplied references.
-UnaryIntegrationProcessor::UnaryIntegrationProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, UnaryRuleMemory& unaryMemory, HashRuleInstaller& hashRuleInstaller, RejectedSourceReplay& rejectedSourceReplay, IntegrationProcessor& integrationProcessor) : canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), parameters(parameters), unaryMemory(unaryMemory), hashRuleInstaller(hashRuleInstaller), rejectedSourceReplay(rejectedSourceReplay) , integrationProcessor(integrationProcessor) {}
+UnaryIntegrationProcessor::UnaryIntegrationProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, UnaryRuleMemory& unaryMemory, HashRuleInstaller& hashRuleInstaller, RejectedSourceReplay& rejectedSourceReplay, IntegrationProcessor& integrationProcessor, const CompiledDefinitionRegistry& definitions) : integrationProcessor(integrationProcessor), definitions(definitions), canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), parameters(parameters), unaryMemory(unaryMemory), hashRuleInstaller(hashRuleInstaller), rejectedSourceReplay(rejectedSourceReplay) {}
 
 /// @brief Compose producer chains with demanded unary consumers.
     /// @details New rules and newly observed demands enqueue both join roles;
@@ -45,9 +30,13 @@ UnaryIntegrationProcessor::UnaryIntegrationProcessor(CanonicalTemplateMatcher& c
     /// Closure installs share one rule-index staging window. The independent
     /// composition indexes expose each new rule immediately; hash indexes are
     /// flushed once before returning to admission transfer or inference.
+    /// A composed implication that is the compact of an open implication
+    /// subproof also becomes that compact statement (`publishSubproofCompact`).
     /// @param mb Resident claimed block with flushed rule indexes.
+    /// @param output The processing call's internal-mail output channel; a
+    ///        published compact statement and its history travel there.
     /// @return Nothing.
-void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb) {
+void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb, ColdMail& output) {
         auto& store = mb.lbMemory.unaryComposition;
         assert(!store.publishing && !store.rebuilding);
         const unsigned stringSlot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId())
@@ -79,19 +68,18 @@ void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb) {
             LbArena removalArena(&staticMemory());
             DirtyState dirty = DirtyState::Clean;
             ColdHashSet<BytesKeyStore> visited(&removalArena, &dirty);
-            ColdHashSet<PodKeyStore<int64_t>> dropped(&removalArena, &dirty);
-            HashMemory* instances[] = {&mb.overallHashMemory, &mb.localHashMemory,
-                &mb.localHashMemoryDelta, &mb.workingMemory};
+            const int32_t pools[] = {JoinRuleStore::kPoolAll, JoinRuleStore::kPoolLocal,
+                JoinRuleStore::kPoolNewLocal, JoinRuleStore::kPoolMailed};
             for (int32_t i = 1; i <= store.generated.count(); ++i) {
                 ScratchScope row(strings);
                 const auto owner = Codec<StatementKey>::decode(store.generated.keyAt(i));
                 const ScratchString proof = copyRule(owner.orig), scope = copyScope(owner.validity);
-                for (auto* instance : instances)
-                    hashRuleInstaller.removeRuleFromHashMemory(mb, *instance, proof, scope, visited, dropped, true);
+                for (const int32_t pool : pools)
+                    hashRuleInstaller.removeRuleFromHashMemory(mb, pool, proof, scope, visited, true);
                 mb.expandedImplications.erase(LbStatePairKey{
                     mb.lbStateInterner.lookup(proof), mb.lbStateInterner.lookup(scope)});
             }
-            for (auto* instance : instances) gl::HashRuleInstaller::finishRuleRemovals(*instance, dropped, pages);
+            gl::HashRuleInstaller::finishRuleRemovals(mb, pages);
             // An independently installed rule may have exactly the same owner
             // text as a generated rule. Restore its active supports after the
             // shared owner was removed, preserving local versus mail routing.
@@ -104,14 +92,23 @@ void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb) {
                 const UnaryRuleInfo source = store.sourceInfo[i-1];
                 if (store.generated.lookup(packRuleOwner(parentId, source.scope)) == 0) continue;
                 const ScratchString proof = copyRule(parentId), scope = copyScope(source.scope);
+                // A closed theorem's rule lives in the block's stream store and
+                // is never reinstalled into the block (D-663).
+                if ((source.local & UnaryRuleInfo::kSharedOnly) != 0) {
+                    assert(theoremStoreMode() == 1 && mb.theoremStore != nullptr
+                        && mb.theoremStore->holdsRule(*mb.theoremStoreStream,
+                            mb.ruleInterner.decodeView(source.proof))
+                        && "shared unary support requires its source ownership catalog");
+                    continue;
+                }
                 StrSpan chain[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS], remaining[ExecutionParameters::MAX_ADMISSION_REM_ARGS], head;
                 int chainCount=0, remainingCount=0;
                 hashRuleInstaller.decomposeImplicationForInstall(proof, strings, chain, chainCount, head, remaining, remainingCount);
                 int levels[256]; const int levelCount=levelsAt(store.sources, i, levels);
-                for (auto* instance : instances) {
-                    if (instance == &mb.workingMemory && source.local) continue;
-                    if ((instance == &mb.localHashMemory || instance == &mb.localHashMemoryDelta) && !source.local) continue;
-                    hashRuleInstaller.addToHashMemory(chain,chainCount,head,remaining,remainingCount,mb,*instance,
+                for (const int32_t pool : pools) {
+                    if (pool == JoinRuleStore::kPoolMailed && (source.local & UnaryRuleInfo::kLocal) != 0) continue;
+                    if ((pool == JoinRuleStore::kPoolLocal || pool == JoinRuleStore::kPoolNewLocal) && (source.local & UnaryRuleInfo::kLocal) == 0) continue;
+                    hashRuleInstaller.addToHashMemory(chain,chainCount,head,remaining,remainingCount,mb,pool,
                         levels,levelCount,proof,parameters.maxIterationNumberVariable,parameters.standardMaxSecondaryNumber,
                         false,parameters.minNumOperatorsKey,StrSpan("implication",11),true,proof,scope);
                 }
@@ -136,7 +133,9 @@ void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb) {
                 StrSpan premiseRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
                 const int premiseCount=splitByCharSpans(premise,'\n',premiseRun,ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS);
                 assert(premiseCount==source.premiseCount);
-                unaryMemory.rememberUnaryImplication(mb, premiseRun, premiseCount, head, proof, proof, scope, levels, n, source.local != 0);
+                unaryMemory.rememberUnaryImplication(mb, premiseRun, premiseCount, head, proof, proof, scope, levels, n,
+                    (source.local & UnaryRuleInfo::kLocal) != 0,
+                    (source.local & UnaryRuleInfo::kSharedOnly) != 0);
             }
             store.publishing = false;
             store.publishingOwner = 0;
@@ -158,6 +157,8 @@ void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb) {
         int32_t installed = 0;
         const auto compose = [&](int32_t leftId, int32_t rightId) {
             ScratchScope pairFrame(strings);
+            if (!unaryMemory.unaryRuleAvailable(mb, leftId)
+                || !unaryMemory.unaryRuleAvailable(mb, rightId)) return;
             const UnaryRuleInfo left = store.ruleInfo[leftId-1], right = store.ruleInfo[rightId-1];
             assert(right.premiseCount==1);
             if (!mb.nameMap.comparable(left.scope, right.scope)) return;
@@ -211,14 +212,14 @@ void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb) {
             store.generated.mint(packRuleOwner(mb.ruleInterner.encode(result),scopeId));
             store.publishing=true;
             store.publishingOwner=packRuleOwner(mb.ruleInterner.encode(result),scopeId);
-            HashMemory* instances[]={&mb.overallHashMemory,&mb.localHashMemory,&mb.localHashMemoryDelta};
+            const int32_t pools[]={JoinRuleStore::kPoolAll,JoinRuleStore::kPoolLocal,JoinRuleStore::kPoolNewLocal};
             StrSpan remaining[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
             StrSpan premiseRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS], installedHead;
             int premiseCount=0, remainingCount=0;
             hashRuleInstaller.decomposeImplicationForInstall(result,strings,premiseRun,premiseCount,installedHead,remaining,remainingCount);
             assert(premiseCount==producerCount);
-            for(auto* instance:instances)
-                hashRuleInstaller.addToHashMemory(premiseRun,premiseCount,installedHead,remaining,remainingCount,mb,*instance,
+            for(const int32_t pool:pools)
+                hashRuleInstaller.addToHashMemory(premiseRun,premiseCount,installedHead,remaining,remainingCount,mb,pool,
                     levelRun,levelCount,result,parameters.maxIterationNumberVariable,
                     parameters.standardMaxSecondaryNumber,false,parameters.minNumOperatorsKey,
                     StrSpan("implication",11),true,result,scope);
@@ -226,6 +227,7 @@ void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb) {
             store.publishingOwner=0;
             mb.expandedImplications.mint(LbStatePairKey{mb.lbStateInterner.encode(result),mb.lbStateInterner.encode(scope)});
             ++installed;
+            publishSubproofCompact(mb,output,result,scopeId,levelRun,levelCount);
         };
         for(int32_t at=0;at<store.pending.size();++at) {
             const int32_t id=store.pending[at];
@@ -254,6 +256,116 @@ void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb) {
         }
     }
 
+/// @brief Publish the compact statement of an open implication subproof that a
+///        composed implication proves.
+    /// @details
+    /// A composed implication lives as hash-memory rules only, and a goal
+    /// closes only from a statement. When the composed implication is, byte
+    /// for byte, the rule-form expansion of the compact `(implication<N>[...])`
+    /// of an open implication subproof (a bare payload or the bare part of a
+    /// goal-driven `<goal>_subproof_<bare>` payload) whose parent scope is the
+    /// composition's scope or lies inside it, that compact is published at the
+    /// composition's scope: a `compilation` history row citing the composed
+    /// implication, the composition's levels, the statement on the internal
+    /// output channel. The absorb registers it; the subproof's known-part
+    /// retirement then wipes the subproof (`retireSettledImplicationSubproofs`),
+    /// and the compact's consumers cite the compilation. One compact is
+    /// published per composed implication; without a matching open subproof
+    /// nothing is published. Heap-free: the scope and compact copies and the
+    /// expansion ride the string tier, reclaimed at return.
+    /// @param mb Resident claimed block that installed the composed implication.
+    /// @param output The processing call's internal-mail output channel.
+    /// @param composed The composed implication in rule form (`u_`-prefixed fixed
+    ///        arguments, every other variable bound at its first premise).
+    /// @param scopeId The composition's scope.
+    /// @param levels Ascending supporting levels of the composition.
+    /// @param levelCount Number of supporting levels.
+    /// @return Nothing.
+    /// @invariant Every prepared implication payload has its compiled entity of
+    ///            category `implication` (asserted).
+void UnaryIntegrationProcessor::publishSubproofCompact(Memory& mb, ColdMail& output, StrSpan composed,
+    NameId scopeId, const int* levels, int32_t levelCount) {
+    const int32_t keyN = mb.integrationPrepared.count();
+    if (keyN == 0) return;
+    const unsigned slot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId())
+        : scratchArenas().slotCount() - 1;
+    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchScope frame(strings);
+    for (int32_t id = 1; id <= keyN; ++id) {
+        ScratchScope row(strings);
+        const int64_t key = mb.integrationPrepared.decode(id);
+        StrSpan payloadView, parentView;
+        decodeTemplateKeyView(key, mb.templateInterner, mb.nameMap, payloadView, parentView);
+        const StrSpan bare = gl::ScopeSyntax::stripSubproofPrefixView(payloadView);
+        if (!startsWithSpan(bare, "(implication", 12)) continue;
+        // The composed implication holds at the subproof's parent.
+        const NameId parent = Codec<StatementKey>::decode(key).validity;
+        if (!mb.nameMap.comparable(scopeId, parent) || mb.nameMap.deeperOf(scopeId, parent) != parent) continue;
+        // A prepared template whose scope was never pushed is no subproof; a
+        // subproof is open unless it or an ancestor is wiped or queued.
+        const int32_t boundaryLen = static_cast<int32_t>(NameMap::BOUNDARY_LEN);
+        const int32_t nameLen = parentView.len + boundaryLen + payloadView.len;
+        char* nameBuf = strings.allocBytes(nameLen);
+        std::memcpy(nameBuf, parentView.ptr, static_cast<std::size_t>(parentView.len));
+        std::memcpy(nameBuf + parentView.len, NameMap::BOUNDARY_STR, NameMap::BOUNDARY_LEN);
+        std::memcpy(nameBuf + parentView.len + boundaryLen, payloadView.ptr,
+                    static_cast<std::size_t>(payloadView.len));
+        const NameId subproof = mb.nameMap.lookup(StrSpan(nameBuf, nameLen));
+        if (subproof == 0) continue;
+        bool open = true;
+        for (NameId s = subproof; s != 0 && open; s = mb.nameMap.parentOf(s))
+            open = !mb.intValidityNamesToFilter.contains(s) && !mb.pendingWipeScopes.contains(s);
+        if (!open) continue;
+        // The compact's expansion in rule form, built as the composition
+        // builds its result: fixed arguments `u_`-prefixed, bound variables
+        // renamed by first occurrence (`normalizeCompositionChain`).
+        const LogicalEntity* entity = definitions.compiledEntity(extractExpressionUniversalSpan(bare));
+        assert(entity != nullptr && entity->category == "implication" && entity->elements.size() >= 2
+            && "a prepared implication subproof names a compiled implication");
+        const int32_t elementCount = static_cast<int32_t>(entity->elements.size());
+        // A composition keeps fewer premises than the chain limit; a longer
+        // implication is a different implication.
+        if (elementCount > ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS) continue;
+        const ScratchString compactU = gl::DefinitionExpansion::prefixArgumentsWithUScratch(strings, bare);
+        StrSpan formal[ExecutionParameters::MAX_ARITY], actual[ExecutionParameters::MAX_ARITY];
+        const int32_t arity = getArgsSpans(StrSpan(entity->signature), formal, ExecutionParameters::MAX_ARITY);
+        assert(getArgsSpans(StrSpan(compactU), actual, ExecutionParameters::MAX_ARITY) == arity);
+        StrReplacement mapping[ExecutionParameters::MAX_ARITY];
+        for (int32_t i = 0; i < arity; ++i) mapping[i] = {formal[i], actual[i]};
+        StrSpan elements[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+        for (int32_t i = 0; i < elementCount; ++i)
+            elements[i] = replaceKeysScratch(strings, StrSpan(entity->elements[i]), mapping, arity);
+        ScratchString chain, head;
+        normalizeCompositionChain(strings, elements, elementCount - 1, elements[elementCount - 1], chain, head);
+        StrSpan premises[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+        const int32_t premiseCount = splitByCharSpans(StrSpan(chain), '\n', premises,
+            ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS);
+        assert(premiseCount == elementCount - 1);
+        const ScratchString expansion = gl::ImplicationBuilder::reconstructImplicationFullBindScratch(
+            strings, premises, premiseCount, StrSpan(head));
+        if (!equalSpans(StrSpan(expansion), composed)) continue;
+        // Copies before the NameMap and origin mints below.
+        const StrSpan scopeView = mb.nameMap.decodeView(scopeId);
+        const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
+        const ScratchString compact = ScratchString::copyFrom(strings, bare.ptr, bare.len);
+        if (parameters.trackHistory) {
+            const int cap = parameters.compressor_mode ? parameters.compressor_max_origins_per_expr
+                : parameters.max_origin_per_expr;
+            const OriginDep dependency{composed, StrSpan(scope)};
+            addOriginEncoded(mb.exprOriginMap, mb.originInterner, StrSpan(compact), StrSpan(scope),
+                OriginTag::compilation, &dependency, 1, cap);
+            mb.addMailOutOrigin(StrSpan(compact), StrSpan(scope), OriginTag::compilation, &dependency, 1, cap);
+            addInternalMailOrigin(output, mb.originInterner, StrSpan(compact), StrSpan(scope),
+                OriginTag::compilation, &dependency, 1, cap);
+        }
+        insertInternalStatement(output, mb.nameMap, StrSpan(compact), StrSpan(scope), levels, levelCount);
+        setInternalDisintegrationSignal(output, mb.nameMap, StrSpan(compact), StrSpan(scope), false, false, 0);
+        mb.mutatedThisBurst = true;
+        mb.hasWork = true;
+        return;
+    }
+}
+
 /// @brief Transfer unary witness demands and request demanded equality copies.
     /// @details The marked head argument becomes u_marker for matching; exactly
     /// one other non-u_ digit argument remains. A successful substitution must
@@ -262,6 +374,8 @@ void UnaryIntegrationProcessor::drainUnaryComposition(Memory& mb) {
     /// alias when a positive equality connects it to the demanded marker. Other
     /// premises remain firing obligations. Copies use the deepest compatible
     /// scope and the ordinary variable-copy mail and provenance contract.
+    /// In a join batch no alias is requested: the join
+    /// binds two variables to one name (D-863).
     /// Receipts process each rule/demand pair once and are cleared with closure
     /// invalidation. The original integration instruction is never modified.
     /// Every effect follows a receipt mint, and a walk mints a receipt for each
@@ -305,6 +419,7 @@ void UnaryIntegrationProcessor::transferUnaryIntegrationDemands(Memory& mb) {
             for(int32_t candidate=0;candidate<candidateCount;++candidate) {
                 ScratchScope candidateFrame(strings);
                 const int32_t id=store.heads.valueAt(family,candidate);
+                if (!unaryMemory.unaryRuleAvailable(mb, id)) continue;
                 char receipt[12];std::memcpy(receipt,&demandKey,8);std::memcpy(receipt+8,&id,4);
                 if(store.admissionTransfers.lookup(StrSpan(receipt,12))!=0)continue;
                 store.admissionTransfers.mint(StrSpan(receipt,12));
@@ -323,7 +438,9 @@ void UnaryIntegrationProcessor::transferUnaryIntegrationDemands(Memory& mb) {
                 StrSpan premiseRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
                 const int chainCount=splitByCharSpans(premise,'\n',premiseRun,ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS);
                 assert(chainCount==rule.premiseCount);
-                for(int pi=0;pi<chainCount;++pi) {
+                // A join batch requests no alias: the join binds two variables
+                // to one name (D-863).
+                for(int pi=0;parameters.inference_engine == InferenceEngine::hash && pi<chainCount;++pi) {
                     if(premiseRun[pi].ptr[0]=='!' || !equalSpans(
                         extractExpressionUniversalSpan(premiseRun[pi]),StrSpan("=",1)))continue;
                     const ScratchString equality=replaceKeysScratch(strings,premiseRun[pi],mapping,mappingCount);

@@ -1,0 +1,41 @@
+(existence0[N,n,P])	main	equality1	(existence0[N,n_copy,P])	main	(=[n_copy,n])	main
+(existence0[N,n_copy,P])	main	implication	(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,n])(existence0[N,m̃,P])))	main	(preorder[N,+,n_copy,n])	main	(preorder[N,+,i0,n_copy])	main
+(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,n])(existence0[N,m̃,P])))	main	implication composition	(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,n])(in[m̃,X])))	main	(>[x̃](in[x̃,X])(existence0[N,x̃,P]))	main
+(preorder[N,+,i0,n_copy])	main	equality1	(preorder[N,+,i0,n])	main	(=[n,n_copy])	main
+(preorder[N,+,n_copy,n])	main	equality1	(preorder[N,+,n,n])	main	(=[n,n_copy])	main
+(preorder[N,+,n,n])	main	implication	(>[b](in[b,N])(>[](in3[n,b,n,+])(preorder[N,+,n,n])))	main	(in3[n,i0,n,+])	main	(in[i0,N])	main
+(in3[n,i0,n,+])	main	equality1	(in3[n,i0,n_copy,+])	main	(=[n_copy,n])	main
+(in3[n,i0,n_copy,+])	main	implication	(>[ã,c̃](=[ã,c̃])(>[](in[ã,N])(>[](in[c̃,N])(in3[ã,i0,c̃,+]))))	main	(=[n,n_copy])	main	(in[n,N])	main	(in[n_copy,N])	main
+(in[n_copy,N])	main	equality1	(in[n,N])	main	(=[n,n_copy])	main
+(>[b](in[b,N])(>[](in3[n,b,n,+])(preorder[N,+,n,n])))	main	expansion	(implication39[N,n,n,+])	main
+(implication39[N,n,n,+])	main	reformulation for integration >[bound]	!(>[c](in[c,N])!(in3[n,c,n,+]))_integration_goal	main
+!(>[c](in[c,N])!(in3[n,c,n,+]))_integration_goal	main	expansion for integration	(preorder[N,+,n,n])_integration_goal	main
+(=[n_copy,n])	main	symmetry of equality	(=[n,n_copy])	main
+(=[n,n_copy])	main	variable copy
+(preorder[N,+,i0,n])	main	implication	(>[ñ](in[ñ,X])(preorder[N,+,ñ,n]))	main	(in[i0,X])	main
+(in[i0,X])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(in[x̃,X]))	main	(in2[i0,i1,P])	main
+(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,n])(in[m̃,X])))	main	expansion	(implication43[N,+,i0,n,X])	main
+(implication43[N,+,i0,n,X])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,n]))(implication43[N,+,i0,n,X]))(in[i0,N]))(in[n,N]))	main
+(>[x̃](in[x̃,X])(existence0[N,x̃,P]))	main	expansion	(implication6[X,N,P])	main
+(implication6[X,N,P])	main	disintegration	(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main
+(in[i0,N])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,n]))(implication43[N,+,i0,n,X]))(in[i0,N]))(in[n,N]))	main
+(in[n,N])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,n]))(implication43[N,+,i0,n,X]))(in[i0,N]))(in[n,N]))	main
+(>[ñ](in[ñ,X])(preorder[N,+,ñ,n]))	main	expansion	(implication42[X,N,+,n])	main
+(implication42[X,N,+,n])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,n]))(implication43[N,+,i0,n,X]))(in[i0,N]))(in[n,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,n]))(implication43[N,+,i0,n,X]))(in[i0,N]))(in[n,N]))	main	expansion	(interval[N,+,i0,n,X])	main
+(interval[N,+,i0,n,X])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main
+(in2[i0,i1,P])	main	disintegration	(&(&(&(sequence[N,+,i0,n,P])(in[a,N]))(in2[i0,i1,P]))(implication8124[P,N,s,a]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(in[x̃,X]))	main	expansion	(implication0[P,X])	main
+(implication0[P,X])	main	disintegration	(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main
+(&(&(&(implication0[P,X])(implication1[P,N]))(implication6[X,N,P]))(implication7[X,P]))	main	expansion	(fXY[P,X,N])	main
+(fXY[P,X,N])	main	disintegration	!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main
+!(>[X](interval[N,+,i0,n,X])!(fXY[P,X,N]))	main	expansion	(sequence[N,+,i0,n,P])	main
+(sequence[N,+,i0,n,P])	main	disintegration	(&(&(&(sequence[N,+,i0,n,P])(in[a,N]))(in2[i0,i1,P]))(implication8124[P,N,s,a]))	main
+(&(&(&(sequence[N,+,i0,n,P])(in[a,N]))(in2[i0,i1,P]))(implication8124[P,N,s,a]))	main	expansion	(powSeq[N,s,+,i0,i1,a,n,P])	main
+(powSeq[N,s,+,i0,i1,a,n,P])	main	task formulation
+(>[ã,c̃](=[ã,c̃])(>[](in[ã,N])(>[](in[c̃,N])(in3[ã,i0,c̃,+]))))	main	expansion	(implication22[N,i0,+])	main
+(implication22[N,i0,+])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main	expansion	(NaturalNumbers[N,i0,s,+,*])	main
+(NaturalNumbers[N,i0,s,+,*])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

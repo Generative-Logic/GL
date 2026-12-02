@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../memory.hpp"
 #include <cstddef>
 #include "test_harness.hpp"
@@ -55,7 +38,9 @@ static_assert(offsetof(gl::Memory, recursionAuxyImplId) == offsetof(gl::tests::M
 static_assert(offsetof(gl::Memory, premiseSplitFiled) == offsetof(gl::tests::MemoryLayoutOracle, premiseSplitFiled));
 static_assert(offsetof(gl::Memory, weakStepBlock) == offsetof(gl::tests::MemoryLayoutOracle, weakStepBlock));
 static_assert(offsetof(gl::Memory, strongStepBlock) == offsetof(gl::tests::MemoryLayoutOracle, strongStepBlock));
+static_assert(offsetof(gl::Memory, directProofBlock) == offsetof(gl::tests::MemoryLayoutOracle, directProofBlock));
 static_assert(offsetof(gl::Memory, inductionZeroId) == offsetof(gl::tests::MemoryLayoutOracle, inductionZeroId));
+static_assert(offsetof(gl::Memory, inductionSuccessorId) == offsetof(gl::tests::MemoryLayoutOracle, inductionSuccessorId));
 static_assert(offsetof(gl::Memory, twinPartnerId) == offsetof(gl::tests::MemoryLayoutOracle, twinPartnerId));
 static_assert(offsetof(gl::Memory, twinZeroId) == offsetof(gl::tests::MemoryLayoutOracle, twinZeroId));
 static_assert(offsetof(gl::Memory, twinSuccessorId) == offsetof(gl::tests::MemoryLayoutOracle, twinSuccessorId));
@@ -68,30 +53,49 @@ static_assert(offsetof(gl::Memory, twinPredecessorId) == offsetof(gl::tests::Mem
 static_assert(offsetof(gl::Memory, twinFirstLevel) == offsetof(gl::tests::MemoryLayoutOracle, twinFirstLevel));
 static_assert(offsetof(gl::Memory, twinSecondLevel) == offsetof(gl::tests::MemoryLayoutOracle, twinSecondLevel));
 static_assert(offsetof(gl::Memory, recursionProductImplId) == offsetof(gl::tests::MemoryLayoutOracle, recursionProductImplId));
+static_assert(offsetof(gl::Memory, recursionPartnerImplIds) == offsetof(gl::tests::MemoryLayoutOracle, recursionPartnerImplIds));
+static_assert(offsetof(gl::Memory, theoremStoreStream) == offsetof(gl::tests::MemoryLayoutOracle, theoremStoreStream));
+static_assert(offsetof(gl::Memory, theoremStore) == offsetof(gl::tests::MemoryLayoutOracle, theoremStore));
+static_assert(offsetof(gl::Memory, theoremStoreCursor) == offsetof(gl::tests::MemoryLayoutOracle, theoremStoreCursor));
+static_assert(offsetof(gl::Memory, theoremStoreCursorBefore) == offsetof(gl::tests::MemoryLayoutOracle, theoremStoreCursorBefore));
+static_assert(offsetof(gl::Memory, goalShotRulesStamp) == offsetof(gl::tests::MemoryLayoutOracle, goalShotRulesStamp));
+static_assert(offsetof(gl::Memory, computedCompoundRulesStamp) == offsetof(gl::tests::MemoryLayoutOracle, computedCompoundRulesStamp));
+static_assert(offsetof(gl::Memory, computedCompoundClassVersion) == offsetof(gl::tests::MemoryLayoutOracle, computedCompoundClassVersion));
+static_assert(offsetof(gl::Memory, theoremStoreExcludedTextId) == offsetof(gl::tests::MemoryLayoutOracle, theoremStoreExcludedTextId));
+static_assert(offsetof(gl::Memory, theoremStoreWholePool) == offsetof(gl::tests::MemoryLayoutOracle, theoremStoreWholePool));
+static_assert(offsetof(gl::Memory, storeGoalScanChainMark) == offsetof(gl::tests::MemoryLayoutOracle, storeGoalScanChainMark));
+static_assert(offsetof(gl::Memory, storeContradictionChainMark) == offsetof(gl::tests::MemoryLayoutOracle, storeContradictionChainMark));
+static_assert(offsetof(gl::Memory, theoremStorePremiseIdentity) == offsetof(gl::tests::MemoryLayoutOracle, theoremStorePremiseIdentity));
+static_assert(offsetof(gl::Memory, anchorContext) == offsetof(gl::tests::MemoryLayoutOracle, anchorContext));
 static_assert(offsetof(gl::Memory, parentMemory) == offsetof(gl::tests::MemoryLayoutOracle, parentMemory));
 static_assert(offsetof(gl::Memory, level) == offsetof(gl::tests::MemoryLayoutOracle, level));
 static_assert(offsetof(gl::Memory, overallHashMemory) == offsetof(gl::tests::MemoryLayoutOracle, overallHashMemory));
-static_assert(offsetof(gl::Memory, localHashMemory) == offsetof(gl::tests::MemoryLayoutOracle, localHashMemory));
-static_assert(offsetof(gl::Memory, localHashMemoryDelta) == offsetof(gl::tests::MemoryLayoutOracle, localHashMemoryDelta));
-static_assert(offsetof(gl::Memory, workingMemory) == offsetof(gl::tests::MemoryLayoutOracle, workingMemory));
 static_assert(offsetof(gl::Memory, equivalenceClassesMap) == offsetof(gl::tests::MemoryLayoutOracle, equivalenceClassesMap));
 static_assert(offsetof(gl::Memory, canonicalEquivalenceClassesMap) == offsetof(gl::tests::MemoryLayoutOracle, canonicalEquivalenceClassesMap));
 static_assert(offsetof(gl::Memory, changedClassesThisStep) == offsetof(gl::tests::MemoryLayoutOracle, changedClassesThisStep));
 static_assert(offsetof(gl::Memory, admissionKeysAlgebra) == offsetof(gl::tests::MemoryLayoutOracle, admissionKeysAlgebra));
 static_assert(offsetof(gl::Memory, deferredIntegrationPreps) == offsetof(gl::tests::MemoryLayoutOracle, deferredIntegrationPreps));
 static_assert(offsetof(gl::Memory, admissionKeysOrdis2) == offsetof(gl::tests::MemoryLayoutOracle, admissionKeysOrdis2));
+static_assert(offsetof(gl::Memory, catchPermissionRecords) == offsetof(gl::tests::MemoryLayoutOracle, catchPermissionRecords));
 static_assert(offsetof(gl::Memory, integrationStartIntMap) == offsetof(gl::tests::MemoryLayoutOracle, integrationStartIntMap));
 static_assert(offsetof(gl::Memory, mailIn) == offsetof(gl::tests::MemoryLayoutOracle, mailIn));
 static_assert(offsetof(gl::Memory, mailOut) == offsetof(gl::tests::MemoryLayoutOracle, mailOut));
 static_assert(offsetof(gl::Memory, sameIterationInternalMail) == offsetof(gl::tests::MemoryLayoutOracle, sameIterationInternalMail));
 static_assert(offsetof(gl::Memory, nextIterationInternalMail) == offsetof(gl::tests::MemoryLayoutOracle, nextIterationInternalMail));
 static_assert(offsetof(gl::Memory, replayMailDuringAbsorb) == offsetof(gl::tests::MemoryLayoutOracle, replayMailDuringAbsorb));
+static_assert(offsetof(gl::Memory, existenceIdCache) == offsetof(gl::tests::MemoryLayoutOracle, existenceIdCache));
 static_assert(offsetof(gl::Memory, eqClassSttmntIndexMapMap) == offsetof(gl::tests::MemoryLayoutOracle, eqClassSttmntIndexMapMap));
 static_assert(offsetof(gl::Memory, isActive) == offsetof(gl::tests::MemoryLayoutOracle, isActive));
 static_assert(offsetof(gl::Memory, phase3IgnoredOrRoots) == offsetof(gl::tests::MemoryLayoutOracle, phase3IgnoredOrRoots));
 static_assert(offsetof(gl::Memory, ruleStagingArmDepth) == offsetof(gl::tests::MemoryLayoutOracle, ruleStagingArmDepth));
 static_assert(offsetof(gl::Memory, claimHolder) == offsetof(gl::tests::MemoryLayoutOracle, claimHolder));
 static_assert(offsetof(gl::Memory, hasWork) == offsetof(gl::tests::MemoryLayoutOracle, hasWork));
+static_assert(offsetof(gl::Memory, readsSharedFacts) == offsetof(gl::tests::MemoryLayoutOracle, readsSharedFacts));
+static_assert(offsetof(gl::Memory, sharedFactsSeen) == offsetof(gl::tests::MemoryLayoutOracle, sharedFactsSeen));
+static_assert(offsetof(gl::Memory, sharedStoreRulesSeen) == offsetof(gl::tests::MemoryLayoutOracle, sharedStoreRulesSeen));
+static_assert(offsetof(gl::Memory, sharedOwnRulesSeen) == offsetof(gl::tests::MemoryLayoutOracle, sharedOwnRulesSeen));
+static_assert(offsetof(gl::Memory, sharedIntakeRowsKept) == offsetof(gl::tests::MemoryLayoutOracle, sharedIntakeRowsKept));
+static_assert(offsetof(gl::Memory, sharedOwnRulesHash) == offsetof(gl::tests::MemoryLayoutOracle, sharedOwnRulesHash));
 static_assert(offsetof(gl::Memory, mailOutPending) == offsetof(gl::tests::MemoryLayoutOracle, mailOutPending));
 static_assert(offsetof(gl::Memory, mailOutLiveBytes) == offsetof(gl::tests::MemoryLayoutOracle, mailOutLiveBytes));
 static_assert(offsetof(gl::Memory, parkedSourcePeakBytes) == offsetof(gl::tests::MemoryLayoutOracle, parkedSourcePeakBytes));
@@ -100,11 +104,7 @@ static_assert(offsetof(gl::Memory, deferredExpandedErase) == offsetof(gl::tests:
 static_assert(offsetof(gl::Memory, encodedCountAtBurstStart) == offsetof(gl::tests::MemoryLayoutOracle, encodedCountAtBurstStart));
 static_assert(offsetof(gl::Memory, shadowWouldSkip) == offsetof(gl::tests::MemoryLayoutOracle, shadowWouldSkip));
 static_assert(offsetof(gl::Memory, numberOfParts) == offsetof(gl::tests::MemoryLayoutOracle, numberOfParts));
-static_assert(offsetof(gl::Memory, justActivated) == offsetof(gl::tests::MemoryLayoutOracle, justActivated));
-static_assert(offsetof(gl::Memory, phase2TaskUsage) == offsetof(gl::tests::MemoryLayoutOracle, phase2TaskUsage));
-static_assert(offsetof(gl::Memory, phase2SelectedHashMemories) == offsetof(gl::tests::MemoryLayoutOracle, phase2SelectedHashMemories));
-static_assert(offsetof(gl::Memory, phase2ProjectionUsage) == offsetof(gl::tests::MemoryLayoutOracle, phase2ProjectionUsage));
-static_assert(offsetof(gl::Memory, phase2MeasurementEpoch) == offsetof(gl::tests::MemoryLayoutOracle, phase2MeasurementEpoch));
+static_assert(offsetof(gl::Memory, seminaiveIdentity) == offsetof(gl::tests::MemoryLayoutOracle, seminaiveIdentity));
 static_assert(offsetof(gl::Memory, isPartOfRecursion) == offsetof(gl::tests::MemoryLayoutOracle, isPartOfRecursion));
 static_assert(offsetof(gl::Memory, deltaNumberStatements) == offsetof(gl::tests::MemoryLayoutOracle, deltaNumberStatements));
 static_assert(offsetof(gl::Memory, exprOriginMap) == offsetof(gl::tests::MemoryLayoutOracle, exprOriginMap));
@@ -179,7 +179,6 @@ static_assert(offsetof(gl::Memory, pendingDisprovedGoals) == offsetof(gl::tests:
 static_assert(offsetof(gl::Memory, pendingDeadOrBranches) == offsetof(gl::tests::MemoryLayoutOracle, pendingDeadOrBranches));
 static_assert(offsetof(gl::Memory, orLiveBranches) == offsetof(gl::tests::MemoryLayoutOracle, orLiveBranches));
 static_assert(offsetof(gl::Memory, frozenOrBranches) == offsetof(gl::tests::MemoryLayoutOracle, frozenOrBranches));
-static_assert(offsetof(gl::Memory, recursionHeadWitnesses) == offsetof(gl::tests::MemoryLayoutOracle, recursionHeadWitnesses));
 static_assert(offsetof(gl::Memory, hiddenArgumentWitnesses) == offsetof(gl::tests::MemoryLayoutOracle, hiddenArgumentWitnesses));
 static_assert(offsetof(gl::Memory, builtOnListedWitnesses) == offsetof(gl::tests::MemoryLayoutOracle, builtOnListedWitnesses));
 static_assert(offsetof(gl::Memory, subproofGoals) == offsetof(gl::tests::MemoryLayoutOracle, subproofGoals));
@@ -195,6 +194,8 @@ static_assert(offsetof(gl::Memory, goalLedgerStale) == offsetof(gl::tests::Memor
 static_assert(offsetof(gl::Memory, pendingWatchArrivals) == offsetof(gl::tests::MemoryLayoutOracle, pendingWatchArrivals));
 static_assert(offsetof(gl::Memory, pendingDeferredOrEvents) == offsetof(gl::tests::MemoryLayoutOracle, pendingDeferredOrEvents));
 static_assert(offsetof(gl::Memory, deferredOrWaiting) == offsetof(gl::tests::MemoryLayoutOracle, deferredOrWaiting));
+static_assert(offsetof(gl::Memory, equalityIntroductionRequests) == offsetof(gl::tests::MemoryLayoutOracle, equalityIntroductionRequests));
+static_assert(offsetof(gl::Memory, equalityIntroductionLevels) == offsetof(gl::tests::MemoryLayoutOracle, equalityIntroductionLevels));
 static_assert(offsetof(gl::Memory, pendingWatchRechecks) == offsetof(gl::tests::MemoryLayoutOracle, pendingWatchRechecks));
 static_assert(offsetof(gl::Memory, pendingSubproofArrivals) == offsetof(gl::tests::MemoryLayoutOracle, pendingSubproofArrivals));
 static_assert(offsetof(gl::Memory, pendingSubproofRechecks) == offsetof(gl::tests::MemoryLayoutOracle, pendingSubproofRechecks));

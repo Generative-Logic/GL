@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "../logical_block/statement_registry_operations.hpp"
 #include "../logical_block/statement_arrivals.hpp"
@@ -30,6 +13,7 @@
 #include <utility>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "compiled_definition_fixture.hpp"
 #include "or_implication_processor_fixture.hpp"
 
 #include "canonical_test_helpers.hpp"
@@ -37,6 +21,7 @@
 #include "../memory_infra/or_implications.hpp"
 #include "../memory_infra/or_implication_match_index.hpp"
 #include "../prover.hpp"
+#include "../inference/join_firing.hpp"
 
 #include <algorithm>
 #include <map>
@@ -294,6 +279,36 @@ TEST(or_implication_firing, sibling_scopes_stay_separate_and_parent_survives) {
     ASSERT_EQ(last.size(), size_t{1});
     ASSERT_EQ(last[0].original, std::string("(in[c,N])"));
     ASSERT_EQ(last[0].validityName, std::string("main"));
+}
+
+TEST(or_implication_firing, refuted_branch_scope_selects_no_reduction) {
+    // A refuter in an OR branch fires there while the branch lives; once the
+    // branch's case is refuted at main, the branch selects nothing and is
+    // staged for the dead-branch drain.
+    for (bool refuted : {false, true}) {
+        gl::tests::ProverFixture analyzer("Peano");
+        analyzer.parameters.trackHistory = false;
+        auto& mb = analyzer.body;
+        const auto branch = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID,
+            "ordis_(or9[1,7,3,2])_((in[d,N]))");
+        const auto name = analyzer.orRuleCompiler.findOrMintOrOperator(
+            {"(in[u_1,u_4])", "(in[u_2,u_4])", "(in[u_3,u_4])"}, 4);
+        analyzer.orRuleCompiler.preMintReducedOrs();
+        const auto key = putFiringFact(analyzer, "(" + name + "[a,b,c,N])", "main", true);
+        if (refuted) putFiringFact(analyzer, "!(in[d,N])");
+        putFiringFact(analyzer, "!(in[a,N])", ((mb).nameMap).decode(branch));
+        analyzer.orImplicationProcessor.drainOrImplications(mb, ((mb).sameIterationInternalMail));
+        const auto heads = firingHeads(analyzer, ((mb).sameIterationInternalMail));
+        if (refuted) {
+            ASSERT_TRUE(heads.empty());
+            ASSERT_TRUE(((mb).pendingDeadOrBranches).lookup(branch) != 0);
+        } else {
+            ASSERT_EQ(heads.size(), size_t{1});
+            ASSERT_EQ(heads[0].validityName, ((mb).nameMap).decode(branch));
+            ASSERT_TRUE(((mb).pendingDeadOrBranches).lookup(branch) == 0);
+        }
+        ASSERT_TRUE(((mb).orImplications).find(key) != nullptr);
+    }
 }
 
 TEST(or_implication_firing, external_source_needs_local_fact_and_all_refuted_yields_opposite) {
@@ -1304,29 +1319,23 @@ TEST(or_implications_symmetry, equality_collision_keeps_larger_cohort_and_histor
     }
 }
 
-TEST(or_implications_storage, clone_and_ordered_deload_facets) {
+TEST(or_implications_storage, ordered_deload_facets) {
     SourceRig original;
-    SourceRig copy;
     const gl::OrImplicationLeaf leaves[] = {{2, 3}, {5, 6}};
     const int64_t key = gl::packInt32Pair(101, 7);
     ASSERT_TRUE(original.store.insert(key, 99, leaves, 2, nullptr, 0, false));
     original.store.pendingFacts.push_back(gl::packInt32Pair(3, 1));
     original.store.pendingClasses.push_back(gl::packInt32Pair(55, 7));
-    copy.store.copyFrom(original.store);
-    ASSERT_TRUE(copy.store.find(key) != nullptr);
-    ASSERT_EQ(copy.store.find(key)->canonicalId, 99);
-    ASSERT_EQ(copy.store.pendingFacts[0], original.store.pendingFacts[0]);
-    ASSERT_EQ(copy.store.pendingClasses[0], original.store.pendingClasses[0]);
-    ASSERT_EQ(copy.store.pendingSources[0], key);
-    ASSERT_TRUE(original.store.retire(key));
-    ASSERT_TRUE(copy.store.find(key) != nullptr);
+    ASSERT_TRUE(original.store.find(key) != nullptr);
+    ASSERT_EQ(original.store.find(key)->canonicalId, 99);
+    ASSERT_EQ(original.store.pendingSources[0], key);
 
     std::vector<uint32_t> writableTags;
-    copy.store.visitContainers(900, [&](uint32_t tag, auto&) {
+    original.store.visitContainers(900, [&](uint32_t tag, auto&) {
         writableTags.push_back(tag);
     });
     std::vector<uint32_t> constTags;
-    const gl::OrImplications& frozen = copy.store;
+    const gl::OrImplications& frozen = original.store;
     frozen.visitContainers(900, [&](uint32_t tag, const auto&) {
         constTags.push_back(tag);
     });
@@ -1336,7 +1345,7 @@ TEST(or_implications_storage, clone_and_ordered_deload_facets) {
         ASSERT_EQ(writableTags[i], 900 + i);
 }
 
-TEST(or_implications_storage, block_scope_wipe_and_fact_clone_keep_ancestor_source) {
+TEST(or_implications_storage, block_scope_wipe_keeps_ancestor_source) {
     gl::tests::ProverFixture analyzer(std::string("Peano"));
     analyzer.parameters.trackHistory = false;
     gl::Memory memory;
@@ -1357,10 +1366,6 @@ TEST(or_implications_storage, block_scope_wipe_and_fact_clone_keep_ancestor_sour
             {key, scope, 0}, opposite);
     }
     ((memory).orImplicationMatches).built = true;
-    gl::LbStore cloneStore{&gl::lbMemory(), sizeof(gl::Memory), alignof(gl::Memory)};
-    gl::Memory* copy = memory.cloneFactsTemplate(cloneStore);
-    ASSERT_EQ(((*(copy)).orImplicationMatches).liveBytes(), int64_t{0});
-    ASSERT_FALSE(((*(copy)).orImplicationMatches).built);
     memory.wipeSubtree(child);
     ASSERT_EQ(((memory).orImplicationMatches).liveBytes(), int64_t{0});
     ASSERT_FALSE(((memory).orImplicationMatches).built);
@@ -1371,9 +1376,6 @@ TEST(or_implications_storage, block_scope_wipe_and_fact_clone_keep_ancestor_sour
     ASSERT_EQ(((memory).orImplications).pendingSources.size(), 2);
     ASSERT_EQ(((memory).orImplications).pendingFacts.size(), 2);
     ASSERT_EQ(((memory).orImplications).pendingClasses.size(), 2);
-    ASSERT_EQ(((*(copy)).orImplications).sources.count(), 4);
-    ASSERT_TRUE(((*(copy)).orImplications).find(gl::packInt32Pair(original, child)) != nullptr);
-    cloneStore.destroy(copy);
 }
 
 TEST(or_implication_matching, explicit_roles_keep_fact_leaf_and_evaluation_separate) {
@@ -1849,7 +1851,7 @@ TEST(or_source_release, equality_reconciles_aliases_without_retiring_the_remaini
     ASSERT_TRUE(((mb).intKnownStatements).find({((mb).nameMap).lookup(canonical), gl::NameMap::MAIN_ID}) != nullptr);
 }
 
-TEST(or_source_release, clone_and_parent_wipe_preserve_exact_scope_ownership) {
+TEST(or_source_release, parent_wipe_preserves_exact_scope_ownership) {
     gl::tests::ProverFixture analyzer("Peano");
     analyzer.parameters.trackHistory = false;
     auto& mb = analyzer.body;
@@ -1867,17 +1869,12 @@ TEST(or_source_release, clone_and_parent_wipe_preserve_exact_scope_ownership) {
     ASSERT_TRUE(((mb).orImplications).find(childKey) != nullptr);
     ASSERT_TRUE(((mb).orImplications).find(siblingKey) != nullptr);
     ASSERT_TRUE(((mb).orImplications).find(parentKey) != nullptr);
-    gl::LbStore store{&gl::lbMemory(), sizeof(gl::Memory), alignof(gl::Memory)};
-    gl::Memory* copy = mb.cloneFactsTemplate(store);
-    ASSERT_TRUE(((*(copy)).orImplications).find(childKey) != nullptr);
     mb.wipeSubtree(grandchild);
     ASSERT_TRUE(((mb).orImplications).find(childKey) != nullptr);
     mb.wipeSubtree(child);
     ASSERT_TRUE(((mb).orImplications).find(childKey) == nullptr);
     ASSERT_TRUE(((mb).orImplications).find(siblingKey) != nullptr);
     ASSERT_TRUE(((mb).orImplications).find(parentKey) != nullptr);
-    ASSERT_TRUE(((*(copy)).orImplications).find(childKey) != nullptr);
-    store.destroy(copy);
 }
 
 TEST(or_source_release, original_cohort_still_derives_last_literal) {
@@ -1930,12 +1927,12 @@ TEST(or_source_release, late_exclusion_survives_both_case_orders_and_retires_onl
         ASSERT_FALSE(gl::tests::OrImplicationProcessorFixture::selectOrImplication(analyzer.orImplicationProcessor, mb, sourceKey, gl::NameMap::MAIN_ID, selection));
         ASSERT_FALSE(gl::tests::OrImplicationProcessorFixture::selectOrImplication(analyzer.orImplicationProcessor, mb, sourceKey, sibling, selection));
         analyzer.orImplicationProcessor.drainOrImplications(mb, ((mb).sameIterationInternalMail));
-        const auto descendant = firingHeads(analyzer, ((mb).sameIterationInternalMail));
-        ASSERT_EQ(descendant.size(), size_t{1});
-        ASSERT_EQ(descendant[0].original, leaves[1 - firstCase]);
-        ASSERT_EQ(descendant[0].validityName, childScope);
+        // The exclusion refutes the branch's own case: the branch selects no
+        // reduction and is staged for the dead-branch drain
+        // (D-678); the source survives.
+        ASSERT_TRUE(firingHeads(analyzer, ((mb).sameIterationInternalMail)).empty());
+        ASSERT_TRUE(((mb).pendingDeadOrBranches).lookup(((mb).nameMap).lookup(childScope)) != 0);
         ASSERT_TRUE(((mb).orImplications).find(sourceKey) != nullptr);
-        ASSERT_FALSE(gl::decodeInternalMailOrigins(((mb).sameIterationInternalMail), ((mb).originInterner)).empty());
         ASSERT_EQ(*((mb).orDisjunctCount).find(cohort), 2);
         ASSERT_EQ(((mb).orPendingBranches).runLen(((mb).orPendingBranches).lookup(cohort)), 1);
         ((mb).sameIterationInternalMail).clear();
@@ -2028,4 +2025,629 @@ TEST(or_source_release, all_refuted_cohort_must_discharge_parent_contradiction) 
         ASSERT_TRUE(((mb).orPendingBranches).empty());
         ASSERT_TRUE(((mb).orLiveBranches).empty());
     }
+}
+
+namespace {
+    // An OR (or[i,p,f,n,a]) over the typing leaf (in2[i,p,f]) and the
+    // conjunction i = n and p = a, the conjunction's refutation compacts
+    // prepared.
+    struct ConjunctionOr { std::string name, conjunction; };
+    ConjunctionOr conjunctionOrFixture(gl::tests::ProverFixture& analyzer) {
+        const auto conjunction = analyzer.structuralCompiler.compileExpression("(&(=[i,n])(=[p,a]))");
+        const auto mapped = ce::replaceKeysInString(conjunction,
+            {{"i", "u_1"}, {"p", "u_2"}, {"n", "u_4"}, {"a", "u_5"}});
+        const auto name = analyzer.orRuleCompiler.findOrMintOrOperator({"(in2[u_1,u_2,u_3])", mapped}, 5);
+        analyzer.orRuleCompiler.preMintReducedOrs();
+        analyzer.supportingRuleCompiler.compileConjunctionRefutations();
+        return {name, conjunction};
+    }
+
+    // The refutation compacts of one conjunction instance, in its spelling.
+    std::vector<std::string> refutationCompacts(gl::tests::ProverFixture& analyzer, const std::string& leaf) {
+        const auto* entity = analyzer.definitions.compiledEntity(
+            gl::extractExpressionUniversalSpan(gl::StrSpan(leaf)));
+        assert(entity != nullptr && entity->conjunctionRefutationsPrepared);
+        const auto formal = ce::getArgs(entity->signature);
+        const auto actual = ce::getArgs(leaf);
+        std::map<std::string, std::string> mapping;
+        for (std::size_t k = 0; k < formal.size(); ++k) mapping[formal[k]] = actual[k];
+        std::set<std::string> compacts;
+        for (const auto& row : entity->conjunctionRefutations)
+            compacts.insert(ce::replaceKeysInString(row.second, mapping));
+        return std::vector<std::string>(compacts.begin(), compacts.end());
+    }
+
+    // The statements of one internal-mail channel at one scope.
+    std::vector<std::string> mailStatementsAt(gl::Memory& mb, const gl::ColdMail& mail,
+        const std::string& scope) {
+        std::set<std::string> texts;
+        for (const auto& row : gl::decodeInternalMailStatements(mail, ((mb).nameMap)))
+            if (row.first.validityName == scope) texts.insert(row.first.original);
+        return std::vector<std::string>(texts.begin(), texts.end());
+    }
+
+    // The history rows with one tag of one key, each its dependency list.
+    std::vector<std::vector<gl::ExpressionWithValidity>> historyRows(gl::Memory& mb,
+        const std::string& expression, const std::string& scope, const std::string& tag) {
+        std::vector<std::vector<gl::ExpressionWithValidity>> rows;
+        for (const auto& entry : gl::decodeOriginMapSorted(((mb).exprOriginMap), ((mb).originInterner))) {
+            if (entry.first.first != expression || entry.first.second != scope) continue;
+            for (const auto& row : entry.second)
+                if (row.first == tag) rows.push_back(row.second);
+        }
+        return rows;
+    }
+
+    // Number of history keys at a scope holding a row of the tag that cites
+    // the dependency.
+    int historyKeysCiting(gl::Memory& mb, const std::string& scope, const std::string& tag,
+        const std::string& dependency, const std::string& dependencyScope) {
+        int keys = 0;
+        for (const auto& entry : gl::decodeOriginMapSorted(((mb).exprOriginMap), ((mb).originInterner))) {
+            if (entry.first.second != scope) continue;
+            bool cites = false;
+            for (const auto& row : entry.second) {
+                if (row.first != tag) continue;
+                for (const auto& dep : row.second)
+                    cites = cites || (dep.original == dependency && dep.validityName == dependencyScope);
+            }
+            keys += cites ? 1 : 0;
+        }
+        return keys;
+    }
+}
+
+TEST(or_case_scope_refutations, unknown_refutations_count_the_compacts_a_scope_does_not_see) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = false;
+    auto& mb = analyzer.body;
+    const auto fixture = conjunctionOrFixture(analyzer);
+    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
+    const std::string childName = ((mb).nameMap).decode(child);
+    const auto compacts = refutationCompacts(analyzer, fixture.conjunction);
+    ASSERT_EQ(compacts.size(), std::size_t(2));
+    auto& processor = analyzer.disintegrationProcessor;
+    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), gl::NameMap::MAIN_ID), 2);
+    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), child), 2);
+    // A compact known at an ancestor is seen below it, never above.
+    putFiringFact(analyzer, compacts[0], "main");
+    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), gl::NameMap::MAIN_ID), 1);
+    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), child), 1);
+    putFiringFact(analyzer, compacts[1], childName);
+    // A read: the count publishes nothing.
+    const int32_t rows = ((mb).sameIterationInternalMail).statements_.count();
+    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), child), 0);
+    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(source), gl::NameMap::MAIN_ID), 1);
+    ASSERT_EQ(((mb).sameIterationInternalMail).statements_.count(), rows);
+    // An OR without a conjunction leaf has no compact.
+    const auto typings = analyzer.orRuleCompiler.findOrMintOrOperator({"(in[u_1,u_2])", "(in[u_2,u_1])"}, 2);
+    const std::string typingOr = "(" + typings + "[a,N])";
+    ASSERT_EQ(processor.unknownOrRefutations(mb, gl::StrSpan(typingOr), gl::NameMap::MAIN_ID), 0);
+}
+
+TEST(or_case_scope_refutations, publication_leaves_out_known_compacts_on_request) {
+    for (bool skipKnown : {false, true}) {
+        gl::tests::ProverFixture analyzer("Peano");
+        analyzer.parameters.trackHistory = true;
+        auto& mb = analyzer.body;
+        const auto fixture = conjunctionOrFixture(analyzer);
+        const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+        const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
+        const std::string childName = ((mb).nameMap).decode(child);
+        const auto compacts = refutationCompacts(analyzer, fixture.conjunction);
+        putFiringFact(analyzer, compacts[0], "main");
+        gl::ColdMail& out = ((mb).nextIterationInternalMail);
+        const int levels[] = {0};
+        const gl::OriginDep dependency{gl::StrSpan(source), gl::StrSpan("main", 4)};
+        const int32_t published = analyzer.disintegrationProcessor.publishOrRefutations(mb,
+            gl::StrSpan(source), child, dependency, levels, 1, skipKnown, out);
+        const auto atChild = mailStatementsAt(mb, out, childName);
+        if (skipKnown) {
+            ASSERT_EQ(published, 1);
+            ASSERT_TRUE(atChild == std::vector<std::string>{compacts[1]});
+        } else {
+            ASSERT_EQ(published, 2);
+            ASSERT_TRUE(atChild == compacts);
+        }
+        // Each published compact is compiled from its expansion, which cites
+        // the OR; a left-out compact has no row at the scope.
+        for (const auto& compact : compacts) {
+            const bool present = std::find(atChild.begin(), atChild.end(), compact) != atChild.end();
+            ASSERT_EQ(historyRows(mb, compact, childName, "compilation").size(), present ? std::size_t(1) : std::size_t(0));
+        }
+        ASSERT_EQ(historyKeysCiting(mb, childName, "expansion", source, "main"), published);
+    }
+}
+
+TEST(or_case_scope_refutations, a_respelling_scope_publishes_the_compacts_in_its_spelling) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = true;
+    auto& mb = analyzer.body;
+    const auto fixture = conjunctionOrFixture(analyzer);
+    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+    const auto key = putFiringFact(analyzer, source, "main", true);
+    // The registration publishes the source's own compacts at its scope.
+    ASSERT_TRUE(mailStatementsAt(mb, ((mb).sameIterationInternalMail), "main")
+        == refutationCompacts(analyzer, fixture.conjunction));
+    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
+    const auto sibling = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_sibling");
+    const std::string childName = ((mb).nameMap).decode(child);
+    const std::string siblingName = ((mb).nameMap).decode(sibling);
+    putFiringFact(analyzer, "(=[h,i])", childName);
+    putFiringFact(analyzer, "(=[x,y])", siblingName);
+    gl::ColdMail& out = ((mb).nextIterationInternalMail);
+    analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+    const std::string respelled = "(" + fixture.name + "[h,p,f,n,a])";
+    const std::string respelledLeaf = ce::replaceKeysInString(fixture.conjunction, {{"i", "h"}});
+    const auto expected = refutationCompacts(analyzer, respelledLeaf);
+    ASSERT_TRUE(mailStatementsAt(mb, out, childName) == expected);
+    ASSERT_TRUE(mailStatementsAt(mb, out, siblingName).empty());
+    ASSERT_TRUE(mailStatementsAt(mb, out, "main").empty());
+    ASSERT_TRUE(((mb).orImplicationMatches).respelledSources.empty());
+    ASSERT_TRUE(((mb).orImplications).find(key) != nullptr);
+    // The respelled OR is derived from the source and the child's equality;
+    // each compact's expansion cites it at the child.
+    const auto bridges = historyRows(mb, respelled, childName, "equality1");
+    ASSERT_EQ(bridges.size(), std::size_t(1));
+    ASSERT_EQ(bridges[0].size(), std::size_t(2));
+    ASSERT_TRUE(std::find(bridges[0].begin(), bridges[0].end(),
+        gl::ExpressionWithValidity{source, "main"}) != bridges[0].end());
+    ASSERT_EQ(historyKeysCiting(mb, childName, "expansion", respelled, childName), 2);
+    for (const auto& compact : expected)
+        ASSERT_EQ(historyRows(mb, compact, childName, "compilation").size(), std::size_t(1));
+}
+
+TEST(or_case_scope_refutations, a_scope_that_sees_the_compacts_owes_nothing) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = false;
+    auto& mb = analyzer.body;
+    const auto fixture = conjunctionOrFixture(analyzer);
+    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+    const auto key = putFiringFact(analyzer, source, "main", true);
+    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
+    const std::string childName = ((mb).nameMap).decode(child);
+    putFiringFact(analyzer, "(=[h,i])", childName);
+    gl::ColdMail& out = ((mb).nextIterationInternalMail);
+    analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+    const std::string respelledLeaf = ce::replaceKeysInString(fixture.conjunction, {{"i", "h"}});
+    const auto expected = refutationCompacts(analyzer, respelledLeaf);
+    ASSERT_TRUE(mailStatementsAt(mb, out, childName) == expected);
+    // Once the child knows the compacts, a rebuilt index stages the pair
+    // again and publishes nothing.
+    for (const auto& compact : expected) putFiringFact(analyzer, compact, childName);
+    out.clear();
+    ((mb).orImplicationMatches).clear();
+    analyzer.orImplicationProcessor.drainOrImplications(mb, out);
+    ASSERT_TRUE(out.statementsEmpty());
+    ASSERT_TRUE(((mb).orImplicationMatches).respelledSources.empty());
+    const gl::NameId respelled = ((mb).nameMap).lookup("(" + fixture.name + "[h,p,f,n,a])");
+    ASSERT_TRUE(respelled != 0);
+    gl::tests::OrImplicationProcessorFixture::publishRespelledOrRefutations(analyzer.orImplicationProcessor,
+        mb, key, child, respelled, out);
+    ASSERT_TRUE(out.statementsEmpty());
+}
+
+TEST(or_case_scope_refutations, the_drain_skips_retired_sources_and_scopes_without_respelling) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = false;
+    auto& mb = analyzer.body;
+    auto& processor = analyzer.orImplicationProcessor;
+    const auto fixture = conjunctionOrFixture(analyzer);
+    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+    const auto key = putFiringFact(analyzer, source, "main", true);
+    gl::ColdMail& out = ((mb).nextIterationInternalMail);
+    processor.drainOrImplications(mb, out);
+    ASSERT_TRUE(out.statementsEmpty());
+    auto& index = ((mb).orImplicationMatches);
+    // A scope whose classes leave the source in its own spelling stages
+    // nothing, and a pair staged there publishes nothing.
+    const auto sibling = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_sibling");
+    gl::tests::OrImplicationProcessorFixture::bindOrSourceViews(processor, mb, index, key, sibling);
+    ASSERT_TRUE(index.respelledSources.empty());
+    index.respelledSources.mint(gl::OrEvaluation{key, sibling});
+    gl::tests::OrImplicationProcessorFixture::drainRespelledOrSources(processor, mb, out);
+    ASSERT_TRUE(out.statementsEmpty());
+    ASSERT_TRUE(index.respelledSources.empty());
+    // A source retired after its pair was staged owes nothing.
+    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
+    putFiringFact(analyzer, "(=[h,i])", ((mb).nameMap).decode(child));
+    index.clear();
+    gl::tests::OrImplicationProcessorFixture::prepareOrImplicationMatches(processor, mb);
+    ASSERT_TRUE(index.respelledSources.contains(gl::OrEvaluation{key, child}));
+    gl::tests::OrImplicationProcessorFixture::retireOrImplicationSource(processor, mb, key);
+    gl::tests::OrImplicationProcessorFixture::drainRespelledOrSources(processor, mb, out);
+    ASSERT_TRUE(out.statementsEmpty());
+    ASSERT_TRUE(index.respelledSources.empty());
+}
+
+TEST(or_case_scope_refutations, the_respelled_rule_fires_on_the_scope_spelling_of_a_refuted_conjunct) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = true;
+    auto& mb = analyzer.body;
+    const auto fixture = conjunctionOrFixture(analyzer);
+    const std::string source = "(" + fixture.name + "[i,p,f,n,a])";
+    putFiringFact(analyzer, source, "main", true);
+    const auto child = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, "refutation_child");
+    const std::string childName = ((mb).nameMap).decode(child);
+    putFiringFact(analyzer, "(=[h,i])", childName);
+    ((mb).intToBeProved).assignSet(gl::packInt32Pair(((mb).nameMap).encode("(in[unrelated,N])"),
+        gl::NameMap::MAIN_ID), nullptr, 0);
+    // The source's own compacts arrive; the child's are published into the
+    // output channel and arrive in the next call.
+    analyzer.logicBlockOperations.standardProcessing(mb, nullptr, ((mb).sameIterationInternalMail),
+        ((mb).nextIterationInternalMail), -1);
+    const std::string respelledLeaf = ce::replaceKeysInString(fixture.conjunction, {{"i", "h"}});
+    const auto expected = refutationCompacts(analyzer, respelledLeaf);
+    const auto published = mailStatementsAt(mb, ((mb).nextIterationInternalMail), childName);
+    for (const auto& compact : expected)
+        ASSERT_TRUE(std::find(published.begin(), published.end(), compact) != published.end());
+    analyzer.logicBlockOperations.standardProcessing(mb, nullptr, ((mb).nextIterationInternalMail),
+        ((mb).sameIterationInternalMail), -1);
+    for (const auto& compact : expected)
+        ASSERT_TRUE(((mb).intKnownStatements).find({((mb).nameMap).lookup(compact), child}) != nullptr);
+    // The conjunct i = n is refuted at the child in the child's spelling.
+    const int levels[] = {0};
+    const gl::TransientOrigin origin{true, gl::OriginTag::taskFormulation, nullptr, 0};
+    analyzer.statementMemory.addExprToMemoryBlock(gl::StrSpan("!(=[h,n])"), mb, 0, 0, levels, 1,
+        origin, -1, -1, gl::StrSpan(childName), false);
+    gl::SealedPageSet pages;
+    pages.bind(&gl::staticMemory());
+    std::atomic<int64_t> doomLine{gl::kNoDoomLine};
+    gl::JoinFiring join(analyzer.parameters, analyzer.ruleEvaluator, analyzer.canonicalizer,
+        analyzer.requestGenerator);
+    join.fireBlock(mb, 0u, pages, doomLine);
+    gl::genScratchArenas().forSlot(0).releaseAll();
+    pages.seal();
+    bool fired = false;
+    pages.forEachRecord<gl::FiringRecord>([&](const gl::FiringRecord& record) {
+        if (!record.isMarker && !record.isOrdis2Demand
+            && record.rplExpr2.toStdString() == "!" + respelledLeaf
+            && record.validityName.toStdString() == childName) fired = true;
+    });
+    pages.freePages();
+    ASSERT_TRUE(fired);
+}
+
+// ---------------------------------------------------------------------------
+// Table join (D-807): finite tables that share a variable are
+// joined into one table whose cases fix every variable.
+// ---------------------------------------------------------------------------
+namespace {
+    // A two-input gate over the constants z and o with the inputs a and b:
+    // the compiled table whose output wire is @p output and takes the values
+    // @p outputs for the inputs (z,z), (z,o), (o,z), (o,o).
+    std::string tableJoinGate(gl::tests::ProverFixture& analyzer, const char* output, const int outputs[4]) {
+        const auto bit = [](int value) { return value != 0 ? "o" : "z"; };
+        std::string rows[4];
+        for (int i = 0; i < 4; ++i) {
+            rows[i] = std::string("(&(=[a,") + bit(i / 2) + "])(&(=[b," + bit(i % 2) + "])(=[" + output + ","
+                + bit(outputs[i]) + "])))";
+        }
+        return analyzer.structuralCompiler.compileNegatedConjunction(
+            "!(&!" + rows[0] + "(&!" + rows[1] + "(&!" + rows[2] + "!" + rows[3] + ")))", "");
+    }
+
+    // The gate fact with actual names: z and o are the anchor's zero and one
+    // (2 and 6), a, b the inputs 9 and 10, c and t the outputs 11 and 12.
+    std::string tableJoinInstance(const std::string& compact) {
+        return ce::replaceKeysInString(compact,
+            {{"z", "2"}, {"o", "6"}, {"a", "9"}, {"b", "10"}, {"c", "11"}, {"t", "12"}});
+    }
+
+    // The group key of table facts: the tables in text order, their arguments
+    // numbered by first appearance, then the numbers of the anchor arguments.
+    std::string tableJoinKey(std::vector<std::string> tables, const std::set<std::string>& anchors) {
+        std::sort(tables.begin(), tables.end());
+        std::vector<std::string> names;
+        std::string key;
+        for (const std::string& table : tables) {
+            key += "(" + gl::extractExpressionUniversalSpan(gl::StrSpan(table)).toStdString() + "[";
+            bool first = true;
+            for (const std::string& argument : ce::getArgs(table)) {
+                auto found = std::find(names.begin(), names.end(), argument);
+                if (found == names.end()) {
+                    names.push_back(argument);
+                    found = names.end() - 1;
+                }
+                key += (first ? "" : ",") + std::to_string(found - names.begin() + 1);
+                first = false;
+            }
+            key += "])";
+        }
+        key += "|";
+        bool first = true;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (anchors.count(names[i]) == 0) continue;
+            key += (first ? "" : ",") + std::to_string(i + 1);
+            first = false;
+        }
+        return key;
+    }
+
+    const int kTableJoinAnd[4] = {0, 0, 0, 1};
+    const int kTableJoinXor[4] = {0, 1, 1, 0};
+
+    // Two table facts whose join needs the inequality of the constants: the
+    // first fixes a to z, the second lets a be z with c = q or o with c = r.
+    // The combination "a = z and a = o, c = r" proves no row of the join, so
+    // it must be impossible. Actual names: z, o the anchor's 2 and 6, a, d,
+    // c, q, r the names 9 to 13.
+    std::pair<std::string, std::string> tableJoinGuardedTables(gl::tests::ProverFixture& analyzer) {
+        const std::string first = analyzer.structuralCompiler.compileNegatedConjunction(
+            "!(&!(&(=[a,z])(=[d,z]))!(&(=[a,z])(=[d,o])))", "");
+        const std::string second = analyzer.structuralCompiler.compileNegatedConjunction(
+            "!(&!(&(=[a,z])(=[c,q]))!(&(=[a,o])(=[c,r])))", "");
+        const std::map<std::string, std::string> names{
+            {"z", "2"}, {"o", "6"}, {"a", "9"}, {"d", "10"}, {"c", "11"}, {"q", "12"}, {"r", "13"}};
+        return { ce::replaceKeysInString(first, names), ce::replaceKeysInString(second, names) };
+    }
+
+    // Make a statement known at main with one level.
+    void tableJoinKnow(gl::Memory& memory, const std::string& text, int level) {
+        const auto key = gl::packStatementKey(((memory).nameMap).encode(text), gl::NameMap::MAIN_ID);
+        gl::upsertStatementKey(((memory).intKnownStatements), key, /*local=*/true);
+        int levels[1] = { level };
+        ((memory).intStatementLevelsMap).assignSet(key, levels, 1);
+    }
+
+    // Make a table fact known at main and give it a cohort at main whose four
+    // cases are all pending.
+    int32_t tableJoinCohort(gl::Memory& memory, const std::string& table, int level) {
+        tableJoinKnow(memory, table, level);
+        const int32_t cid = gl::mintOrCohortId(((memory).lbStateInterner),
+            ((memory).lbStateInterner).encode(gl::StrSpan("main", 4)),
+            ((memory).lbStateInterner).encode(gl::StrSpan(table)));
+        ((memory).orDisjunctCount).insert(cid, 4);
+        const gl::DecodedIdLess less{ &((memory).lbStateInterner) };
+        for (int i = 0; i < 4; ++i) {
+            const std::string leaf = "((leaf" + std::to_string(i) + "[9]))";
+            ((memory).orPendingBranches).insertSorted(cid, ((memory).lbStateInterner).encode(gl::StrSpan(leaf)), less);
+        }
+        ((memory).orPendingLevels).insertSorted(cid, level, [](int32_t a, int32_t b) { return a < b; });
+        return cid;
+    }
+}
+
+// A gate is a finite table; a negated gate, an equality and an OR with an
+// alternative that is no equality are not.
+TEST(table_join, a_gate_is_a_finite_table_and_other_statements_are_not) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const std::string gate = tableJoinInstance(tableJoinGate(analyzer, "c", kTableJoinAnd));
+    const std::string negated = "!" + gate;
+    const std::string equality = "(=[9,10])";
+    const std::string mixedName = analyzer.orRuleCompiler.findOrMintOrOperator({"(in[u_1,u_2])", "(=[u_1,u_2])"}, 2);
+    const std::string mixed = "(" + mixedName + "[9,1])";
+    ASSERT_TRUE(analyzer.definitions.isFiniteTable(gl::StrSpan(gate)));
+    ASSERT_FALSE(analyzer.definitions.isFiniteTable(gl::StrSpan(negated)));
+    ASSERT_FALSE(analyzer.definitions.isFiniteTable(gl::StrSpan(equality)));
+    ASSERT_FALSE(analyzer.definitions.isFiniteTable(gl::StrSpan(mixed)));
+}
+
+// A requested key waits once, the barrier takes it, and the pool is empty
+// afterwards; a key that was never compiled has no entry.
+TEST(table_join, a_requested_key_waits_once_until_the_barrier_takes_it) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const std::string key = "(or1[1,2,3])(or2[1,2,4])|1,2";
+    ASSERT_TRUE(analyzer.definitions.tableJoin(gl::StrSpan(key)) == nullptr);
+    analyzer.definitions.requestTableJoin(gl::StrSpan(key));
+    analyzer.definitions.requestTableJoin(gl::StrSpan(key));
+    const std::vector<std::string> taken = analyzer.definitions.takeTableJoinRequests();
+    ASSERT_EQ(taken.size(), std::size_t(1));
+    ASSERT_TRUE(taken[0] == key);
+    ASSERT_TRUE(analyzer.definitions.takeTableJoinRequests().empty());
+}
+
+// The AND gate and the XOR gate over the same inputs join into one table of
+// four rows. A dropped combination gives an input both constants, which
+// makes every row of the join true, so the join needs no inequality. Without
+// anchor arguments no row combination is dropped, so there is no join.
+TEST(table_join, two_gates_over_the_same_inputs_join_into_four_rows) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const std::string andGate = tableJoinInstance(tableJoinGate(analyzer, "c", kTableJoinAnd));
+    const std::string xorGate = tableJoinInstance(tableJoinGate(analyzer, "t", kTableJoinXor));
+    const auto entry = analyzer.structuralCompiler.buildTableJoin(tableJoinKey({andGate, xorGate}, {"2", "6"}));
+    ASSERT_FALSE(entry.compact.empty());
+    ASSERT_EQ(entry.arity, 6);
+    ASSERT_TRUE(entry.needed.empty());
+    const auto joined = analyzer.definitions.entries().find(
+        gl::extractExpressionUniversalSpan(gl::StrSpan(entry.compact)).toStdString());
+    ASSERT_TRUE(joined != analyzer.definitions.entries().end());
+    ASSERT_TRUE(joined->second.category == "or");
+    ASSERT_EQ(joined->second.elements.size(), std::size_t(4));
+    ASSERT_EQ(static_cast<int>(ce::getArgs(entry.compact).size()), 6);
+    ASSERT_TRUE(analyzer.structuralCompiler.buildTableJoin(tableJoinKey({andGate, xorGate}, {})).compact.empty());
+}
+
+// The barrier compiles a requested key once and stores its entry.
+TEST(table_join, the_barrier_compiles_each_requested_key_once) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const std::string andGate = tableJoinInstance(tableJoinGate(analyzer, "c", kTableJoinAnd));
+    const std::string xorGate = tableJoinInstance(tableJoinGate(analyzer, "t", kTableJoinXor));
+    const std::string key = tableJoinKey({andGate, xorGate}, {"2", "6"});
+    analyzer.definitions.requestTableJoin(gl::StrSpan(key));
+    ASSERT_EQ(analyzer.structuralCompiler.compileRequestedTableJoins(), 1);
+    ASSERT_TRUE(analyzer.definitions.tableJoin(gl::StrSpan(key)) != nullptr);
+    analyzer.definitions.requestTableJoin(gl::StrSpan(key));
+    ASSERT_EQ(analyzer.structuralCompiler.compileRequestedTableJoins(), 0);
+}
+
+// A dropped combination that proves no row of the join makes the join need
+// the inequality of the constants it joins.
+TEST(table_join, a_dropped_combination_that_proves_no_row_needs_the_inequality) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const auto tables = tableJoinGuardedTables(analyzer);
+    const auto entry = analyzer.structuralCompiler.buildTableJoin(
+        tableJoinKey({tables.first, tables.second}, {"2", "6"}));
+    ASSERT_FALSE(entry.compact.empty());
+    ASSERT_EQ(entry.needed.size(), std::size_t(1));
+    const auto joined = analyzer.definitions.entries().find(
+        gl::extractExpressionUniversalSpan(gl::StrSpan(entry.compact)).toStdString());
+    ASSERT_TRUE(joined != analyzer.definitions.entries().end());
+    ASSERT_EQ(joined->second.elements.size(), std::size_t(2));
+}
+
+// Two table cohorts of one scope that share a variable and whose join needs
+// the inequality of the constants: the first drain asks for the join and
+// holds both; with the entry and without the inequality both are held
+// again; with the inequality the joined table is mailed with the union of
+// the levels and its `table join` row citing both tables and the
+// inequality, and both cohorts lose their pending cases but keep their
+// count rows.
+TEST(table_join, two_table_cohorts_of_one_scope_are_asked_for_held_and_joined) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = true;
+    const auto guarded = tableJoinGuardedTables(analyzer);
+    const std::string andGate = guarded.first;
+    const std::string xorGate = guarded.second;
+    gl::Memory memory;
+    memory.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+    const gl::NameId mainId = ((memory).nameMap).encode("main");
+    ASSERT_EQ(mainId, gl::NameMap::MAIN_ID);
+    const int32_t andCohort = tableJoinCohort(memory, andGate, 3);
+    const int32_t xorCohort = tableJoinCohort(memory, xorGate, 5);
+    gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchScope frame(strings);
+
+    // 1. No entry: the key is requested, both cohorts are staged again.
+    int32_t staged[2] = { andCohort, xorCohort };
+    ASSERT_EQ(analyzer.caseProcessor.joinTableCohorts(memory, staged, 2, strings), 0);
+    ASSERT_EQ(staged[0], 0);
+    ASSERT_EQ(staged[1], 0);
+    ASSERT_EQ(((memory).pendingOrReleases).count(), 2);
+    ASSERT_EQ(analyzer.structuralCompiler.compileRequestedTableJoins(), 1);
+
+    // 2. The entry exists, the inequality of the constants is unknown: held.
+    ((memory).pendingOrReleases).resetToFresh();
+    staged[0] = andCohort; staged[1] = xorCohort;
+    ASSERT_EQ(analyzer.caseProcessor.joinTableCohorts(memory, staged, 2, strings), 0);
+    ASSERT_EQ(((memory).pendingOrReleases).count(), 2);
+    ASSERT_TRUE(gl::decodeInternalMailStatements(((memory).sameIterationInternalMail), ((memory).nameMap)).empty());
+
+    // 3. The inequality is known: the joined table is mailed.
+    tableJoinKnow(memory, "!(=[2,6])", -1);
+    ((memory).pendingOrReleases).resetToFresh();
+    staged[0] = andCohort; staged[1] = xorCohort;
+    ASSERT_EQ(analyzer.caseProcessor.joinTableCohorts(memory, staged, 2, strings), 1);
+    ASSERT_EQ(((memory).pendingOrReleases).count(), 0);
+    ASSERT_EQ(((memory).orPendingBranches).lookup(andCohort), 0);
+    ASSERT_EQ(((memory).orPendingBranches).lookup(xorCohort), 0);
+    ASSERT_TRUE(((memory).orDisjunctCount).lookup(andCohort) != 0);
+    ASSERT_TRUE(((memory).orDisjunctCount).lookup(xorCohort) != 0);
+    std::string joined;
+    for (const auto& row : gl::decodeInternalMailStatements(((memory).sameIterationInternalMail), ((memory).nameMap))) {
+        ASSERT_TRUE(row.first.validityName == "main");
+        ASSERT_EQ(row.second, (std::set<int>{ 3, 5 }));
+        joined = row.first.original;
+    }
+    ASSERT_TRUE(analyzer.definitions.isFiniteTable(gl::StrSpan(joined)));
+    // Six arguments: the name r stands in no row of the joined table.
+    ASSERT_EQ(static_cast<int>(ce::getArgs(joined).size()), 6);
+    bool sawRow = false;
+    for (const auto& row : gl::decodeInternalMailOrigins(((memory).sameIterationInternalMail), ((memory).originInterner))) {
+        if (row.first.original != joined) continue;
+        for (const auto& line : row.second) {
+            if (line.first != "table join") continue;
+            sawRow = true;
+            ASSERT_EQ(line.second.size(), std::size_t(3));
+        }
+    }
+    ASSERT_TRUE(sawRow);
+}
+
+// Two gate cohorts over the same inputs need no inequality: the first drain
+// asks for the join and holds both, and once the barrier has compiled it the
+// next drain mails the joined table with a `table join` row citing the two
+// gates only.
+TEST(table_join, two_gate_cohorts_join_without_an_inequality) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = true;
+    const std::string andGate = tableJoinInstance(tableJoinGate(analyzer, "c", kTableJoinAnd));
+    const std::string xorGate = tableJoinInstance(tableJoinGate(analyzer, "t", kTableJoinXor));
+    gl::Memory memory;
+    memory.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+    ASSERT_EQ(((memory).nameMap).encode("main"), gl::NameMap::MAIN_ID);
+    const int32_t andCohort = tableJoinCohort(memory, andGate, 3);
+    const int32_t xorCohort = tableJoinCohort(memory, xorGate, 5);
+    gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchScope frame(strings);
+    int32_t staged[2] = { andCohort, xorCohort };
+    ASSERT_EQ(analyzer.caseProcessor.joinTableCohorts(memory, staged, 2, strings), 0);
+    ASSERT_EQ(((memory).pendingOrReleases).count(), 2);
+    ASSERT_EQ(analyzer.structuralCompiler.compileRequestedTableJoins(), 1);
+    ((memory).pendingOrReleases).resetToFresh();
+    staged[0] = andCohort; staged[1] = xorCohort;
+    ASSERT_EQ(analyzer.caseProcessor.joinTableCohorts(memory, staged, 2, strings), 1);
+    ASSERT_EQ(((memory).pendingOrReleases).count(), 0);
+    ASSERT_EQ(((memory).orPendingBranches).lookup(andCohort), 0);
+    std::string joined;
+    for (const auto& row : gl::decodeInternalMailStatements(((memory).sameIterationInternalMail), ((memory).nameMap))) {
+        ASSERT_EQ(row.second, (std::set<int>{ 3, 5 }));
+        joined = row.first.original;
+    }
+    ASSERT_EQ(static_cast<int>(ce::getArgs(joined).size()), 6);
+    bool sawRow = false;
+    for (const auto& row : gl::decodeInternalMailOrigins(((memory).sameIterationInternalMail), ((memory).originInterner))) {
+        if (row.first.original != joined) continue;
+        for (const auto& line : row.second) {
+            if (line.first != "table join") continue;
+            sawRow = true;
+            ASSERT_EQ(line.second.size(), std::size_t(2));
+        }
+    }
+    ASSERT_TRUE(sawRow);
+}
+
+// A joined table is a case table: it keeps the K-rules of its mint, and the
+// closure seam compiles no reduced or and no subset-exclusion rule for it.
+TEST(table_join, a_joined_table_is_a_case_table_without_reduced_ors) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const std::string andGate = tableJoinInstance(tableJoinGate(analyzer, "c", kTableJoinAnd));
+    const std::string xorGate = tableJoinInstance(tableJoinGate(analyzer, "t", kTableJoinXor));
+    analyzer.orRuleCompiler.preMintReducedOrs();
+    const auto countOrs = [&]() {
+        std::size_t count = 0;
+        for (const auto& item : analyzer.definitions.entries()) if (item.second.category == "or") ++count;
+        return count;
+    };
+    const std::size_t before = countOrs();
+    const auto entry = analyzer.structuralCompiler.buildTableJoin(tableJoinKey({andGate, xorGate}, {"2", "6"}));
+    ASSERT_FALSE(entry.compact.empty());
+    ASSERT_EQ(countOrs(), before + 1);
+    analyzer.orRuleCompiler.preMintReducedOrs();
+    ASSERT_EQ(countOrs(), before + 1);
+    const auto joined = analyzer.definitions.entries().find(
+        gl::extractExpressionUniversalSpan(gl::StrSpan(entry.compact)).toStdString());
+    ASSERT_TRUE(joined != analyzer.definitions.entries().end());
+    ASSERT_TRUE(joined->second.caseTable);
+    ASSERT_EQ(joined->second.implications.size(), std::size_t(4));
+    // The gates keep their complete rule lists.
+    const auto gate = analyzer.definitions.entries().find(
+        gl::extractExpressionUniversalSpan(gl::StrSpan(andGate)).toStdString());
+    ASSERT_TRUE(gate != analyzer.definitions.entries().end());
+    ASSERT_FALSE(gate->second.caseTable);
+    ASSERT_EQ(static_cast<int>(gate->second.implications.size()), gl::OrRuleCompiler::expectedOrImplicationCount(4));
+}
+
+// A case table fires its K-rules alone: with one of three rows refuted
+// nothing fires and the source stays; with two refuted the last row follows.
+TEST(table_join, a_case_table_fires_only_when_one_row_is_left) {
+    gl::tests::ProverFixture analyzer("Peano");
+    analyzer.parameters.trackHistory = true;
+    const auto name = analyzer.orRuleCompiler.findOrMintOrOperator(
+        {"(in[u_1,u_4])", "(in[u_2,u_4])", "(in[u_3,u_4])"}, 4);
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions).at(name).caseTable = true;
+    analyzer.orRuleCompiler.preMintReducedOrs();
+    ASSERT_EQ(analyzer.definitions.entries().at(name).implications.size(), std::size_t(3));
+    auto& mb = analyzer.body;
+    const auto key = putFiringFact(analyzer, "(" + name + "[a,b,c,N])", "main", true);
+    putFiringFact(analyzer, "!(in[a,N])");
+    analyzer.orImplicationProcessor.drainOrImplications(mb, ((mb).sameIterationInternalMail));
+    ASSERT_TRUE(firingHeads(analyzer, ((mb).sameIterationInternalMail)).empty());
+    ASSERT_TRUE(((mb).orImplications).find(key) != nullptr);
+    putFiringFact(analyzer, "!(in[b,N])");
+    analyzer.orImplicationProcessor.drainOrImplications(mb, ((mb).sameIterationInternalMail));
+    const auto heads = firingHeads(analyzer, ((mb).sameIterationInternalMail));
+    ASSERT_EQ(heads.size(), size_t{1});
+    ASSERT_EQ(heads[0].original, std::string("(in[c,N])"));
 }

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Phase-4 unit tests for the `ce::` namespace declared in compiler.hpp
@@ -46,11 +29,14 @@
 #include "../compiler/compilation_reuse.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
+#include "../proof/ordered_block_tasks.hpp"
+#include <atomic>
 #include <thread>
 
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include "../project_paths.hpp"
 #include <utility>
 #include <algorithm>
@@ -465,7 +451,8 @@ TEST(project_paths, deployed_layout_and_dot_components) {
 TEST(project_paths, runtime_root_owns_definition_paths) {
     ASSERT_TRUE(std::filesystem::equivalent(gl::projectRoot(), std::filesystem::current_path()));
     ASSERT_EQ(ce::DEFINITIONS_FOLDER, gl::projectRoot() / "files" / "definitions");
-    ASSERT_TRUE(std::filesystem::is_regular_file(gl::projectRoot() / "files" / "config" / "ConfigPeano.json"));
+    ASSERT_TRUE(std::filesystem::is_regular_file(
+        gl::projectRoot() / "files" / "runs" / "main" / "configs" / "ConfigPeano.json"));
 }
 
 TEST(project_paths, invalid_layout_assertion_probe) {
@@ -488,6 +475,29 @@ TEST(project_paths, invalid_layout_assertion_probe) {
         ASSERT_TRUE(false);
     } else if (mode == "filename") {
         gl::projectRootFromExecutable(gl::projectRoot() / "GL_Quick_VS" / "GL_Quick" / "renamed");
+        ASSERT_TRUE(false);
+    } else {
+        ASSERT_TRUE(mode.empty());
+    }
+}
+
+TEST(project_paths, definitions_folder_of_a_batch_config) {
+    const auto root = gl::projectRoot();
+    ASSERT_EQ(ce::definitionsFolderOf(nlohmann::json::object(), root), root / "files" / "definitions");
+    ASSERT_EQ(ce::definitionsFolderOf(nlohmann::json{{"definitions_dir", "files/definitions"}}, root),
+              root / "files/definitions");
+    const std::string absolute = (root / "files" / "definitions").string();
+    ASSERT_EQ(ce::definitionsFolderOf(nlohmann::json{{"definitions_dir", absolute}}, root), std::filesystem::path(absolute));
+}
+
+TEST(project_paths, definitions_folder_assertion_probe) {
+    // The configurator's tests select each assertion in a child process.
+    const std::string mode = gl::tests::testEnvironment("GL_TEST_INVALID_DEFINITIONS_FOLDER").value_or("");
+    if (mode == "number") {
+        ce::definitionsFolderOf(nlohmann::json{{"definitions_dir", 5}}, gl::projectRoot());
+        ASSERT_TRUE(false);
+    } else if (mode == "missing") {
+        ce::definitionsFolderOf(nlohmann::json{{"definitions_dir", "files/no_such_mpl_folder"}}, gl::projectRoot());
         ASSERT_TRUE(false);
     } else {
         ASSERT_TRUE(mode.empty());
@@ -521,6 +531,28 @@ TEST(expression_parser, normalizes_premises_and_splits_only_positive_heads) {
     const auto negative = gl::ExpressionParser::groomExpr("!(&(p[x])(q[x]))");
     ASSERT_EQ(negative.size(), std::size_t(1));
     ASSERT_EQ(negative[0], std::string("!(&(p[x])(q[x]))"));
+}
+
+// A negated implication that binds no variable gives way to its premise and its
+// negated conclusion, groomed and smoothened; a nested one too; every other
+// entry stays where it is.
+TEST(expression_parser, splits_negated_implications_without_binder) {
+    using gl::ExpressionParser;
+    ASSERT_TRUE(ExpressionParser::splitNegatedImplicationsWithoutBinder({"!(>[](p[x])!(q[x]))"})
+                == std::vector<std::string>({"(p[x])", "(q[x])"}));
+    ASSERT_TRUE(ExpressionParser::splitNegatedImplicationsWithoutBinder(
+                    {"(r[x])", "!(>[](p[x])(q[x]))", "!(>[y](p[y])!(q[y]))"})
+                == std::vector<std::string>({"(r[x])", "(p[x])", "!(q[x])", "!(>[y](p[y])!(q[y]))"}));
+    // A conjunction premise splits; a negated implication in the conclusion's
+    // negation gives way as well.
+    ASSERT_TRUE(ExpressionParser::splitNegatedImplicationsWithoutBinder({"!(>[](&(p[x])(r[x]))(>[](s[x])(q[x])))"})
+                == std::vector<std::string>({"(p[x])", "(r[x])", "(s[x])", "!(q[x])"}));
+    // The negation of a universal conclusion is an existence, which stays whole.
+    ASSERT_TRUE(ExpressionParser::splitNegatedImplicationsWithoutBinder({"!(>[](p[x])(>[y](s[y])(q[x,y])))"})
+                == std::vector<std::string>({"(p[x])", "!(>[y](s[y])(q[x,y]))"}));
+    // A list without one is returned unchanged.
+    const std::vector<std::string> plain = {"(p[x])", "(>[](p[x])(q[x]))", "!(&(p[x])(q[x]))"};
+    ASSERT_TRUE(ExpressionParser::splitNegatedImplicationsWithoutBinder(plain) == plain);
 }
 
 TEST(expression_parser, reads_and_renames_outer_binders) {
@@ -760,6 +792,41 @@ TEST(compilation_normalizer, canonical_order_head_ties_and_large_groups) {
         == gl::CompilationReuse::canonicalReuseKey(reversed, conclusion).first);
 }
 
+// The orientation of an equality is part of the key: a proof states a = b
+// and b = a as two statements, and the verifier and the Lean certificate
+// compare an entity's stored spelling with the proved one literally. A body
+// with an equality turned round, in a premise or in the head, keeps another
+// key; the same body with other variable names keeps its key.
+TEST(compilation_normalizer, an_equality_turned_round_keeps_another_key) {
+    const std::vector<gl::EncodedExpression> written{gl::EncodedExpression("(=[u_a,u_b])", "main"),
+                                                      gl::EncodedExpression("(in[u_a,u_N])", "main")};
+    const std::vector<gl::EncodedExpression> turned{gl::EncodedExpression("(=[u_b,u_a])", "main"),
+                                                     gl::EncodedExpression("(in[u_a,u_N])", "main")};
+    const std::vector<gl::EncodedExpression> renamed{gl::EncodedExpression("(in[u_x,u_M])", "main"),
+                                                      gl::EncodedExpression("(=[u_x,u_y])", "main")};
+    ASSERT_FALSE(gl::CompilationReuse::canonicalReuseKey(written, {}).first
+        == gl::CompilationReuse::canonicalReuseKey(turned, {}).first);
+    ASSERT_TRUE(gl::CompilationReuse::canonicalReuseKey(written, {}).first
+        == gl::CompilationReuse::canonicalReuseKey(renamed, {}).first);
+    // The premises come back as written: no equality is turned.
+    const auto ordered = gl::CompilationNormalizer::canonicalCombination(turned, {});
+    ASSERT_EQ(ordered[0].original, std::string("(=[u_b,u_a])"));
+
+    const std::vector<gl::EncodedExpression> tail{gl::EncodedExpression("(in[u_a,u_N])", "main")};
+    ASSERT_FALSE(gl::CompilationReuse::canonicalReuseKey(tail, {gl::EncodedExpression("!(=[u_a,u_b])", "main")}).first
+        == gl::CompilationReuse::canonicalReuseKey(tail, {gl::EncodedExpression("!(=[u_b,u_a])", "main")}).first);
+}
+
+// The text written from an encoded expression's fields: polarity, name, and
+// every argument with the prefix its kind gives it.
+TEST(compilation_normalizer, spelling_follows_the_argument_kinds) {
+    gl::EncodedExpression expression("!(in3[u_a,b,u_c,d])", "main");
+    ASSERT_EQ(gl::CompilationNormalizer::spelling(expression), std::string("!(in3[u_a,b,u_c,d])"));
+    expression.arguments[1][0] = "True";
+    ASSERT_EQ(gl::CompilationNormalizer::spelling(expression), std::string("!(in3[u_a,u_b,u_c,d])"));
+    ASSERT_EQ(gl::CompilationNormalizer::spelling(gl::EncodedExpression("(zero[])", "main")), std::string("(zero[])"));
+}
+
 TEST(worker_context, keeps_worker_identity_local_to_each_thread) {
     const int saved = gl::WorkerContext::coreId();
     gl::WorkerContext::setCoreId(9);
@@ -889,3 +956,252 @@ TEST(worker_context, parallel_mutation_flag_is_thread_local) {
     ASSERT_FALSE(gl::WorkerContext::inParallelWorkerPhase());
     gl::WorkerContext::setParallelWorkerPhase(saved);
 }
+
+// ---------------------------------------------------------------------------
+// MPL interface line (the first line of every definition file)
+// ---------------------------------------------------------------------------
+
+TEST(compiler, mpl_interface_line_accepts_paper_form) {
+    ASSERT_TRUE(ce::isMplInterfaceLine("(NaturalNumbers[N,i0,s,+,*]) :=", "NaturalNumbers"));
+    ASSERT_TRUE(ce::isMplInterfaceLine("(fold[N,s,+,op,f,n,m,p]):=\r", "fold"));
+    ASSERT_TRUE(ce::isMplInterfaceLine("  ( fold [ N , s ] ) : =  ", "fold"));
+}
+
+TEST(compiler, mpl_interface_line_rejects_other_shapes) {
+    ASSERT_FALSE(ce::isMplInterfaceLine("(fold[N,s,+,op,f,n,m,p])", "fold"));        // no :=
+    ASSERT_FALSE(ce::isMplInterfaceLine("(interval[N,+,n,m,M]) :=", "fold"));         // other name
+    ASSERT_FALSE(ce::isMplInterfaceLine("(&(in[i0,N])(fXY[s,N,N]))", "NaturalNumbers")); // a body line
+    ASSERT_FALSE(ce::isMplInterfaceLine("(fold[N,(s),+]) :=", "fold"));               // nested bracket
+    ASSERT_FALSE(ce::isMplInterfaceLine("(fold) :=", "fold"));                         // no parameter list
+}
+
+TEST(compiler, strip_mpl_interface_line_returns_body_unchanged) {
+    const std::string text = "(identity[X,id]) :=\r\n(>[x](in[x,X])\r\n  (in2[x,x,id]))";
+    ASSERT_EQ(ce::stripMplInterfaceLine(text, "identity"),
+              std::string("(>[x](in[x,X])\r\n  (in2[x,x,id]))"));
+}
+
+TEST(compiler, read_tree_from_file_strips_interface_line_and_whitespace) {
+    namespace fs = std::filesystem;
+    const fs::path directory = fs::temp_directory_path() / "gl_mpl_interface_line_test";
+    fs::create_directories(directory);
+    const fs::path file = directory / "probe.mpl";
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open());
+        const std::string text = "(probe[a,M]) :=\r\n(>[x]\r\n\t(in[x,M])\r\n\t!(=[a,x]))\r\n";
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    }
+    ASSERT_EQ(ce::readTreeFromFile(file), std::string("(>[x](in[x,M])!(=[a,x]))"));
+    fs::remove_all(directory);
+}
+
+TEST(compiler, every_definition_file_carries_its_interface_line) {
+    namespace fs = std::filesystem;
+    int checked = 0;
+    for (const auto& entry : fs::directory_iterator(gl::projectRoot() / "files" / "definitions")) {
+        if (entry.path().extension() != ".mpl") continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::string first;
+        std::getline(in, first);
+        ASSERT_TRUE(ce::isMplInterfaceLine(first, entry.path().stem().string()));
+        ++checked;
+    }
+    ASSERT_TRUE(checked > 0);
+}
+
+// ---------------------------------------------------------------------------
+// Batch-config folder (GL_CONFIG_DIR, set by main.py --run)
+// ---------------------------------------------------------------------------
+
+TEST(compiler, config_directory_from_setting) {
+    namespace fs = std::filesystem;
+    const fs::path root = (fs::temp_directory_path() / "gl_root").lexically_normal();
+    ASSERT_EQ(gl::configDirectoryFrom(root, ""), root / "files" / "runs" / "main" / "configs");
+    ASSERT_EQ(gl::configDirectoryFrom(root, "files/runs/demo/configs"),
+              (root / "files" / "runs" / "demo" / "configs").lexically_normal());
+    const fs::path absolute = (fs::temp_directory_path() / "gl_elsewhere" / "configs").lexically_normal();
+    ASSERT_EQ(gl::configDirectoryFrom(root, absolute.string()), absolute);
+}
+
+// ---------------------------------------------------------------------------
+// Output root (GL_OUTPUT_DIR, set by main.py --run): every run keeps its
+// outputs in its own folder, its shortcut in the run's shortcut folder.
+// ---------------------------------------------------------------------------
+
+TEST(project_paths, output_directory_from_setting) {
+    namespace fs = std::filesystem;
+    const fs::path root = (fs::temp_directory_path() / "gl_root").lexically_normal();
+    ASSERT_EQ(gl::outputDirectoryFrom(root, ""), root / "files" / "runs" / "main");
+    ASSERT_EQ(gl::outputDirectoryFrom(root, "files/runs/demo/shortcut"),
+              (root / "files" / "runs" / "demo" / "shortcut").lexically_normal());
+    ASSERT_EQ(gl::outputDirectoryFrom(root, "files/runs/demo/./shortcut/../"),
+              (root / "files" / "runs" / "demo" / "").lexically_normal());
+    const fs::path absolute = (fs::temp_directory_path() / "gl_elsewhere" / "run").lexically_normal();
+    ASSERT_EQ(gl::outputDirectoryFrom(root, absolute.string()), absolute);
+}
+
+// A folder outside the output root (absolute, or climbing with ..) asserts;
+// the harness aborts on an assert, so only the accepted folders are tested.
+TEST(project_paths, output_folder_lies_below_the_output_root) {
+    namespace fs = std::filesystem;
+    const fs::path run = (fs::temp_directory_path() / "gl_root" / "files" / "runs" / "demo").lexically_normal();
+    ASSERT_EQ(gl::outputFolderFrom(run, "theorems"), run / "theorems");
+    ASSERT_EQ(gl::outputFolderFrom(run, "incubator/raw_proof_graph"), run / "incubator" / "raw_proof_graph");
+    ASSERT_EQ(gl::outputFolderFrom(run / "shortcut", "GL_binaries"), run / "shortcut" / "GL_binaries");
+    ASSERT_EQ(gl::outputFolderFrom(run, "incubator/./theorems"), run / "incubator" / "theorems");
+}
+
+TEST(project_paths, simple_facts_files_in_select_the_anchor_and_sort_by_bound) {
+    namespace fs = std::filesystem;
+    const fs::path folder = gl::projectRoot() / ".debug" / "simple_facts_files_in";
+    fs::remove_all(folder);
+    fs::create_directories(folder);
+    for (const char* name : {"simple_facts_fta_6.txt", "simple_facts_FTA_5.txt", "simple_facts_fta.txt",
+                             "simple_facts_gauss_5.txt", "notes_fta_4.txt"}) {
+        std::ofstream file(folder / name);
+        ASSERT_TRUE(file.is_open());
+    }
+    const auto hits = gl::simpleFactsFilesIn(folder, "AnchorFTA");
+    ASSERT_EQ(hits.size(), std::size_t(3));
+    ASSERT_EQ(hits[0].first, 0);
+    ASSERT_EQ(hits[1].first, 5);
+    ASSERT_EQ(hits[1].second.filename().string(), std::string("simple_facts_FTA_5.txt"));
+    ASSERT_EQ(hits[2].first, 6);
+    ASSERT_EQ(gl::simpleFactsFilesIn(folder, "AnchorGauss").size(), std::size_t(1));
+    ASSERT_TRUE(gl::simpleFactsFilesIn(folder / "missing", "AnchorFTA").empty());
+    fs::remove_all(folder);
+}
+
+TEST(project_paths, output_folder_assertion_probe) {
+    // The configurator's tests select each assertion in a child process.
+    const std::string mode = gl::tests::testEnvironment("GL_TEST_INVALID_OUTPUT_FOLDER").value_or("");
+    const auto run = gl::projectRoot() / "files" / "runs" / "main";
+    if (mode == "absolute") {
+        gl::outputFolderFrom(run, (gl::projectRoot() / "elsewhere").string());
+        ASSERT_TRUE(false);
+    } else if (mode == "parent") {
+        gl::outputFolderFrom(run, "theorems/../../other");
+        ASSERT_TRUE(false);
+    } else if (mode == "empty") {
+        gl::outputFolderFrom(run, "");
+        ASSERT_TRUE(false);
+    } else {
+        ASSERT_TRUE(mode.empty());
+    }
+}
+
+TEST(project_paths, output_folder_of_this_process_follows_its_setting) {
+    const auto expected = gl::outputDirectoryFrom(gl::projectRoot(), gl::environmentSetting("GL_OUTPUT_DIR"));
+    ASSERT_EQ(gl::outputDirectory(), expected);
+    ASSERT_EQ(gl::outputFolder("simple_facts"), (expected / "simple_facts").lexically_normal());
+}
+
+TEST(project_paths, environment_setting_reads_a_variable_or_nothing) {
+    const char* name = "GL_PROJECT_PATHS_TEST_SETTING";
+#ifdef _WIN32
+    ASSERT_EQ(_putenv_s(name, "files/runs/demo"), 0);
+#else
+    ASSERT_EQ(setenv(name, "files/runs/demo", 1), 0);
+#endif
+    ASSERT_EQ(gl::environmentSetting(name), std::string("files/runs/demo"));
+#ifdef _WIN32
+    ASSERT_EQ(_putenv_s(name, ""), 0);   // an empty value removes the variable
+#else
+    ASSERT_EQ(unsetenv(name), 0);
+#endif
+    ASSERT_EQ(gl::environmentSetting(name), std::string());
+}
+
+TEST(compiler, batch_config_path_names_config_of_tag) {
+    namespace fs = std::filesystem;
+    const fs::path path = gl::batchConfigPath("Peano");
+    ASSERT_EQ(path.filename().string(), std::string("ConfigPeano.json"));
+    ASSERT_EQ(path.parent_path(), gl::configDirectory());
+    ASSERT_TRUE(fs::exists(path));
+}
+
+TEST(worker_context, seed_task_binding_admits_only_the_bound_blocks) {
+    int first = 0, second = 0, other = 0;
+    const bool unboundOther = gl::WorkerContext::seedTaskMayWrite(&other);
+    gl::WorkerContext::setSeedTaskBlocks(&first, &second);
+    const bool boundFirst = gl::WorkerContext::seedTaskMayWrite(&first);
+    const bool boundSecond = gl::WorkerContext::seedTaskMayWrite(&second);
+    const bool boundOther = gl::WorkerContext::seedTaskMayWrite(&other);
+    bool otherThread = false;
+    std::thread worker([&] { otherThread = gl::WorkerContext::seedTaskMayWrite(&other); });
+    worker.join();
+    gl::WorkerContext::setSeedTaskBlocks(nullptr, nullptr);
+    ASSERT_TRUE(unboundOther);
+    ASSERT_TRUE(boundFirst);
+    ASSERT_TRUE(boundSecond);
+    ASSERT_FALSE(boundOther);
+    // The binding is the calling thread's own.
+    ASSERT_TRUE(otherThread);
+    ASSERT_TRUE(gl::WorkerContext::seedTaskMayWrite(&other));
+}
+
+TEST(ordered_block_tasks, tasks_sharing_a_block_run_one_at_a_time_in_recorded_order) {
+    constexpr int kBlocks = 7;
+    constexpr int kTasks = 3000;
+    constexpr unsigned kWorkers = 8;
+    int blocks[kBlocks] = {};
+    std::vector<std::vector<int>> expected(kBlocks), seen(kBlocks);
+    std::atomic<int> busy[kBlocks];
+    for (std::atomic<int>& b : busy) b.store(0);
+    std::atomic<int> overlaps{ 0 }, unbound{ 0 }, afterCalls{ 0 }, badSlot{ 0 };
+    std::vector<gl::BlockTask> tasks;
+    std::mt19937 random(12345);
+    for (int i = 0; i < kTasks; ++i) {
+        const int first = static_cast<int>(random() % kBlocks);
+        int second = -1;
+        if (random() % 3 == 0) {
+            second = static_cast<int>(random() % kBlocks);
+            if (second == first) second = -1;
+        }
+        expected[first].push_back(i);
+        if (second >= 0) expected[second].push_back(i);
+        tasks.push_back(gl::BlockTask{ &blocks[first], second >= 0 ? &blocks[second] : nullptr,
+            [&, i, first, second] {
+                for (const int k : { first, second }) {
+                    if (k < 0) continue;
+                    if (busy[k].fetch_add(1) != 0) overlaps.fetch_add(1);
+                    seen[k].push_back(i);
+                }
+                if (!gl::WorkerContext::seedTaskMayWrite(&blocks[first])
+                    || gl::WorkerContext::seedTaskMayWrite(&expected)
+                    || gl::WorkerContext::coreId() < 0)
+                    unbound.fetch_add(1);
+                for (const int k : { first, second })
+                    if (k >= 0) busy[k].fetch_sub(1);
+            } });
+    }
+    gl::runBlockTasksInOrder(tasks, kWorkers, [&](unsigned slot) {
+        afterCalls.fetch_add(1);
+        if (slot >= kWorkers) badSlot.fetch_add(1);
+    });
+    ASSERT_EQ(overlaps.load(), 0);
+    ASSERT_EQ(unbound.load(), 0);
+    ASSERT_EQ(afterCalls.load(), kTasks);
+    ASSERT_EQ(badSlot.load(), 0);
+    for (int k = 0; k < kBlocks; ++k) ASSERT_TRUE(seen[k] == expected[k]);
+    // The calling thread keeps its own identity and no binding.
+    ASSERT_EQ(gl::WorkerContext::coreId(), -1);
+    ASSERT_TRUE(gl::WorkerContext::seedTaskMayWrite(&blocks[0]));
+}
+
+TEST(ordered_block_tasks, an_empty_sweep_runs_nothing) {
+    std::vector<gl::BlockTask> tasks;
+    int afterCalls = 0;
+    gl::runBlockTasksInOrder(tasks, 4, [&](unsigned) { ++afterCalls; });
+    ASSERT_EQ(afterCalls, 0);
+    // One worker runs a chain on one block in order.
+    int block = 0;
+    std::vector<int> order;
+    for (int i = 0; i < 5; ++i)
+        tasks.push_back(gl::BlockTask{ &block, nullptr, [&order, i] { order.push_back(i); } });
+    gl::runBlockTasksInOrder(tasks, 1, [&](unsigned) { ++afterCalls; });
+    ASSERT_EQ(afterCalls, 5);
+    ASSERT_TRUE(order == std::vector<int>({ 0, 1, 2, 3, 4 }));
+}
+

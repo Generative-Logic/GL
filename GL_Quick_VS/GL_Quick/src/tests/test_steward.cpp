@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the `MemorySteward` background custodian
@@ -38,6 +21,7 @@
 #include <cstddef>
 #include <utility>
 #include "test_harness.hpp"
+#include "../memory_infra/deload_disk_budget.hpp"
 
 #include "../infra/diagnostics_log.hpp"
 #include "../memory.hpp"
@@ -697,8 +681,8 @@ TEST(steward, thrash_regime_reserve_target_evicts_the_deficit_not_the_set) {
         ASSERT_EQ(((lbs[i]).lbMemory).manager.blocksHeld(), b);
 
     gl::MemorySteward s;
-    const int64_t total = gl::staticMemory().totalBlocks();
-    const int64_t free0 = total - gl::staticMemory().blocksInUse();
+    // The pager's free memory: the main pool capped by the shared RAM budget.
+    const int64_t free0 = gl::staticMemory().freeBlocks();
     s.setReserveBlocksForTest(free0 + deficitLbs * b);
     // The 1-block fixture LBs are below the production 4-block floor; lower it
     // so the deficit is exactly deficitLbs whole LBs (the floor is covered by
@@ -728,9 +712,12 @@ TEST(steward, thrash_regime_reserve_target_evicts_the_deficit_not_the_set) {
     // LBs (the highest indices, cyclic distance largest from cursor 0) — the
     // deficit — and nothing else.
     const int64_t evict0 = gl::deloadStats().evictCount.load();
+    const int64_t pressure0 = gl::deloadDiskBudget().pressureDeloads();
     onePass(0);
     ASSERT_EQ(gl::deloadStats().evictCount.load() - evict0,
               static_cast<int64_t>(deficitLbs));
+    ASSERT_EQ(gl::deloadDiskBudget().pressureDeloads() - pressure0,
+              static_cast<int64_t>(deficitLbs));   // every pager eviction is a deload under pressure
     ASSERT_FALSE(((lbs[n - 1]).lbMemory).manager.resident());
     ASSERT_FALSE(((lbs[n - 2]).lbMemory).manager.resident());
     ASSERT_FALSE(((lbs[n - 3]).lbMemory).manager.resident());
@@ -939,8 +926,10 @@ TEST(steward, grant_valve_evicts_one_behind_cursor_victim) {
     ASSERT_EQ(s.emergencyFloorBlocks(), int64_t(40 / gl::steward::kEmergencyFloorDivisor));
 
     const int64_t emg0 = gl::deloadStats().emergencyEvictCount.load();
+    const int64_t pressure0 = gl::deloadDiskBudget().pressureDeloads();
     s.relieveGrantPressure(dir);
     ASSERT_EQ(gl::deloadStats().emergencyEvictCount.load() - emg0, int64_t(0));
+    ASSERT_EQ(gl::deloadDiskBudget().pressureDeloads() - pressure0, int64_t(0));
     ASSERT_TRUE(((victim).lbMemory).manager.resident());
 
     std::vector<gl::Memory*> order = { &victim, &kept };
@@ -948,6 +937,7 @@ TEST(steward, grant_valve_evicts_one_behind_cursor_victim) {
     s.beginPhaseWindow(/*phase=*/1, &cursor, &order, /*workers=*/1, dir);
     s.relieveGrantPressure(dir);
     ASSERT_EQ(gl::deloadStats().emergencyEvictCount.load() - emg0, int64_t(1));
+    ASSERT_EQ(gl::deloadDiskBudget().pressureDeloads() - pressure0, int64_t(1));   // a deload under pressure
     ASSERT_FALSE(((victim).lbMemory).manager.resident());
     ASSERT_EQ(((victim).stewardClaim).load(),
               static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
@@ -955,6 +945,61 @@ TEST(steward, grant_valve_evicts_one_behind_cursor_victim) {
     // Nothing left to evict: a further call is a defined no-op.
     s.relieveGrantPressure(dir);
     ASSERT_EQ(gl::deloadStats().emergencyEvictCount.load() - emg0, int64_t(1));
+    s.endPhaseWindow();
+}
+
+TEST(steward, grant_valve_picks_again_after_a_lost_claim) {
+    // Every worker under pressure picks the same farthest victim. When
+    // another worker claims it between this worker's pick and claim, the
+    // valve evicts the next candidate; it answers "nothing evicted" only when
+    // no candidate is left.
+    const std::string dir = freshStewardDir("test_steward_grant_valve_lost_claim");
+    gl::Memory first;
+    first.setExprKey("(lost_claim_first)");
+    ((first).isActive) = true;
+    ((first).intEncodedStatements).push_back(stewardExpr(71));
+    gl::Memory second;
+    second.setExprKey("(lost_claim_second)");
+    ((second).isActive) = true;
+    ((second).intEncodedStatements).push_back(stewardExpr(72));
+    gl::Memory kept;
+    kept.setExprKey("(lost_claim_kept)");
+    ((kept).isActive) = true;
+    ((kept).intEncodedStatements).push_back(stewardExpr(73));
+
+    gl::MemorySteward s;
+    s.setReserveBlocksForTest(40);
+    std::vector<gl::Memory*> order = { &first, &second, &kept };
+    std::atomic<std::size_t> cursor{ 3 };   // keepLo = 2: the first two are evictable
+    s.beginPhaseWindow(/*phase=*/1, &cursor, &order, /*workers=*/1, dir);
+
+    // The other worker: claims the first victim the valve picks.
+    gl::Memory* taken = nullptr;
+    int picks = 0;
+    s.setAfterVictimPickForTest([&](gl::Memory* picked) {
+        ++picks;
+        if (taken != nullptr) return;
+        taken = picked;
+        picked->stewardClaim.store(static_cast<uint8_t>(gl::Memory::StewardClaim::Busy));
+    });
+    const int64_t emg0 = gl::deloadStats().emergencyEvictCount.load();
+    ASSERT_TRUE(s.relieveGrantPressure(dir));
+    ASSERT_EQ(picks, 2);
+    ASSERT_TRUE(taken == &first || taken == &second);
+    gl::Memory* const other = taken == &first ? &second : &first;
+    ASSERT_EQ(gl::deloadStats().emergencyEvictCount.load() - emg0, int64_t(1));
+    ASSERT_TRUE(((*taken).lbMemory).manager.resident());
+    ASSERT_FALSE(((*other).lbMemory).manager.resident());
+    ASSERT_EQ(((*other).stewardClaim).load(), static_cast<uint8_t>(gl::Memory::StewardClaim::Dumped));
+    ASSERT_TRUE(((kept).lbMemory).manager.resident());
+
+    // The claimed block is still busy and the other is dumped: no candidate.
+    ASSERT_FALSE(s.relieveGrantPressure(dir));
+    // The other worker lets go: its block is the next victim.
+    taken->stewardClaim.store(static_cast<uint8_t>(gl::Memory::StewardClaim::Idle));
+    ASSERT_TRUE(s.relieveGrantPressure(dir));
+    ASSERT_FALSE(((*taken).lbMemory).manager.resident());
+    s.setAfterVictimPickForTest(nullptr);
     s.endPhaseWindow();
 }
 
@@ -1406,8 +1451,8 @@ TEST(steward, barrier_seam_window_pinned_cursor_keeps_head_evicts_tail) {
     ASSERT_TRUE(b >= 1);
 
     gl::MemorySteward s;
-    const int64_t total = gl::staticMemory().totalBlocks();
-    const int64_t free0 = total - gl::staticMemory().blocksInUse();
+    // The pager's free memory: the main pool capped by the shared RAM budget.
+    const int64_t free0 = gl::staticMemory().freeBlocks();
     s.setReserveBlocksForTest(free0 + deficitLbs * b);
     s.setMinEvictBlocksForTest(1);
 

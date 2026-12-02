@@ -1,8 +1,8 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
 Contributions require CLA — see CONTRIBUTING.md.
 -->
 
@@ -11,6 +11,8 @@ Contributions require CLA — see CONTRIBUTING.md.
 
 
 # Mandatory-containment grow — retiring the pairing merge `[IMPLEMENTED]`
+
+**Status (2026-11-30):** retired — the request generator this plan reshaped is removed with the processor hash search and the GPU route ([D-898](40_decisions.md#d-898), [D-897](40_decisions.md#d-897)); Phase 2 is the join. The text below is history.
 
 > Status: design written 2026-08-21, maintainer direction given ("no merge
 > at all — grow, and control in the read candidate whether the mandatory
@@ -177,4 +179,4 @@ shift where an early-exit winner changes.
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

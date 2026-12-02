@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the sealed-page handoff (string statification —
@@ -225,43 +208,6 @@ TEST(sealed_pages, sealed_span_struct_run_aligned) {
     ASSERT_EQ(span[0].toStdString(), a);
     ASSERT_EQ(span[1].toStdString(), b);
     set.freePages();
-}
-
-TEST(sealed_pages, span_builder_retains_consecutive_fragments_until_complete) {
-    gl::GlobalMemoryManager memory;
-    memory.init(kSealedTestCfg);
-    gl::SealedPageSet pages;
-    pages.bind(&memory);
-    gl::SealedString::copyFrom(pages, "abc", 3);
-    gl::SealedSpanBuilder<int> builder(pages, 5);
-    int first[] = {3, 1};
-    const int second[] = {4, 1, 5};
-    builder.append(first, 2);
-    first[0] = 99;
-    builder.append(nullptr, 0);
-    builder.append(second, 3);
-    const auto result = builder.finish();
-    ASSERT_TRUE(pages.filling());
-    ASSERT_EQ(result.size(), 5);
-    ASSERT_EQ(result[0], 3);
-    ASSERT_EQ(result[4], 5);
-    ASSERT_EQ(reinterpret_cast<std::uintptr_t>(result.data()) % alignof(int), 0u);
-    pages.seal();
-    ASSERT_EQ(result[2], 4);
-    pages.freePages();
-}
-
-TEST(sealed_pages, span_builder_publishes_an_empty_stream_without_storage) {
-    gl::GlobalMemoryManager memory;
-    memory.init(kSealedTestCfg);
-    gl::SealedPageSet pages;
-    pages.bind(&memory);
-    gl::SealedSpanBuilder<int> builder(pages, 0);
-    builder.append(nullptr, 0);
-    ASSERT_TRUE(builder.finish().empty());
-    ASSERT_EQ(memory.blocksInUse(), 0);
-    pages.seal();
-    pages.freePages();
 }
 
 namespace {

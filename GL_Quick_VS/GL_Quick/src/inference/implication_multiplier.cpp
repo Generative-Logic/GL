@@ -1,28 +1,12 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "implication_multiplier.hpp"
 #include "binding_partitions.hpp"
+#include "../logical_block/scope_type_resolver.hpp"
 #include "../proof/worker_context.hpp"
 #include <cctype>
 #include <unordered_set>
@@ -31,10 +15,9 @@ namespace gl {
 /// @details References outlive the algorithm; construction performs no expansion.
 /// @param definitions Configuration and compiled-definition readers.
 /// @param parameters Existing multiplication flags and partition limit.
-/// @param ceFilteringActive Whether the counterexample phase is currently active.
 /// @return Constructed implication multiplier.
-ImplicationMultiplier::ImplicationMultiplier(const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters, const bool& ceFilteringActive)
- : definitions(definitions), parameters(parameters), ceFilteringActive(ceFilteringActive) {}
+ImplicationMultiplier::ImplicationMultiplier(const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters)
+ : definitions(definitions), parameters(parameters) {}
 
 /// @brief Expand an implication into all variable-renamed copies needed
 /// to cover every meaningful binding partition.
@@ -91,10 +74,8 @@ std::vector<std::string> ImplicationMultiplier::multiplyImplication(
         return result;
     };
 
-    // Gated by parameters.allow_multiplication (was parameters.incubator_mode
-    // pre-2026-04-29). CE filter still multiplies regardless to keep the
-    // filter's reachability fan-out unchanged.
-    if (!parameters.allow_multiplication && !ceFilteringActive) return {implication};
+    // Gated by parameters.allow_multiplication.
+    if (!parameters.allow_multiplication) return {implication};
 
     // 1. Parse implication to chain + head (row 238 span twin). Collect all
     //    bound vars (get<1>) into allBoundVars (a set, order-independent) and
@@ -102,19 +83,24 @@ std::vector<std::string> ImplicationMultiplier::multiplyImplication(
     //    the head — byte-identical to the former two heap loops.
     std::set<std::string> allBoundVars;
     std::vector<std::string> allExprs;
+    std::vector<std::string> anchorExprs;   // typed only (step 5): they type N, s, +, ...
     StrSpan headSpan;
     ce::disintegrateImplicationSpans(StrSpan(implication), headSpan,
-        [&allBoundVars, &allExprs](StrSpan keySpan, const StrSpan* bvSpans, int32_t bvN) {
+        [&allBoundVars, &allExprs, &anchorExprs](StrSpan keySpan, const StrSpan* bvSpans, int32_t bvN) {
             for (int32_t k = 0; k < bvN; ++k) {
                 if (!bvSpans[k].empty()) allBoundVars.insert(bvSpans[k].toStdString());
             }
             std::string expr = keySpan.toStdString();
             if (expr.find("(Anchor") == std::string::npos)
                 allExprs.push_back(std::move(expr));
+            else
+                anchorExprs.push_back(std::move(expr));
         });
     std::string head = headSpan.toStdString();
     if (head.find("(Anchor") == std::string::npos)
         allExprs.push_back(head);
+    else
+        anchorExprs.push_back(head);
 
     // 4. Collect ALL unique variables (bound + u_) appearing in expressions
     std::set<std::string> allVars;
@@ -128,7 +114,13 @@ std::vector<std::string> ImplicationMultiplier::multiplyImplication(
         }
     }
 
-    // 5. Determine which vars are (1)-typed (both bound and u_)
+    // 5. Determine which vars are (1)-typed (both bound and u_): a var at a
+    //    (1) slot of some expression, unless the I-267 typing of the
+    //    expressions, the anchor premises included, types it as a set or a
+    //    relation (typedAsSetOrRelation).
+    VarTypeTable types;
+    for (const std::string& expr : anchorExprs) typeExpression(this->definitions, StrSpan(expr), types);
+    for (const std::string& expr : allExprs) typeExpression(this->definitions, StrSpan(expr), types);
     std::vector<std::string> oneTypedVars;
     for (const std::string& var : allVars) {
         bool isOneTyped = false;
@@ -153,7 +145,7 @@ std::vector<std::string> ImplicationMultiplier::multiplyImplication(
             }
             if (isOneTyped) break;
         }
-        if (isOneTyped) oneTypedVars.push_back(var);
+        if (isOneTyped && !typedAsSetOrRelation(types, StrSpan(var))) oneTypedVars.push_back(var);
     }
 
     std::sort(oneTypedVars.begin(), oneTypedVars.end(), numericLess);
@@ -302,7 +294,7 @@ void ImplicationMultiplier::multiplyImplication(StrSpan implication,
         out.push_back(CopyRef{ off, s.len });
     };
 
-    if (!parameters.allow_multiplication && !ceFilteringActive) {
+    if (!parameters.allow_multiplication) {
         emitCopy(implication);
         return;
     }
@@ -332,6 +324,7 @@ void ImplicationMultiplier::multiplyImplication(StrSpan implication,
     ColdHashSet<BytesKeyStore> allVarsSet(&genArena, &d);
     PagedVector<VarRef> allVars(&genArena, &d);
     PagedVector<VarRef> allExprs(&genArena, &d);
+    PagedVector<VarRef> anchorExprs(&genArena, &d);   // typed only (step 2): they type N, s, +, ...
     const auto addVar = [&](StrSpan v) {
         if (v.empty()) return;
         const int32_t before = allVarsSet.count();
@@ -344,9 +337,13 @@ void ImplicationMultiplier::multiplyImplication(StrSpan implication,
             for (int32_t k = 0; k < bvN; ++k) addVar(bvSpans[k]);
             if (!containsSpan(keySpan, StrSpan("(Anchor", 7)))
                 allExprs.push_back(makeRef(keySpan));
+            else
+                anchorExprs.push_back(makeRef(keySpan));
         });
     if (!containsSpan(headSpan, StrSpan("(Anchor", 7)))
         allExprs.push_back(makeRef(headSpan));
+    else
+        anchorExprs.push_back(makeRef(headSpan));
 
     for (int32_t e = 0; e < allExprs.size(); ++e) {
         const StrSpan exprSpan = refSpan(allExprs[e]);
@@ -356,10 +353,19 @@ void ImplicationMultiplier::multiplyImplication(StrSpan implication,
         for (int32_t a = 0; a < argsN; ++a) addVar(args[a]);
     }
 
-    // 2. Which vars are (1)-typed (appear at a (1)-typed slot of some expr). The
-    //    position key is the decimal of (i+1); definitionSets is a non-transparent
-    //    std::map, so scan it comparing keys as spans (heap-free, byte-identical
-    //    to the former std::to_string(i+1) + find).
+    // 2. Which vars are (1)-typed (appear at a (1)-typed slot of some expr),
+    //    unless the I-267 typing of the expressions, the anchor premises
+    //    included, types them as a set or a relation (typedAsSetOrRelation):
+    //    `=` and a generic compact only join, so their (1) slots fix nothing,
+    //    and the anchor fixes N, s, + and the like. The position key is the
+    //    decimal of (i+1); definitionSets is a non-transparent std::map, so
+    //    scan it comparing keys as spans (heap-free, byte-identical to the
+    //    former std::to_string(i+1) + find).
+    VarTypeTable types;
+    for (int32_t e = 0; e < anchorExprs.size(); ++e)
+        typeExpression(this->definitions, refSpan(anchorExprs[e]), types);
+    for (int32_t e = 0; e < allExprs.size(); ++e)
+        typeExpression(this->definitions, refSpan(allExprs[e]), types);
     PagedVector<VarRef> oneTypedVars(&genArena, &d);
     for (int32_t vi = 0; vi < allVars.size(); ++vi) {
         const StrSpan var = refSpan(allVars[vi]);
@@ -386,7 +392,7 @@ void ImplicationMultiplier::multiplyImplication(StrSpan implication,
                 if (isOneTyped) break;
             }
         }
-        if (isOneTyped) oneTypedVars.push_back(allVars[vi]);
+        if (isOneTyped && !typedAsSetOrRelation(types, var)) oneTypedVars.push_back(allVars[vi]);
     }
 
     const int32_t oneN = oneTypedVars.size();
@@ -488,6 +494,68 @@ void ImplicationMultiplier::multiplyImplication(StrSpan implication,
             outStrArena.popTo(partMark);    // duplicate: reclaim partition scratch
         }
     }
+}
+
+/// @brief Type one expression of an implication into multiplication's I-267
+///        table.
+///
+/// @details
+/// A flat operator application, optionally negated, is typed by the typing
+/// rule of `=` (I-267, `ScopeTypeResolver::typeLeafInto`): a configured name
+/// fixes its arguments by its slots, `=` only joins its two arguments, and a
+/// compact typed through its elements (`typesThroughElements`: no
+/// configuration, no definition set, or a generic compact) gives its
+/// arguments the types its parts give them. A raw form, an inline existence
+/// or implication, a conjunction or a disjunction, is no flat operator
+/// application and types nothing, just as it puts no variable at a
+/// configured slot of the one-typed scan; any other non-flat expression
+/// asserts.
+///
+/// @param definitions The configured and compiled definitions.
+/// @param expression  One premise, an anchor premise or the head of the
+///                    implication (a span into caller-stable text).
+/// @param types       The table receiving the expression's constraints.
+/// @return Nothing.
+/// @invariant I-267; allocates nothing (stack table, spans).
+/// @see typedAsSetOrRelation, ScopeTypeResolver::typeLeafInto,
+///      ScopeTypeResolver::isFlatOperatorLeaf.
+void ImplicationMultiplier::typeExpression(const CompiledDefinitionRegistry& definitions,
+    StrSpan expression, VarTypeTable& types) {
+    StrSpan body = expression;
+    if (body.len >= 2 && body.ptr[0] == '!' && body.ptr[1] == '(') body = StrSpan(body.ptr + 1, body.len - 1);
+    if (!ScopeTypeResolver::isFlatOperatorLeaf(body)) {
+        // A raw form types nothing (see above): an inline existence or
+        // implication, or a conjunction (a disjunction is a negated one).
+        assert((startsWithSpan(body, "(>[", 3) || startsWithSpan(body, "(&", 2))
+            && "typeExpression: an expression is a flat leaf or a raw implication or conjunction");
+        return;
+    }
+    ScopeTypeResolver::typeLeafInto(definitions, expression, types);
+}
+
+/// @brief Whether multiplication's I-267 table types a variable as a set or a
+///        relation.
+///
+/// @details
+/// True when the variable's group carries a fixed label other than `(1)`:
+/// the implication's expressions make it a set or a relation, so no
+/// partition may identify it with a number, even when it also sits at a
+/// `(1)` slot of `=` or of a generic compact (whose `(1)` is only the typing
+/// of the compact alone). False for a group fixed to `(1)` and for an
+/// unfixed group (it resolves to `=`'s starting label `(1)`).
+///
+/// @param types    The table built by `typeExpression` over the implication,
+///                 its anchor premises included.
+/// @param variable A variable at a `(1)` slot of a flat expression the table
+///                 holds (asserted).
+/// @return True when the variable is typed as a set or a relation.
+/// @invariant Allocates nothing.
+/// @see typeExpression, multiplyImplication.
+bool ImplicationMultiplier::typedAsSetOrRelation(VarTypeTable& types, StrSpan variable) {
+    const int32_t node = types.indexOf(variable);
+    assert(node >= 0 && "typedAsSetOrRelation: a one-typed variable sits in a typed flat expression");
+    const StrSpan label = types.labelOf(node);
+    return label.len > 0 && !equalSpans(label, StrSpan("(1)", 3));
 }
 
 /// @brief Compare argument labels in numeric binding order.

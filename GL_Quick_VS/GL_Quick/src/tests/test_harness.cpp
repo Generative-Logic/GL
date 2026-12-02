@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Registry storage, the `runAllTests` driver and the parallel worker
@@ -39,21 +22,19 @@
 /// `runAllTests()` is invoked by `main.cpp` when `argv[1] == "--unit-tests"`.
 /// The suite runs in parallel worker processes. The gate process gives each
 /// worker its own project tree under `.debug/unit_test_workers/w<k>/` (hard
-/// links of the executable, its DLLs, `files/config` and `files/definitions`),
+/// links of the executable, its DLLs, run main's `files/runs/main/configs` and
+/// `files/definitions`),
 /// so relative and project-root writers of different workers never meet;
 /// starts `gl_quick --unit-tests` there concurrently, each with its own
 /// environment carrying `GL_UNIT_TEST_WORKER=<k>/<K>`;
 /// waits for all workers and merges their logs in registration order. The
-/// split is fixed: in the CUDA-route gate the CUDA-route tests run on worker 0
-/// and every other test round-robin on workers 1..K-1 in registration order;
-/// the processor-route gate deals all tests round-robin. A worker iterates its
+/// split is fixed: the tests are dealt round-robin in registration order. A
+/// worker iterates its
 /// share, catches the dedicated `FailExc`, and aborts on its first failure.
 /// A single selected test (`GL_UNIT_TEST_ONLY`), `GL_UNIT_TEST_WORKERS=1` and
 /// a requested external peak capture (`GL_PEAK_TEST_CAPTURE`, which calls a
 /// tool of the live project tree) run in the gate process itself. Per-test
-/// elapsed time is logged so a regression names itself. The processor-route
-/// gate leaves out the `CUDA_TEST` entries and names each of them in the log
-/// as not selected.
+/// elapsed time is logged so a regression names itself.
 
 #include "test_harness.hpp"
 
@@ -62,6 +43,7 @@
 #include "../memory.hpp"
 #include "../parameters.hpp"
 #include "../project_paths.hpp"
+#include "../proof/worker_context.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -75,6 +57,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <streambuf>
 #include <string>
@@ -102,7 +85,6 @@ namespace tests {
         /// Local to this translation unit so test bodies cannot catch
         /// it accidentally with `catch (...)`.
         struct FailExc {};
-        bool selectedCudaRoute = true;
 
         /// Meyers singleton — function-local static avoids any cross-TU
         /// static-initialization-order issue with the `TEST(...)` macro
@@ -114,6 +96,7 @@ namespace tests {
 
         /// Directory of the per-worker project trees, below the live root.
         constexpr const char* kWorkerTrees = ".debug/unit_test_workers";
+
 
 #ifdef _WIN32
         constexpr const char* kExecutableName = "gl_quick.exe";
@@ -149,7 +132,8 @@ namespace tests {
 
         /// One worker's project tree: hard links of the executable, its DLLs
         /// and the configuration and definition inputs, plus an empty
-        /// `files/GL_binaries`.
+        /// `files/runs/main/GL_binaries` (run main's registry folder, the
+        /// worker's default output root).
         void prepareWorkerTree(const std::filesystem::path& liveRoot,
                                const std::filesystem::path& tree) {
             namespace fs = std::filesystem;
@@ -161,10 +145,14 @@ namespace tests {
                 if (entry.path().extension() == ".dll")
                     fs::create_hard_link(entry.path(), binaries / entry.path().filename());
             }
-            fs::create_directories(tree / "files" / "GL_binaries");
+            const fs::path mainRun = fs::path("files") / "runs" / "main";
+            fs::create_directories(tree / mainRun / "GL_binaries");
             const auto links = fs::copy_options::recursive | fs::copy_options::create_hard_links;
-            fs::copy(liveRoot / "files" / "config", tree / "files" / "config", links);
+            fs::copy(liveRoot / mainRun / "configs", tree / mainRun / "configs", links);
             fs::copy(liveRoot / "files" / "definitions", tree / "files" / "definitions", links);
+            fs::create_directories(tree / "tests" / "fixtures");
+            fs::copy(liveRoot / "tests" / "fixtures" / "native_config",
+                     tree / "tests" / "fixtures" / "native_config", links);
         }
 
 #ifdef _WIN32
@@ -208,12 +196,10 @@ namespace tests {
         /// inherits this process's standard handles and console. Safe to call
         /// from several threads at once.
         WorkerProcess startWorker(const std::filesystem::path& executable,
-                                  bool includeCudaRoute, WorkerEnvironment& environment) {
-            const char* backend = includeCudaRoute ? "cuda" : "cpu";
+                                  WorkerEnvironment& environment) {
 #ifdef _WIN32
             const std::wstring application = executable.wstring();
-            std::wstring commandLine = L"\"" + application + L"\" --unit-tests --phase2-backend "
-                + std::wstring(backend, backend + std::char_traits<char>::length(backend));
+            std::wstring commandLine = L"\"" + application + L"\" --unit-tests";
             STARTUPINFOW startup{};
             startup.cb = sizeof(startup);
             startup.dwFlags = STARTF_USESTDHANDLES;
@@ -230,9 +216,7 @@ namespace tests {
 #else
             std::string binary = executable.string();
             std::string flag = "--unit-tests";
-            std::string backendFlag = "--phase2-backend";
-            std::string backendName = backend;
-            char* arguments[] = { binary.data(), flag.data(), backendFlag.data(), backendName.data(), nullptr };
+            char* arguments[] = { binary.data(), flag.data(), nullptr };
             std::vector<char*> envp;
             for (std::string& entry : environment) envp.push_back(entry.data());
             envp.push_back(nullptr);
@@ -293,22 +277,19 @@ namespace tests {
                               bool single, unsigned workers) {
             const std::string where = workers > 1
                 ? " in " + std::to_string(workers) + " worker processes" : std::string();
+            assert((single || notSelected == 0) && "only a filtered selection leaves tests out");
             if (notSelected == 0) {
                 std::printf("%zu/%zu Unit tests passed%s\n", passed, selected, where.c_str());
-            } else if (single) {
+            } else {
                 std::printf("%zu/%zu Unit tests passed (filtered selection; %zu other tests not selected)\n",
                             passed, selected, notSelected);
-            } else {
-                std::printf("%zu/%zu Unit tests passed%s (processor route; %zu CUDA-route tests not selected)\n",
-                            passed, selected, where.c_str(), notSelected);
             }
             std::fflush(stdout);
         }
 
         /// The gate process: run the selected tests in @p workers worker
         /// processes, each in its own project tree, and merge their logs.
-        int runInWorkers(const std::vector<const TestEntry*>& selectedTests,
-                         std::size_t notSelected, bool includeCudaRoute, unsigned workers) {
+        int runInWorkers(const std::vector<const TestEntry*>& selectedTests, unsigned workers) {
             namespace fs = std::filesystem;
             const auto wallStart = std::chrono::steady_clock::now();
             const fs::path liveRoot = projectRoot();
@@ -331,7 +312,7 @@ namespace tests {
                 starters.emplace_back([&, worker] {
                     processes[worker] = startWorker(
                         trees[worker] / "GL_Quick_VS" / "GL_Quick" / kExecutableName,
-                        includeCudaRoute, environments[worker]);
+                        environments[worker]);
                 });
             }
             for (std::thread& starter : starters) starter.join();
@@ -348,19 +329,13 @@ namespace tests {
             assert(log.is_open() && "unit-test log must open");
             log << "[unit-tests] " << registry().size() << " tests registered, "
                 << selectedTests.size() << " selected ("
-                << (includeCudaRoute ? "CUDA-route gate" : "processor-route gate")
-                << ", " << workers << " worker processes)\n";
+                << workers << " worker processes)\n";
             std::size_t passed = 0;
             std::vector<std::string> failures;
-            for (const TestEntry& test : registry()) {
-                if (test.cudaRoute && !includeCudaRoute)
-                    log << "[NOT SELECTED] " << qualifiedName(test) << "  (CUDA route)\n";
-            }
-            std::size_t nonCudaOrdinal = 0;
+            std::size_t ordinal = 0;
             for (const TestEntry* test : selectedTests) {
                 const std::string name = qualifiedName(*test);
-                const unsigned worker = assignedWorker(test->cudaRoute, nonCudaOrdinal, workers, includeCudaRoute);
-                if (!test->cudaRoute) ++nonCudaOrdinal;
+                const unsigned worker = assignedWorker(ordinal++, workers);
                 const auto it = blocks.find(name);
                 if (it == blocks.end()) continue;
                 log << it->second;
@@ -385,7 +360,7 @@ namespace tests {
             if (allExited && failures.empty()) {
                 assert(passed == selectedTests.size()
                     && "every worker passed, so every selected test has a passing block");
-                printPassSummary(passed, selectedTests.size(), notSelected, false, workers);
+                printPassSummary(passed, selectedTests.size(), 0, false, workers);
                 return 0;
             }
             for (const std::string& failure : failures)
@@ -404,8 +379,8 @@ namespace tests {
 
     }  // anonymous namespace
 
-    void registerTest(const char* suite, const char* name, TestFn fn, bool cudaRoute) {
-        registry().push_back({suite, name, fn, cudaRoute});
+    void registerTest(const char* suite, const char* name, TestFn fn) {
+        registry().push_back({suite, name, fn});
     }
 
     [[noreturn]] void fail(const char* file, int line, const char* expr) {
@@ -431,25 +406,27 @@ namespace tests {
 #endif
     }
 
-    bool includeCudaRouteForChildTests() { return selectedCudaRoute; }
-
-    unsigned assignedWorker(bool cudaRoute, std::size_t nonCudaOrdinal, unsigned workerCount,
-                            bool cudaWorker) {
+    unsigned assignedWorker(std::size_t ordinal, unsigned workerCount) {
         assert(workerCount >= 1 && "a gate has at least one worker");
-        assert((cudaWorker || !cudaRoute) && "a CUDA-route test runs only in the CUDA-route gate");
-        if (workerCount == 1) return 0;
-        if (!cudaWorker) return static_cast<unsigned>(nonCudaOrdinal % workerCount);
-        if (cudaRoute) return 0;
-        return 1 + static_cast<unsigned>(nonCudaOrdinal % (workerCount - 1));
+        return static_cast<unsigned>(ordinal % workerCount);
     }
+
 
     unsigned defaultWorkerCount(unsigned hardwareThreads) {
         return (std::max)(1u, (std::min)(12u, hardwareThreads / 2));
     }
 
-    int runAllTests(bool includeCudaRoute) {
-        selectedCudaRoute = includeCudaRoute;
+    int runAllTests() {
         namespace fs = std::filesystem;
+        // Unit fixtures have stable batch names regardless of the selected run.
+        const fs::path fixtureConfigs = projectRoot() / "tests" / "fixtures" / "native_config";
+        assert(fs::is_directory(fixtureConfigs));
+#ifdef _WIN32
+        const int configured = _putenv_s("GL_CONFIG_DIR", fixtureConfigs.string().c_str());
+#else
+        const int configured = setenv("GL_CONFIG_DIR", fixtureConfigs.string().c_str(), 1);
+#endif
+        assert(configured == 0 && "unit fixture configuration must be selected");
         const std::vector<TestEntry>& reg = registry();
         const auto only = testEnvironment("GL_UNIT_TEST_ONLY");
         // A single selected test runs in this process even inside a worker
@@ -457,7 +434,7 @@ namespace tests {
         const auto workerSlot = only ? std::nullopt : testEnvironment("GL_UNIT_TEST_WORKER");
         std::vector<const TestEntry*> selectedTests;
         for (const TestEntry& t : reg) {
-            if ((!only || qualifiedName(t) == *only) && (includeCudaRoute || !t.cudaRoute))
+            if (!only || qualifiedName(t) == *only)
                 selectedTests.push_back(&t);
         }
         ASSERT_TRUE(!selectedTests.empty());
@@ -466,50 +443,21 @@ namespace tests {
         if (!only && !workerSlot && !testEnvironment("GL_PEAK_TEST_CAPTURE")) {
             const unsigned workers = configuredWorkerCount();
             if (workers > 1)
-                return runInWorkers(selectedTests, notSelected, includeCudaRoute, workers);
+                return runInWorkers(selectedTests, workers);
         }
         unsigned ownWorker = 0;
         unsigned workerCount = 1;
         if (workerSlot) std::tie(ownWorker, workerCount) = parseWorkerSlot(*workerSlot);
 
         // Statification: tests that grow `Memory`'s statified containers
-        // need the process-wide pool. Init with the ProverParameters
-        // DEFAULT triple — the sole source of truth now that the sizing is
-        // config-independent (D-139), so a test
-        // constructing a Prover (whose ctor re-inits from the
-        // same struct defaults) hits the idempotent-same-config path, never
-        // the mismatch assert.
+        // need the process-wide pools. Init them exactly as the Prover
+        // constructor does (initBudgetedPools: the shared RAM budget with the
+        // default limit, the unit-test run carries no GL_RAM_LIMIT_BYTES), so
+        // a test constructing a Prover hits the idempotent-same-config path,
+        // never the mismatch assert.
         {
             const ProverParameters defaults;
-            initStaticMemory(StaticMemoryConfig{
-                defaults.static_pool_bytes,
-                defaults.static_block_bytes,
-                defaults.static_page_bytes });
-            // The persistent (second) pool backs Memory::intToBeProved; every
-            // test that constructs a Memory and inserts a goal touches it, so
-            // it must be initialized here too (PoolKind::Persistent).
-            initPersistentMemory(StaticMemoryConfig{
-                defaults.static_persistent_pool_bytes,
-                defaults.static_persistent_block_bytes,
-                defaults.static_page_bytes,
-                PoolKind::Persistent });
-            // The mail (third) pool backs the cross-LB pull-model mail log;
-            // every test that constructs a Prover touches it, so
-            // it must be initialized here too (PoolKind::Mail).
-            initMailMemory(StaticMemoryConfig{
-                defaults.static_mail_pool_bytes,
-                defaults.static_mail_block_bytes,
-                defaults.static_page_bytes,
-                PoolKind::Mail });
-            // The LB-body (fourth) pool backs the LB object store; every test
-            // that constructs a Prover touches it (its ctor inits
-            // the pool), so pre-init here too (PoolKind::Lb) to keep that ctor on
-            // the idempotent-same-config path.
-            initLbMemory(StaticMemoryConfig{
-                defaults.static_lb_pool_bytes,
-                defaults.static_lb_block_bytes,
-                defaults.static_page_bytes,
-                PoolKind::Lb });
+            initBudgetedPools(defaults);
             // The two scratch-arena registries (string-tier + request-gen) are
             // normally initialized by the Prover constructor; a test
             // that never constructs one — e.g. the standalone NameMap rig, whose
@@ -538,10 +486,9 @@ namespace tests {
                           std::ios::out | std::ios::trunc);
         if (log) {
             log << "[unit-tests] " << reg.size() << " tests registered, "
-                << selectedTests.size() << " selected ("
-                << (includeCudaRoute ? "CUDA-route gate" : "processor-route gate");
-            if (workerSlot) log << ", worker " << ownWorker << "/" << workerCount;
-            log << ")\n";
+                << selectedTests.size() << " selected";
+            if (workerSlot) log << " (worker " << ownWorker << "/" << workerCount << ")";
+            log << "\n";
             log.flush();
         }
 
@@ -561,19 +508,10 @@ namespace tests {
         std::size_t assigned = 0;
         const auto wallStart = std::chrono::steady_clock::now();
 
-        if (!workerSlot) {
-            for (const TestEntry& t : reg) {
-                if (t.cudaRoute && !includeCudaRoute && log) {
-                    log << "[NOT SELECTED] " << t.suite << "." << t.name
-                        << "  (CUDA route)\n";
-                }
-            }
-        }
-        std::size_t nonCudaOrdinal = 0;
+        std::size_t ordinal = 0;
         for (const TestEntry* entry : selectedTests) {
             const TestEntry& t = *entry;
-            const unsigned worker = assignedWorker(t.cudaRoute, nonCudaOrdinal, workerCount, includeCudaRoute);
-            if (!t.cudaRoute) ++nonCudaOrdinal;
+            const unsigned worker = assignedWorker(ordinal++, workerCount);
             if (worker != ownWorker) continue;
             ++assigned;
             const auto testStart = std::chrono::steady_clock::now();
@@ -591,6 +529,11 @@ namespace tests {
             }
 
             try {
+                // Every test starts on a thread without a worker identity: a
+                // test that ran a phase on the harness thread left it bound
+                // to that phase's slot, and the next test of the worker
+                // process would inherit the binding.
+                gl::WorkerContext::setCoreId(-1);
                 t.fn();
             } catch (const FailExc&) {
                 failed = true;

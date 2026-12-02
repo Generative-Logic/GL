@@ -1,3 +1,4 @@
+(nontrivialFactor[N,+,*,i2,n,a]) :=
 !(>[b]
 	(in[b,N])
 	!(&

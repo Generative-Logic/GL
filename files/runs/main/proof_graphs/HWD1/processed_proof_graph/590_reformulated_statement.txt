@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p](prime[N,+,*,i1,i2,p])(existence19[i0,p,N,+,*,i1,i2])))	main	reformulated from	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p̃](prime[N,+,*,i1,i2,p̃])(>[f̃](EnumerationRelationSet1[i0,p̃,f̃])(primeseq[N,+,*,i1,i2,f̃]))))	main

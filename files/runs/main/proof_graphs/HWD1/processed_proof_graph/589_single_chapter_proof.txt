@@ -1,0 +1,11 @@
+(primeseq[N,+,*,i1,i2,f])	main	validity name	(prime[N,+,*,i1,i2,q])	main_boundary_(primeseq[N,+,*,i1,i2,f])_subproof_(primeseq[N,+,*,i1,i2,f])
+(prime[N,+,*,i1,i2,q])	main_boundary_(primeseq[N,+,*,i1,i2,f])_subproof_(primeseq[N,+,*,i1,i2,f])	equality1	(prime[N,+,*,i1,i2,p])	main	(=[p,q])	main_boundary_(primeseq[N,+,*,i1,i2,f])_subproof_(primeseq[N,+,*,i1,i2,f])
+(=[p,q])	main_boundary_(primeseq[N,+,*,i1,i2,f])_subproof_(primeseq[N,+,*,i1,i2,f])	symmetry of equality	(=[q,p])	main_boundary_(primeseq[N,+,*,i1,i2,f])_subproof_(primeseq[N,+,*,i1,i2,f])
+(=[q,p])	main_boundary_(primeseq[N,+,*,i1,i2,f])_subproof_(primeseq[N,+,*,i1,i2,f])	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(=[ỹ,p]))	main	(in2[x,q,f])	main_boundary_(primeseq[N,+,*,i1,i2,f])_subproof_(primeseq[N,+,*,i1,i2,f])
+(in2[x,q,f])	main_boundary_(primeseq[N,+,*,i1,i2,f])_subproof_(primeseq[N,+,*,i1,i2,f])	premise element	(>[x,q](in2[x,q,f])(prime[N,+,*,i1,i2,q]))_integration_goal	main
+(>[x,q](in2[x,q,f])(prime[N,+,*,i1,i2,q]))_integration_goal	main	expansion for integration	(primeseq[N,+,*,i1,i2,f])_integration_goal	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(=[ỹ,p]))	main	expansion	(implication6885[f,p])	main
+(implication6885[f,p])	main	disintegration	(&(&(implication6884[f,i0])(implication6885[f,p]))(implication6886[i0,p,f]))	main
+(&(&(implication6884[f,i0])(implication6885[f,p]))(implication6886[i0,p,f]))	main	expansion	(EnumerationRelationSet1[i0,p,f])	main
+(EnumerationRelationSet1[i0,p,f])	main	task formulation
+(prime[N,+,*,i1,i2,p])	main	task formulation

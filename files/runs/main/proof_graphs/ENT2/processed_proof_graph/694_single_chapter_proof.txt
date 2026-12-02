@@ -1,0 +1,23 @@
+(=[p,i1])	main	implication	(>[x̃](in[x̃,X])(>[ỹ](in2[x̃,ỹ,f])(>[z̃](in2[x̃,z̃,f])(=[ỹ,z̃]))))	main	(in2[i0,p,f])	main	(in2[i0,i1,f])	main	(in[i0,X])	main
+(in[i0,X])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,X]))	main	(in2[i0,p,f])	main
+(in2[i0,i1,f])	main	implication	(>[ỹ](in2[i0,ỹ,g])(in2[i0,ỹ,f]))	main	(in2[i0,i1,g])	main
+(>[x̃](in[x̃,X])(>[ỹ](in2[x̃,ỹ,f])(>[z̃](in2[x̃,z̃,f])(=[ỹ,z̃]))))	main	expansion	(implication7[X,f])	main
+(implication7[X,f])	main	disintegration	(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,X]))	main	expansion	(implication0[f,X])	main
+(implication0[f,X])	main	disintegration	(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main
+(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main	expansion	(fXY[f,X,N])	main
+(fXY[f,X,N])	main	disintegration	!(>[f](fXY[f,X,N])!(and0[i0,g,f,i0,p,X,s,*]))	main
+(in2[i0,p,f])	main	disintegration	(&(&(implication58[i0,g,f])(in2[i0,p,f]))(implication59[X,s,f,g,*]))	main
+(>[ỹ](in2[i0,ỹ,g])(in2[i0,ỹ,f]))	main	expansion	(implication58[i0,g,f])	main
+(implication58[i0,g,f])	main	disintegration	(&(&(implication58[i0,g,f])(in2[i0,p,f]))(implication59[X,s,f,g,*]))	main
+(&(&(implication58[i0,g,f])(in2[i0,p,f]))(implication59[X,s,f,g,*]))	main	expansion	(and0[i0,g,f,i0,p,X,s,*])	main
+(and0[i0,g,f,i0,p,X,s,*])	main	disintegration	!(>[f](fXY[f,X,N])!(and0[i0,g,f,i0,p,X,s,*]))	main
+!(>[f](fXY[f,X,N])!(and0[i0,g,f,i0,p,X,s,*]))	main	expansion	(existence2[X,N,i0,g,i0,p,s,*])	main
+(existence2[X,N,i0,g,i0,p,s,*])	main	disintegration	!(>[X](interval[N,+,i0,i0,X])!(existence2[X,N,i0,g,i0,p,s,*]))	main
+!(>[X](interval[N,+,i0,i0,X])!(existence2[X,N,i0,g,i0,p,s,*]))	main	expansion	(fold[N,s,+,*,g,i0,i0,p])	main
+(fold[N,s,+,*,g,i0,i0,p])	main	disintegration	!(>[g](powSeq[N,s,+,i0,i1,a,i0,g])!(fold[N,s,+,*,g,i0,i0,p]))	main
+(in2[i0,i1,g])	main	disintegration	(&(&(&(sequence[N,+,i0,i0,g])(in[a,N]))(in2[i0,i1,g]))(implication8124[g,N,s,a]))	main
+(&(&(&(sequence[N,+,i0,i0,g])(in[a,N]))(in2[i0,i1,g]))(implication8124[g,N,s,a]))	main	expansion	(powSeq[N,s,+,i0,i1,a,i0,g])	main
+(powSeq[N,s,+,i0,i1,a,i0,g])	main	disintegration	!(>[g](powSeq[N,s,+,i0,i1,a,i0,g])!(fold[N,s,+,*,g,i0,i0,p]))	main
+!(>[g](powSeq[N,s,+,i0,i1,a,i0,g])!(fold[N,s,+,*,g,i0,i0,p]))	main	expansion	(power[N,i0,s,+,*,i1,a,i0,p])	main
+(power[N,i0,s,+,*,i1,a,i0,p])	main	task formulation

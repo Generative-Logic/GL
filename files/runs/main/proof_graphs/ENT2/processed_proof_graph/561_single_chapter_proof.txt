@@ -1,0 +1,30 @@
+(=[X,Y])	main	implication	(>[](subset[X,Y])(>[](subset[Y,X])(=[X,Y])))	main	(subset[X,Y])	main	(subset[Y,X])	main
+(subset[Y,X])	main	validity name	(in[x,X])	main_boundary_(=[X,Y])_subproof_(subset[Y,X])
+(subset[X,Y])	main	validity name	(in[y,Y])	main_boundary_(=[X,Y])_subproof_(subset[X,Y])
+(>[](subset[X,Y])(>[](subset[Y,X])(=[X,Y])))	main	expansion	(implication7770[X,Y])	main
+(implication7770[X,Y])	main	reformulation for integration and	(&(subset[X,Y])(subset[Y,X]))_integration_goal	main
+(&(subset[X,Y])(subset[Y,X]))_integration_goal	main	expansion for integration	(=[X,Y])_integration_goal	main
+(in[y,Y])	main_boundary_(=[X,Y])_subproof_(subset[X,Y])	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,Y]))	main	(in2[y,z,f])	main_boundary_(=[X,Y])_subproof_(subset[X,Y])
+(in2[y,z,f])	main_boundary_(=[X,Y])_subproof_(subset[X,Y])	disintegration	!(>[z](in[z,N])!(in2[y,z,f]))	main_boundary_(=[X,Y])_subproof_(subset[X,Y])
+!(>[z](in[z,N])!(in2[y,z,f]))	main_boundary_(=[X,Y])_subproof_(subset[X,Y])	expansion	(existence0[N,y,f])	main_boundary_(=[X,Y])_subproof_(subset[X,Y])
+(existence0[N,y,f])	main_boundary_(=[X,Y])_subproof_(subset[X,Y])	implication	(>[x̃](in[x̃,X])(existence0[N,x̃,f]))	main	(in[y,X])	main_boundary_(=[X,Y])_subproof_(subset[X,Y])
+(in[y,X])	main_boundary_(=[X,Y])_subproof_(subset[X,Y])	premise element	(>[y](in[y,X])(in[y,Y]))_integration_goal	main
+(>[y](in[y,X])(in[y,Y]))_integration_goal	main	expansion for integration	(subset[X,Y])_integration_goal	main
+(in[x,X])	main_boundary_(=[X,Y])_subproof_(subset[Y,X])	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,X]))	main	(in2[x,t,f])	main_boundary_(=[X,Y])_subproof_(subset[Y,X])
+(in2[x,t,f])	main_boundary_(=[X,Y])_subproof_(subset[Y,X])	disintegration	!(>[t](in[t,N])!(in2[x,t,f]))	main_boundary_(=[X,Y])_subproof_(subset[Y,X])
+!(>[t](in[t,N])!(in2[x,t,f]))	main_boundary_(=[X,Y])_subproof_(subset[Y,X])	expansion	(existence0[N,x,f])	main_boundary_(=[X,Y])_subproof_(subset[Y,X])
+(existence0[N,x,f])	main_boundary_(=[X,Y])_subproof_(subset[Y,X])	implication	(>[x̃](in[x̃,Y])(existence0[N,x̃,f]))	main	(in[x,Y])	main_boundary_(=[X,Y])_subproof_(subset[Y,X])
+(in[x,Y])	main_boundary_(=[X,Y])_subproof_(subset[Y,X])	premise element	(>[x](in[x,Y])(in[x,X]))_integration_goal	main
+(>[x](in[x,Y])(in[x,X]))_integration_goal	main	expansion for integration	(subset[Y,X])_integration_goal	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,Y]))	main	expansion	(implication0[f,Y])	main
+(implication0[f,Y])	main	disintegration	(&(&(&(implication0[f,Y])(implication1[f,N]))(implication6[Y,N,f]))(implication7[Y,f]))	main
+(>[x̃](in[x̃,Y])(existence0[N,x̃,f]))	main	expansion	(implication6[Y,N,f])	main
+(implication6[Y,N,f])	main	disintegration	(&(&(&(implication0[f,Y])(implication1[f,N]))(implication6[Y,N,f]))(implication7[Y,f]))	main
+(&(&(&(implication0[f,Y])(implication1[f,N]))(implication6[Y,N,f]))(implication7[Y,f]))	main	expansion	(fXY[f,Y,N])	main
+(>[x̃](in[x̃,X])(existence0[N,x̃,f]))	main	expansion	(implication6[X,N,f])	main
+(implication6[X,N,f])	main	disintegration	(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,X]))	main	expansion	(implication0[f,X])	main
+(implication0[f,X])	main	disintegration	(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main
+(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main	expansion	(fXY[f,X,N])	main
+(fXY[f,Y,N])	main	task formulation
+(fXY[f,X,N])	main	task formulation

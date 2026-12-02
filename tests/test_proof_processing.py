@@ -62,6 +62,13 @@ class ScopeOrderTests(unittest.TestCase):
         rows = [["(or0[x])","main","or theorem",a,"main",b,"main"]]
         self.assertEqual(self.order(rows,[a]),rows)
 
+    def test_reflexive_equality_needs_no_source(self):
+        rows = [["(Q[x])","main","implication","(>[y](=[y,y])(Q[y]))","main","(=[x,x])","main"],
+                ["(>[y](=[y,y])(Q[y]))","main","task formulation"]]
+        self.assertEqual(Counter(map(tuple, self.order(rows))), Counter(map(tuple, rows)))
+        with self.assertRaisesRegex(AssertionError,"unresolved citation"):
+            self.order([["(Q[x])","main","implication","(=[x,z])","main"]])
+
     def test_missing_ordinary_source_asserts(self):
         with self.assertRaisesRegex(AssertionError,"unresolved citation"):
             self.order([["(Q[x])","main","implication","(P[x])","main"]])
@@ -80,8 +87,8 @@ class ScopeOrderTests(unittest.TestCase):
         self.assertEqual(self.order(rows),rows)
 
     def test_selected_scopes_preserve_rows_and_registry(self):
-        main = "(>[N,x](AnchorPeano[N])(P[x]))"
-        incubator = "(>[N,x](AnchorIncubator3[N])(P[x]))"
+        main = "(>[N,x](AnchorPeano[N])(>[](P[x])(P[x])))"
+        incubator = "(>[N,x](AnchorIncubator3[N])(>[](P[x])(P[x])))"
         rows = [["(P[x])","main","task formulation"]]
         theorems = [[main,"single chapter proof","-1"],[incubator,"single chapter proof","-1"]]
         stacks = {"a.txt":rows,"b.txt":rows}

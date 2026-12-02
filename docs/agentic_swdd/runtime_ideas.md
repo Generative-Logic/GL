@@ -1,8 +1,8 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
 Contributions require CLA — see CONTRIBUTING.md.
 -->
 
@@ -11,6 +11,8 @@ Contributions require CLA — see CONTRIBUTING.md.
 
 
 # Runtime ideas — the open acceleration levers `[PLAN]`
+
+**Status (2026-11-30):** retired — ideas 1 and 3 and most of the measured time concern the hash request search, which is removed ([D-898](40_decisions.md#d-898), [D-897](40_decisions.md#d-897)); Phase 2 is the join. The hash search state the text names (`maxKeyLength`, the rule records `encodedMap`, the remaining-arguments map, the whole-key and subkey indexes) is removed as well ([D-904](40_decisions.md#d-904)). The text below is history.
 
 > Status: opened 2026-08-21, after the
 > mandatory-containment fold (`D-298`) took the
@@ -266,7 +268,8 @@ memoized-search-with-validity-guard. After B the walk makes 5,501 calls for
 2,925 rows, so there is nothing left for it to memoize; revisit only if a
 future ladder rung brings the re-derivation back.
 
-**D. Replacing the search — NOT NEEDED, and the most expensive option.**
+**D. Replacing the search — SHIPPED 2026-11-04 ([D-651](40_decisions.md#d-651)).**
+Once a known fact kept every derivation as a history line ([D-652](40_decisions.md#d-652)), the search re-explored those lines exponentially (IncubatorPeano1's export aborted at the 5M-call cap), so the walk now settles statements in phases and rounds, first recorded lines first, and never backtracks; levers A, B and C went with the search. The original assessment follows.
 Settle nodes bottom-up in nondecreasing cost order so a settled node's chosen
 origin cites only already-settled nodes — acyclic by construction, no path
 stack, no backtracking. Recorded with its history: tried on 2026-05-08 and
@@ -482,4 +485,4 @@ difference is load-bearing. The duality is deliberate.
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "compilation_normalizer.hpp"
 #include "../compilation_state.hpp"
@@ -45,6 +28,11 @@ struct CompilationReuseState {
     std::vector<std::string> namedCompilationOrder;
     std::set<std::string> namedCompilationNames;
     CompilationReplacements compilationReplacements;
+    /// Every later public name of a body mapped to the body's first public
+    /// name with the argument permutation between their slots. Both names
+    /// stay definitions; only the reuse keys of definition bodies read the
+    /// alias as its winner.
+    CompilationReplacements compilationAliases;
     bool compilationNamesFrozen = false;
 };
 
@@ -56,10 +44,8 @@ public:
 /// @brief Bind the definition stores used by reuse operations.
 /// @details References remain valid for this compiler instance lifetime.
 /// @param definitions Definition registry supplying the private stores.
-/// @param permutations Prepared ordered premise permutations.
 /// @return Constructed reuse component.
-CompilationReuse(CompiledDefinitionRegistry& definitions,
-    std::map<int, std::vector<std::vector<int>>>& permutations);
+CompilationReuse(CompiledDefinitionRegistry& definitions);
 
 /// @brief Reuse or register a structurally equivalent compiled definition.
 ///
@@ -76,6 +62,12 @@ std::string excludeRepetitions(const std::vector<EncodedExpression>& encodedTail
 /// @brief Find a compiled OR by its ordered defining elements.
 ///
 /// @details Preserves category separation, registration order and argument mappings.
+/// An exact-list lookup: the reuse records `rememberOrReuse` made for ordered
+/// lists, then the registry's ors with exactly these elements. No production
+/// code calls it since the subset-exclusion compile resolves a reduced or by its
+/// canonical body (`OrRuleCompiler::findOrMintOrOperator`,
+/// D-846); the unit tests keep it as the oracle
+/// that a reduced or or a remembered ordered list is registered.
 /// @param elems Ordered defining elements.
 /// @param elemN Number of elements.
 /// @param argumentPositions Optional destination for retained argument positions.
@@ -109,13 +101,121 @@ static std::vector<std::string> splitCompilationKey(const std::vector<EncodedExp
 static std::pair<std::vector<std::string>, std::map<std::string, std::string>> canonicalReuseKey(
     const std::vector<EncodedExpression>& tail, const std::vector<EncodedExpression>& head);
 
+/// @brief The repetition-map key of a body as the registry reads it.
+///
+/// @details
+/// The key every registration and every lookup of the repetition map uses.
+/// The body of an `existence` is first read as its flattened chain
+/// (`flattenedExistenceChain`), so two chains that bind the same witnesses in
+/// another order share a key. In the body of an `and` or an `existence`
+/// every element that applies an alias is then read as the application of
+/// the alias's winner (`resolvedAliases`), so a body applying one public
+/// name of an entity meets the same body applying another. An `or` and an
+/// implication keep every name: the or of an OR theorem must store exactly
+/// the disjuncts its proof derived (the verifier's `check_or_theorem` and
+/// the Lean certificate compare them literally), and an implication is a
+/// rule whose premises and head name the predicates it matches and derives
+/// (an integration rule of an alias must compile to a compact that derives
+/// the alias itself, `IntegrationRuleCompiler::compactOf`). The result is
+/// `canonicalReuseKey` of those premises and that head. Only the key is
+/// computed this way: the stored elements of a definition stay as compiled.
+/// The orientation of an equality is part of the key everywhere: a proof
+/// states `a = b` and `b = a` as two statements.
+///
+/// @param tail Premises in any order (every element of a body without a head).
+/// @param head Elements kept after the premises (an implication's conclusion).
+/// @param category Logical category of the body (`and`, `or`, `existence`,
+///        `implication`).
+/// @return The key elements and the mapping from every variable of the read
+///         body to its spelling in the key, as `canonicalReuseKey` returns it.
+///         A witness the flattening introduces is bound and named `#<k>`.
+/// @invariant Reads the registry only; registers nothing.
+/// @see canonicalReuseKey, flattenedExistenceChain, resolvedAliases,
+///      excludeRepetitions, compilationReuseEntries
+std::pair<std::vector<std::string>, std::map<std::string, std::string>> registryReuseKey(
+    const std::vector<EncodedExpression>& tail, const std::vector<EncodedExpression>& head,
+    const std::string& category) const;
+
+/// @brief The elements of an existence chain, every nested numbered
+///        existence and conjunction replaced by its own elements.
+///
+/// @details
+/// An existence binds one witness and states the conjunction of its elements,
+/// so a positive element that applies a numbered `existence<N>` or `and<N>`
+/// entity can be replaced by that entity's elements: its signature
+/// parameters become the application's arguments (each with its kind, bound
+/// or unchangeable, as the application has it), and each witness of the
+/// entity (a bound variable of its elements) becomes a fresh bound variable
+/// `#<k>`, numbered from 1 in the order of the walk. The replacement repeats
+/// for the elements it produces, so the result applies no positive numbered
+/// existence or conjunction. A public name, a negated element and any other
+/// element are kept as they are. The result's order is the walk's: each
+/// element in place of the application it replaces.
+///
+/// @param chain Elements of an existence body, any variable naming.
+/// @return The flattened elements, each with its text written from its
+///         arguments where it was rebuilt.
+/// @invariant A numbered `existence<N>` or `and<N>` name applies a
+///            registered entity of that category with as many parameters as
+///            the application has arguments, and every unchangeable variable
+///            of the entity's elements is one of its parameters (asserted).
+///            No variable of @p chain starts with `#` (asserted for the bound
+///            ones the walk could meet).
+/// @see registryReuseKey
+std::vector<EncodedExpression> flattenedExistenceChain(const std::vector<EncodedExpression>& chain) const;
+
+/// @brief Read every application of an alias as the application of its
+///        winner.
+///
+/// @details
+/// An element whose operator is an alias (`aliases`) is rewritten into the
+/// winner's application: position j of the winner takes the alias
+/// application's argument at the one-based position the alias records for j.
+/// A chain of aliases is followed to its end. Every other element is kept.
+/// Polarity is kept; the text of a rewritten element is written from its new
+/// arguments.
+///
+/// @param list Elements in any order.
+/// @return The elements in the same order, none applying an alias.
+/// @invariant An alias application has the alias's arity; aliases form no
+///            cycle (asserted).
+/// @see registryReuseKey, registerCompilationReuse, aliases
+std::vector<EncodedExpression> resolvedAliases(const std::vector<EncodedExpression>& list) const;
+
+/// @brief The argument permutation from one definition to another with the
+///        same reuse key.
+///
+/// @details
+/// Both values map the slots of one key to their definitions' own signature
+/// slots. Position j of the result names the one-based slot of @p source
+/// that fills slot j of @p target, so `(source[x1..xn])` states the same as
+/// `(target[x_p1..x_pn])`. This is the permutation of a retired numbered
+/// definition (`replacements`) and of an alias (`aliases`).
+///
+/// @param source The reuse value of the definition whose applications are
+///        rewritten.
+/// @param target The reuse value of the retained definition.
+/// @return The target's name with the one-based argument permutation.
+/// @invariant Both values cover the same key slots and map them onto the
+///            signature slots `u_1..u_n`; the result is a permutation of 1..n
+///            (asserted).
+/// @see retireNumberedCompilation, registerCompilationReuse
+static CompilationReplacement slotPermutation(const CompilationReuseValue& source, const CompilationReuseValue& target);
+
 /// @brief Register a reuse identity with existing public-name precedence.
 ///
-/// @details Preserves category separation, registration order and argument mappings.
+/// @details Preserves category separation, registration order and argument
+/// mappings. A public definition registered under a key whose public winner
+/// has another name becomes an alias of the winner (`aliases`), with the
+/// permutation from its slots to the winner's (`slotPermutation`); a later
+/// registration of the same name records its alias again from its current
+/// elements.
 /// @param key Normalized body and logical category.
 /// @param value Argument mapping, retained name and defining elements.
 /// @param named Whether this is a public definition.
 /// @return None.
+/// @invariant The first public name of a key is no alias; a new or changed
+///            alias is recorded before public names are frozen (asserted).
 void registerCompilationReuse(const CompilationReuseKey& key, const CompilationReuseValue& value, bool named);
 
 /// @brief Restore the reuse identities of one loaded public definition.
@@ -124,6 +224,28 @@ void registerCompilationReuse(const CompilationReuseKey& key, const CompilationR
 /// @param name Loaded public definition.
 /// @return None.
 void registerLoadedNamedCompilation(const std::string& name);
+
+/// @brief Register loaded public definitions, each after the public names
+///        its body applies.
+///
+/// @details
+/// The key of a definition body reads an alias application as its winner's
+/// (`registryReuseKey`), so a public definition's key is right only once every
+/// public name its body applies has been registered: registration decides whether that name is
+/// an alias. The names are visited in the given order; before a name
+/// registers, every public name of @p names that its elements apply, directly
+/// or through the elements of numbered entities, registers first, in the
+/// order the elements apply them. A compile registers in the same order,
+/// since it compiles the definitions a body applies before the body, so the
+/// first public name of a body, and with it every alias, is the same after a
+/// load as after the compile that wrote the binary.
+///
+/// @param names Loaded public definitions, in the order to visit them.
+/// @return None.
+/// @invariant Every name is a registered definition; no public definition
+///            applies itself through its elements (asserted).
+/// @see registerLoadedNamedCompilation, CompilationPersistence::loadGlBinary
+void registerLoadedNamedCompilations(const std::vector<std::string>& names);
 
 /// @brief Rewrite and retire numbered definitions before proof consumers start.
 ///
@@ -150,6 +272,14 @@ void finalizeCompilationReplacements();
     /// @details Consumers use this view to migrate their expression references.
     /// @return Read-only replacement map.
     const CompilationReplacements& replacements() const { return compilationReplacements; }
+    /// @brief Read the aliases among public names.
+    /// @details Each later public name of a body maps to the body's first
+    /// public name with the one-based argument permutation between their
+    /// slots. The reuse keys of definition bodies read through it
+    /// (`resolvedAliases`); implication keys, the stored elements of
+    /// definitions and the proof artifacts do not.
+    /// @return Read-only alias map.
+    const CompilationReplacements& aliases() const { return compilationAliases; }
     /// @brief Finish the phase that permits public-name promotion.
     /// @details Repeated calls retain the frozen state without changing records.
     /// @return None.
@@ -223,14 +353,15 @@ void retireNumberedCompilation(const CompilationReuseValue& numbered, const Comp
 
 /// @brief Reconstruct ordered expression strings from a normalized key.
 ///
-/// @details Preserves category separation, registration order and argument mappings.
+/// @details Preserves category separation, registration order and argument
+/// mappings. An element without arguments is written with its empty argument
+/// list, `(nameN[])`.
 /// @param normalizedKey Tokens with operator, polarity and normalized arguments.
 /// @return Ordered expression strings.
 std::vector<std::string> splitNormalizedKey(const std::vector<std::string> normalizedKey);
 
     CompiledExpressionMap& compiledExpressions;
     ce::CoreExpressionMap& coreExpressionMap;
-    std::map<int, std::vector<std::vector<int>>>& allPermutationsAna;
 };
 
 } // namespace gl

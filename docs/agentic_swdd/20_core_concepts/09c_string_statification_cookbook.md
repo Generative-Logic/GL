@@ -1,8 +1,8 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
 Contributions require CLA — see CONTRIBUTING.md.
 -->
 
@@ -201,17 +201,7 @@ Each cost a gate cycle. Fix forward, never revert an incomplete arena rewrite ([
  - [I-116](../30_invariants.md#i-116) — `StrSpan` is stack-and-parameter only; storing one is a bug (Pitfall 4). [I-124](../30_invariants.md#i-124) — the two scratch arena families (the two arenas). [I-91](../30_invariants.md#i-91) — decoded-then-lex-sorted snapshots for observable order (the persistent-side kin of Section 5).
 - The substrate: [`str_ops.hpp`](../../../GL_Quick_VS/GL_Quick/src/memory_infra/str_ops.hpp) (`StrSpan`, `getArgsSpans`, `compareSpans` / `equalSpans` / `containsSpan`, `StrReplacement`, `replaceKeysScratch` / `replaceKeysToString`, `extractExpressionSpan`, `replaceUSubstringsScratch`, `collectExprTokens`), [`scratch_string.hpp`](../../../GL_Quick_VS/GL_Quick/src/memory_infra/scratch_string.hpp) (`ScratchString::copyFrom` / `wrap`, `ScratchScope`), [`scratch_arena.hpp`](../../../GL_Quick_VS/GL_Quick/src/memory_infra/scratch_arena.hpp) (`allocBytes` / `mark` / `rewind`; the `scratchArenas` / `genScratchArenas` registries).
 
-## Assembling a sealed output span across device downloads
-
-`memory_infra/sealed_pages.hpp` / `SealedSpanBuilder` reserves one final aligned
-span on a filling `SealedPageSet`, copies consecutive fragments, and publishes
-the immutable `SealedSpan` only after the exact count is complete. Download
-scratch can be reused after each append. The builder never deposits a record or
-seals the page set: those remain the complete-record and Phase 2 boundaries.
-The span retains the existing single-host-allocation contract; fragmenting a
-device window does not change the host span representation.
-
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

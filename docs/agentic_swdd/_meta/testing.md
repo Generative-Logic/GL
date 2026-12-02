@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -21,11 +22,11 @@ and a commercial license — see https://generative-logic.com/license.
 The harness exists for two reasons:
 
 1. **Gate every `main.py` run on a fast pre-flight check.** Before any pipeline
- work or proof run, `main.py` runs `gl_quick.exe --unit-tests
- --phase2-backend <route>` for the run's Phase 2 route and aborts on
- non-zero exit. The processor-route gate (`cpu`, every run without `--GPU`)
- leaves out the CUDA-route tests, so a PC without a CUDA device passes it
- ([D-457](../40_decisions.md#d-457)). The budget is under 10 s; the suite
+ work or proof run, `main.py` runs `gl_quick.exe --unit-tests` and aborts on
+ non-zero exit. There is one set of tests: the GPU-route tests and their
+ gate options went with the GPU route
+ ([D-897](../40_decisions.md#d-897)),
+ so every test runs on any PC. The budget is under 10 s; the suite
  runs in parallel worker processes and compiles each configuration once per
  process ([Parallel workers and the compile record](#parallel-workers-and-the-compile-record),
  [D-518](../40_decisions.md#d-518)).
@@ -49,8 +50,8 @@ GL_Quick_VS/GL_Quick/src/tests/
                             declarations
     test_harness.cpp        Registry storage + runAllTests() driver
     test_memory.cpp         NameMap, ChunkPool, KeyArena, Memory, HashMemory,
-                            Mail, EquivalenceClass, IntNormalizedKey,
-                            LocalMemoryValue, ExpressionWithValidity, plus
+                            Mail, EquivalenceClass, the key normalizer,
+                            the rule data blob, ExpressionWithValidity, plus
                             Prover-instance tests for
                             addOrigin's cap-full preference, negate
                             double-cancel, smoothenExpr idempotence, and
@@ -72,12 +73,13 @@ GL_Quick_VS/GL_Quick/src/tests/
                             layout; createMap + createMapAnchor structural
                             invariants; the full filter cascade (controlEquality,
                             checkInputVariablesOrder + 13 sub-helpers,
-                            passesInPremiseFilter D-23 + 3 cnt-shape rules,
-                            passesComplexityAfterExistence post-D-23 3-condition
+                            passesInPremiseFilter D-23 anchor membership,
+                            passesComplexityFinished post-D-23 3-condition
                             rule, passesMaxDistinctAnchorValuesPerType, ...);
                             reshuffle pipeline + createReshuffledMirrored;
                             reformulation/negation paths; worker drivers (string
-                            + int); generateOrConjectures smoke; Conjecturer
+                            + int); open premise argument + typed second
+                            conjecture; Conjecturer
                             ctor smoke for Peano + Gauss; direct guards for
                             I-8 / I-9 / I-10 / I-11.
 
@@ -241,14 +243,10 @@ inventory estimates, not the current acceptance count.
 
 ## Entry points
 
-- `gl_quick.exe --unit-tests [--phase2-backend cpu|cuda]`
+- `gl_quick.exe --unit-tests`
  Direct invocation of the C++ harness. Returns 0 on all-pass, 1 when
- any test fails. Alone or with `--phase2-backend cuda` it runs every
- compiled test. With `--phase2-backend cpu` it leaves out every
- `CUDA_TEST` — a test of code only the CUDA Phase 2 route runs, which may
- need a CUDA device; every test compiled only under `GL_CUDA` is one — and
- names each as `[NOT SELECTED]` in . A new test of
- CUDA-route code uses `CUDA_TEST(suite, name)`, never `TEST`.
+ any test fails. It runs every compiled test; `main` asserts on any further
+ argument. One test alone runs with `GL_UNIT_TEST_ONLY=<suite.test>`.
 
 - `python tests/test_harness.py`
  Direct invocation of the Python verifier-side harness. Imports every
@@ -259,19 +257,18 @@ inventory estimates, not the current acceptance count.
  that group's tests registered).
 
 - `main.py` prelude — double gate (C++ then Python)
- Runs `gl_quick.exe --unit-tests --phase2-backend <route>` via
- `subprocess.run` (`cuda` for `--GPU` / `--phase2-backend cuda`,
- otherwise `cpu`), then
+ Runs `gl_quick.exe --unit-tests` via `subprocess.run` (`main.py`,
+ `_run_unit_test_gate`), then
  `python tests/test_harness.py` via `subprocess.run`, both before
  `run_modes.full_run`. Each gate is skipped silently when its
  artefact is missing (binary not built yet, harness file absent).
  Non-zero exit from either aborts `main.py` with that gate's exit code.
 
-Direct `gl_quick.exe Peano` / `gl_quick.exe Gauss` invocations do NOT
-trigger either gate — the harnesses are opt-in via flag/script entry
-for those so direct debugging runs are unaffected.
+Direct batch-executable invocation bypasses these gates and pipeline preparation and is prohibited by Rule 24; debugging uses `main.py` as well. The only sanctioned direct executable call is `--unit-tests`.
 
 ---
+
+Native unit tests select the stable batch configurations in `tests/fixtures/native_config` at `runAllTests` entry. The worker-tree builder links the same fixtures into each isolated worker. The gate therefore does not depend on the active run retaining names such as FTA; generated FTA1 and supplied FTA2 remain only the production run's settings. Definitions still come from the current source tree. No scratch environment setup is needed before `main.py` or a direct native unit invocation.
 
 ## Parallel workers and the compile record
 
@@ -283,17 +280,14 @@ per FTA construction, 24 ms per Peano construction); the test bodies took 7 s.
 
 - **Worker trees.** Worker k runs in its own project tree
  : hard links of the executable and its DLLs
- under `GL_Quick_VS/GL_Quick/`, hard links of `files/config/` and
- `files/definitions/`, and an empty `files/GL_binaries/`. `projectRoot`
+ under `GL_Quick_VS/GL_Quick/`, hard links of `files/runs/main/configs/` and
+ `files/definitions/`, and an empty `files/runs/main/GL_binaries/`. `projectRoot`
  follows the executable, so the relative writers and the project-root writers
  of different workers never meet. The gate deletes and rebuilds the trees at
  every run.
-- **Deal.** `assignedWorker` deals the selected tests in registration order.
- The CUDA-route gate gives every `CUDA_TEST` to worker 0, so one process
- holds the device, and deals the other tests round-robin to workers 1..K-1;
- the processor-route gate deals all tests round-robin. The deal depends only
- on the registration order, so a test always runs after the same
- predecessors.
+- **Deal.** `gl::tests::assignedWorker` deals the selected tests round-robin
+ to the workers in registration order. The deal depends only on the
+ registration order, so a test always runs after the same predecessors.
 - **Start.** The gate builds each worker's environment block (its own
  environment without a slot, plus `GL_UNIT_TEST_WORKER=<k>/<K>`) and starts
  all workers concurrently, one thread each: `CreateProcessW` with the gate's
@@ -333,8 +327,8 @@ record.
 ## Performance budget
 
 - Hard ceiling: **10 s** for the full suite (development host, 32 hardware
- threads, 12 workers: CUDA-route gate 6.7 s, 7.8 s on the first run after a
- rebuild; processor-route gate 7.5 s).
+ threads, 12 workers: 7.5 s for the processor-route gate, measured before the
+ GPU route and its tests were removed).
 - A worker's critical path is its first FTA compile (about 2.5 s while all
  workers compile at once) plus its share of the suite; a single test above
  1 s lengthens its worker directly.
@@ -367,9 +361,10 @@ suite count or runtime is not a current performance guarantee.
 - **No run output in a unit test.** A unit test reads and writes only
  its own data — literals in the test, `tests/fixtures/`, files it
  writes itself under `std::filesystem::temp_directory_path`. It never
- touches a pipeline output (`files/GL_binaries/`, `files/theorems/`,
- `files/simple_facts/`, the proof-graph folders): a full run deletes
- those at start (`run_modes.py::full_run`, `CLEAN_RUN`), and the
+ touches a pipeline output (a batch's subfolder `files/runs/main/<batch>/` with its
+ `GL_binaries/`, `theorems/` and `simple_facts/`, the view `files/runs/main/proof_graphs/`):
+ a full run makes every batch's subfolder fresh when the batch starts (`run_tree.materialize`)
+ and removes the earlier layout's folders at its start (`run_tree.remove_leftovers`), and the
  `gl_quick.exe --unit-tests` gate runs BEFORE that deletion, so a test
  reading them would see the previous run's state and pass or fail on
  it. The `Prover` constructor therefore loads a
@@ -421,7 +416,7 @@ suite count or runtime is not a current performance guarantee.
 
 ## Proof-HTML browser tests
 
-`.scripts/html_browser_tests.py --book files` tests the generated proof books in headless
+`.scripts/html_browser_tests.py --book files/runs/main` (a run's folder) tests the generated proof books in headless
 Chrome without any agent; AGENTS.md (*Proof HTML browser tests*) makes it mandatory after
 every proof-HTML change, run through the shared queue as a test step.
 
@@ -465,10 +460,10 @@ checked out from `origin/main`. Result:
 
 - **Prover stages all completed cleanly.** IncubatorPeano +0,
  Peano +26, IncubatorGauss +0, IncubatorGauss1 +0, Gauss +35
- (shared total 61). `files/theorems/theorems.txt` carries
- 40 theorems; `files/raw_proof_graph/` carries 212 chapters.
+ (shared total 61). `files/runs/main/theorems/theorems.txt` carries
+ 40 theorems; `files/runs/main/raw_proof_graph/` carries 212 chapters.
  This matches the expected `origin/main` baseline shape;
- `files/theorems/theorems.txt` is the regression-claim
+ `files/runs/main/theorems/theorems.txt` is the regression-claim
  source of truth.
 
 - **HTML-generation stage crashes — pre-existing ordering bug in
@@ -541,4 +536,4 @@ same isolation from the live tree and from the other workers.
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

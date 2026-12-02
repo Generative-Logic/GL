@@ -1,3 +1,4 @@
+(nonInterval[N,s,+,ni,n,I,sn,ssn]) :=
 (&
     (limitSet[N,+,ni,n,I])
     (&

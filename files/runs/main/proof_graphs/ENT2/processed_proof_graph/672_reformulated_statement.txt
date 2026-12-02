@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f,m,p](fold[N,s,+,*,f,i0,m,p])(existence55[N,+,m,f,s,*,i0,p])))	main	reformulated from	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,f̃,g̃](limitSequence[N,+,ñ,f̃,g̃])(>[p̃](fold[N,s,+,*,f̃,i0,ñ,p̃])(fold[N,s,+,*,g̃,i0,ñ,p̃]))))	main

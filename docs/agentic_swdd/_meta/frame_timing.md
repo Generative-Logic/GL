@@ -1,8 +1,8 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
 Contributions require CLA — see CONTRIBUTING.md.
 -->
 
@@ -16,7 +16,7 @@ Contributions require CLA — see CONTRIBUTING.md.
 
 Every `main.py` run creates . `main.py` configures the ledger through `frame_timing.py` and exports its absolute path as `GL_FRAME_TIMING_PATH`; native subprocesses append to the same file. Each compact JSON object has exactly six fields: `stage`, `parent`, `batch`, `seconds`, `count`, and `excluded`.
 
-`stage` and `parent` form an inclusive hierarchy. The `run.total` root contains startup, unit gates, and `python.pipeline`. Each native `<tag>` scope contains setup, the start-up stages of the prover call (`native.extent_purge`, `native.ce_filter`, `native.batch_preparation`; [D-533](../40_decisions.md#d-533)), the explicitly excluded prover and compressor boundaries, save/orchestration, raw proof generation, and telemetry. Raw proof generation is subdivided into GL-binary export, chapter-index scan, outer `buildStack` calls, serialization, reload release, and the remaining exclusive work.
+`stage` and `parent` form an inclusive hierarchy. The `run.total` root contains startup, unit gates, and `python.pipeline`. Each native `<tag>` scope contains setup, the start-up stages of the prover call (`native.extent_purge`, `native.uniqueness_probe` ([D-891](../40_decisions.md#d-891)), `native.ce_filter`, `native.batch_preparation`; [D-533](../40_decisions.md#d-533)), the explicitly excluded prover and compressor boundaries, save/orchestration, raw proof generation, and telemetry. Raw proof generation is subdivided into GL-binary export, chapter-index scan, outer `buildStack` calls, serialization, reload release, and the remaining exclusive work.
 
 Instrumentation is outside the statified burst paths. Python uses `frame_timing.py` and native code measures only parent-owned orchestration/export boundaries in `run_modes.cpp · fullRun` and `proof/proof_graph_writer.cpp · ProofGraphWriter::generateRawProofGraph`; no per-firing timer or allocation enters `performElemPhase1`, `performElemPhase2`, or `performElemPhase3`.
 
@@ -49,7 +49,16 @@ chapters and finally waits for the background kernel check
 Each process owns its renderer state and output tree. The parent joins every child
 and the kernel check on success and failure, retains the child logs, and combines
 both verifier counts only after successful child execution. During the batches,
-`python.incubator_theorem_list` (per tag) is the incubator's theorem-list write.
+each batch records its input composition (`python.batch_input`: `run_tree.materialize`
+writing its subfolder) and its output reduction with the build record
+(`python.batch_outputs`), and a group's first main batch records the scratch view of
+its incubator precursors (`python.incubator_input`), the incubator's theorem-list
+write (`python.incubator_theorem_list`) and the fact conversion
+(`python.incubator_conversion`), each per tag under `python.pipeline`. Before the
+finalization, `python.view` (batch: the path's tip) is the build of the view
+`files/runs/<run>/proof_graphs/<tip>/` from the batches' subfolders (`run_tree.replay`),
+which the finalization then reads. `python.global_setup` is the removal of the earlier
+layout's leftovers at a full run's start (`run_tree.remove_leftovers`).
 
 `python.finalization` is the elapsed wall-time scope under `python.pipeline`.
 Its main and incubator child scopes overlap, so their sum is not elapsed time;
@@ -60,4 +69,4 @@ whole-run attribution. See `D-345`, `D-540` and `D-537`.
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

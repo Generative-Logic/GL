@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -18,7 +19,9 @@ and a commercial license — see https://generative-logic.com/license.
 > are preserved verbatim. F3 is proved in its conditional form, with unique Fold
 > values; E1 is retained for consistency, with its ground instances deferred; I2
 > was dropped as not needed. The per-entry notes below record each entry as it
-> was proved.
+> was proved. Since v0.14.0 run `main` proves the theorem in two batches: FTA1
+> conjectures part of the route itself, and FTA2 is given the lemmas that are
+> still supplied ([FTA discovery](fta_discovery_full_list.md)).
 > Every sequence in the revised route is nonempty. Proofs stop at singletons.
 > Existence selects the least nontrivial divisor and appends it to construct
 > a nonincreasing factorization directly. No empty product, recursive definition,
@@ -792,4 +795,4 @@ implemented or verified by this document revision.
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

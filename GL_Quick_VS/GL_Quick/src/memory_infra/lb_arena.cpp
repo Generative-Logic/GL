@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "lb_arena.hpp"
 
@@ -80,8 +63,10 @@ namespace gl {
     /// @brief Acquire blocks until `blockIndex` is backed by storage.
     ///
     /// @details
-    /// Draws from the pool via `acquireBlock` (LB-side accounting); pool
-    /// exhaustion asserts naming `static_pool_bytes`, never spills to the heap.
+    /// Draws from the pool via `acquireBlock` (LB-side accounting); a grant
+    /// beyond the RAM limit is the "RAM exhausted" assert, never a spill to the
+    /// heap. Only `alloc`'s single-block path calls it; `allocLarge` appends
+    /// whole runs.
     ///
     /// @param blockIndex The block index the cursor has reached.
     void LbArena::ensureBlock(int64_t blockIndex) {
@@ -97,11 +82,13 @@ namespace gl {
     /// Aligns the cursor up to `align`, pads to the next block boundary if
     /// the request would straddle the current block, acquires fresh blocks
     /// from the global manager as the cursor crosses block boundaries, then
-    /// advances the cursor by `bytes`. Asserts residency, a positive length
-    /// that fits one block, and a power-of-two `align` no greater than the
-    /// block alignment.
+    /// advances the cursor by `bytes`. A request larger than one block becomes
+    /// one contiguous run of blocks (`allocLarge`). Asserts residency, a
+    /// positive length, and a power-of-two `align` no greater than the block
+    /// alignment.
     ///
-    /// @param bytes Exact length of the allocation; `0 < bytes <= blockBytes`.
+    /// @param bytes Exact length of the allocation; positive (above
+    ///              `blockBytes` it is one contiguous run, `allocLarge`).
     /// @param align Power-of-two alignment of the returned offset, in
     ///              `[1, 16]`. Defaults to 1.
     /// @return The virtual offset of the allocation.
@@ -111,9 +98,7 @@ namespace gl {
         assert(align >= 1 && (align & (align - 1)) == 0 && align <= 16
             && "LbArena::alloc alignment must be a power of two in [1,16]");
         ensureGeometry();
-        assert(bytes <= blockBytes_
-            && "single arena allocation exceeds a block — raise "
-               "static_block_bytes or rethink the caller");
+        if (bytes > blockBytes_) return allocLarge(bytes);
         // Align the cursor up to the requested alignment.
         const uint32_t alignMask = static_cast<uint32_t>(align) - 1u;
         cursor_ = (cursor_ + alignMask) & ~alignMask;
@@ -131,6 +116,77 @@ namespace gl {
         if (static_cast<int64_t>(cursor_) > peakUsedBytes_)
             peakUsedBytes_ = static_cast<int64_t>(cursor_);
         return off;
+    }
+
+    /// @brief The byte-bump allocation larger than one block: one contiguous
+    ///        run of blocks from `runMemory()` (see the header).
+    ///
+    /// @param bytes Exact length; > `blockBytes()`.
+    /// @return The virtual offset of the allocation.
+    ArenaOffset LbArena::allocLarge(int32_t bytes) {
+        assert(bytes > blockBytes_);
+        assert(!subPagesEnabled_
+            && "a byte allocation larger than a block on a logic block's "
+               "deloadable arena — only transient arenas spread runs");
+        GlobalMemoryManager& runs = runMemory();
+        assert(runs.initialized() && runs.blockBytes() == blockBytes_
+            && "the contiguous-run pool carves the arena's block size");
+        const int64_t liveBlocks =
+            (static_cast<int64_t>(cursor_) + blockBytes_ - 1) >> blockShift_;
+        const int64_t first = releaseByteBlocksFrom(static_cast<int32_t>(liveBlocks));
+        const int32_t count = static_cast<int32_t>(
+            (static_cast<int64_t>(bytes) + blockBytes_ - 1) >> blockShift_);
+        const int64_t start = first << static_cast<int64_t>(blockShift_);
+        assert(start + static_cast<int64_t>(count) * blockBytes_ < static_cast<int64_t>(kNullOffset)
+            && "LbArena offset space exhausted (4 GiB per arena)");
+        char* run = runs.acquireRun(count, purpose_);
+        for (int32_t i = 0; i < count; ++i)
+            blocks_.push_back(run + static_cast<int64_t>(i) * blockBytes_);
+        const ArenaOffset off = static_cast<ArenaOffset>(start);
+        cursor_ = off + static_cast<uint32_t>(bytes);
+        if (static_cast<int64_t>(cursor_) > peakUsedBytes_)
+            peakUsedBytes_ = static_cast<int64_t>(cursor_);
+        return off;
+    }
+
+    /// @brief Return every byte-bump block at index `from` or later, runs
+    ///        whole, and truncate `blocks_` (see the header).
+    ///
+    /// @param from First block index to return; <= `blocks_.size()`.
+    /// @return The new `blocks_` size.
+    int32_t LbArena::releaseByteBlocksFrom(int32_t from) {
+        assert(from >= 0 && from <= blocks_.size());
+        const GlobalMemoryManager& runs = runMemory();
+        int32_t index = from;
+        while (index < blocks_.size() && runs.contains(blocks_.peek(index))
+               && runs.runLengthAt(blocks_.peek(index)) == 0)
+            ++index;                       // a run begun before `from` stays whole
+        const int32_t keep = index;
+        constexpr int32_t kChunk = 32;
+        char* chunk[kChunk];
+        int32_t pending = 0;
+        while (index < blocks_.size()) {
+            char* block = blocks_.peek(index);
+            if (runs.contains(block)) {
+                const int32_t length = runs.runLengthAt(block);
+                assert(length > 0 && index + length <= blocks_.size()
+                    && "a run's head precedes its blocks in the block table");
+                for (int32_t j = 1; j < length; ++j)
+                    assert(blocks_.peek(index + j) == block + static_cast<int64_t>(j) * blockBytes_);
+                runMemory().releaseRun(block, length, purpose_);
+                index += length;
+            } else {
+                chunk[pending++] = block;
+                ++index;
+                if (pending == kChunk) {
+                    global_->releaseBlocks(chunk, pending, purpose_);
+                    pending = 0;
+                }
+            }
+        }
+        if (pending > 0) global_->releaseBlocks(chunk, pending, purpose_);
+        blocks_.truncate(keep);
+        return keep;
     }
 
     /// @brief Tail-free back to a previously captured cursor position.
@@ -846,7 +902,7 @@ namespace gl {
     /// generation bumps so any scratch view from before the release asserts (a
     /// no-op for the per-LB arena, which has no generation consumers).
     void LbArena::releaseAll() {
-        releaseFrom(blocks_);    // bulk return the byte-bump data blocks
+        releaseByteBlocksFrom(0);  // return the byte-bump blocks, runs whole
         releaseFrom(pageBlocks_);  // bulk return the page-tier data blocks
         blocks_.clear();         // each clear() also returns that table's own
         pageBlocks_.clear();     // spilled directory blocks
@@ -958,7 +1014,8 @@ namespace gl {
     /// advances `cursor_` / `peakUsedBytes_` — the liveness measure the scratch
     /// string views read through `usedBytes`.
     ///
-    /// @param bytes Exact length; `0 < bytes <= blockBytes`.
+    /// @param bytes Exact length; > 0 (larger than a block spreads over a
+    ///              contiguous run of blocks).
     /// @return Pointer to `bytes` writable bytes.
     char* LbArena::allocBytes(int32_t bytes) {
         return resolve(alloc(bytes));

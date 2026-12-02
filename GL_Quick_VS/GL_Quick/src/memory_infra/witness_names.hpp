@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -142,22 +125,59 @@ inline void forEachWitnessName(StrSpan text, Sink&& sink, bool decodeIdentity = 
     }
 }
 
+/// @brief Assign one integration depth to an outer disintegration expansion,
+///        counting the inner witnesses of a compound operator's integration
+///        one level lower.
+///
+/// @details
+/// Integration names alone contribute: no such name assigns zero; otherwise
+/// the result is one plus their maximum depth. Structural nesting within the
+/// expansion does not increment this assignment.
+///
+/// The witnesses of one compound operator's integration share one depth: one
+/// plus the deepest integration name among the root's inputs
+/// (D-886). An inner witness (the product t of
+/// `mac[+,*,p,d,w,e]`, e = p + t) took that depth when it was named, so an
+/// expansion whose source holds it counts it at its depth minus one: the sum
+/// that names e gets t's depth again, not one more. @p isCompoundInternal
+/// tells an inner witness by its name (the block records them at the route-3
+/// commit, `AdmissionMemory::recordCompoundInternalWitness`); an inner
+/// witness at depth zero then contributes nothing.
+///
+/// @param source             Original outer expression, including its
+///                           concrete arguments.
+/// @param isCompoundInternal Predicate on an integration name's text: true
+///                           for an inner witness of a compound operator's
+///                           integration.
+/// @return Nonnegative depth to give every ordinary integration witness.
+/// @invariant Pure read of @p source; the predicate is called once per
+///            integration name. Overflow asserts before incrementing the
+///            maximum.
+/// @see AdmissionMemory::recordCompoundInternalWitness,
+///      DisintegrationProcessor::disintegrateExpr2.
+template<class IsCompoundInternal>
+inline int assignedIntegrationDepth(StrSpan source, IsCompoundInternal&& isCompoundInternal) {
+    int maximum = -1;
+    forEachWitnessName(source, [&](StrSpan name, const WitnessName& value) {
+        if (value.kind != WitnessNameKind::Integration) return;
+        const int depth = isCompoundInternal(name) ? value.depth - 1 : value.depth;
+        if (depth > maximum) maximum = depth;
+    }, false);
+    assert(maximum < INT_MAX && "integration depth increment overflows");
+    return maximum + 1;
+}
+
 /// @brief Assign one integration depth to an outer disintegration expansion.
 ///
 /// @details Integration names alone contribute: no such name assigns zero;
 /// otherwise the result is one plus their maximum depth. Structural nesting
-/// within the expansion does not increment this assignment.
+/// within the expansion does not increment this assignment. No name counts as
+/// an inner witness of a compound operator's integration.
 /// @param source Original outer expression, including its concrete arguments.
 /// @return Nonnegative depth to give every ordinary integration witness.
 /// @invariant Overflow asserts before incrementing the maximum.
 inline int assignedIntegrationDepth(StrSpan source) {
-    int maximum = -1;
-    forEachWitnessName(source, [&](StrSpan, const WitnessName& value) {
-        if (value.kind == WitnessNameKind::Integration && value.depth > maximum)
-            maximum = value.depth;
-    }, false);
-    assert(maximum < INT_MAX && "integration depth increment overflows");
-    return maximum + 1;
+    return assignedIntegrationDepth(source, [](StrSpan) { return false; });
 }
 
 /// @brief Test whether one argument token is a number, with a given name in
@@ -512,6 +532,34 @@ inline bool hasRepeatedArgument(StrSpan expression) {
     return false;
 }
 
+/// @brief Test whether an expression names a given argument.
+///
+/// @details The arguments are the flat top-level list that `getArgsSpans`
+/// reads, so a leading negation is transparent; a preparation `u_` prefix is
+/// stripped before an argument is compared, as in @ref hasRepeatedArgument.
+/// The comparison is by whole argument, never by substring: the witness
+/// `__gl_temporary_witness_0_1` is not named by an expression holding
+/// `__gl_temporary_witness_0_12`. A witness constituent that names no witness
+/// is a shot head of the existence's disintegration package (I-333); it is
+/// published with the witness but is never an admission route or a park key
+/// (D-793).
+/// @param expression Complete flat expression text.
+/// @param name Bare argument name (no `u_` prefix).
+/// @return True when some argument equals @p name.
+/// @invariant Pure lexical read; no allocation, interner or proof-state access.
+/// @see hasRepeatedArgument.
+inline bool namesArgument(StrSpan expression, StrSpan name) {
+    assert(!startsWithSpan(name, "u_", 2) && "namesArgument: the name is bare");
+    StrSpan arguments[ExecutionParameters::MAX_ARITY];
+    const int32_t count = getArgsSpans(expression, arguments, ExecutionParameters::MAX_ARITY);
+    for (int32_t i = 0; i < count; ++i) {
+        StrSpan argument = arguments[i];
+        if (startsWithSpan(argument, "u_", 2)) argument = StrSpan(argument.ptr + 2, argument.len - 2);
+        if (equalSpans(argument, name)) return true;
+    }
+    return false;
+}
+
 /// @brief Compare bare names by the prover's canonical preference.
 ///
 /// @details Ordinary names precede forced witnesses, then integration witnesses
@@ -521,7 +569,7 @@ inline bool hasRepeatedArgument(StrSpan expression) {
 /// @param left First complete bare name.
 /// @param right Second complete bare name.
 /// @return Negative, zero or positive according to canonical preference.
-/// @see classifyWitnessName.
+/// @see classifyWitnessName, compareRepresentativeNames.
 inline int compareWitnessNames(StrSpan left, StrSpan right) {
     const WitnessName a = classifyWitnessName(left, false);
     const WitnessName b = classifyWitnessName(right, false);
@@ -529,6 +577,65 @@ inline int compareWitnessNames(StrSpan left, StrSpan right) {
     if (a.kind == WitnessNameKind::Integration && a.depth != b.depth)
         return a.depth < b.depth ? -1 : 1;
     return compareSpans(left, right);
+}
+
+/// @brief Test whether a bare name is one of the batch anchor's own
+///        variables.
+///
+/// @details
+/// Every theorem of a batch names its anchor's slots with the numbers 1 to
+/// the anchor's arity, in order, and every block under the anchor keeps
+/// those names (the anchor block's key is `(Anchor<ID>[1,...,arity])`). A
+/// name made of decimal digits whose value lies in that range is therefore
+/// one of the anchor's own variables: a structure constant such as the 0 or
+/// the 1 of the natural numbers (D-774). Any other
+/// name, a theorem variable such as 9 included, is not.
+///
+/// @param name        Complete bare name.
+/// @param anchorArity The batch anchor's arity (`AnchorInfo::arity`),
+///                    positive.
+/// @return True when @p name is a number from 1 to @p anchorArity.
+/// @invariant Pure lexical read; no allocation, interner or proof-state
+///            access. @p anchorArity is positive (asserted).
+/// @see compareRepresentativeNames.
+inline bool isAnchorVariableName(StrSpan name, int32_t anchorArity) {
+    assert(anchorArity > 0 && "isAnchorVariableName: an anchor has at least one slot");
+    if (name.len == 0 || name.len > 9) return false;
+    int32_t value = 0;
+    for (int32_t i = 0; i < name.len; ++i) {
+        if (!isDecimalDigitByte(name.ptr[i])) return false;
+        value = value * 10 + (name.ptr[i] - '0');
+    }
+    return value >= 1 && value <= anchorArity;
+}
+
+/// @brief Compare two class members for the class representative: the
+///        anchor's own variables first, then the canonical preference of
+///        @ref compareWitnessNames.
+///
+/// @details
+/// A class that holds one of the anchor's variables (a structure constant,
+/// @ref isAnchorVariableName) is represented by it, so canonical forms keep
+/// the structure's 0 and 1 where definitions and rules name them, instead of
+/// a theorem variable that happens to sort first ("10" before "2"). Two
+/// anchor variables compare numerically, an anchor variable precedes every
+/// other name, and all other pairs keep @ref compareWitnessNames
+/// (D-774).
+///
+/// @param left        First complete bare name.
+/// @param right       Second complete bare name.
+/// @param anchorArity The batch anchor's arity (`AnchorInfo::arity`),
+///                    positive.
+/// @return Negative, zero or positive according to the preference.
+/// @invariant Pure lexical read; a strict weak order for a fixed
+///            @p anchorArity.
+/// @see Canonicalizer::chooseCanonical, Canonicalizer::chooseCanonicalId.
+inline int compareRepresentativeNames(StrSpan left, StrSpan right, int32_t anchorArity) {
+    const bool leftAnchor = isAnchorVariableName(left, anchorArity);
+    const bool rightAnchor = isAnchorVariableName(right, anchorArity);
+    if (leftAnchor != rightAnchor) return leftAnchor ? -1 : 1;
+    if (leftAnchor && left.len != right.len) return left.len < right.len ? -1 : 1;
+    return compareWitnessNames(left, right);
 }
 
 

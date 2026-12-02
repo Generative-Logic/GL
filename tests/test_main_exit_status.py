@@ -1,26 +1,9 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
-#
-# ------------------------------------------------------------------------------
-#
-# This software is also available under a commercial license. For details,
-# see: https://generative-logic.com/license
-#
-# Contributions to this project must be made under the terms of the
-# Contributor License Agreement (CLA). See the project's CONTRIBUTING.md file.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 """A run whose verifier reports failures ends in a failed process status."""
 
@@ -36,6 +19,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(REPO_ROOT / "python"))
 
 import main  # noqa: E402
 import run_modes  # noqa: E402
@@ -61,18 +45,23 @@ class VerifierExitStatusTests(unittest.TestCase):
         with mock.patch.object(run_modes, "RUN_INCUBATOR", False), \
                 mock.patch.object(run_modes, "RUN_MAIN_PATH", False), \
                 mock.patch.object(run_modes, "CLEAN_RUN", False), \
+                mock.patch.object(run_modes, "batch_tracks_history", return_value=True), \
                 mock.patch.object(run_modes, "convert_incubator_theorems"), \
+                mock.patch.object(run_modes.run_tree, "replay"), \
                 mock.patch.object(run_modes, "_finish_full_graphs", return_value=(10, 2)) as finish, \
                 redirect_stdout(io.StringIO()):
-            self.assertEqual(run_modes.full_run(phase2_backend="cpu"), 2)
-        finish.assert_called_once()
+            # Run main's tree has two branches; each finished branch adds its failures.
+            self.assertEqual(run_modes.full_run(), 4)
+        self.assertEqual(finish.call_count, 2)
         with mock.patch.object(run_modes, "RUN_INCUBATOR", False), \
                 mock.patch.object(run_modes, "RUN_MAIN_PATH", False), \
                 mock.patch.object(run_modes, "CLEAN_RUN", False), \
+                mock.patch.object(run_modes, "batch_tracks_history", return_value=True), \
                 mock.patch.object(run_modes, "convert_incubator_theorems"), \
+                mock.patch.object(run_modes.run_tree, "replay"), \
                 mock.patch.object(run_modes, "_finish_full_graphs", return_value=(10, 0)), \
                 redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(run_modes.full_run(phase2_backend="cpu"), 0)
+            self.assertEqual(run_modes.full_run(), 0)
         self.assertIn("airtight", out.getvalue())
 
 

@@ -1,3 +1,4 @@
+(addToSet[M,a,L]) :=
 (&
 	(>[x]
 		(in[x,L])

@@ -1,27 +1,11 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "block_mail_processor.hpp"
+#include "theorem_store.hpp"
 namespace gl {
 /// @brief Bind inputs for block mail processor.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -34,8 +18,9 @@ namespace gl {
 /// @param simpleMapStore Borrowed SimpleMapStore interface or state; must outlive this component.
 /// @param structuralCompiler Borrowed StructuralCompiler interface or state; must outlive this component.
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
+/// @param theoremStore The theorem store the broadcast installs each compact into; must outlive this component.
 /// @return None; construction binds the supplied references.
-BlockMailProcessor::BlockMailProcessor(LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, SimpleMapStore& simpleMapStore, StructuralCompiler& structuralCompiler, ProofHistory& proofHistory) : blockIdentity(blockIdentity), body(body), definitions(definitions), mailLog(mailLog), parameters(parameters), permanentBodies(permanentBodies), simpleMapStore(simpleMapStore), structuralCompiler(structuralCompiler), proofHistory(proofHistory) {}
+BlockMailProcessor::BlockMailProcessor(LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, SimpleMapStore& simpleMapStore, StructuralCompiler& structuralCompiler, ProofHistory& proofHistory, TheoremStore& theoremStore) : blockIdentity(blockIdentity), body(body), definitions(definitions), mailLog(mailLog), parameters(parameters), permanentBodies(permanentBodies), simpleMapStore(simpleMapStore), structuralCompiler(structuralCompiler), proofHistory(proofHistory), theoremStore(theoremStore) {}
 
 // Turn optimizations OFF for just this section
 //#pragma optimize("", off)
@@ -60,7 +45,10 @@ bool BlockMailProcessor::allowedForMail(StrSpan expression, const Memory& body) 
 /// @details
 /// Load-time (and between-warm-up-and-main) seeding of an LB grid with
 /// theorems proved by earlier batches or supplied externally. Every
-/// theorem is disintegrated, rebuilt in first-occurrence binder order
+/// theorem is disintegrated, its head compiled
+/// (`StructuralCompiler::compileTheoremHead`: an uncompiled existence to
+/// `existence<N>`, an AND conclusion to the `and<N>` compact the proving
+/// batch installed), rebuilt in first-occurrence binder order
 /// (I-4), compiled to its `(implication<N>[...])` compact, and deposited
 /// as a main-scope mail statement with an empty level set (I-51) plus
 /// its `originTag` / `compilation` origin rows. The batch is committed
@@ -76,36 +64,51 @@ bool BlockMailProcessor::allowedForMail(StrSpan expression, const Memory& body) 
 /// anchor LB inside it (D-332);
 /// the anchor LB's log reaches the anchor LB and every LB below it.
 ///
-/// @param provedTheorems The theorems to seed (raw MPL, structural
-///        operators already precompiled by the caller).
+/// Every theorem is installed as the rule of its compact, the full-bind
+/// reconstruction of the compact's registry elements. The compile
+/// registers a normalized premise order and reuses the first-seen entry
+/// of an equivalent body, so this installed spelling can differ from the
+/// given theorem; a fired rule is cited by it. The function returns the
+/// installed spelling of every theorem, in list order, so a caller can
+/// register the spellings that chapters cite (the externals' twins,
+/// `ExpressionAnalyzer::precompiledExternals`).
+///
+/// @param provedTheorems The theorems to seed (raw MPL, compiled for loading
+///        by the caller, `StructuralCompiler::compileLoadedTheorem`).
 /// @param originTag Origin tag of the seed rows (`"broadcast"` for
 ///        theorems proved by earlier batches, `"externally provided
 ///        theorem"` for the hand-written pool).
 /// @param store The LB whose log stores the batch and whose inbox is
-///        self-injected: the root sentinel (`body`) or, for the
-///        externals of an incubator batch, the anchor LB.
+///        self-injected unless it is discharged: the root sentinel
+///        (`body`) or, for the externals of an incubator batch, the
+///        anchor LB.
 /// @param nestedStore Shape routing (incubator mode, the prior-theorems
 ///        batch): when non-null, a theorem that `anchorOnlyRule`
 ///        rejects — a nested rule whose premise LB lies below the
 ///        anchor — is stored in `nestedStore`'s log (the anchor LB's,
 ///        read by every LB below it) instead of `store`'s. Null = no
 ///        split (every theorem goes to `store`).
+/// @return The installed spelling of every theorem, parallel to
+///         @p provedTheorems (empty for an empty list).
 /// @invariant The batch's level sets are empty (I-51); only
 ///            `statements` + `exprOriginMap` are stored (D-137 rule 3).
 ///            Compacts are compiled in list order regardless of the
 ///            split (the `implication<N>` numbering is observable).
 /// @see collectMailAncestors, incubatorAnchorLb, anchorOnlyRule,
 ///      MailLog::commit, mergeBatchIntoMailIn.
-void BlockMailProcessor::broadcastTheorems(const std::vector<std::string>& provedTheorems,
+std::vector<std::string> BlockMailProcessor::broadcastTheorems(const std::vector<std::string>& provedTheorems,
                                            const std::string& originTag,
                                            Memory& store,
                                            Memory* nestedStore) {
-    if (provedTheorems.empty()) return;
+    std::vector<std::string> installedSpellings;
+    if (provedTheorems.empty()) return installedSpellings;
+    installedSpellings.reserve(provedTheorems.size());
 
     // One batch per store; the compile order stays the list order (the
     // implication<N> numbering is observable), only the destination differs.
     Mail storeBatch;
     Mail nestedBatch;
+    theoremStore.beginInstallWindow();
     for (const std::string& thOriginal : provedTheorems) {
         const bool toNested = nestedStore != nullptr
             && !this->anchorOnlyRule(thOriginal);
@@ -123,18 +126,14 @@ void BlockMailProcessor::broadcastTheorems(const std::vector<std::string>& prove
 
         // 2. Rebuild the theorem via reconstructImplicationFullBind so its
         //    bound-variable lists are ALWAYS in first-occurrence order (the
-        //    single binder rule, I-4). If the head is an uncompiled existence
-        //    ("!(>"), compile it to existence<N> first; otherwise use the head
-        //    as-is. Previously the reconstruction was nested inside the
-        //    existence check, so a non-existence-head external was broadcast as
-        //    the raw thOriginal with its binders untouched -- a non-occurrence-
-        //    order binder then leaked into the `compilation` row's rest[0] and
-        //    the verifier's check_compilation rejected it.
-        std::string compiledHead = head;
-        if (gl::startsWith(head, "!(>", 3)) {
-            compiledHead = structuralCompiler.compileExpression(
-                head);
-        }
+        //    single binder rule, I-4); a binder out of that order would reach
+        //    the `compilation` row's rest[0], which the verifier's
+        //    check_compilation rejects. The head is compiled first
+        //    (compileTheoremHead): an uncompiled existence ("!(>") to
+        //    existence<N>, an AND conclusion to the and<N> compact the proving
+        //    batch installed (D-905); any other
+        //    head stays as it is.
+        const std::string compiledHead = structuralCompiler.compileTheoremHead(head);
 
         finalTheorem = gl::ImplicationBuilder::reconstructImplication(finalChain, compiledHead);
 
@@ -174,6 +173,12 @@ void BlockMailProcessor::broadcastTheorems(const std::vector<std::string>& prove
         // + paired `compilation` origin).
         {
             const std::string compactImpl = structuralCompiler.compileImplicationToCompact(finalTheorem);
+            // The stream's theorem store holds the compact's rules once
+            // (D-663), installed at this seam before the
+            // commit below, in the compile order.
+            theoremStore.install(toNested ? *nestedStore : store, StrSpan(compactImpl), StrSpan(finalTheorem));
+            theoremStore.notePublicationTag(toNested ? *nestedStore : store, StrSpan(compactImpl),
+                originTagFromString(originTag));
             // compactLevels MUST stay EMPTY here, as at the
             // deferred-compaction drain in proveKernel. The implication
             // rule always deposits std::set<int>(); via addToHashMemory the
@@ -188,31 +193,37 @@ void BlockMailProcessor::broadcastTheorems(const std::vector<std::string>& prove
             std::set<int> compactLevels;
             ExpressionWithValidity compactEv(compactImpl, "main");
             broadcastMail.statements.insert(std::make_pair(compactEv, compactLevels));
+            // The installed spelling: the binary's CANONICAL reconstruction,
+            // not the input finalTheorem. compileImplicationToCompact
+            // registers a normalized premise order (and dedups
+            // alpha-equivalent bodies to the first-seen entry), so
+            // finalTheorem's premise order can differ from the registered
+            // elements even for a single source. The rule the compact
+            // installs, and with it every citation of the fired rule, is
+            // this reconstruction.
+            const std::string compactCore = extractExpressionUniversalSpan(StrSpan(compactImpl)).toStdString();
+            auto cit = this->definitions.entries().find(compactCore);
+            assert(cit != this->definitions.entries().end()
+                && "broadcastTheorems: compact form must resolve to a compiledExpressions entry");
+            const std::vector<std::string>& elems = cit->second.elements;
+            assert(!elems.empty()
+                && "broadcastTheorems: implication entry must have at least one element (head)");
+            std::vector<std::string> canonicalKey(elems.begin(), elems.end() - 1);
+            const std::string& canonicalHead = elems.back();
+            const std::string canonicalOriginal = gl::ImplicationBuilder::reconstructImplicationFullBind(canonicalKey, canonicalHead);
+            installedSpellings.push_back(canonicalOriginal);
             if (parameters.trackHistory) {
-                // I-52: cite the binary's CANONICAL reconstruction, not the
-                // input finalTheorem. compileImplicationToCompact registers a
-                // normalized premise order (and dedups alpha-equivalent bodies
-                // to the first-seen entry), so finalTheorem's premise order
-                // can differ from the registered elements even for a single
-                // source; the verifier's check_compilation rebuilds from the
-                // binary, so the citation must be the same reconstruction.
+                // I-52: the compilation row cites the same reconstruction:
+                // the verifier's check_compilation rebuilds from the binary.
                 // Mirror of the deferred-compaction drain in proveKernel.
-                const std::string compactCore = extractExpressionUniversalSpan(StrSpan(compactImpl)).toStdString();
-                auto cit = this->definitions.entries().find(compactCore);
-                assert(cit != this->definitions.entries().end()
-                    && "broadcastTheorems: compact form must resolve to a compiledExpressions entry");
-                const std::vector<std::string>& elems = cit->second.elements;
-                assert(!elems.empty()
-                    && "broadcastTheorems: implication entry must have at least one element (head)");
-                std::vector<std::string> canonicalKey(elems.begin(), elems.end() - 1);
-                const std::string& canonicalHead = elems.back();
-                const std::string canonicalOriginal = gl::ImplicationBuilder::reconstructImplicationFullBind(canonicalKey, canonicalHead);
                 proofHistory.addOrigin(broadcastMail.exprOriginMap, compactEv,
                     std::make_pair("compilation", std::vector<ExpressionWithValidity>{ ExpressionWithValidity(canonicalOriginal, "main") }),
                     (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
             }
         }
     }
+
+    theoremStore.endInstallWindow();
 
     // New mail system (D-137): store the broadcast ONCE in `store`'s log --
     // every LB that lists `store` among its mail ancestors pulls it on the
@@ -223,23 +234,41 @@ void BlockMailProcessor::broadcastTheorems(const std::vector<std::string>& prove
     // every LB below it). Single-threaded at LOAD, before any pull, so the
     // batch is in place for burst 1. broadcastMail carries only statements +
     // exprOriginMap, exactly what mergeBatchInto and commit keep.
-    mergeBatchIntoMailIn(storeBatch, store.mailIn);
+    // A discharged store gets no inbox delivery: it never runs again (I-112),
+    // so nothing would drain that mailIn, and the barrier's mail-interner
+    // retirement requires every mailIn to be empty. This happens when warm-up
+    // closed every goal before the between-warm-up-and-main broadcast. Its log
+    // still takes the batch for any LB below it.
+    const bool storeLive = !store.dischargedForever;
+    if (storeLive) {
+        mergeBatchIntoMailIn(storeBatch, store.mailIn);
+    }
     this->mailLog.commit(&store, std::move(storeBatch));
     // WAKE DOOR 5 (D-194): the seed batch self-injects `store`'s mailIn
     // directly, so wake it here; every reader of its log is woken by mailPeek
     // on the next active-build (it sees the bumped commit count). A no-op on
     // burst 1 (LBs born dirty), load-bearing for the between-warm-up-and-main
     // broadcast where `store` may have gone quiescent.
-    store.hasWork = true;
+    if (storeLive) {
+        store.hasWork = true;
+    }
     // Shape-routed nested rules: the anchor LB's log (every LB below it) plus
-    // the anchor LB's own inbox.
+    // the anchor LB's own inbox while the anchor LB is not discharged.
     if (nestedStore != nullptr && !nestedBatch.statements.empty()) {
-        mergeBatchIntoMailIn(nestedBatch, nestedStore->mailIn);
+        const bool nestedStoreLive = !nestedStore->dischargedForever;
+        if (nestedStoreLive) {
+            mergeBatchIntoMailIn(nestedBatch, nestedStore->mailIn);
+        }
         this->mailLog.commit(nestedStore, std::move(nestedBatch));
-        nestedStore->hasWork = true;
+        if (nestedStoreLive) {
+            nestedStore->hasWork = true;
+        }
     }
 
     std::cout << "Distributed knowledge to " << permanentBodies.size() << " memory blocks." << std::endl;
+    assert(installedSpellings.size() == provedTheorems.size()
+        && "broadcastTheorems: one installed spelling per theorem");
+    return installedSpellings;
 }
 
 /// @brief Collect the mail ancestors an LB registers with `MailLog`

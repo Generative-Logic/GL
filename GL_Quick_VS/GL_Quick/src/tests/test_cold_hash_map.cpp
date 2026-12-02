@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the cold-map family's stored-value forms
@@ -1489,7 +1472,7 @@ TEST(cold_hash_map, blob_map_assign_run_grow_shrink_same) {
 TEST(cold_hash_map, blob_map_append_blob_to_run) {
     // appendBlobToRun(id, blob, len) appends ONE blob at key id's run-end without
     // touching the existing blobs, rebasing later keys' run starts -- the
-    // encodedMap RMW fast path. The result must equal a one-shot assignRun of the
+    // one-blob append fast path. The result must equal a one-shot assignRun of the
     // full run, byte-for-byte, including when the grown key is NOT the pool tail.
     gl::GlobalMemoryManager g;
     g.init(kMapTestCfg);
@@ -3025,4 +3008,289 @@ TEST(cold_hash_map, lookup_hashed_matches_lookup) {
     for (int32_t i = 0; i < 10; ++i) ids.mint(i);
     ASSERT_EQ(ids.eraseIf([](int32_t id) { return (id & 1) != 0; }), 5);
     ASSERT_EQ(ids.lookup(4), 3);
+}
+
+// ---------------------------------------------------------------------------
+// Single format (D-635): the read doors expose the cold
+// columns, and their page-span copies are flat arrays whose element indexes
+// (key ids, pool payload identifiers, byte starts, blob handles) stay valid.
+// ---------------------------------------------------------------------------
+namespace {
+    template <typename T>
+    std::vector<T> flattenColumn(const gl::PagedVector<T>& column) {
+        std::vector<T> out(static_cast<std::size_t>(column.size()));
+        column.copyRunTo(0, column.size(), out.data());
+        return out;
+    }
+
+    std::vector<int32_t> flattenIndex(const gl::PagedHashIndex& index) {
+        std::vector<int32_t> out(static_cast<std::size_t>(index.capacity()));
+        index.copyRunTo(0, index.capacity(), out.data());
+        return out;
+    }
+
+    // HashMap::probeHashed over flat byte-key columns; bytesOf resolves a row.
+    template <typename BytesOf>
+    int32_t flatByteLookup(const std::vector<int32_t>& slots,
+                           const std::vector<gl::ColdStringLocation>& locations,
+                           BytesOf&& bytesOf, gl::StrSpan key) {
+        if (slots.empty()) return 0;
+        const uint64_t hash = gl::coldKeyHash(key);
+        const uint64_t mask = slots.size() - 1;
+        for (uint64_t i = hash & mask;; i = (i + 1) & mask) {
+            const int32_t id = slots[static_cast<std::size_t>(i)];
+            if (id == 0) return 0;
+            const gl::ColdStringLocation& row = locations[static_cast<std::size_t>(id - 1)];
+            if (row.tag != gl::coldKeyTag(hash) || static_cast<int32_t>(row.len) != key.len) continue;
+            if (key.len == 0 || std::memcmp(bytesOf(row), key.ptr, static_cast<std::size_t>(key.len)) == 0)
+                return id;
+        }
+    }
+
+    std::string singleFormatKey(int32_t i) {
+        return "k" + std::to_string(i)
+            + std::string(static_cast<std::size_t>(i % 37), static_cast<char>('a' + i % 26));
+    }
+}
+
+TEST(paged_hash_index, copy_run_to_matches_slots) {
+    gl::GlobalMemoryManager g;
+    g.init(kHashSpillCfg);
+    gl::LbArena a(&g);
+    gl::PagedHashIndex idx(&a);
+    idx.reset(20000);                              // two-level directory at 256-byte pages
+    for (int32_t i = 0; i < 20000; i += 7) idx.set(i, i + 1);
+    const std::vector<int32_t> flat = flattenIndex(idx);
+    ASSERT_EQ(static_cast<int32_t>(flat.size()), 20000);
+    for (int32_t i = 0; i < 20000; ++i) ASSERT_EQ(flat[i], idx.at(i));
+    std::vector<int32_t> part(130, -1);
+    idx.copyRunTo(61, 130, part.data());           // starts mid-page, crosses two page ends
+    for (int32_t i = 0; i < 130; ++i) ASSERT_EQ(part[i], idx.at(61 + i));
+    idx.copyRunTo(5, 0, nullptr);                  // an empty range writes nothing
+
+    gl::LbArena small(&g);
+    small.enableSubPages();
+    gl::PagedHashIndex sub(&small);
+    sub.reset(64);                                 // the minimum table lives in a sub-page slot
+    for (int32_t i = 0; i < 64; ++i) sub.set(i, 3 * i);
+    const std::vector<int32_t> subFlat = flattenIndex(sub);
+    for (int32_t i = 0; i < 64; ++i) ASSERT_EQ(subFlat[i], 3 * i);
+}
+
+TEST(cold_hash_map, single_format_own_pool_columns_reproduce_lookups) {
+    gl::GlobalMemoryManager g;
+    g.init(kHashSpillCfg);
+    gl::LbArena arena(&g);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::ColdBlobMap<gl::BytesKeyStore> map(&arena, &dirty);
+    std::vector<std::vector<std::string>> runs;
+    for (int32_t i = 0; i < 300; ++i) {
+        std::vector<std::string> run;
+        for (int32_t j = 0; j <= i % 3; ++j) run.push_back("v" + std::to_string(i) + "_" + std::to_string(j));
+        const BlobBatch b = makeBlobs(run);
+        const std::string key = singleFormatKey(i);
+        ASSERT_EQ(map.assignRun(gl::StrSpan(key), b.bytes.data(), b.lens.data(),
+            static_cast<int32_t>(run.size())), i + 1);
+        runs.push_back(run);
+    }
+    const gl::BytesKeyStore& keys = map.keyStore();
+    ASSERT_TRUE(keys.sharedPool() == nullptr);
+    ASSERT_TRUE(!keys.prefixPacked());
+    ASSERT_TRUE(map.valueStore().sharedPool() == nullptr);
+    const std::vector<int32_t> slots = flattenIndex(map.hashIndex());
+    const std::vector<gl::ColdStringLocation> locations = flattenColumn(keys.locationColumn());
+    const std::vector<char> bytes = flattenColumn(keys.byteColumn());
+    const std::vector<int32_t> runStarts = flattenColumn(map.valueStore().runStartColumn());
+    const std::vector<int32_t> blobStarts = flattenColumn(map.valueStore().blobStartColumn());
+    const std::vector<char> blobPool = flattenColumn(map.valueStore().blobPoolColumn());
+    ASSERT_EQ(static_cast<int32_t>(locations.size()), 300);
+    ASSERT_EQ(static_cast<int32_t>(slots.size()), map.hashIndex().capacity());
+    ASSERT_TRUE(map.valueStore().oversizedColumn().empty());
+    const auto ownBytes = [&](const gl::ColdStringLocation& row) {
+        assert(row.byteStart >= 0);
+        return bytes.data() + row.byteStart;
+    };
+    for (int32_t i = 0; i < 300; ++i) {
+        const std::string key = singleFormatKey(i);
+        const int32_t id = flatByteLookup(slots, locations, ownBytes, gl::StrSpan(key));
+        ASSERT_EQ(id, map.lookup(gl::StrSpan(key)));
+        ASSERT_EQ(id, i + 1);
+        const int32_t first = runStarts[id - 1];
+        const int32_t end = id < 300 ? runStarts[id] : static_cast<int32_t>(blobStarts.size());
+        ASSERT_EQ(end - first, static_cast<int32_t>(runs[i].size()));
+        for (int32_t b = first; b < end; ++b) {
+            const int32_t stop = b + 1 < static_cast<int32_t>(blobStarts.size())
+                ? blobStarts[b + 1] : map.poolByteCount();
+            ASSERT_TRUE(std::string(blobPool.data() + blobStarts[b], blobPool.data() + stop)
+                == runs[i][b - first]);
+        }
+    }
+    for (int32_t i = 300; i < 340; ++i) {
+        const std::string absent = singleFormatKey(i);
+        ASSERT_EQ(flatByteLookup(slots, locations, ownBytes, gl::StrSpan(absent)), 0);
+    }
+}
+
+TEST(cold_hash_map, single_format_shared_pool_columns_resolve_handles) {
+    gl::GlobalMemoryManager global;
+    global.init(gl::StaticMemoryConfig{16 << 20, 1 << 18, 2048});
+    gl::LbArena arena(&global);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::SharedBytePool pool(&arena, &dirty);
+    gl::ColdBlobMap<gl::BytesKeyStore> map(&arena, &dirty);
+    map.keyStore().bindSharedBytes(pool);
+    map.bindSharedBlobBytes(pool, true);
+    const std::string large(5000, 'L');            // longer than one 2 KiB page: oversized
+    std::vector<std::vector<std::string>> runs;
+    for (int32_t i = 0; i < 120; ++i) {
+        std::vector<std::string> run = { "shared-" + std::to_string(i % 9), singleFormatKey(i) };
+        if (i % 40 == 7) run.push_back(large);
+        const BlobBatch b = makeBlobs(run);
+        const std::string key = singleFormatKey(i);
+        map.assignRun(gl::StrSpan(key), b.bytes.data(), b.lens.data(), static_cast<int32_t>(run.size()));
+        runs.push_back(run);
+    }
+    ASSERT_TRUE(map.keyStore().sharedPool() == &pool);
+    ASSERT_TRUE(map.valueStore().sharedPool() == &pool);
+    const gl::BytesKeyStore& payload = static_cast<const gl::SharedBytePool&>(pool).payloadStore();
+    const std::vector<gl::ColdStringLocation> poolRows = flattenColumn(payload.locationColumn());
+    const std::vector<char> poolBytes = flattenColumn(payload.byteColumn());
+    const std::vector<int32_t> slots = flattenIndex(map.hashIndex());
+    const std::vector<gl::ColdStringLocation> locations = flattenColumn(map.keyStore().locationColumn());
+    ASSERT_TRUE(map.keyStore().byteColumn().empty());   // keys live in the pool
+    const std::vector<int32_t> runStarts = flattenColumn(map.valueStore().runStartColumn());
+    const std::vector<int32_t> blobStarts = flattenColumn(map.valueStore().blobStartColumn());
+    const std::vector<char> handleBytes = flattenColumn(map.valueStore().blobPoolColumn());
+    const std::vector<char> oversized = flattenColumn(map.valueStore().oversizedColumn());
+    ASSERT_EQ(static_cast<int32_t>(handleBytes.size()), 4 * map.blobCount());
+    const auto poolPayload = [&](int32_t payloadId) {
+        const gl::ColdStringLocation& row = poolRows[static_cast<std::size_t>(payloadId - 1)];
+        assert(row.byteStart >= 0);                  // no batch dictionary is active here
+        return poolBytes.data() + row.byteStart;
+    };
+    const auto sharedBytes = [&](const gl::ColdStringLocation& row) { return poolPayload(row.byteStart); };
+    int32_t oversizedSeen = 0;
+    for (int32_t i = 0; i < 120; ++i) {
+        const std::string key = singleFormatKey(i);
+        const int32_t id = flatByteLookup(slots, locations, sharedBytes, gl::StrSpan(key));
+        ASSERT_EQ(id, map.lookup(gl::StrSpan(key)));
+        const int32_t first = runStarts[id - 1];
+        const int32_t end = id < 120 ? runStarts[id] : static_cast<int32_t>(blobStarts.size());
+        ASSERT_EQ(end - first, static_cast<int32_t>(runs[i].size()));
+        for (int32_t b = first; b < end; ++b) {
+            const int32_t stop = b + 1 < static_cast<int32_t>(blobStarts.size())
+                ? blobStarts[b + 1] : map.poolByteCount();
+            const int32_t length = stop - blobStarts[b];
+            int32_t handle = 0;
+            std::memcpy(&handle, handleBytes.data() + 4 * b, 4);
+            ASSERT_TRUE(handle != 0);
+            const char* record = nullptr;
+            if (handle > 0) record = poolPayload(handle);
+            else { record = oversized.data() + (-static_cast<int64_t>(handle) - 1); ++oversizedSeen; }
+            ASSERT_TRUE(std::string(record, record + length) == runs[i][b - first]);
+        }
+    }
+    ASSERT_EQ(oversizedSeen, 3);
+    map.release();
+    pool.release();
+}
+
+// A shared-mode generated rebuild interns its records only after the emit pass
+// (RebuildSink::internDeferred). An emitter that emits a record new to the pool
+// and then re-emits a stored record from its pool view gets both records back,
+// also when that intern moves the pool's bytes (its sub-page slot grows); an
+// immediate intern would make the view read the poisoned old slot (0xCD bytes).
+TEST(cold_hash_map, shared_rebuild_interns_after_the_emit_pass) {
+    bool movedOnce = false;
+    for (int32_t fillers = 0; fillers < 64; ++fillers) {
+        gl::GlobalMemoryManager global;
+        global.init(gl::StaticMemoryConfig{16 << 20, 1 << 18, 2048});
+        gl::LbArena arena(&global);
+        arena.enableSubPages();
+        gl::LbArena scratch(&global);
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::SharedBytePool pool(&arena, &dirty);
+        gl::ColdBlobMap<gl::BytesKeyStore> map(&arena, &dirty);
+        map.keyStore().bindSharedBytes(pool);
+        map.bindSharedBlobBytes(pool, true);
+        for (int32_t f = 0; f < fillers; ++f) {
+            const std::string filler = "filler-" + std::to_string(f);
+            pool.intern(gl::StrSpan(filler));
+        }
+        const int64_t stored = 0x0f;
+        const int64_t added = 0x0d;
+        const int32_t eight = 8;
+        const std::string key = "shape";
+        const int32_t id = map.assignRun(gl::StrSpan(key), reinterpret_cast<const char*>(&stored), &eight, 1);
+        ASSERT_EQ(id, 1);
+        const char* before = nullptr;
+        int32_t len = 0;
+        ASSERT_TRUE(map.peekBlobAt(id, 0, before, len));
+        ASSERT_EQ(len, 8);
+        map.assignAllRunsGenerated(1, [&](int32_t k, auto&& sink) {
+            map.forEachBlobContiguous(k, scratch, [&](const char* view, int32_t viewLen) {
+                sink.blob(reinterpret_cast<const char*>(&added), 8);   // new to the pool
+                sink.blob(view, viewLen);                               // the stored record, from its view
+            });
+        }, scratch);
+        ASSERT_EQ(map.runLen(id), 2);
+        int64_t first = 0;
+        int64_t second = 0;
+        const char* p = nullptr;
+        ASSERT_TRUE(map.peekBlobAt(id, 0, p, len));
+        ASSERT_EQ(len, 8);
+        std::memcpy(&first, p, sizeof(first));
+        ASSERT_TRUE(map.peekBlobAt(id, 1, p, len));
+        ASSERT_EQ(len, 8);
+        std::memcpy(&second, p, sizeof(second));
+        ASSERT_EQ(first, added);
+        ASSERT_EQ(second, stored);
+        if (p != before) movedOnce = true;   // the pool's bytes moved during the rebuild
+        map.release();
+        pool.release();
+    }
+    ASSERT_TRUE(movedOnce);
+}
+
+TEST(cold_hash_map, single_format_pod_columns_reproduce_lookups) {
+    gl::GlobalMemoryManager g;
+    g.init(kHashSpillCfg);
+    gl::LbArena arena(&g);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::ColdHashMap<gl::PodKeyStore<int64_t>, int32_t> single(&arena, &dirty);
+    gl::ColdSetMap<gl::PodKeyStore<int64_t>, int32_t> sets(&arena, &dirty);
+    for (int64_t i = 0; i < 500; ++i) {
+        const int64_t key = (i << 32) | (i * 7 + 3);
+        single.insert(key, static_cast<int32_t>(i * 11));
+        for (int32_t v = 0; v <= i % 4; ++v) sets.insertSorted(key, static_cast<int32_t>(i + 10 * v));
+    }
+    const std::vector<int32_t> slots = flattenIndex(single.hashIndex());
+    const std::vector<int64_t> keys = flattenColumn(single.keyStore().keyColumn());
+    const std::vector<int32_t> values = flattenColumn(single.valueStore().valueColumn());
+    const std::vector<int32_t> setSlots = flattenIndex(sets.hashIndex());
+    const std::vector<int64_t> setKeys = flattenColumn(sets.keyStore().keyColumn());
+    const std::vector<int32_t> setStarts = flattenColumn(sets.valueStore().runStartColumn());
+    const std::vector<int32_t> setValues = flattenColumn(sets.valueStore().valueColumn());
+    const auto podLookup = [](const std::vector<int32_t>& table, const std::vector<int64_t>& column,
+                              int64_t key) {
+        const uint64_t mask = table.size() - 1;
+        const uint64_t hash = gl::hashSpan(gl::StrSpan(reinterpret_cast<const char*>(&key), sizeof(key)));
+        for (uint64_t i = hash & mask;; i = (i + 1) & mask) {
+            const int32_t id = table[static_cast<std::size_t>(i)];
+            if (id == 0 || column[static_cast<std::size_t>(id - 1)] == key) return id;
+        }
+    };
+    for (int64_t i = 0; i < 500; ++i) {
+        const int64_t key = (i << 32) | (i * 7 + 3);
+        const int32_t id = podLookup(slots, keys, key);
+        ASSERT_EQ(id, single.lookup(key));
+        ASSERT_EQ(values[id - 1], static_cast<int32_t>(i * 11));
+        const int32_t setId = podLookup(setSlots, setKeys, key);
+        ASSERT_EQ(setId, sets.lookup(key));
+        const int32_t end = setId < sets.count() ? setStarts[setId] : static_cast<int32_t>(setValues.size());
+        ASSERT_EQ(end - setStarts[setId - 1], static_cast<int32_t>(i % 4) + 1);
+        for (int32_t j = setStarts[setId - 1]; j < end; ++j)
+            ASSERT_EQ(setValues[j], sets.valueAt(setId, j - setStarts[setId - 1]));
+    }
+    ASSERT_EQ(podLookup(slots, keys, int64_t{ -5 }), 0);
 }

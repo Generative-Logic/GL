@@ -1,0 +1,11 @@
+(preorder[1,5,11,14])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](lcm[1,4,5,6,9,10,11])(>[12](preorder[1,5,9,12])(>[](preorder[1,5,10,12])(preorder[1,5,11,12])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(lcm[1,4,5,6,9,10,11])	main	(preorder[1,5,10,14])	main	(preorder[1,5,9,14])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](lcm[1,4,5,6,9,10,11])(>[12](preorder[1,5,9,12])(>[](preorder[1,5,10,12])(preorder[1,5,11,12])))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(lcm[1,4,5,6,9,10,11])	main	task formulation
+(preorder[1,5,10,14])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,10,13,5])(>[](preorder[1,5,9,12])(preorder[1,5,11,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[12,13,10,5])	main	(in3[9,13,14,5])	main	(preorder[1,5,12,9])	main
+(in3[12,13,10,5])	main	task formulation
+(in3[9,13,14,5])	main	task formulation
+(preorder[1,5,12,9])	main	task formulation
+(preorder[1,5,9,14])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(preorder[1,5,10,11])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[13,9,14,5])	main
+(in3[13,9,14,5])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(in3[8,7,9,5])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[9,13,14,5])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main

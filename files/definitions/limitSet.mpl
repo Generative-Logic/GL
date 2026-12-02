@@ -1,3 +1,4 @@
+(limitSet[N,+,M,n,L]) :=
 (&
 	(>[x]
 		(in[x,L])

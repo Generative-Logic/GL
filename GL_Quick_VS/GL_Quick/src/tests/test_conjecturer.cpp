@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit-test suite for the conjecturer module.
@@ -40,22 +23,31 @@
 ///                     cases (controlEquality, numbersGood, prohibitedHeadsGood,
 ///                     exprGood / exprGood2, qualifiedForEquality,
 ///                     checkInputVariablesTheoremOperatorHead,
-///                     passesMaxSizeAfterExistence,
+///                     passesMaxSizeFinished,
 ///                     passesMaxDistinctAnchorValuesPerType,
-///                     passesInPremiseFilter D-23 + cnt-shape rules
-///                     1 / 2 / 3 / >=3 — nested-quantifier fixtures).
-///                     Smoke-only (positive only): passesComplexityAfterExistence
+///                     passesInPremiseFilter D-23 anchor-membership
+///                     rejection, typing premises in any number passing —
+///                     nested-quantifier fixtures).
+///                     Smoke-only (positive only): passesComplexityFinished
 ///                     (the post-D-23 3-condition rule could not be triggered
 ///                     from synthetic inputs; rejection rides on main.py
 ///                     integration runs).
 ///   - inputorder_* — 13 sub-helpers of checkInputVariablesOrder
 ///   - reshuffle_*  — reshuffle pipeline + createReshuffledMirrored + countOperatorOccurrences/Int + staysOutputVariable + reshuffleInt parity
-///   - reform_*     — reformulateOperatorHead, generateNegatedPremiseVariants, triggersExistenceReformulation, reformulateToExistenceHead
+///   - reform_*     — reformulateOperatorHead, generateNegatedPremiseVariants
+///   - open_*       — openPremiseArgumentQualifies, bindOpenPremiseArgument
+///   - typed_*      — qualifiesForTypedSecondConjecture, buildTypedSecondConjecture
+///   - untyped_*    — computeUnrelatedArguments, analyzeUnrelatedArguments, unrelatedVariables,
+///                    unrelatedArgumentsOf, conclusionNamesUntypedVariable, dropUntypedConclusions
+///   - relation_*   — computeDefinitionWitnesses, commutativeInputSlots, chainOfAtoms,
+///                    premiseSettledByDefinition, comparisonsOutnumberOperators,
+///                    dropRelationRuleViolations, negated-atom exclusion patterns,
+///                    holdsBarredPositivePremise, dropBarredPositivePremises
+///   - settled_*    — resolveOperatorConstants, settlingPremise, holdsForEveryNumber,
+///                    settledShape, dropSettledShapes
 ///   - worker_*     — singleThreadCalculation, singleExprAnchorConnection, singleThreadCalculationInt, singleExprAnchorConnectionInt, qualifiesAsGrowingTheorem
 ///   - legacy_*     — renameVariablesInExpr (legacy reshuffle predecessor)
 ///   - ctor_*       — Conjecturer{"Peano"} / Conjecturer{"Gauss"} construct without throw, accessors
-///   - or_pair_*    — generateOrConjectures Peano + Gauss smoke (config-derived
-///                     pair counts: Peano emits 2, Gauss emits 0)
 ///   - invariant_*  — direct guards for I-8, I-9, I-10, I-11
 ///
 /// Member-function tests reach private methods of `conj::Conjecturer`
@@ -74,9 +66,14 @@
 
 #include "../conjecturer.hpp"
 #include "../compiler.hpp"
+#include "../project_paths.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -153,6 +150,29 @@ public:
         c.makeAllConnectionMapsInt(argsMap1, argsMap2, withAnchor, mappingsMap, outMaps);
     }
 
+    // ---- Slot rules at the anchor step ----
+    using AnchorSlotDomains = Conjecturer::AnchorSlotDomains;
+    static void makeAllConnectionMapsInt(const Conjecturer& c,
+                                         const IntDefSetMap& argsMap1, const IntDefSetMap& argsMap2,
+                                         bool withAnchor, const MappingsMap& mappingsMap,
+                                         std::vector<IntConnMap>& outMaps, const AnchorSlotDomains* domains) {
+        c.makeAllConnectionMapsInt(argsMap1, argsMap2, withAnchor, mappingsMap, outMaps, domains);
+    }
+    static void setSlotRules(Conjecturer& c, const std::map<std::string, std::map<int, SlotValueRule>>& values,
+                             const std::map<std::string, std::vector<int>>& uniform) {
+        c.config_.slot_values = values;
+        c.config_.uniform_slots = uniform;
+        c.buildIntExprConfigs();
+    }
+    static bool anchorSlotDomainsInt(const Conjecturer& c, const IntConjBuf& chain, const IntDefSetMap& defSets,
+                                     AnchorSlotDomains& domains) {
+        return c.anchorSlotDomainsInt(chain, defSets, domains);
+    }
+    static bool uniformSlotsAgreeInt(const Conjecturer& c, const IntConjBuf& chain, const IntConnMap& anchorMap) {
+        return c.uniformSlotsAgreeInt(chain, anchorMap);
+    }
+    static const IntDefSetMap& anchorDefSets(const Conjecturer& c) { return c.anchorDefSetsInt_; }
+
     // ---- Validation filters (string path) ----
     static bool exprGood(const Conjecturer& c, const std::string& expr) {
         return c.exprGood(expr);
@@ -215,6 +235,11 @@ public:
     static bool evaluateOperatorExprs2(const Conjecturer& c, const std::string& expression,
                                         bool anchorAttached) {
         return c.evaluateOperatorExprs2(expression, anchorAttached);
+    }
+    static bool operatorTermsConnected(
+        const std::vector<std::vector<std::string>>& atomNodes,
+        const std::vector<std::pair<std::string, std::string>>& identified) {
+        return Conjecturer::operatorTermsConnected(atomNodes, identified);
     }
     static std::vector<std::string>
     extractOperatorExpressions(const Conjecturer& c, const std::string& expr) {
@@ -319,26 +344,177 @@ public:
         return c.singleExprAnchorConnectionInt(intExpr, intExprDefSets);
     }
 
-    // ---- Reformulation / negation / OR ----
+    // ---- Reformulation / negation ----
     static std::string reformulateOperatorHead(const Conjecturer& c,
                                                 const std::string& conjecture) {
         return c.reformulateOperatorHead(conjecture);
-    }
-    static bool triggersExistenceReformulation(const Conjecturer& c,
-                                                const std::string& theorem) {
-        return c.triggersExistenceReformulation(theorem);
-    }
-    static std::string reformulateToExistenceHead(const Conjecturer& c,
-                                                   const std::string& theorem) {
-        return c.reformulateToExistenceHead(theorem);
     }
     static std::vector<std::string>
     generateNegatedPremiseVariants(const Conjecturer& c, const std::string& conj) {
         return c.generateNegatedPremiseVariants(conj);
     }
-    static std::vector<std::pair<std::string,std::string>>
-    generateOrConjectures(const Conjecturer& c) {
-        return c.generateOrConjectures();
+    static std::vector<std::string>
+    generateNegatedConclusionVariants(const Conjecturer& c, const std::string& conj,
+                                      const std::vector<std::string>& premiseVariants) {
+        return c.generateNegatedConclusionVariants(conj, premiseVariants);
+    }
+    static void allowNegatedConclusion(Conjecturer& c, const std::string& expression) {
+        c.config_.data.at(expression).allow_negated_conclusion = true;
+    }
+    static void setSymmetric(Conjecturer& c, const std::string& expression, bool symmetric) {
+        c.config_.data.at(expression).symmetric = symmetric;
+    }
+    static void setFullMpl(Conjecturer& c, const std::string& expression, const std::string& body) {
+        c.config_.data.at(expression).full_mpl = body;
+    }
+    static bool isStrictPartOfRelation(const Conjecturer& c, const std::string& name) {
+        return c.isStrictPartOfRelation(name);
+    }
+
+    // ---- Totality addon ----
+    static std::vector<std::string> totalityQualifyingRelations(const Conjecturer& c) {
+        return c.totalityQualifyingRelations();
+    }
+    static std::vector<std::string> generateTotalityConjectures(const Conjecturer& c) {
+        return c.generateTotalityConjectures();
+    }
+
+    // ---- Open premise argument / typed second conjecture ----
+    static bool openPremiseArgumentQualifies(const Conjecturer& c, const IntConjBuf& chain,
+                                             const IntDefSetMap& chainDefSets, int16_t arg,
+                                             const IntConnMap& anchorMap) {
+        return c.openPremiseArgumentQualifies(chain, chainDefSets, arg, anchorMap);
+    }
+    static int anchorArgCount(const Conjecturer& c) { return c.anchorDefSetsInt_.count; }
+
+    // ---- Fold of equal statements ----
+    static void declareCommutative(Conjecturer& c, const std::vector<std::string>& names) {
+        c.config_.parameters.commutative_operators = names;
+        c.resolveCommutativeOperators();
+    }
+    static std::vector<int16_t> commutativeAnchorIds(const Conjecturer& c) { return c.commutativeAnchorIds_; }
+    static std::string equivalenceKey(const Conjecturer& c, const std::string& conj) {
+        return c.equivalenceKey(conj);
+    }
+    static int foldEquivalentConjectures(const Conjecturer& c, std::vector<std::string>& pool) {
+        return c.foldEquivalentConjectures(pool);
+    }
+    static bool qualifiesForTypedSecondConjecture(const Conjecturer& c, const std::string& conj) {
+        return c.qualifiesForTypedSecondConjecture(conj);
+    }
+    static std::string buildTypedSecondConjecture(const Conjecturer& c, const std::string& conj) {
+        return c.buildTypedSecondConjecture(conj);
+    }
+    static std::vector<bool> falseForUnrelated(const Conjecturer& c, const std::string& name) {
+        return c.unrelatedArgumentsOf(name).falseFor;
+    }
+    static std::vector<bool> trueForUnrelated(const Conjecturer& c, const std::string& name) {
+        return c.unrelatedArgumentsOf(name).trueFor;
+    }
+    static void unrelatedVariables(const Conjecturer& c, const std::string& formula,
+                                   std::set<std::string>& falseFor, std::set<std::string>& trueFor) {
+        TreeGuard tree(ce::parseExpr(formula));
+        c.unrelatedVariables(tree.root, falseFor, trueFor);
+    }
+    // Forget the entries of `names` and analyse `name` again.
+    static void reanalyzeUnrelatedArguments(Conjecturer& c, const std::string& name,
+                                            const std::vector<std::string>& names) {
+        for (const std::string& n : names) c.unrelatedArguments_.erase(n);
+        std::set<std::string> inProgress;
+        c.analyzeUnrelatedArguments(name, inProgress);
+    }
+    static bool hasUnrelatedArguments(const Conjecturer& c, const std::string& name) {
+        return c.unrelatedArguments_.count(name) != 0;
+    }
+    static bool conclusionNamesUntypedVariable(const Conjecturer& c, const std::string& conj) {
+        return c.conclusionNamesUntypedVariable(conj);
+    }
+    static int dropUntypedConclusions(const Conjecturer& c, std::vector<std::string>& pool) {
+        return c.dropUntypedConclusions(pool);
+    }
+
+    // ---- Relation rules ----
+    static void recomputeDefinitionWitnesses(Conjecturer& c) { c.computeDefinitionWitnesses(); }
+    static std::vector<std::string> definitionWitnessNames(const Conjecturer& c) {
+        std::vector<std::string> names;
+        for (const auto& entry : c.definitionWitnesses_) names.push_back(entry.first);
+        return names;
+    }
+    // "op[args] witnesses=w1,w2 sets=S1 functions=k1,k2" of a relation with a witness.
+    static std::string definitionWitness(const Conjecturer& c, const std::string& name) {
+        const Conjecturer::DefinitionWitness& w = c.definitionWitnesses_.at(name);
+        std::string text = w.op + "[" + ce::joinWithComma(w.args) + "] witnesses=";
+        std::vector<std::string> witnesses(w.witnesses.begin(), w.witnesses.end());
+        std::vector<std::string> sets(w.typingSets.begin(), w.typingSets.end());
+        std::vector<std::string> slots;
+        for (int k : w.functionSlots) slots.push_back(std::to_string(k));
+        return text + ce::joinWithComma(witnesses) + " sets=" + ce::joinWithComma(sets)
+             + " functions=" + ce::joinWithComma(slots) + " params=" + ce::joinWithComma(w.params);
+    }
+    static int anchorNumberSet(const Conjecturer& c) { return c.anchorNumberSet_; }
+    static void setAnchorDefinitionSet(Conjecturer& c, const std::string& position, const std::string& set) {
+        std::get<0>(c.anchor_.definition_sets.at(position)) = set;
+    }
+    static bool commutativeInputSlots(const Conjecturer& c, const std::string& name,
+                                      const std::vector<std::string>& args,
+                                      const std::vector<std::string>& anchorArgs, int& first, int& second) {
+        return c.commutativeInputSlots(name, args, anchorArgs, first, second);
+    }
+    static bool chainOfAtoms(const Conjecturer& c, const std::string& conj, std::vector<std::string>& anchorArgs,
+                             std::vector<std::string>& atoms) {
+        return c.chainOfAtoms(conj, anchorArgs, atoms);
+    }
+    static bool premiseSettledByDefinition(const Conjecturer& c, const std::string& conj) {
+        return c.premiseSettledByDefinition(conj);
+    }
+    static bool comparisonsOutnumberOperators(const Conjecturer& c, const std::string& conj) {
+        return c.comparisonsOutnumberOperators(conj);
+    }
+    static int dropRelationRuleViolations(const Conjecturer& c, std::vector<std::string>& pool, int& settled,
+                                          int& comparisons) {
+        return c.dropRelationRuleViolations(pool, settled, comparisons);
+    }
+
+    // ---- Settled shapes ----
+    static void declareOperatorConstants(Conjecturer& c, const std::vector<std::string>& units,
+                                         const std::vector<std::string>& zeros) {
+        c.config_.parameters.operator_units = units;
+        c.config_.parameters.operator_zeros = zeros;
+        c.resolveOperatorConstants();
+    }
+    static std::map<int, int> operatorUnits(const Conjecturer& c) { return c.operatorUnits_; }
+    static std::map<int, int> operatorZeros(const Conjecturer& c) { return c.operatorZeros_; }
+    static int settlingPremise(const Conjecturer& c, const std::string& atom, std::size_t skip,
+                               const std::vector<std::string>& atoms, std::size_t premiseCount,
+                               const std::vector<std::string>& anchorArgs) {
+        return c.settlingPremise(atom, skip, atoms, premiseCount, anchorArgs);
+    }
+    static bool holdsForEveryNumber(const Conjecturer& c, const std::string& atom,
+                                    const std::vector<std::string>& anchorArgs) {
+        return c.holdsForEveryNumber(atom, anchorArgs);
+    }
+    // 0 none, 1 universal conclusion, 2 universal premise, 3 witnessed conclusion.
+    static int settledShape(const Conjecturer& c, const std::string& conj) {
+        return (int)c.settledShape(conj);
+    }
+    static int dropSettledShapes(const Conjecturer& c, std::vector<std::string>& pool, int& universalConclusion,
+                                 int& universalPremise, int& witnessedConclusion) {
+        return c.dropSettledShapes(pool, universalConclusion, universalPremise, witnessedConclusion);
+    }
+    static void setExclusionPatterns(Conjecturer& c, const std::vector<std::string>& patterns) {
+        c.config_.patterns_to_exclude.clear();
+        for (const std::string& p : patterns) c.config_.patterns_to_exclude.emplace_back(p);
+    }
+    static bool holdsBarredPositivePremise(const Conjecturer& c, const std::string& conj) {
+        return c.holdsBarredPositivePremise(conj);
+    }
+    static int dropBarredPositivePremises(const Conjecturer& c, std::vector<std::string>& pool) {
+        return c.dropBarredPositivePremises(pool);
+    }
+    static void setAllowPositivePremise(Conjecturer& c, const std::string& name, bool allowed) {
+        const auto found = c.config_.data.find(name);
+        assert(found != c.config_.data.end() && "setAllowPositivePremise: an expression the batch does not define");
+        found->second.allow_positive_premise = allowed;
     }
 
     // ---- Template addon ----
@@ -360,12 +536,12 @@ public:
     }
 
     // ---- Post-existence filters ----
-    static bool passesMaxSizeAfterExistence(const Conjecturer& c, const std::string& conj,
+    static bool passesMaxSizeFinished(const Conjecturer& c, const std::string& conj,
                                              int leafCount) {
-        return c.passesMaxSizeAfterExistence(conj, leafCount);
+        return c.passesMaxSizeFinished(conj, leafCount);
     }
-    static bool passesComplexityAfterExistence(const Conjecturer& c, const std::string& conj) {
-        return c.passesComplexityAfterExistence(conj);
+    static bool passesComplexityFinished(const Conjecturer& c, const std::string& conj) {
+        return c.passesComplexityFinished(conj);
     }
     static bool passesMaxDistinctAnchorValuesPerType(const Conjecturer& c,
                                                       const std::string& conj) {
@@ -449,6 +625,95 @@ public:
     }
     static int16_t nameId(const Conjecturer& c, const std::string& name) {
         return c.nameMap_.lookup(name);
+    }
+
+    // ---- Equivalent literals (D-763) ----
+    static void switchEquivalenceRound(Conjecturer& c, bool on) { c.config_.parameters.equivalence_round = on; }
+    static void clearNumberSet(Conjecturer& c) { c.anchorNumberSet_ = 0; }
+    static bool readLiteralChain(const Conjecturer& c, const std::string& conj, std::vector<std::string>& anchorArgs,
+                                 std::vector<ChainLiteral>& premises, ChainLiteral& head) {
+        return c.readLiteralChain(conj, anchorArgs, premises, head);
+    }
+    static std::string smallestSpelling(const Conjecturer& c, const std::vector<ChainLiteral>& body,
+                                        const ChainLiteral& last, const std::vector<std::string>& anchorArgs) {
+        return c.smallestSpelling(body, last, anchorArgs);
+    }
+    static std::set<std::string> numberTypedVariables(const Conjecturer& c, const std::vector<ChainLiteral>& premises,
+                                                      const std::vector<std::string>& anchorArgs) {
+        return c.numberTypedVariables(premises, anchorArgs);
+    }
+    static std::string literalShape(const Conjecturer& c, const ChainLiteral& literal,
+                                    const std::vector<std::string>& anchorArgs, std::vector<std::string>& variables) {
+        return c.literalShape(literal, anchorArgs, variables);
+    }
+    static bool numberShape(const Conjecturer& c, const ChainLiteral& shape) { return c.numberShape(shape); }
+    static int numberConstantCount(const Conjecturer& c, const ChainLiteral& shape) {
+        return c.numberConstantCount(shape);
+    }
+    static std::string truthTable(const Conjecturer& c, const ChainLiteral& shape, int variables,
+                                  const FactTable& table) {
+        return c.truthTable(shape, variables, table);
+    }
+    static std::vector<EquivalenceMember> literalClasses(const Conjecturer& c, const std::vector<std::string>& pool,
+                                                         const std::set<std::string>& addons, const FactTable& table,
+                                                         int& shapeCount) {
+        return c.literalClasses(pool, addons, table, shapeCount);
+    }
+    static std::string lemmaRow(const Conjecturer& c, const ChainLiteral& premise, const ChainLiteral& head) {
+        return c.lemmaRow(premise, head);
+    }
+    static bool onBatchAnchor(const Conjecturer& c, const std::string& theorem, const std::set<std::string>& connected,
+                              std::string& mapped) {
+        return c.onBatchAnchor(theorem, connected, mapped);
+    }
+    static std::set<std::string> earlierTheoremKeys(const Conjecturer& c, const std::filesystem::path& file) {
+        return c.earlierTheoremKeys(file);
+    }
+    static FactTable readFactTable(const Conjecturer& c, const std::filesystem::path& folder) {
+        return c.readFactTable(folder);
+    }
+    static void writeEquivalenceCandidates(const Conjecturer& c, const std::vector<std::string>& pool,
+                                           const std::set<std::string>& addons, const std::filesystem::path& folder,
+                                           const FactTable& table) {
+        c.writeEquivalenceCandidates(pool, addons, folder, table);
+    }
+    static std::vector<EquivalenceMember> provedMergeRules(const Conjecturer& c,
+                                                           const std::vector<EquivalenceMember>& members,
+                                                           const std::vector<std::string>& roundTheorems,
+                                                           std::vector<std::pair<bool, bool>>& proved) {
+        return c.provedMergeRules(members, roundTheorems, proved);
+    }
+    static std::vector<Conjecturer::ParsedMergeRule> parsedRules(const std::vector<EquivalenceMember>& rules) {
+        std::vector<Conjecturer::ParsedMergeRule> parsed;
+        for (const EquivalenceMember& m : rules)
+            parsed.push_back({parseLiteralText(m.representative), parseLiteralText(m.member), m.correspondence,
+                              m.representative + "|" + m.member});
+        return parsed;
+    }
+    static int mapLiteral(const Conjecturer& c, ChainLiteral& literal, const std::vector<EquivalenceMember>& rules,
+                          const std::set<std::string>& typed, const std::vector<std::string>& anchorArgs) {
+        return c.mapLiteral(literal, parsedRules(rules), typed, anchorArgs);
+    }
+    static std::vector<std::string> mergeKeys(const Conjecturer& c, const std::string& conj,
+                                              const std::vector<EquivalenceMember>& rules, int& statingRule,
+                                              int& unchanged) {
+        const Conjecturer::MergeSpellings spellings = c.mergeSpellings(conj, parsedRules(rules));
+        statingRule = spellings.statingRule;
+        unchanged = spellings.unchanged;
+        return spellings.keys;
+    }
+    static std::vector<MergeDrop> mergeEquivalentRows(const Conjecturer& c, std::vector<std::string>& pool,
+                                                      const std::set<std::string>& addons,
+                                                      const std::vector<EquivalenceMember>& rules) {
+        return c.mergeEquivalentRows(pool, addons, rules);
+    }
+    static std::vector<std::string> bridgeRows(const Conjecturer& c, const std::vector<EquivalenceMember>& members,
+                                               const std::vector<std::pair<bool, bool>>& proved,
+                                               std::vector<std::string>& pool, std::vector<std::string>& added) {
+        return c.bridgeRows(members, proved, pool, added);
+    }
+    static bool mergeReadable(const Conjecturer& c, const std::string& row) {
+        return c.mergeReadable(row);
     }
 };
 
@@ -1211,7 +1476,7 @@ TEST(conjecturer, helper_connect_expression_sets_removed_args_vector_present) {
 // ctor_*  — Constructor smoke + accessors
 // ============================================================================
 // Each `Conjecturer{"Peano"}` ctor takes ~5-10 ms (loads
-// files/config/ConfigPeano.json from disk). Sharing across tests is
+// files/runs/main/configs/ConfigPeano.json from disk). Sharing across tests is
 // not supported by the harness's flat registry; each test pays the
 // ctor cost individually. Total ctor budget for the whole suite is
 // well under 1 s.
@@ -2279,16 +2544,23 @@ TEST(conjecturer, filter_expr_good_empty_rejected) {
 }
 
 
-// ---- exprGood2 (3 tests) ----
-// Final structural-approval gate. Bare `(in[1,2])` at nse=1 with
-// empty connectedMap passes (no inconsistency to flag); empty
-// string at nse=0 also passes vacuously; bare anchor at nse=0
-// fails (the anchor name itself triggers the operator-block
-// accounting check on the empty connectedMap).
+// ---- exprGood2 (4 tests) ----
+// Final structural-approval gate. Bare `(=[1,2])` at nse=1 with
+// empty connectedMap passes (no inconsistency to flag); bare
+// `(in[1,2])` fails, Peano using `in` zero times per conjecture
+// (`numbersGood`); empty string at nse=0 also passes vacuously;
+// bare anchor at nse=0 fails (the anchor name itself triggers the
+// operator-block accounting check on the empty connectedMap).
 
-TEST(conjecturer, filter_expr_good2_in_nse1_passes) {
+TEST(conjecturer, filter_expr_good2_equality_nse1_passes) {
     conj::Conjecturer c("Peano");
     ASSERT_TRUE(conj::testing::Friend::exprGood2(
+        c, "(=[1,2])", 1, conj::DefSetMap{}));
+}
+
+TEST(conjecturer, filter_expr_good2_count_zero_mpl_rejected) {
+    conj::Conjecturer c("Peano");
+    ASSERT_FALSE(conj::testing::Friend::exprGood2(
         c, "(in[1,2])", 1, conj::DefSetMap{}));
 }
 
@@ -2345,6 +2617,96 @@ TEST(conjecturer, filter_evaluate_operator_exprs2_no_operator_no_anchor_passes) 
 TEST(conjecturer, filter_evaluate_operator_exprs2_empty_passes) {
     conj::Conjecturer c("Peano");
     ASSERT_TRUE(conj::testing::Friend::evaluateOperatorExprs2(c, "", true));
+}
+
+// AnchorFTA[N,i0,s,+,*,i1,i2,id]: + is 4, * is 5, i1 (one) is 6. Two products
+// x * y = z, x * u = v share the entry x.
+TEST(conjecturer, filter_evaluate_operator_exprs2_bound_on_a_shared_entry_passes) {
+    conj::Conjecturer c("FTA");
+    // B9: x * y = z, x * u = v, 1 <= x, z <= v => y <= u. The bound 1 <= x
+    // compares an entry with a constant; the pairing does not judge it.
+    ASSERT_TRUE(conj::testing::Friend::evaluateOperatorExprs2(c,
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[9,12,13,5])"
+        "(>[](preorder[1,4,6,9])(>[](preorder[1,4,11,13])(preorder[1,4,10,12]))))))", true));
+}
+
+TEST(conjecturer, filter_evaluate_operator_exprs2_relation_within_one_term_refused) {
+    conj::Conjecturer c("FTA");
+    // x <= y relates two entries of the first product, not the two terms.
+    ASSERT_FALSE(conj::testing::Friend::evaluateOperatorExprs2(c,
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[9,12,13,5])"
+        "(>[](preorder[1,4,9,10])(>[](preorder[1,4,11,13])(preorder[1,4,10,12]))))))", true));
+}
+
+TEST(conjecturer, filter_evaluate_operator_exprs2_entry_against_output_refused) {
+    conj::Conjecturer c("FTA");
+    // y <= z relates an entry with a product: still refused, whatever the bound 1 <= y.
+    ASSERT_FALSE(conj::testing::Friend::evaluateOperatorExprs2(c,
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[9,12,13,5])"
+        "(>[](preorder[1,4,10,11])(>[](preorder[1,4,12,13])(preorder[1,4,6,10]))))))", true));
+}
+
+TEST(conjecturer, filter_evaluate_operator_exprs2_two_unconnected_terms_refused) {
+    conj::Conjecturer c("FTA");
+    // x + y = z, u + v = w, y <= u, z <= w => x <= u: the two sums share no
+    // argument; the relations alone join them (D-760).
+    ASSERT_FALSE(conj::testing::Friend::evaluateOperatorExprs2(c,
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[12,13,14](in3[12,13,14,4])"
+        "(>[](preorder[1,4,10,12])(>[](preorder[1,4,11,14])(preorder[1,4,9,12]))))))", true));
+}
+
+TEST(conjecturer, filter_evaluate_operator_exprs2_unconnected_terms_before_anchor_not_judged) {
+    conj::Conjecturer c("FTA");
+    // Without the anchor the connection is not judged: the same two sums with
+    // one relation between their results pass the other checks.
+    ASSERT_TRUE(conj::testing::Friend::evaluateOperatorExprs2(c,
+        "(>[9,10,11](in3[9,10,11,4])(>[12,13,14](in3[12,13,14,4])(preorder[1,4,11,14])))", false));
+}
+
+// ---- operatorTermsConnected (6 tests) ----
+
+TEST(conjecturer, filter_operator_terms_connected_shared_entry) {
+    // x * y = z, x * u = v share the entry x.
+    ASSERT_TRUE(conj::testing::Friend::operatorTermsConnected(
+        { {"9", "10", "11"}, {"9", "12", "13"} }, {}));
+}
+
+TEST(conjecturer, filter_operator_terms_connected_shared_result) {
+    // x * y = z, u * v = z share the result z.
+    ASSERT_TRUE(conj::testing::Friend::operatorTermsConnected(
+        { {"9", "10", "11"}, {"12", "13", "11"} }, {}));
+}
+
+TEST(conjecturer, filter_operator_terms_connected_shared_constant) {
+    // s(x) = 1, s(y) = 1 share the constant 1 (anchor argument 6).
+    ASSERT_TRUE(conj::testing::Friend::operatorTermsConnected(
+        { {"9", "6"}, {"10", "6"} }, {}));
+}
+
+TEST(conjecturer, filter_operator_terms_connected_two_unrelated_terms_refused) {
+    // x + y = z, u + v = w share nothing.
+    ASSERT_FALSE(conj::testing::Friend::operatorTermsConnected(
+        { {"9", "10", "11"}, {"12", "13", "14"} }, {}));
+    // A third term joined to the first leaves the second alone.
+    ASSERT_FALSE(conj::testing::Friend::operatorTermsConnected(
+        { {"9", "10", "11"}, {"12", "13", "14"}, {"11", "15", "16"} }, {}));
+}
+
+TEST(conjecturer, filter_operator_terms_connected_equality_premise_identifies) {
+    // s(x) = y, s(z) = u with the premise x = z: one node, so connected.
+    ASSERT_TRUE(conj::testing::Friend::operatorTermsConnected(
+        { {"9", "10"}, {"11", "12"} }, { {"9", "11"} }));
+    // Through a chain of two equalities as well.
+    ASSERT_TRUE(conj::testing::Friend::operatorTermsConnected(
+        { {"9", "10"}, {"11", "12"} }, { {"9", "13"}, {"13", "12"} }));
+    // An equality between other arguments joins nothing.
+    ASSERT_FALSE(conj::testing::Friend::operatorTermsConnected(
+        { {"9", "10"}, {"11", "12"} }, { {"13", "14"} }));
+}
+
+TEST(conjecturer, filter_operator_terms_connected_fewer_than_two_atoms) {
+    ASSERT_TRUE(conj::testing::Friend::operatorTermsConnected({}, {}));
+    ASSERT_TRUE(conj::testing::Friend::operatorTermsConnected({ {"9", "10", "11"} }, {}));
 }
 
 
@@ -2459,34 +2821,34 @@ TEST(conjecturer, filter_check_def_sets_prior_unknown_type_passes) {
 }
 
 
-// ---- passesMaxSizeAfterExistence (3 tests) ----
-// Per-expression `max_size_expression_after_existence` cap. Reject
+// ---- passesMaxSizeFinished (3 tests) ----
+// Per-expression `max_size_expression_finished` cap. Reject
 // if any leaf's cap is below `leafCount`. Anchor's cap is generous
 // so leafCount=1 passes; chain shape with leafCount=2 also passes;
 // extreme leafCount=100 exceeds every per-expression cap and is
 // rejected.
 
-TEST(conjecturer, filter_passes_max_size_after_existence_anchor_only_passes) {
+TEST(conjecturer, filter_passes_max_size_finished_anchor_only_passes) {
     conj::Conjecturer c("Peano");
-    ASSERT_TRUE(conj::testing::Friend::passesMaxSizeAfterExistence(
+    ASSERT_TRUE(conj::testing::Friend::passesMaxSizeFinished(
         c, "(AnchorPeano[1,2,3,4,5,6])", 1));
 }
 
-TEST(conjecturer, filter_passes_max_size_after_existence_simple_predicate_passes) {
+TEST(conjecturer, filter_passes_max_size_finished_simple_predicate_passes) {
     conj::Conjecturer c("Peano");
-    ASSERT_TRUE(conj::testing::Friend::passesMaxSizeAfterExistence(
+    ASSERT_TRUE(conj::testing::Friend::passesMaxSizeFinished(
         c, "(>[1,2](AnchorPeano[1,2,3,4,5,6])(in[1,2]))", 2));
 }
 
-TEST(conjecturer, filter_passes_max_size_after_existence_high_leaf_count_rejected) {
+TEST(conjecturer, filter_passes_max_size_finished_high_leaf_count_rejected) {
     conj::Conjecturer c("Peano");
     // leafCount=100 exceeds every per-expression cap.
-    ASSERT_FALSE(conj::testing::Friend::passesMaxSizeAfterExistence(
+    ASSERT_FALSE(conj::testing::Friend::passesMaxSizeFinished(
         c, "(in[1,2])", 100));
 }
 
 
-// ---- passesComplexityAfterExistence (3 tests; positive only) ----
+// ---- passesComplexityFinished (3 tests; positive only) ----
 // All hand-synthesized inputs PASS — the post-D-23 3-condition rule
 // (complexity > T-cap AND arity_sum > T-cap AND a T-typed anchor
 // slot in non-anchor leaves) is hard to trigger from synthetic
@@ -2498,25 +2860,25 @@ TEST(conjecturer, filter_passes_max_size_after_existence_high_leaf_count_rejecte
 // the conjecturer's combine loop and rejected post-attach).
 // SwDD chapter notes this filter as smoke-only at the unit level.
 
-TEST(conjecturer, filter_passes_complexity_after_existence_anchor_alone_passes) {
+TEST(conjecturer, filter_passes_complexity_finished_anchor_alone_passes) {
     conj::Conjecturer c("Peano");
     // Anchor has 0 quantifier layers, no leaves; vacuously passes.
-    ASSERT_TRUE(conj::testing::Friend::passesComplexityAfterExistence(
+    ASSERT_TRUE(conj::testing::Friend::passesComplexityFinished(
         c, "(AnchorPeano[1,2,3,4,5,6])"));
 }
 
-TEST(conjecturer, filter_passes_complexity_after_existence_simple_predicate_passes) {
+TEST(conjecturer, filter_passes_complexity_finished_simple_predicate_passes) {
     conj::Conjecturer c("Peano");
-    ASSERT_TRUE(conj::testing::Friend::passesComplexityAfterExistence(
+    ASSERT_TRUE(conj::testing::Friend::passesComplexityFinished(
         c, "(>[1,2](AnchorPeano[1,2,3,4,5,6])(in[1,2]))"));
 }
 
-TEST(conjecturer, filter_passes_complexity_after_existence_three_in3_passes) {
+TEST(conjecturer, filter_passes_complexity_finished_three_in3_passes) {
     conj::Conjecturer c("Peano");
     // Three in3 leaves (arity_sum = 12, > cap 8) + a (1)-slot value
     // (2 = i0) in a leaf — but complexity is only 1 (single `(>[`)
     // so the 3-condition AND-rule doesn't fire. Passes.
-    ASSERT_TRUE(conj::testing::Friend::passesComplexityAfterExistence(
+    ASSERT_TRUE(conj::testing::Friend::passesComplexityFinished(
         c, "(>[7,8,9](AnchorPeano[1,2,3,4,5,6])(in3[2,7,8,4])(in3[6,9,8,4])(in3[7,9,8,4]))"));
 }
 
@@ -2564,19 +2926,17 @@ TEST(conjecturer, filter_passes_max_distinct_anchor_values_one_slot_per_leaf_pas
 }
 
 
-// ---- passesInPremiseFilter (positive + negative coverage on every rule) ----
+// ---- passesInPremiseFilter (positive + negative coverage) ----
 //
 // `disintegrateImplication` parses `(>[bvs](A)(B))` as {body=A,
 // head=B}, recursing into B if it is itself a `>[...]`. To get
-// chainTuples = {Anchor, in_premise_1, in_premise_2, ...} (so the
-// cnt-shape rules can fire), the conjecture must be NESTED:
+// chainTuples = {Anchor, in_premise_1, in_premise_2, ...}, the
+// conjecture must be NESTED:
 //   `(>[bvs](Anchor)(>[](p1)(>[](p2)(head))))` -> chain = [Anchor,
 //   p1, p2], head.
 // Flat shapes like `(>[bvs](Anchor)(p1)(p2)(head))` parse as
 // {body=Anchor, head=p1} (everything past p1 is dropped or rejected
-// by the parser) and don't exercise the cnt-shape rules. Tests
-// below use the nested form so deletions of any single allow-rule
-// are detectable.
+// by the parser) and would not reach the premises under test.
 
 TEST(conjecturer, filter_passes_in_premise_no_in_short_circuits_passes) {
     conj::Conjecturer c("Peano");
@@ -2624,67 +2984,47 @@ TEST(conjecturer, filter_passes_in_premise_d23_anchor_only_in_head_passes) {
         c, "(>[](AnchorPeano[1,2,3,4,5,6])(in[2,1]))"));
 }
 
-TEST(conjecturer, filter_passes_in_premise_cnt1_existence_head_passes) {
+// The filter keeps no rule on how many premises carry `in[...]` or where
+// a typing premise stands: the configuration decides that
+// (D-645). Each shape below was
+// rejected by a removed rule and passes now.
+
+TEST(conjecturer, filter_passes_in_premise_lone_typing_premise_passes) {
     conj::Conjecturer c("Peano");
-    // RULE 1: cnt==1 + head is an existence form `!(>[...]...)`.
-    // Nested shape: chain = [Anchor, in[7,1]], head = !(>[8]...).
-    // Deleting rule 1 makes this fall through to a default reject.
+    // FTA discovery's A1 shape: the typing premise is the only premise and
+    // types the head's variable, `v ∈ N ⇒ 0 ≤ v`. Chain = [Anchor,
+    // in[7,1]], head = preorder[1,4,2,7].
+    ASSERT_TRUE(conj::testing::Friend::passesInPremiseFilter(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(preorder[1,4,2,7])))"));
+}
+
+TEST(conjecturer, filter_passes_in_premise_lone_typing_premise_existence_head_passes) {
+    conj::Conjecturer c("Peano");
+    // A lone typing premise before an existence head.
     ASSERT_TRUE(conj::testing::Friend::passesInPremiseFilter(
         c, "(>[7](AnchorPeano[1,2,3,4,5,6])(>[](in[7,1])!(>[8](in[8,1])(=[7,8]))))"));
 }
 
-TEST(conjecturer, filter_passes_in_premise_cnt1_non_existence_head_rejected) {
+TEST(conjecturer, filter_passes_in_premise_unshared_typing_premises_pass) {
     conj::Conjecturer c("Peano");
-    // Complementary rejecting fixture for rule 1: cnt==1 but head is
-    // a non-existence form (positive equality). Rule 1 fails (head
-    // shape doesn't match `!(>[...]...)`), no other rule applies
-    // -> REJECT. Re-broadening rule 1 to "cnt==1 with ANY head" lets
-    // this test slip through.
-    ASSERT_FALSE(conj::testing::Friend::passesInPremiseFilter(
-        c, "(>[7](AnchorPeano[1,2,3,4,5,6])(>[](in[7,1])(=[3,4])))"));
-}
-
-TEST(conjecturer, filter_passes_in_premise_cnt2_negated_passes) {
-    conj::Conjecturer c("Peano");
-    // RULE 2: cnt==2 + at least one of the two non-anchor premises
-    // is negated. Nested shape: chain = [Anchor, in[7,1], !(in[8,1])],
-    // head = (=[3,4]). Deleting rule 2 makes this fall through to
-    // rule 3 (which fails — the in-premise's first arg doesn't
-    // appear in head =[3,4] or in the other negated premise).
+    // Two positive typing premises whose variables appear nowhere else.
     ASSERT_TRUE(conj::testing::Friend::passesInPremiseFilter(
-        c, "(>[7,8](AnchorPeano[1,2,3,4,5,6])(>[](in[7,1])(>[]!(in[8,1])(=[3,4]))))"));
-}
-
-TEST(conjecturer, filter_passes_in_premise_cnt2_neutralisation_passes) {
-    conj::Conjecturer c("Peano");
-    // RULE 3: cnt==2, both positive, in-premise's first arg appears
-    // elsewhere (here arg 7 of in[7,1] appears in head =[7,8]).
-    // Nested shape: chain = [Anchor, in[7,1], in[8,1]], head =
-    // (=[7,8]). Deleting rule 3 (the "neutralisation" allow-rule)
-    // makes this fall through and reject — the regression detector
-    // for rule 3 specifically.
-    ASSERT_TRUE(conj::testing::Friend::passesInPremiseFilter(
-        c, "(>[7,8](AnchorPeano[1,2,3,4,5,6])(>[](in[7,1])(>[](in[8,1])(=[7,8]))))"));
-}
-
-TEST(conjecturer, filter_passes_in_premise_cnt2_no_neutralisation_rejected) {
-    conj::Conjecturer c("Peano");
-    // cnt==2, both positive, NO neutralisation: in-premise's first
-    // args (7, 8) do NOT appear in head =[9,10]. Rules 2 + 3 both
-    // fail -> REJECT. The complementary case to neutralisation_passes:
-    // re-adding a too-permissive rule 3 would let this pass.
-    ASSERT_FALSE(conj::testing::Friend::passesInPremiseFilter(
         c, "(>[7,8,9,10](AnchorPeano[1,2,3,4,5,6])(>[](in[7,1])(>[](in[8,1])(=[9,10]))))"));
 }
 
-TEST(conjecturer, filter_passes_in_premise_cnt3_rejected) {
+TEST(conjecturer, filter_passes_in_premise_three_typing_premises_pass) {
     conj::Conjecturer c("Peano");
-    // RULE: cnt >= 3 is rejected unconditionally.
-    // Nested shape: chain = [Anchor, in[7,1], in[8,1], in[9,1]],
-    // head = (=[7,8]). Even though rule 3 (neutralisation) would
-    // accept (7 appears in head), cnt >= 3 short-circuits to reject.
-    ASSERT_FALSE(conj::testing::Friend::passesInPremiseFilter(
+    // Three typing premises.
+    ASSERT_TRUE(conj::testing::Friend::passesInPremiseFilter(
         c, "(>[7,8,9](AnchorPeano[1,2,3,4,5,6])(>[](in[7,1])(>[](in[8,1])(>[](in[9,1])(=[7,8])))))"));
+}
+
+TEST(conjecturer, filter_passes_in_premise_anchor_membership_beside_typing_premise_rejected) {
+    conj::Conjecturer c("Peano");
+    // The anchor-membership check still rejects `i0 ∈ N` (2 = i0, 1 = N)
+    // beside a genuine typing premise.
+    ASSERT_FALSE(conj::testing::Friend::passesInPremiseFilter(
+        c, "(>[7](AnchorPeano[1,2,3,4,5,6])(>[](in[7,1])(>[](in[2,1])(=[7,2]))))"));
 }
 
 
@@ -3545,43 +3885,643 @@ TEST(conjecturer, reform_reformulate_operator_head_negated_in_passthrough) {
     ASSERT_EQ(r.size(), src.size());
 }
 
+// ---- Slot rules at the anchor step (7 tests) ----
+// AnchorPeano[N,i0,s,+,*,i1]: N 1, i0 2, s 3, + 4, * 5, i1 6. The chain
+// `(>[2](in3[1,2,3,4])(=[3,2]))` leaves 1, 3 (numbers) and 4 (the operation) open.
 
-// ---- triggersExistenceReformulation (5 tests) ----
-// Returns `true` only when the ungrounded-operator-head filter
-// rejection hits AND the candidate qualifies for existence
-// reformulation. None of these flat-shape inputs qualify on Peano;
-// all return false.
+namespace {
+conj::SlotValueRule slotRule(bool only, std::vector<int> values) {
+    conj::SlotValueRule rule;
+    rule.only = only;
+    rule.values = std::move(values);
+    return rule;
+}
+}  // namespace
 
-TEST(conjecturer, reform_triggers_existence_reformulation_simple_no_trigger) {
+TEST(conjecturer, slot_domains_intersect_the_rules_of_every_slot) {
     conj::Conjecturer c("Peano");
-    ASSERT_FALSE(conj::testing::Friend::triggersExistenceReformulation(
-        c, "(>[1,2](AnchorPeano[1,2,3,4,5,6])(in[1,2]))"));
+    // in3 slot 1 never i0; = slot 1 never i1; in3 slot 4 only *.
+    conj::testing::Friend::setSlotRules(c, {{"in3", {{1, slotRule(false, {2})}, {4, slotRule(true, {5})}}},
+                                            {"=", {{1, slotRule(false, {6})}}}}, {});
+    const std::string chain = "(>[2](in3[1,2,3,4])(=[3,2]))";
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains domains{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, domains));
+    // 1 is a number in in3 slot 1: i1 only (i0 barred); it may stay open.
+    ASSERT_EQ(domains.anchorValues[1], 1u << 6);
+    ASSERT_TRUE(domains.mayStayOpen[1]);
+    // 3 is in in3 slot 3 (no rule) and = slot 1 (never i1): i0 only.
+    ASSERT_EQ(domains.anchorValues[3], 1u << 2);
+    // 4, the operation, may only become *, never a variable.
+    ASSERT_EQ(domains.anchorValues[4], 1u << 5);
+    ASSERT_FALSE(domains.mayStayOpen[4]);
 }
 
-TEST(conjecturer, reform_triggers_existence_reformulation_anchor_alone_no_trigger) {
+TEST(conjecturer, slot_domains_refuse_a_chain_with_no_admissible_value) {
     conj::Conjecturer c("Peano");
-    ASSERT_FALSE(conj::testing::Friend::triggersExistenceReformulation(
-        c, "(AnchorPeano[1,2,3,4,5,6])"));
+    // in3 slot 4 only s: s takes one number, so the operation 4 has no
+    // admissible anchor argument of its type and may not stay a variable.
+    conj::testing::Friend::setSlotRules(c, {{"in3", {{4, slotRule(true, {3})}}}}, {});
+    const std::string chain = "(>[2](in3[1,2,3,4])(=[3,2]))";
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains domains{};
+    ASSERT_FALSE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, domains));
 }
 
-TEST(conjecturer, reform_triggers_existence_reformulation_with_in2_no_trigger) {
+TEST(conjecturer, slot_domains_refuse_a_bound_argument_in_an_only_slot) {
     conj::Conjecturer c("Peano");
-    ASSERT_FALSE(conj::testing::Friend::triggersExistenceReformulation(
-        c, "(>[1,2,3](AnchorPeano[1,2,3,4,5,6])(in2[1,2,3]))"));
+    // = slot 2 only i0: the bound 2 sits there, a variable where only i0 may.
+    conj::testing::Friend::setSlotRules(c, {{"=", {{2, slotRule(true, {2})}}}}, {});
+    const std::string chain = "(>[2](in3[1,2,3,4])(=[3,2]))";
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(c, conj::testing::Friend::findArgMap(c, chain));
+    conj::testing::Friend::AnchorSlotDomains domains{};
+    ASSERT_FALSE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, domains));
 }
 
-TEST(conjecturer, reform_triggers_existence_reformulation_two_premises_no_trigger) {
+TEST(conjecturer, slot_domains_restrict_the_anchor_maps_in_order) {
     conj::Conjecturer c("Peano");
-    ASSERT_FALSE(conj::testing::Friend::triggersExistenceReformulation(
-        c, "(>[1,2,7](AnchorPeano[1,2,3,4,5,6])(in[7,1])(in[1,2]))"));
+    const std::string chain = "(>[2](in3[1,2,3,4])(=[3,2]))";
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(c, conj::testing::Friend::findArgMap(c, chain));
+    const auto& anchor = conj::testing::Friend::anchorDefSets(c);
+    const auto mm = conj::testing::Friend::createMapAnchor(conj::testing::Friend::determineLeftSideBoundary(c),
+                                                           conj::testing::Friend::determineRightSideBoundary(c));
+    std::vector<conj::IntConnMap> all;
+    conj::testing::Friend::makeAllConnectionMapsInt(c, defSets, anchor, true, mm, all);
+    // in3 slot 4 only +: the operation 4 becomes the anchor's + (4), never * or a variable.
+    conj::testing::Friend::setSlotRules(c, {{"in3", {{4, slotRule(true, {4})}}}}, {});
+    conj::testing::Friend::AnchorSlotDomains domains{};
+    ASSERT_TRUE(conj::testing::Friend::anchorSlotDomainsInt(c, buf, defSets, domains));
+    std::vector<conj::IntConnMap> restricted;
+    conj::testing::Friend::makeAllConnectionMapsInt(c, defSets, anchor, true, mm, restricted, &domains);
+    const int shift = conj::testing::Friend::anchorArgCount(c);
+    std::vector<conj::IntConnMap> expected;
+    for (const auto& m : all) {
+        if (m.map[4 + shift] == 4) expected.push_back(m);
+    }
+    ASSERT_TRUE(!expected.empty() && expected.size() < all.size());
+    ASSERT_EQ(restricted.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        ASSERT_EQ(restricted[i].maxArg, expected[i].maxArg);
+        for (int a = 0; a <= expected[i].maxArg; ++a) ASSERT_EQ(restricted[i].map[a], expected[i].map[a]);
+    }
 }
 
-TEST(conjecturer, reform_triggers_existence_reformulation_eq_head_no_trigger) {
+TEST(conjecturer, slot_domains_leave_no_map_when_a_block_is_empty) {
     conj::Conjecturer c("Peano");
-    ASSERT_FALSE(conj::testing::Friend::triggersExistenceReformulation(
-        c, "(>[1,2](AnchorPeano[1,2,3,4,5,6])(=[1,2]))"));
+    const std::string chain = "(>[2](in3[1,2,3,4])(=[3,2]))";
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(c, conj::testing::Friend::findArgMap(c, chain));
+    const auto mm = conj::testing::Friend::createMapAnchor(conj::testing::Friend::determineLeftSideBoundary(c),
+                                                           conj::testing::Friend::determineRightSideBoundary(c));
+    conj::testing::Friend::AnchorSlotDomains domains{};
+    for (int a = 0; a < conj::MAX_CONJ_ARGS * 2; ++a) {
+        domains.anchorValues[a] = 0xFFFFFFFFu;
+        domains.mayStayOpen[a] = true;
+    }
+    domains.anchorValues[4] = 0;          // the operation may become nothing
+    domains.mayStayOpen[4] = false;
+    std::vector<conj::IntConnMap> out;
+    conj::testing::Friend::makeAllConnectionMapsInt(c, defSets, conj::testing::Friend::anchorDefSets(c), true, mm,
+                                                     out, &domains);
+    ASSERT_TRUE(out.empty());
 }
 
+TEST(conjecturer, uniform_slots_agree_on_one_object) {
+    conj::Conjecturer c("Peano");
+    conj::testing::Friend::setSlotRules(c, {}, {{"in3", {4}}});
+    const std::string chain = "(>[1,2,3](in3[1,2,3,4])(>[5](in3[1,5,3,6])(=[2,5])))";
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const int shift = conj::testing::Friend::anchorArgCount(c);
+    conj::IntConnMap anchorMap{};
+    anchorMap.maxArg = (int16_t)(shift + 16);
+    for (int16_t k = 0; k <= anchorMap.maxArg; ++k) anchorMap.map[k] = k;
+    anchorMap.map[4 + shift] = 4;         // both operations become +
+    anchorMap.map[6 + shift] = 4;
+    ASSERT_TRUE(conj::testing::Friend::uniformSlotsAgreeInt(c, buf, anchorMap));
+    anchorMap.map[6 + shift] = 5;         // one +, one *
+    ASSERT_FALSE(conj::testing::Friend::uniformSlotsAgreeInt(c, buf, anchorMap));
+    anchorMap.map[6 + shift] = (int16_t)(6 + shift);   // one + and one variable
+    ASSERT_FALSE(conj::testing::Friend::uniformSlotsAgreeInt(c, buf, anchorMap));
+}
+
+TEST(conjecturer, uniform_slots_without_a_rule_always_agree) {
+    conj::Conjecturer c("Peano");
+    const std::string chain = "(>[1,2,3](in3[1,2,3,4])(>[5](in3[1,5,3,6])(=[2,5])))";
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const int shift = conj::testing::Friend::anchorArgCount(c);
+    conj::IntConnMap anchorMap{};
+    anchorMap.maxArg = (int16_t)(shift + 16);
+    for (int16_t k = 0; k <= anchorMap.maxArg; ++k) anchorMap.map[k] = k;
+    anchorMap.map[4 + shift] = 4;
+    anchorMap.map[6 + shift] = 5;
+    ASSERT_TRUE(conj::testing::Friend::uniformSlotsAgreeInt(c, buf, anchorMap));
+}
+
+// ---- openPremiseArgumentQualifies (5 tests) ----
+// The chain `(>[2](in3[1,2,3,4])(=[3,2]))` leaves 1, 3, 4 open: 1 only in
+// the in3 premise (the candidate open premise argument), 3 shared with the
+// head, 4 the operation slot.
+
+// The anchor map leaves every chain argument where it is, except that
+// `operation` (a chain id, 0 for none) is mapped onto anchor position
+// `target`.
+static bool openQualifies(const conj::Conjecturer& c, const std::string& chain, int16_t arg,
+                          int16_t operation = 0, int16_t target = 0) {
+    const auto buf = conj::testing::Friend::encodeExpr(c, chain);
+    const auto defSets = conj::testing::Friend::encodeDefSetMap(
+        c, conj::testing::Friend::findArgMap(c, chain));
+    const int anchorCount = conj::testing::Friend::anchorArgCount(c);
+    conj::IntConnMap anchorMap{};
+    anchorMap.maxArg = (int16_t)(anchorCount + 16);
+    for (int16_t k = 0; k <= anchorMap.maxArg; ++k) anchorMap.map[k] = k;
+    if (operation > 0) anchorMap.map[anchorCount + operation] = target;
+    return conj::testing::Friend::openPremiseArgumentQualifies(c, buf, defSets, arg, anchorMap);
+}
+
+TEST(conjecturer, open_premise_argument_in_operator_premise_qualifies) {
+    conj::Conjecturer c("Peano");
+    ASSERT_TRUE(openQualifies(c, "(>[2](in3[1,2,3,4])(=[3,2]))", 1));
+}
+
+TEST(conjecturer, open_premise_argument_in_head_rejected) {
+    conj::Conjecturer c("Peano");
+    // 1 occurs only in the head: a head variable must be shared.
+    ASSERT_FALSE(openQualifies(c, "(>[2](in3[2,2,3,4])(=[3,1]))", 1));
+}
+
+TEST(conjecturer, open_premise_argument_in_two_atoms_rejected) {
+    conj::Conjecturer c("Peano");
+    // 1 occurs in the premise and the head: an unbound shared argument is the
+    // anchor-mapped variant's job, not an open premise argument.
+    ASSERT_FALSE(openQualifies(c, "(>[](in3[1,2,3,4])(=[1,2]))", 1));
+}
+
+TEST(conjecturer, open_premise_argument_in_relation_premise_rejected) {
+    conj::Conjecturer c("Peano");
+    // 1 occurs only in an equality premise: a relation types nothing.
+    ASSERT_FALSE(openQualifies(c, "(>[2](=[1,2])(in2[2,3,5]))", 1));
+}
+
+TEST(conjecturer, open_premise_argument_not_element_typed_rejected) {
+    conj::Conjecturer c("Peano");
+    // 4 is the operation slot (P(x(1)(x(1)(1)))), not an element.
+    ASSERT_FALSE(openQualifies(c, "(>[2](in3[1,2,3,4])(=[3,2]))", 4));
+}
+
+// ---- open argument and declared commutative operators (5 tests) ----
+// AnchorPeano[N,i0,s,+,*,i1]: + is anchor position 4, * position 5.
+
+TEST(conjecturer, open_premise_argument_output_rejected) {
+    conj::Conjecturer c("Peano");
+    // 3 is the sum, only in the in3 premise: it would only state that 1
+    // and 2 are numbers.
+    ASSERT_FALSE(openQualifies(c, "(>[2](in3[1,2,3,4])(=[1,2]))", 3));
+}
+
+TEST(conjecturer, open_premise_argument_input_of_declared_operator_qualifies) {
+    conj::Conjecturer c("Peano");
+    conj::testing::Friend::declareCommutative(c, {"+"});
+    // 1 is an input of in3; its operation 4 maps onto the anchor's +.
+    ASSERT_TRUE(openQualifies(c, "(>[2](in3[1,2,3,4])(=[3,2]))", 1, 4, 4));
+}
+
+TEST(conjecturer, open_premise_argument_input_of_undeclared_operator_rejected) {
+    conj::Conjecturer c("Peano");
+    conj::testing::Friend::declareCommutative(c, {"*"});
+    // Only * is declared; the operation maps onto +.
+    ASSERT_FALSE(openQualifies(c, "(>[2](in3[1,2,3,4])(=[3,2]))", 1, 4, 4));
+}
+
+TEST(conjecturer, open_premise_argument_in2_input_rejected_when_declared) {
+    conj::Conjecturer c("Peano");
+    // 1 is the input of in2, which has no second input to trade places with.
+    ASSERT_TRUE(openQualifies(c, "(>[2](in2[1,2,3])(=[2,4]))", 1));
+    conj::testing::Friend::declareCommutative(c, {"+", "*"});
+    ASSERT_FALSE(openQualifies(c, "(>[2](in2[1,2,3])(=[2,4]))", 1));
+}
+
+TEST(conjecturer, commutative_operators_resolve_to_anchor_positions) {
+    conj::Conjecturer c("Peano");
+    ASSERT_TRUE(conj::testing::Friend::commutativeAnchorIds(c).empty());
+    conj::testing::Friend::declareCommutative(c, {"*", "+"});
+    ASSERT_EQ(conj::testing::Friend::commutativeAnchorIds(c), (std::vector<int16_t>{4, 5}));
+}
+
+// ---- the commutativity resolution shared with the prover (4 tests) ----
+
+TEST(conjecturer, shared_commutative_resolution_maps_names_to_anchor_positions) {
+    const std::vector<std::string> anchor = {"N", "i0", "s", "+", "*", "i1", "i2", "id"};
+    ASSERT_TRUE(ce::resolveOperatorAnchorPositions(anchor, {}).empty());
+    ASSERT_EQ(ce::resolveOperatorAnchorPositions(anchor, {"+"}), (std::vector<int16_t>{4}));
+    ASSERT_EQ(ce::resolveOperatorAnchorPositions(anchor, {"*", "+"}), (std::vector<int16_t>{4, 5}));
+}
+
+TEST(conjecturer, two_input_operation_slot_only_for_two_inputs_one_output_one_operation) {
+    // in3[a,b,c,op]: inputs 0 and 1, output 2, operation 3.
+    const int inputs[2] = {0, 1};
+    const int outputs[1] = {2};
+    int slot = -1;
+    ASSERT_TRUE(ce::twoInputOperationSlot(4, inputs, 2, outputs, 1, slot));
+    ASSERT_EQ(slot, 3);
+    // The int16_t index arrays of the int-encoded configuration.
+    const int16_t shortInputs[2] = {1, 3};
+    const int16_t shortOutputs[1] = {0};
+    ASSERT_TRUE(ce::twoInputOperationSlot(4, shortInputs, 2, shortOutputs, 1, slot));
+    ASSERT_EQ(slot, 2);
+    // No operation slot: one input (in2), no remaining slot, two remaining
+    // slots. The out-parameter stays untouched.
+    const int oneInput[1] = {0};
+    const int oneOutput[1] = {1};
+    slot = -7;
+    ASSERT_FALSE(ce::twoInputOperationSlot(3, oneInput, 1, oneOutput, 1, slot));
+    ASSERT_FALSE(ce::twoInputOperationSlot(3, inputs, 2, outputs, 1, slot));
+    ASSERT_FALSE(ce::twoInputOperationSlot(5, inputs, 2, outputs, 1, slot));
+    ASSERT_EQ(slot, -7);
+}
+
+// The law text is the row the run compile supplies (FTA1's two law rows,
+// byte for byte, and Peano's sum law).
+TEST(conjecturer, commutative_law_text_is_the_supplied_law_row) {
+    ASSERT_EQ(ce::commutativeLawText("AnchorFTA", 8, 4),
+        std::string("(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+                    "(>[9,10,11](in3[9,10,11,4])(in3[10,9,11,4])))"));
+    ASSERT_EQ(ce::commutativeLawText("AnchorFTA", 8, 5),
+        std::string("(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+                    "(>[9,10,11](in3[9,10,11,5])(in3[10,9,11,5])))"));
+    ASSERT_EQ(ce::commutativeLawText("AnchorPeano", 6, 4),
+        std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(in3[8,7,9,4])))"));
+}
+
+// A declared operator whose law is among the batch's conjectures is not in
+// force; one whose law is not is: FTA1 holds both laws, HWD1 neither, a batch
+// supplied only the sum law keeps the product; nothing declared, nothing
+// listed (D-804).
+TEST(conjecturer, commutative_positions_without_supplied_law) {
+    const std::string sumLaw = ce::commutativeLawText("AnchorFTA", 8, 4);
+    const std::string productLaw = ce::commutativeLawText("AnchorFTA", 8, 5);
+    const std::string other = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(in[9,1])))";
+    const int16_t declared[2] = { 4, 5 };
+    const std::vector<std::string> fta1 = { other, sumLaw, productLaw };
+    const std::vector<std::string> hwd1 = { other };
+    const std::vector<std::string> sumOnly = { sumLaw, other };
+    ASSERT_TRUE(ce::commutativePositionsWithoutSuppliedLaw("AnchorFTA", 8, declared, 2, fta1).empty());
+    ASSERT_EQ(ce::commutativePositionsWithoutSuppliedLaw("AnchorFTA", 8, declared, 2, hwd1),
+        (std::vector<int16_t>{4, 5}));
+    ASSERT_EQ(ce::commutativePositionsWithoutSuppliedLaw("AnchorFTA", 8, declared, 2, sumOnly),
+        (std::vector<int16_t>{5}));
+    ASSERT_TRUE(ce::commutativePositionsWithoutSuppliedLaw("AnchorFTA", 8, declared, 0, hwd1).empty());
+    // Another anchor's law text is no line of this batch's laws.
+    const std::vector<std::string> peanoLaw = { ce::commutativeLawText("AnchorPeano", 6, 4) };
+    ASSERT_EQ(ce::commutativePositionsWithoutSuppliedLaw("AnchorFTA", 8, declared, 1, peanoLaw),
+        (std::vector<int16_t>{4}));
+}
+
+// ---- equivalenceKey / foldEquivalentConjectures (6 tests) ----
+
+static const std::string kSumHeadFirst =
+    "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(=[9,7])))";
+static const std::string kSumHeadSecond =
+    "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[8,7,9,4])(=[9,7])))";
+
+TEST(conjecturer, fold_key_input_swap_equal_only_when_declared) {
+    conj::Conjecturer c("Peano");
+    ASSERT_NE(conj::testing::Friend::equivalenceKey(c, kSumHeadFirst),
+              conj::testing::Friend::equivalenceKey(c, kSumHeadSecond));
+    conj::testing::Friend::declareCommutative(c, {"+"});
+    ASSERT_EQ(conj::testing::Friend::equivalenceKey(c, kSumHeadFirst),
+              conj::testing::Friend::equivalenceKey(c, kSumHeadSecond));
+}
+
+TEST(conjecturer, fold_key_contrapositive_pair_equal) {
+    conj::Conjecturer c("Peano");
+    conj::testing::Friend::declareCommutative(c, {"+"});
+    const std::string row =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[]!(=[7,9])(=[8,2]))))";
+    const std::string contrapositive =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[]!(=[8,2])(=[7,9]))))";
+    ASSERT_EQ(conj::testing::Friend::equivalenceKey(c, row),
+              conj::testing::Friend::equivalenceKey(c, contrapositive));
+}
+
+TEST(conjecturer, fold_key_premise_order_irrelevant) {
+    conj::Conjecturer c("Peano");
+    conj::testing::Friend::declareCommutative(c, {"+"});
+    const std::string first =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[10](in3[9,7,10,5])(=[10,8]))))";
+    const std::string second =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,9,10](in3[9,7,10,5])(>[8](in3[7,8,9,4])(=[10,8]))))";
+    ASSERT_EQ(conj::testing::Friend::equivalenceKey(c, first),
+              conj::testing::Friend::equivalenceKey(c, second));
+}
+
+TEST(conjecturer, fold_key_of_non_chain_is_the_conjecture) {
+    conj::Conjecturer c("Peano");
+    conj::testing::Friend::declareCommutative(c, {"+"});
+    const std::string existence =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7]!(>[8](in[8,1])!(in2[8,7,3]))(=[7,2])))";
+    ASSERT_EQ(conj::testing::Friend::equivalenceKey(c, existence), existence);
+}
+
+TEST(conjecturer, fold_keeps_smallest_spelling_per_statement) {
+    conj::Conjecturer c("Peano");
+    conj::testing::Friend::declareCommutative(c, {"+"});
+    // A product: * is not declared, so this is a statement of its own.
+    const std::string other =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(=[9,7])))";
+    std::vector<std::string> pool = {kSumHeadSecond, other, kSumHeadFirst};
+    ASSERT_EQ(conj::testing::Friend::foldEquivalentConjectures(c, pool), 1);
+    std::vector<std::string> expected = {std::min(kSumHeadFirst, kSumHeadSecond), other};
+    std::sort(expected.begin(), expected.end());
+    ASSERT_EQ(pool, expected);
+}
+
+TEST(conjecturer, fold_without_declaration_keeps_pool) {
+    conj::Conjecturer c("Peano");
+    std::vector<std::string> pool = {kSumHeadFirst, kSumHeadSecond};
+    ASSERT_EQ(conj::testing::Friend::foldEquivalentConjectures(c, pool), 0);
+    ASSERT_EQ(pool, (std::vector<std::string>{kSumHeadFirst, kSumHeadSecond}));
+}
+
+// ---- bindOpenPremiseArgument (2 tests) ----
+
+TEST(conjecturer, open_bind_adds_argument_before_shared_binder) {
+    conj::Conjecturer c("Peano");
+    auto buf = conj::testing::Friend::encodeExpr(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[8](in3[7,8,2,4])(=[2,8])))");
+    conj::bindOpenPremiseArgument(buf);
+    ASSERT_EQ(conj::testing::Friend::decodeExpr(c, buf),
+              std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,8,2,4])(=[2,8])))"));
+}
+
+TEST(conjecturer, open_bind_adds_argument_after_earlier_mentioned_binder) {
+    conj::Conjecturer c("Peano");
+    auto buf = conj::testing::Friend::encodeExpr(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[8](in3[8,7,2,4])(=[8,2])))");
+    conj::bindOpenPremiseArgument(buf);
+    ASSERT_EQ(conj::testing::Friend::decodeExpr(c, buf),
+              std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[8,7](in3[8,7,2,4])(=[8,2])))"));
+}
+
+// ---- createReshuffledMirrored open-argument guard (1 test) ----
+
+TEST(conjecturer, open_mirror_with_unshared_variable_in_swapped_premise_empty) {
+    conj::Conjecturer c("Peano");
+    // The premise carrying the head's output 9 also holds 7, which no other
+    // element mentions; the mirror would leave 7 only in its head.
+    auto m = conj::testing::Friend::createReshuffledMirrored(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(in3[8,2,9,4])))", true);
+    ASSERT_EQ(m, std::string(""));
+}
+
+// ---- qualifiesForTypedSecondConjecture / buildTypedSecondConjecture (5 tests) ----
+
+TEST(conjecturer, typed_second_negated_insequence_premise_qualifies) {
+    conj::Conjecturer c("Peano");
+    ASSERT_TRUE(conj::testing::Friend::qualifiesForTypedSecondConjecture(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7]!(inSequence[1,7,3])(=[2,7])))"));
+}
+
+TEST(conjecturer, typed_second_positive_premise_rejected) {
+    conj::Conjecturer c("Peano");
+    ASSERT_FALSE(conj::testing::Friend::qualifiesForTypedSecondConjecture(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](inSequence[1,7,3])(=[2,7])))"));
+}
+
+TEST(conjecturer, typed_second_two_premises_rejected) {
+    conj::Conjecturer c("Peano");
+    ASSERT_FALSE(conj::testing::Friend::qualifiesForTypedSecondConjecture(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[]!(inSequence[1,7,3])(=[2,8]))))"));
+}
+
+TEST(conjecturer, typed_second_negated_relation_premise_rejected) {
+    conj::Conjecturer c("Peano");
+    // A negated equality is no definition of one variable.
+    ASSERT_FALSE(conj::testing::Friend::qualifiesForTypedSecondConjecture(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7]!(=[2,7])(in2[2,7,3])))"));
+}
+
+TEST(conjecturer, typed_second_builds_typing_first_negation_last) {
+    conj::Conjecturer c("Peano");
+    ASSERT_EQ(conj::testing::Friend::buildTypedSecondConjecture(
+                  c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7]!(inSequence[1,7,3])(=[2,7])))"),
+              std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(>[]!(inSequence[1,7,3])(=[2,7]))))"));
+}
+
+// ---- unrelated-object arguments / conclusionNamesUntypedVariable / dropUntypedConclusions (12 tests) ----
+// AnchorPeano[N,i0,s,+,*,i1]: N 1, i0 2, s 3, + 4.
+// AnchorFTA[N,i0,s,+,*,i1,i2,id]: N 1, i0 2, s 3, + 4, * 5, i1 6, i2 7.
+
+static const std::string kUntypedSuccessorBound =
+    "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9]!(preorder[1,4,8,9])(preorder[1,4,9,7]))))";
+
+TEST(conjecturer, untyped_arguments_of_atomic_expressions) {
+    conj::Conjecturer c("FTA");
+    ASSERT_EQ(conj::testing::Friend::falseForUnrelated(c, "="), (std::vector<bool>{true, true}));
+    ASSERT_EQ(conj::testing::Friend::trueForUnrelated(c, "="), (std::vector<bool>{false, false}));
+    ASSERT_EQ(conj::testing::Friend::falseForUnrelated(c, "in2"), (std::vector<bool>{true, true, true}));
+    ASSERT_EQ(conj::testing::Friend::trueForUnrelated(c, "in2"), (std::vector<bool>{false, false, false}));
+}
+
+TEST(conjecturer, untyped_arguments_of_defined_expressions) {
+    conj::Conjecturer c("FTA");
+    // preorder[N,+,n,m]: there is p in N with n + p = m.
+    ASSERT_EQ(conj::testing::Friend::falseForUnrelated(c, "preorder"), (std::vector<bool>{true, true, true, true}));
+    // fold[N,s,+,op,f,n,m,p]: N, n, m and p stand in relations; the function f only in
+    // premises of implications.
+    ASSERT_EQ(conj::testing::Friend::falseForUnrelated(c, "fold"),
+              (std::vector<bool>{true, false, false, false, false, true, true, true}));
+    // coprime[N,i0,s,*,a,b]: a universal implication, vacuous for such an object.
+    ASSERT_EQ(conj::testing::Friend::falseForUnrelated(c, "coprime"),
+              (std::vector<bool>{false, false, false, false, false, false}));
+    ASSERT_EQ(conj::testing::Friend::trueForUnrelated(c, "coprime"),
+              (std::vector<bool>{true, false, false, true, true, true}));
+    // Conjunctions: strictOrder[N,+,n,m], prime[N,+,*,i1,i2,p].
+    ASSERT_EQ(conj::testing::Friend::falseForUnrelated(c, "strictOrder"), (std::vector<bool>{true, true, true, true}));
+    ASSERT_EQ(conj::testing::Friend::falseForUnrelated(c, "prime"),
+              (std::vector<bool>{true, true, false, false, true, true}));
+}
+
+TEST(conjecturer, untyped_variables_of_an_existence_an_implication_and_a_negation) {
+    conj::Conjecturer c("FTA");
+    std::set<std::string> falseFor, trueFor;
+    conj::testing::Friend::unrelatedVariables(c, "!(>[p](in[p,N])!(in3[n,p,m,+]))", falseFor, trueFor);
+    ASSERT_EQ(falseFor, (std::set<std::string>{"+", "N", "m", "n"}));
+    ASSERT_TRUE(trueFor.empty());
+    // For all d in N: d = a. True when N is such an object; nothing proves it false.
+    conj::testing::Friend::unrelatedVariables(c, "(>[d](in[d,N])(=[d,a]))", falseFor, trueFor);
+    ASSERT_TRUE(falseFor.empty());
+    ASSERT_EQ(trueFor, (std::set<std::string>{"N"}));
+    conj::testing::Friend::unrelatedVariables(c, "!(in2[x,y,f])", falseFor, trueFor);
+    ASSERT_TRUE(falseFor.empty());
+    ASSERT_EQ(trueFor, (std::set<std::string>{"f", "x", "y"}));
+}
+
+TEST(conjecturer, untyped_analysis_fills_the_body_expressions_first) {
+    conj::Conjecturer c("FTA");
+    conj::testing::Friend::reanalyzeUnrelatedArguments(c, "fold", {"fold", "interval", "fXY"});
+    ASSERT_TRUE(conj::testing::Friend::hasUnrelatedArguments(c, "interval"));
+    ASSERT_TRUE(conj::testing::Friend::hasUnrelatedArguments(c, "fXY"));
+    ASSERT_EQ(conj::testing::Friend::falseForUnrelated(c, "fold"),
+              (std::vector<bool>{true, false, false, false, false, true, true, true}));
+}
+
+TEST(conjecturer, untyped_conclusion_variable_detected) {
+    conj::Conjecturer c("Peano");
+    // s(a) = b, not b <= c => c <= a: only the negated premise names c.
+    ASSERT_TRUE(conj::testing::Friend::conclusionNamesUntypedVariable(c, kUntypedSuccessorBound));
+    // The untyped original of a typed second conjecture: not s(i) = n => n = 0.
+    ASSERT_TRUE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7]!(inSequence[1,7,3])(=[2,7])))"));
+}
+
+TEST(conjecturer, totality_addon_types_the_totality_of_every_non_symmetric_relation) {
+    conj::Conjecturer c("FTA");
+    // preorder and strictOrder state symmetric false; =, bez1 and coprime state true.
+    // strictOrder has count 0 in this config and is formulated all the same.
+    ASSERT_TRUE(conj::testing::Friend::totalityQualifyingRelations(c)
+                == (std::vector<std::string>{"preorder", "strictOrder"}));
+    const std::string head = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])"
+                             "(>[9](in[9,1])(>[10](in[10,1])(>[]!";
+    // strictOrder is (preorder[N,+,n,m]) and !(=[n,m]): each plain row is followed by its trichotomy
+    // and its asymmetry, whose relation atom binds both numbers without typing premises.
+    const std::string anchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::vector<std::string> expected = {
+        head + "(preorder[1,4,9,10])(preorder[1,4,10,9])))))",
+        head + "(preorder[1,5,9,10])(preorder[1,5,10,9])))))",
+        head + "(strictOrder[1,4,9,10])(strictOrder[1,4,10,9])))))",
+        head + "(strictOrder[1,4,9,10])(>[]!(=[9,10])(strictOrder[1,4,10,9]))))))",
+        anchor + "(>[9,10](strictOrder[1,4,9,10])!(strictOrder[1,4,10,9])))",
+        head + "(strictOrder[1,5,9,10])(strictOrder[1,5,10,9])))))",
+        head + "(strictOrder[1,5,9,10])(>[]!(=[9,10])(strictOrder[1,5,10,9]))))))",
+        anchor + "(>[9,10](strictOrder[1,5,9,10])!(strictOrder[1,5,10,9])))"};
+    ASSERT_TRUE(conj::testing::Friend::generateTotalityConjectures(c) == expected);
+}
+
+TEST(conjecturer, strict_part_detection_needs_the_named_relation_and_the_inequality) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    ASSERT_TRUE(Friend::isStrictPartOfRelation(c, "strictOrder"));
+    ASSERT_FALSE(Friend::isStrictPartOfRelation(c, "preorder"));   // an existence, no conjunction
+    // Parts and arguments in either order.
+    Friend::setFullMpl(c, "strictOrder", "(&!(=[m,n])(preorder[N,+,m,n]))");
+    ASSERT_TRUE(Friend::isStrictPartOfRelation(c, "strictOrder"));
+    // The inequality compares the two inputs, negated.
+    Friend::setFullMpl(c, "strictOrder", "(&(preorder[N,+,n,m])!(=[n,N]))");
+    ASSERT_FALSE(Friend::isStrictPartOfRelation(c, "strictOrder"));
+    Friend::setFullMpl(c, "strictOrder", "(&(preorder[N,+,n,m])(=[n,m]))");
+    ASSERT_FALSE(Friend::isStrictPartOfRelation(c, "strictOrder"));
+    // The relation is used positively, over the two inputs.
+    Friend::setFullMpl(c, "strictOrder", "(&!(preorder[N,+,n,m])!(=[n,m]))");
+    ASSERT_FALSE(Friend::isStrictPartOfRelation(c, "strictOrder"));
+    Friend::setFullMpl(c, "strictOrder", "(&(preorder[N,+,n,n])!(=[n,m]))");
+    ASSERT_FALSE(Friend::isStrictPartOfRelation(c, "strictOrder"));
+    // A negated conjunction is no conjunction.
+    Friend::setFullMpl(c, "strictOrder", "!(&(preorder[N,+,n,m])!(=[n,m]))");
+    ASSERT_FALSE(Friend::isStrictPartOfRelation(c, "strictOrder"));
+    // preorder's body written out instead of named: plain rows only.
+    Friend::setFullMpl(c, "strictOrder", "(&!(>[p](in[p,N])!(in3[n,p,m,+]))!(=[n,m]))");
+    ASSERT_FALSE(Friend::isStrictPartOfRelation(c, "strictOrder"));
+    ASSERT_EQ(Friend::generateTotalityConjectures(c).size(), (size_t)4);
+    // The named relation must state symmetric false.
+    Friend::setFullMpl(c, "strictOrder", "(&(preorder[N,+,n,m])!(=[n,m]))");
+    Friend::setSymmetric(c, "preorder", true);
+    ASSERT_FALSE(Friend::isStrictPartOfRelation(c, "strictOrder"));
+}
+
+TEST(conjecturer, totality_addon_ignores_batch_rules_and_skips_symmetric_relations) {
+    // Peano: preorder never concludes there and stays apart from in; it is formulated anyway.
+    conj::Conjecturer peano("Peano");
+    const std::string head = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(>[8](in[8,1])(>[]!";
+    const std::vector<std::string> expected = {
+        head + "(preorder[1,4,7,8])(preorder[1,4,8,7])))))",
+        head + "(preorder[1,5,7,8])(preorder[1,5,8,7])))))"};
+    ASSERT_TRUE(conj::testing::Friend::generateTotalityConjectures(peano) == expected);
+    // A relation stating symmetric true is never formulated.
+    conj::Conjecturer c("FTA");
+    conj::testing::Friend::setSymmetric(c, "preorder", true);
+    conj::testing::Friend::setSymmetric(c, "strictOrder", true);
+    ASSERT_TRUE(conj::testing::Friend::totalityQualifyingRelations(c).empty());
+    ASSERT_TRUE(conj::testing::Friend::generateTotalityConjectures(c).empty());
+}
+
+TEST(conjecturer, theorems_folder_cleanup_keeps_run_records_and_batch_lists) {
+    // The run's theorem records and every earlier batch's kept lists survive a later batch's cleanup.
+    for (const char* kept : {"theorems.txt", "compiled_theorems.txt", "compressed_out_theorems.txt",
+                             "externally_provided_theorems.txt", "compressed_external_theorems.txt",
+                             "vacuous_theorems.txt",
+                             "conjectures_FTA1.txt", "filtered_conjectures_Peano.txt",
+                             "conjectures_IncubatorGauss1.txt"})
+        ASSERT_TRUE(conj::keptByTheoremsFolderCleanup(kept));
+    // The plain lists and the other products of the previous batch go; a kept list needs a tag and .txt.
+    for (const char* removed : {"conjectures.txt", "filtered_conjectures.txt", "reshuffled_conjectures.txt",
+                                "reshuffled_mirrored_conjectures.txt", "mirror_pairs.txt", "conjectures_.txt",
+                                "filtered_conjectures_.txt", "conjectures_FTA1.json", "replay_conjectures.txt"})
+        ASSERT_FALSE(conj::keptByTheoremsFolderCleanup(removed));
+}
+
+TEST(conjecturer, untyped_positive_premise_types_the_variable) {
+    conj::Conjecturer c("Peano");
+    ASSERT_FALSE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9](preorder[1,4,8,9])(preorder[1,4,9,7]))))"));
+    // The typed second conjecture types its variable through in[n,N].
+    ASSERT_FALSE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(>[]!(inSequence[1,7,3])(=[2,7]))))"));
+}
+
+TEST(conjecturer, untyped_negated_conclusion_not_judged) {
+    conj::Conjecturer c("Peano");
+    // An object no statement names is unequal to every number.
+    ASSERT_FALSE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9]!(preorder[1,4,8,9])!(=[7,9]))))"));
+}
+
+TEST(conjecturer, untyped_implication_definitions_not_judged) {
+    conj::Conjecturer c("FTA");
+    // A conclusion defined by an implication holds vacuously of an object no statement names.
+    ASSERT_FALSE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10]!(preorder[1,5,9,10])(coprime[1,2,3,5,9,10])))"));
+    // The negation of an implication names a witness relation of its arguments.
+    ASSERT_FALSE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10]!(coprime[1,2,3,5,9,10])(preorder[1,4,9,10])))"));
+}
+
+TEST(conjecturer, untyped_negated_fold_says_nothing_of_its_result_but_of_its_function) {
+    conj::Conjecturer c("FTA");
+    // 12 is fold's result p: a negated fold holds for such an object.
+    ASSERT_TRUE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12]!(fold[1,3,4,5,9,10,11,12])(=[12,2])))"));
+    // 9 is fold's function f: a fold can hold for such an object, so its negation says something.
+    ASSERT_FALSE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11,12]!(fold[1,3,4,5,9,10,11,12])(in2[2,6,9])))"));
+}
+
+TEST(conjecturer, untyped_vacuous_positive_premise_says_nothing) {
+    conj::Conjecturer c("FTA");
+    // coprime(a, b) holds when b is an object no relation names.
+    ASSERT_TRUE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](coprime[1,2,3,5,9,10])(preorder[1,4,10,9])))"));
+}
+
+TEST(conjecturer, untyped_compound_premise_not_judged) {
+    conj::Conjecturer c("Peano");
+    // A premise that is no atom: the conjecture is not judged.
+    ASSERT_FALSE(conj::testing::Friend::conclusionNamesUntypedVariable(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7]!(>[8](in[8,1])!(in2[8,7,3]))(=[7,2])))"));
+}
+
+TEST(conjecturer, untyped_drop_keeps_order_of_the_others) {
+    conj::Conjecturer c("Peano");
+    const std::string typedFirst =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(>[]!(inSequence[1,7,3])(=[2,7]))))";
+    const std::string typedSecond =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(preorder[1,4,7,8])))";
+    std::vector<std::string> pool = {typedSecond, kUntypedSuccessorBound, typedFirst};
+    ASSERT_EQ(conj::testing::Friend::dropUntypedConclusions(c, pool), 1);
+    ASSERT_EQ(pool, (std::vector<std::string>{typedSecond, typedFirst}));
+}
 
 // ---- generateNegatedPremiseVariants (5 tests) ----
 // On Peano flat-shape inputs, no premise has `allow_negation = true`
@@ -3623,6 +4563,47 @@ TEST(conjecturer, reform_generate_negated_premise_variants_negated_empty) {
     auto v = conj::testing::Friend::generateNegatedPremiseVariants(
         c, "(>[1,2](AnchorPeano[1,2,3,4,5,6])!(in[1,2]))");
     ASSERT_TRUE(v.empty());
+}
+
+// ---- generateNegatedConclusionVariants (3 tests) ----
+// Peano's `=` allows premise negation but no negated conclusion; the tests
+// that expect variants switch `allow_negated_conclusion` on for `=`.
+
+TEST(conjecturer, negated_conclusion_variants_of_row_and_its_premise_variant) {
+    conj::Conjecturer c("Peano");
+    conj::testing::Friend::allowNegatedConclusion(c, "=");
+    const std::string row =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9](=[8,9])(=[2,9]))))";
+    const auto premiseVariants = conj::testing::Friend::generateNegatedPremiseVariants(c, row);
+    ASSERT_EQ(premiseVariants.size(), size_t(1));
+    ASSERT_EQ(premiseVariants[0],
+              std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9]!(=[8,9])(=[2,9]))))"));
+    const auto v = conj::testing::Friend::generateNegatedConclusionVariants(c, row, premiseVariants);
+    ASSERT_EQ(v.size(), size_t(2));
+    ASSERT_EQ(v[0],
+              std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9](=[8,9])!(=[2,9]))))"));
+    ASSERT_EQ(v[1],
+              std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9]!(=[8,9])!(=[2,9]))))"));
+}
+
+TEST(conjecturer, negated_conclusion_variant_without_premise_variants) {
+    conj::Conjecturer c("Peano");
+    conj::testing::Friend::allowNegatedConclusion(c, "=");
+    const auto v = conj::testing::Friend::generateNegatedConclusionVariants(
+        c, "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(=[2,8])))", {});
+    ASSERT_EQ(v.size(), size_t(1));
+    ASSERT_EQ(v[0], std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])!(=[2,8])))"));
+}
+
+TEST(conjecturer, negated_conclusion_variants_need_their_own_switch_not_premise_negation) {
+    conj::Conjecturer c("Peano");
+    // `=` allows premise negation in Peano, which yields a premise variant
+    // here, but not a negated conclusion: no conclusion variant.
+    const std::string row =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(>[9](=[8,9])(=[2,9]))))";
+    const auto premiseVariants = conj::testing::Friend::generateNegatedPremiseVariants(c, row);
+    ASSERT_EQ(premiseVariants.size(), size_t(1));
+    ASSERT_TRUE(conj::testing::Friend::generateNegatedConclusionVariants(c, row, premiseVariants).empty());
 }
 
 
@@ -3823,53 +4804,6 @@ TEST(conjecturer, legacy_rename_variables_in_expr_negated_preserves_length) {
 
 
 // ============================================================================
-// or_pair_*  — generateOrConjectures (smoke; config-derived)
-// ============================================================================
-
-TEST(conjecturer, or_pair_generate_or_conjectures_peano_emits_two) {
-    conj::Conjecturer c("Peano");
-    auto pairs = conj::testing::Friend::generateOrConjectures(c);
-    // ConfigPeano.json carries `allow_to_constitute_existence` flags
-    // that derive 2 OR-pair conjectures.
-    ASSERT_EQ(static_cast<int>(pairs.size()), 2);
-}
-
-TEST(conjecturer, or_pair_generate_or_conjectures_gauss_emits_none) {
-    conj::Conjecturer c("Gauss");
-    auto pairs = conj::testing::Friend::generateOrConjectures(c);
-    // ConfigGauss.json has no expressions with
-    // `allow_to_constitute_existence = true`, so no OR pairs.
-    ASSERT_TRUE(pairs.empty());
-}
-
-TEST(conjecturer, or_pair_generate_or_conjectures_pairs_well_formed) {
-    conj::Conjecturer c("Peano");
-    auto pairs = conj::testing::Friend::generateOrConjectures(c);
-    // Every emitted pair has both halves non-empty.
-    for (auto& [ex, comp] : pairs) {
-        ASSERT_FALSE(ex.empty());
-        ASSERT_FALSE(comp.empty());
-    }
-}
-
-// Both halves of every OR pair bind every anchor slot at the anchor premise,
-// used in the body or not (I-4); the prover's conjecture registration asserts
-// that every argument is bound (ProofGridBuilder::canonicalConjecture).
-TEST(conjecturer, or_pair_generate_or_conjectures_bind_every_anchor_slot) {
-    conj::Conjecturer c("Peano");
-    auto pairs = conj::testing::Friend::generateOrConjectures(c);
-    ASSERT_EQ(static_cast<int>(pairs.size()), 2);
-    ASSERT_EQ(pairs[0].first, std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
-        "(>[7](in[7,1])(>[]!(=[7,2])!(>[8](in[8,1])!(in2[8,7,3])))))"));
-    ASSERT_EQ(pairs[0].second, std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
-        "(>[7](in[7,1])(>[](>[8](in[8,1])!(in2[8,7,3]))(=[7,2]))))"));
-    ASSERT_EQ(pairs[1].first, std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
-        "(>[7](in[7,1])(>[]!(=[7,6])!(>[8](in[8,1])!(in2[8,7,3])))))"));
-    ASSERT_EQ(pairs[1].second, std::string("(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
-        "(>[7](in[7,1])(>[](>[8](in[8,1])!(in2[8,7,3]))(=[7,6]))))"));
-}
-
-// ============================================================================
 // template_*  — template addon: injectivity-contrapositive stumps
 // ============================================================================
 
@@ -4018,4 +4952,1063 @@ TEST(conjecturer, anchor_connection_can_share_addition_between_both_fold_operati
     conj::Conjecturer c("Gauss");
     ASSERT_TRUE(conj::testing::Friend::controlEquality(c,
         "(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](fold[1,3,4,4,8,2,9,10])(in[10,1])))"));
+}
+
+// ---- relation rules (10 tests) ----
+// AnchorFTA[N,i0,s,+,*,i1,i2,id]: N 1, i0 2, s 3, + 4, * 5, i1 6, i2 7, id 8.
+
+static const std::string kRelationAnchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+
+TEST(conjecturer, relation_witnesses_found_from_the_definitions) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    ASSERT_EQ(Friend::anchorNumberSet(c), 1);
+    // preorder: there is p in N with n + p = m; inSequence: there is i in N with P(i) = p.
+    ASSERT_TRUE(Friend::definitionWitnessNames(c) == (std::vector<std::string>{"inSequence", "preorder"}));
+    ASSERT_EQ(Friend::definitionWitness(c, "preorder"),
+              std::string("in3[n,p,m,+] witnesses=p sets=N functions=3 params=N,+,n,m"));
+    ASSERT_EQ(Friend::definitionWitness(c, "inSequence"),
+              std::string("in2[i,p,P] witnesses=i sets=N functions=2 params=N,p,P"));
+}
+
+TEST(conjecturer, relation_witness_needs_typed_bound_names_and_a_negated_membership_head) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const auto hasPreorder = [&c]() {
+        const std::vector<std::string> names = Friend::definitionWitnessNames(c);
+        return std::find(names.begin(), names.end(), "preorder") != names.end();
+    };
+    // Two bound names, both in the atom.
+    Friend::setFullMpl(c, "preorder", "!(>[p](in[p,N])(>[q](in[q,N])!(in3[p,q,m,+])))");
+    Friend::recomputeDefinitionWitnesses(c);
+    ASSERT_EQ(Friend::definitionWitness(c, "preorder"),
+              std::string("in3[p,q,m,+] witnesses=p,q sets=N functions=3 params=N,+,n,m"));
+    for (const char* body : {
+             "!(>[p](in[p,N])(>[q](in[q,N])!(in3[n,p,m,+])))",  // a bound name the atom does not name
+             "!(>[p](in[p,N])(in3[n,p,m,+]))",                   // the head is not negated
+             "!(>[p](in3[p,p,p,+])!(in3[n,p,m,+]))",             // a premise that is no typing
+             "!(>[p](in[p,M])!(in3[n,p,m,+]))",                  // a typing over no parameter
+             "!(>[p](in[p,N])!(in3[n,p,k,+]))",                  // an argument that is no parameter
+             "!(>[p](in[p,N])!(in3[n,m,m,p]))",                  // the function is a bound name
+             "!(>[p](in[p,N])!(strictOrder[N,+,n,p]))",          // a relation, no operator
+             "(>[p](in[p,N])!(in3[n,p,m,+]))"}) {                // no negated implication
+        Friend::setFullMpl(c, "preorder", body);
+        Friend::recomputeDefinitionWitnesses(c);
+        ASSERT_FALSE(hasPreorder());
+    }
+}
+
+TEST(conjecturer, relation_witnesses_need_one_anchor_number_set) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::string settled =
+        kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,9,11])(=[10,2]))))";
+    ASSERT_TRUE(Friend::premiseSettledByDefinition(c, settled));
+    // i0 a second set.
+    Friend::setAnchorDefinitionSet(c, "2", "P(1)");
+    Friend::recomputeDefinitionWitnesses(c);
+    ASSERT_EQ(Friend::anchorNumberSet(c), 0);
+    ASSERT_TRUE(Friend::definitionWitnessNames(c).empty());
+    ASSERT_FALSE(Friend::premiseSettledByDefinition(c, settled));
+    // No set at all.
+    Friend::setAnchorDefinitionSet(c, "2", "(1)");
+    Friend::setAnchorDefinitionSet(c, "1", "(1)");
+    Friend::recomputeDefinitionWitnesses(c);
+    ASSERT_EQ(Friend::anchorNumberSet(c), 0);
+    ASSERT_FALSE(Friend::premiseSettledByDefinition(c, settled));
+}
+
+TEST(conjecturer, relation_commutative_input_slots_only_over_declared_operators) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<std::string> anchorArgs = {"1", "2", "3", "4", "5", "6", "7", "8"};
+    int first = -1, second = -1;
+    Friend::declareCommutative(c, {});
+    ASSERT_FALSE(Friend::commutativeInputSlots(c, "in3", {"9", "10", "11", "4"}, anchorArgs, first, second));
+    Friend::declareCommutative(c, {"+"});
+    ASSERT_TRUE(Friend::commutativeInputSlots(c, "in3", {"9", "10", "11", "4"}, anchorArgs, first, second));
+    ASSERT_EQ(first, 0);
+    ASSERT_EQ(second, 1);
+    // * is not declared; an operation that is no anchor argument; no two-input operation slot.
+    ASSERT_FALSE(Friend::commutativeInputSlots(c, "in3", {"9", "10", "11", "5"}, anchorArgs, first, second));
+    ASSERT_FALSE(Friend::commutativeInputSlots(c, "in3", {"9", "10", "11", "12"}, anchorArgs, first, second));
+    ASSERT_FALSE(Friend::commutativeInputSlots(c, "in2", {"9", "10", "3"}, anchorArgs, first, second));
+}
+
+TEST(conjecturer, relation_chain_of_atoms_splits_premises_and_conclusion) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    std::vector<std::string> anchorArgs, atoms;
+    ASSERT_TRUE(Friend::chainOfAtoms(
+        c, kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,9,11])(=[10,2]))))", anchorArgs,
+        atoms));
+    ASSERT_TRUE(anchorArgs == (std::vector<std::string>{"1", "2", "3", "4", "5", "6", "7", "8"}));
+    ASSERT_TRUE(atoms == (std::vector<std::string>{"(in3[9,10,11,4])", "!(preorder[1,4,9,11])", "(=[10,2])"}));
+    // An existence premise is no atom.
+    ASSERT_FALSE(Friend::chainOfAtoms(
+        c, kRelationAnchor + "(>[9]!(>[10](in[10,1])!(in3[9,10,9,4]))(=[9,2])))", anchorArgs, atoms));
+    ASSERT_TRUE(atoms.empty());
+}
+
+TEST(conjecturer, relation_rule1_settles_a_premise_through_the_witness_atom) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::declareCommutative(c, {});
+    // a + p = c beside a <= c (redundant) and beside not a <= c (contradicting).
+    ASSERT_TRUE(Friend::premiseSettledByDefinition(
+        c, kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,4,9,11])(=[10,2]))))"));
+    ASSERT_TRUE(Friend::premiseSettledByDefinition(
+        c, kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,9,11])(=[10,2]))))"));
+    // The same definition over *: a * p = c beside a | c.
+    ASSERT_TRUE(Friend::premiseSettledByDefinition(
+        c, kRelationAnchor + "(>[9,10,11](in3[9,10,11,5])(>[]!(preorder[1,5,9,11])(=[10,2]))))"));
+    // s(i) = p beside p a successor: s is an anchor function over N.
+    ASSERT_TRUE(Friend::premiseSettledByDefinition(
+        c, kRelationAnchor + "(>[9,10](in2[9,10,3])(>[]!(inSequence[1,10,3])(=[9,2]))))"));
+    // p + a = c: the inputs exchanged only over a declared commutative operator.
+    const std::string swapped =
+        kRelationAnchor + "(>[9,10,11](in3[10,9,11,4])(>[]!(preorder[1,4,9,11])(=[10,2]))))";
+    ASSERT_FALSE(Friend::premiseSettledByDefinition(c, swapped));
+    Friend::declareCommutative(c, {"+"});
+    ASSERT_TRUE(Friend::premiseSettledByDefinition(c, swapped));
+}
+
+TEST(conjecturer, relation_rule1_leaves_conclusions_other_arguments_and_unmet_typings) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    for (const char* body : {
+             // The conclusion is no premise: a + b = c => a <= c is a lemma.
+             "(>[9,10,11](in3[9,10,11,4])(preorder[1,4,9,11])))",
+             // c <= a: other arguments.
+             "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,4,11,9])(=[10,2]))))",
+             // A negated sum settles nothing.
+             "(>[9,10,11]!(in3[9,10,11,4])(>[](preorder[1,4,9,11])(=[10,2]))))",
+             // a * p = c beside a <= c: another function.
+             "(>[9,10,11](in3[9,10,11,5])(>[](preorder[1,4,9,11])(=[10,2]))))",
+             // P(i) = p for a sequence variable P: nothing puts i in N.
+             "(>[9,10,11](in2[9,10,11])(>[]!(inSequence[1,10,11])(=[9,2]))))",
+             // A preorder over a set variable: its typing set is not the anchor's number set.
+             "(>[9,10,11,12](in3[9,10,11,4])(>[]!(preorder[12,4,9,11])(=[10,2]))))"})
+        ASSERT_FALSE(Friend::premiseSettledByDefinition(c, kRelationAnchor + body));
+}
+
+TEST(conjecturer, relation_rule3_counts_comparisons_between_two_variables_against_operator_atoms) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // a + b = c, a <= d, d <= c => b <= d: three comparisons, one operator atom; any sign counts.
+    ASSERT_TRUE(Friend::comparisonsOutnumberOperators(
+        c, kRelationAnchor
+               + "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,4,9,12])(>[](preorder[1,4,12,11])(preorder[1,4,10,12])))))"));
+    ASSERT_TRUE(Friend::comparisonsOutnumberOperators(
+        c, kRelationAnchor
+               + "(>[9,10,11](in3[9,10,11,4])(>[12]!(preorder[1,4,9,12])(>[]!(preorder[1,4,12,11])(preorder[1,4,10,12])))))"));
+    for (const char* body : {
+             // Comparisons with the constants 1 and 2 are not between two variables.
+             "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,4,6,12])(>[](preorder[1,4,7,11])(preorder[1,4,10,12])))))",
+             // Two operator atoms, two comparisons.
+             "(>[9,10,11](in3[9,10,11,4])(>[12,13](in3[9,12,13,5])(>[](preorder[1,4,9,12])(preorder[1,4,11,13])))))",
+             // Equality is symmetric, no comparison.
+             "(>[9,10,11](in3[9,10,11,4])(>[12](=[9,12])(>[](=[12,11])(=[10,12])))))",
+             // Three atoms are not judged.
+             "(>[9,10,11](preorder[1,4,9,10])(>[](preorder[1,4,10,11])(preorder[1,4,9,11]))))"})
+        ASSERT_FALSE(Friend::comparisonsOutnumberOperators(c, kRelationAnchor + body));
+}
+
+TEST(conjecturer, relation_rules_drop_keeps_the_order_and_counts_each_rule) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::string settled =
+        kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,9,11])(=[10,2]))))";
+    const std::string lemma = kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(preorder[1,4,9,11])))";
+    const std::string chained =
+        kRelationAnchor
+        + "(>[9,10,11](in3[9,10,11,4])(>[12](preorder[1,4,9,12])(>[](preorder[1,4,12,11])(preorder[1,4,10,12])))))";
+    const std::string product = kRelationAnchor + "(>[9,10,11](in3[9,10,11,5])(preorder[1,5,9,11])))";
+    std::vector<std::string> pool = {settled, lemma, chained, product};
+    int bySettled = -1, byComparisons = -1;
+    ASSERT_EQ(Friend::dropRelationRuleViolations(c, pool, bySettled, byComparisons), 2);
+    ASSERT_EQ(bySettled, 1);
+    ASSERT_EQ(byComparisons, 1);
+    ASSERT_TRUE(pool == (std::vector<std::string>{lemma, product}));
+}
+
+TEST(conjecturer, settled_shapes_resolve_declared_units_and_zeros_to_anchor_positions) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // AnchorFTA[N,i0,s,+,*,i1,i2,id]: + at 4, * at 5, i0 at 2, i1 at 6.
+    Friend::declareOperatorConstants(c, {"+=i0", "*=i1"}, {"*=i0"});
+    ASSERT_TRUE(Friend::operatorUnits(c) == (std::map<int, int>{{4, 2}, {5, 6}}));
+    ASSERT_TRUE(Friend::operatorZeros(c) == (std::map<int, int>{{5, 2}}));
+    Friend::declareOperatorConstants(c, {}, {});
+    ASSERT_TRUE(Friend::operatorUnits(c).empty());
+    ASSERT_TRUE(Friend::operatorZeros(c).empty());
+}
+
+TEST(conjecturer, settled_shapes_settling_premise_names_the_witness_atom) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::declareCommutative(c, {});
+    const std::vector<std::string> anchorArgs = {"1", "2", "3", "4", "5", "6", "7", "8"};
+    // a * b = c, b <= a => a | c: the product settles the conclusion.
+    const std::vector<std::string> atoms = {"(in3[9,10,11,5])", "(preorder[1,4,10,9])", "(preorder[1,5,9,11])"};
+    ASSERT_EQ(Friend::settlingPremise(c, "(preorder[1,5,9,11])", 2, atoms, 2, anchorArgs), 0);
+    // The skipped index is never the settling premise.
+    ASSERT_EQ(Friend::settlingPremise(c, "(preorder[1,5,9,11])", 0, atoms, 2, anchorArgs), -1);
+    // b | c is settled only with the inputs exchanged, over a declared commutative *.
+    ASSERT_EQ(Friend::settlingPremise(c, "(preorder[1,5,10,11])", 2, atoms, 2, anchorArgs), -1);
+    Friend::declareCommutative(c, {"*"});
+    ASSERT_EQ(Friend::settlingPremise(c, "(preorder[1,5,10,11])", 2, atoms, 2, anchorArgs), 0);
+    // A relation without a witness; other arguments; another operator.
+    ASSERT_EQ(Friend::settlingPremise(c, "(strictOrder[1,5,9,11])", 2, atoms, 2, anchorArgs), -1);
+    ASSERT_EQ(Friend::settlingPremise(c, "(preorder[1,5,11,9])", 2, atoms, 2, anchorArgs), -1);
+    ASSERT_EQ(Friend::settlingPremise(c, "(preorder[1,4,9,11])", 2, atoms, 2, anchorArgs), -1);
+}
+
+TEST(conjecturer, settled_shapes_atoms_that_hold_for_every_number) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<std::string> anchorArgs = {"1", "2", "3", "4", "5", "6", "7", "8"};
+    // Nothing declared: no atom holds for every number.
+    Friend::declareOperatorConstants(c, {}, {});
+    ASSERT_FALSE(Friend::holdsForEveryNumber(c, "(preorder[1,5,6,9])", anchorArgs));
+    Friend::declareOperatorConstants(c, {"+=i0", "*=i1"}, {"*=i0"});
+    for (const char* atom : {"(preorder[1,5,6,9])",    // 1 | x
+                             "(preorder[1,4,2,9])",    // 0 <= x
+                             "(preorder[1,5,9,9])",    // x | x
+                             "(preorder[1,4,9,9])",    // x <= x
+                             "(preorder[1,5,9,2])"})   // x | 0
+        ASSERT_TRUE(Friend::holdsForEveryNumber(c, atom, anchorArgs));
+    for (const char* atom : {"(preorder[1,4,9,2])",     // x <= 0: 0 is no zero of +
+                             "(preorder[1,5,2,9])",     // 0 | x
+                             "(preorder[1,5,7,9])",     // 2 | x
+                             "(preorder[1,4,6,9])",     // 1 <= x: 1 is no unit of +
+                             "(preorder[10,5,6,9])",    // over a set variable, not the anchor's numbers
+                             "(strictOrder[1,5,6,9])",  // no definition witness
+                             "(in3[6,9,9,5])"})         // an operator atom
+        ASSERT_FALSE(Friend::holdsForEveryNumber(c, atom, anchorArgs));
+}
+
+TEST(conjecturer, settled_shapes_judge_conclusions_premises_and_witnessed_conclusions) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::declareCommutative(c, {"+", "*"});
+    // a * b = c, 1 <= d => 1 | d: a conclusion that holds for every number beside another premise.
+    const std::string universalConclusion =
+        kRelationAnchor + "(>[9,10,11](in3[9,10,11,5])(>[12](preorder[1,4,6,12])(preorder[1,5,6,12]))))";
+    // Nothing declared: no shape.
+    Friend::declareOperatorConstants(c, {}, {});
+    ASSERT_EQ(Friend::settledShape(c, universalConclusion), 0);
+    Friend::declareOperatorConstants(c, {"+=i0", "*=i1"}, {"*=i0"});
+    ASSERT_EQ(Friend::settledShape(c, universalConclusion), 1);
+    // a + b = c, 1 | c => a <= c and d in N, not 1 | d => d = 0: a premise that holds for every number.
+    ASSERT_EQ(Friend::settledShape(
+                  c, kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,5,6,11])(preorder[1,4,9,11]))))"),
+              2);
+    ASSERT_EQ(Friend::settledShape(c, kRelationAnchor + "(>[9](in[9,1])(>[]!(preorder[1,5,6,9])(=[9,2]))))"), 2);
+    // a * b = c, b <= a => a | c: the product settles the conclusion, b <= a is a further premise.
+    ASSERT_EQ(Friend::settledShape(
+                  c, kRelationAnchor + "(>[9,10,11](in3[9,10,11,5])(>[](preorder[1,4,10,9])(preorder[1,5,9,11]))))"),
+              3);
+    for (const char* body : {
+             // d in N => 1 | d (C1): only the typing.
+             "(>[9](in[9,1])(preorder[1,5,6,9])))",
+             // a * b = c => a | c: the settling premise alone.
+             "(>[9,10,11](in3[9,10,11,5])(preorder[1,5,9,11])))",
+             // a * b = c, d * b = e, c < e => a < d (B10): none of the shapes.
+             "(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,10,13,5])(>[](strictOrder[1,4,11,13])(strictOrder[1,4,9,12])))))",
+             // A negated conclusion that holds for every number is no shape (the filter refutes it).
+             "(>[9,10,11](in3[9,10,11,5])!(preorder[1,5,6,11])))"})
+        ASSERT_EQ(Friend::settledShape(c, kRelationAnchor + body), 0);
+}
+
+TEST(conjecturer, settled_shapes_drop_keeps_the_order_and_counts_each_shape) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::declareCommutative(c, {"+", "*"});
+    Friend::declareOperatorConstants(c, {"+=i0", "*=i1"}, {"*=i0"});
+    const std::string universalConclusion =
+        kRelationAnchor + "(>[9,10,11](in3[9,10,11,5])(>[12](preorder[1,4,6,12])(preorder[1,5,6,12]))))";
+    const std::string c1 = kRelationAnchor + "(>[9](in[9,1])(preorder[1,5,6,9])))";
+    const std::string universalPremise =
+        kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(>[](preorder[1,5,6,11])(preorder[1,4,9,11]))))";
+    const std::string witnessed =
+        kRelationAnchor + "(>[9,10,11](in3[9,10,11,5])(>[](preorder[1,4,10,9])(preorder[1,5,9,11]))))";
+    const std::string b10 = kRelationAnchor
+        + "(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,10,13,5])(>[](strictOrder[1,4,11,13])(strictOrder[1,4,9,12])))))";
+    std::vector<std::string> pool = {universalConclusion, c1, universalPremise, witnessed, b10};
+    int u = -1, p = -1, w = -1;
+    ASSERT_EQ(Friend::dropSettledShapes(c, pool, u, p, w), 3);
+    ASSERT_EQ(u, 1);
+    ASSERT_EQ(p, 1);
+    ASSERT_EQ(w, 1);
+    ASSERT_TRUE(pool == (std::vector<std::string>{c1, b10}));
+}
+
+TEST(conjecturer, relation_positive_premise_of_a_negated_only_expression_is_found) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // a = b, a <= c => b <= c; a != b, a <= b => b <= c (the shape only); a <= b, b <= a => a = b.
+    const std::string positive =
+        kRelationAnchor + "(>[9,10](=[9,10])(>[11](preorder[1,4,9,11])(preorder[1,4,10,11]))))";
+    const std::string negated =
+        kRelationAnchor + "(>[9,10]!(=[9,10])(>[11](preorder[1,4,9,11])(preorder[1,4,10,11]))))";
+    const std::string conclusion =
+        kRelationAnchor + "(>[9,10](preorder[1,4,9,10])(>[](preorder[1,4,10,9])(=[9,10]))))";
+    // Every expression may be a positive premise unless its usage says otherwise.
+    ASSERT_FALSE(Friend::holdsBarredPositivePremise(c, positive));
+    Friend::setAllowPositivePremise(c, "=", false);
+    ASSERT_TRUE(Friend::holdsBarredPositivePremise(c, positive));
+    // The negated premise and the conclusion of the expression stay, the conclusion with either sign.
+    ASSERT_FALSE(Friend::holdsBarredPositivePremise(c, negated));
+    ASSERT_FALSE(Friend::holdsBarredPositivePremise(c, conclusion));
+    ASSERT_FALSE(Friend::holdsBarredPositivePremise(
+        c, kRelationAnchor + "(>[9,10](preorder[1,4,9,10])(>[]!(preorder[1,4,10,9])!(=[9,10]))))"));
+    // Other expressions are not barred, and a conjecture that is no chain of atoms is not judged.
+    ASSERT_FALSE(Friend::holdsBarredPositivePremise(
+        c, kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(preorder[1,4,9,11])))"));
+    ASSERT_FALSE(Friend::holdsBarredPositivePremise(
+        c, kRelationAnchor + "(>[9]!(>[10](in[10,1])!(in3[9,10,9,4]))(=[9,2])))"));
+}
+
+TEST(conjecturer, relation_positive_premise_drop_keeps_the_order_of_the_others) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::string positive =
+        kRelationAnchor + "(>[9,10](=[9,10])(>[11](preorder[1,4,9,11])(preorder[1,4,10,11]))))";
+    const std::string negated =
+        kRelationAnchor + "(>[9,10]!(=[9,10])(>[11](preorder[1,4,9,11])(preorder[1,4,10,11]))))";
+    const std::string conclusion =
+        kRelationAnchor + "(>[9,10](preorder[1,4,9,10])(>[](preorder[1,4,10,9])(=[9,10]))))";
+    const std::string lemma = kRelationAnchor + "(>[9,10,11](in3[9,10,11,4])(preorder[1,4,9,11])))";
+    std::vector<std::string> pool = {negated, positive, lemma, conclusion};
+    ASSERT_EQ(Friend::dropBarredPositivePremises(c, pool), 0);
+    ASSERT_EQ((int)pool.size(), 4);
+    Friend::setAllowPositivePremise(c, "=", false);
+    ASSERT_EQ(Friend::dropBarredPositivePremises(c, pool), 1);
+    ASSERT_TRUE(pool == (std::vector<std::string>{negated, lemma, conclusion}));
+}
+
+TEST(conjecturer, relation_rule2_negated_atom_pattern_bars_the_negated_atom_only) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    // The run configurator's "Never when negated" row for preorder's n in {0, 1, 2}.
+    Friend::setExclusionPatterns(c, {"!\\(preorder\\[\\d+,\\d+,[267],\\d+\\]\\)"});
+    ASSERT_TRUE(Friend::patternInConjecture(c, kRelationAnchor + "(>[9]!(preorder[1,4,2,9])(=[9,6])))"));
+    ASSERT_FALSE(Friend::patternInConjecture(c, kRelationAnchor + "(>[9](preorder[1,4,2,9])(=[9,6])))"));
+    ASSERT_FALSE(Friend::patternInConjecture(c, kRelationAnchor + "(>[9,10]!(preorder[1,4,9,10])(=[9,6])))"));
+}
+
+// ---- Equivalent literals: candidates, round and merge (D-763) ----
+
+namespace {
+
+const std::string kFtaAnchor = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])";
+// a + b = c, b ≰ a ⇒ ¬(0 = c)
+const std::string kTwinNegated = kFtaAnchor + "(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,10,9])!(=[2,11]))))";
+// a + b = c, a < b ⇒ 1 ≤ c (the representative spelling)
+const std::string kTwinPositive =
+    kFtaAnchor + "(>[9,10,11](in3[9,10,11,4])(>[](strictOrder[1,4,9,10])(preorder[1,4,6,11]))))";
+// a + b = c, b ≰ a ⇒ 1 ≤ c
+const std::string kTwinMixed = kFtaAnchor + "(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,10,9])(preorder[1,4,6,11]))))";
+// a + b = c, c ≰ b ⇒ b < c: the conclusion is the premise in the positive form.
+const std::string kLemmaRow = kFtaAnchor + "(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,11,10])(strictOrder[1,4,10,11]))))";
+// a ∈ ℕ ⇒ 1 ∣ a: both literals hold for every number.
+const std::string kConstantRow = kFtaAnchor + "(>[9](in[9,1])(preorder[1,5,6,9])))";
+// An addon row (typed trichotomy shape): its literals take no part.
+const std::string kAddonRow =
+    kFtaAnchor + "(>[9](in[9,1])(>[10](in[10,1])(>[]!(strictOrder[1,4,9,10])(preorder[1,4,10,9])))))";
+
+// The facts of numbers 0, 1 and 2 (bound 2) for =, ≤, <, ∣ over the FTA anchor, + up to 2.
+conj::FactTable smallFactTable() {
+    conj::FactTable table;
+    table.bound = 2;
+    table.anchorValues = {"N", "0", "s", "+", "*", "1", "2", "id"};
+    const auto s = [](int n) { return std::to_string(n); };
+    for (int a = 0; a <= 2; ++a) {
+        table.facts["in[" + s(a) + ",N]"] = true;
+        for (int b = 0; b <= 2; ++b) {
+            table.facts["=[" + s(a) + "," + s(b) + "]"] = a == b;
+            table.facts["preorder[N,+," + s(a) + "," + s(b) + "]"] = a <= b;
+            table.facts["strictOrder[N,+," + s(a) + "," + s(b) + "]"] = a < b;
+            table.facts["preorder[N,*," + s(a) + "," + s(b) + "]"] = a == 0 ? b == 0 : b % a == 0;
+            for (int c = 0; c <= 2; ++c)
+                if (a + b <= 2) table.facts["in3[" + s(a) + "," + s(b) + "," + s(c) + ",+]"] = a + b == c;
+        }
+    }
+    return table;
+}
+
+// The forward and backward lemmas of the two classes the small table gives the twin rows.
+const std::string kForwardA = kFtaAnchor + "(>[9](preorder[1,4,6,9])!(=[2,9])))";
+const std::string kBackwardA = kFtaAnchor + "(>[9](in[9,1])(>[]!(=[2,9])(preorder[1,4,6,9]))))";
+const std::string kForwardB = kFtaAnchor + "(>[9,10](strictOrder[1,4,9,10])!(preorder[1,4,10,9])))";
+const std::string kBackwardB =
+    kFtaAnchor + "(>[9](in[9,1])(>[10](in[10,1])(>[]!(preorder[1,4,9,10])(strictOrder[1,4,10,9])))))";
+
+std::vector<conj::EquivalenceMember> twinClasses(const conj::Conjecturer& c) {
+    int shapes = 0;
+    return conj::testing::Friend::literalClasses(c, {kTwinNegated, kTwinPositive}, {}, smallFactTable(), shapes);
+}
+
+std::filesystem::path scratchFolder(const std::string& name) {
+    const std::filesystem::path folder = gl::projectRoot() / ".debug" / name;
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    return folder;
+}
+
+void writeText(const std::filesystem::path& file, const std::string& text) {
+    std::ofstream out(file, std::ios::binary);
+    ASSERT_TRUE(out.is_open());
+    out << text;
+}
+
+// Text mode: the pipeline writes its lists as text files (CRLF line ends on Windows).
+std::string readText(const std::filesystem::path& file) {
+    std::ifstream in(file);
+    ASSERT_TRUE(in.is_open());
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+const std::vector<std::string> kAnchorSlots = {"1", "2", "3", "4", "5", "6", "7", "8"};
+
+}  // namespace
+
+TEST(conjecturer, literal_text_round_trips_and_names_shape_variables) {
+    const conj::ChainLiteral literal = conj::parseLiteralText("!(preorder[1,4,x0,x1])");
+    ASSERT_TRUE(literal.negated);
+    ASSERT_EQ(literal.name, std::string("preorder"));
+    ASSERT_TRUE((literal.args == std::vector<std::string>{"1", "4", "x0", "x1"}));
+    ASSERT_EQ(conj::literalText(literal), std::string("!(preorder[1,4,x0,x1])"));
+    conj::ChainLiteral positive = literal;
+    positive.negated = false;
+    ASSERT_FALSE(positive == literal);
+    ASSERT_TRUE(conj::parseLiteralText("(preorder[1,4,x0,x1])") == positive);
+    ASSERT_TRUE(conj::isShapeVariable("x0"));
+    ASSERT_TRUE(conj::isShapeVariable("x12"));
+    ASSERT_FALSE(conj::isShapeVariable("x"));
+    ASSERT_FALSE(conj::isShapeVariable("9"));
+    ASSERT_FALSE(conj::isShapeVariable("xa"));
+}
+
+TEST(conjecturer, parse_fact_table_reads_values_numbers_and_anchor_slots) {
+    const std::vector<std::pair<int, std::vector<std::string>>> files = {
+        {5, {"(AnchorFTA[N,j0,s,+,*,j1,j2,id])", "(preorder[N,+,i4,j4])"}},
+        {6, {"(AnchorFTA[N,i0,s,+,*,i1,i2,id])\r", "!(preorder[N,+,i4,i0])",
+             "(in3[i4,i0,j4,+])", "(AnchorGauss[N,i0,s,+,*,i1,i2,id])", ""}}};
+    const conj::FactTable table = conj::parseFactTable(files, "AnchorFTA");
+    ASSERT_EQ(table.bound, 6);
+    ASSERT_TRUE((table.anchorValues == std::vector<std::string>{"N", "0", "s", "+", "*", "1", "2", "id"}));
+    ASSERT_TRUE(table.facts.at("preorder[N,+,4,4]"));
+    ASSERT_FALSE(table.facts.at("preorder[N,+,4,0]"));
+    ASSERT_TRUE(table.facts.at("in3[4,0,4,+]"));
+    // The asserts are covered by `conjecturer.equivalence_assertion_probe`.
+}
+
+TEST(conjecturer, read_literal_chain_reads_premises_and_head) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    std::vector<std::string> anchorArgs;
+    std::vector<conj::ChainLiteral> premises;
+    conj::ChainLiteral head;
+    ASSERT_TRUE(Friend::readLiteralChain(c, kTwinNegated, anchorArgs, premises, head));
+    ASSERT_TRUE(anchorArgs == kAnchorSlots);
+    ASSERT_EQ(premises.size(), std::size_t(2));
+    ASSERT_EQ(conj::literalText(premises[0]), std::string("(in3[9,10,11,4])"));
+    ASSERT_EQ(conj::literalText(premises[1]), std::string("!(preorder[1,4,10,9])"));
+    ASSERT_EQ(conj::literalText(head), std::string("!(=[2,11])"));
+    // An existence conclusion is no chain of atoms.
+    ASSERT_FALSE(Friend::readLiteralChain(c, kFtaAnchor + "(>[9]!(>[10](in[10,1])!(in2[10,9,3]))(=[9,2])))",
+                                          anchorArgs, premises, head));
+    ASSERT_FALSE(Friend::config(c).parameters.equivalence_round);
+}
+
+TEST(conjecturer, smallest_spelling_is_the_key_of_a_row_without_a_contrapositive) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    std::vector<std::string> anchorArgs;
+    std::vector<conj::ChainLiteral> premises;
+    conj::ChainLiteral head;
+    ASSERT_TRUE(Friend::readLiteralChain(c, kTwinPositive, anchorArgs, premises, head));
+    ASSERT_EQ(Friend::smallestSpelling(c, premises, head, anchorArgs), Friend::equivalenceKey(c, kTwinPositive));
+    // The premises in the other order spell the same.
+    std::reverse(premises.begin(), premises.end());
+    ASSERT_EQ(Friend::smallestSpelling(c, premises, head, anchorArgs), Friend::equivalenceKey(c, kTwinPositive));
+}
+
+TEST(conjecturer, number_typed_variables_follow_the_unrelated_object_analysis) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const auto parse = conj::parseLiteralText;
+    // a + b = c types a, b, c; ¬(d ≤ a) types nothing.
+    const std::set<std::string> sum =
+        Friend::numberTypedVariables(c, {parse("(in3[9,10,11,4])"), parse("!(preorder[1,4,12,9])")}, kAnchorSlots);
+    ASSERT_TRUE((sum == std::set<std::string>{"9", "10", "11"}));
+    // An equality with a number of the anchor types its variable.
+    ASSERT_TRUE((Friend::numberTypedVariables(c, {parse("(=[12,2])")}, kAnchorSlots) == std::set<std::string>{"12"}));
+    // An equality with a typed variable types the other side.
+    const std::set<std::string> chained =
+        Friend::numberTypedVariables(c, {parse("(=[12,13])"), parse("(in[13,1])")}, kAnchorSlots);
+    ASSERT_TRUE((chained == std::set<std::string>{"12", "13"}));
+    // A negated equality types nothing.
+    ASSERT_TRUE(Friend::numberTypedVariables(c, {parse("!(=[12,2])")}, kAnchorSlots).empty());
+}
+
+TEST(conjecturer, literal_shape_names_variables_in_first_occurrence_order) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    std::vector<std::string> variables;
+    ASSERT_EQ(Friend::literalShape(c, conj::parseLiteralText("!(preorder[1,4,10,9])"), kAnchorSlots, variables),
+              std::string("!(preorder[1,4,x0,x1])"));
+    ASSERT_TRUE((variables == std::vector<std::string>{"10", "9"}));
+    ASSERT_EQ(Friend::literalShape(c, conj::parseLiteralText("(in3[11,11,9,4])"), kAnchorSlots, variables),
+              std::string("(in3[x0,x0,x1,4])"));
+    ASSERT_TRUE((variables == std::vector<std::string>{"11", "9"}));
+}
+
+TEST(conjecturer, number_shapes_and_number_constants) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const auto parse = conj::parseLiteralText;
+    ASSERT_TRUE(Friend::numberShape(c, parse("(preorder[1,4,x0,x1])")));
+    // A variable at the set slot of preorder is no number variable.
+    ASSERT_FALSE(Friend::numberShape(c, parse("(preorder[x0,4,x1,x2])")));
+    ASSERT_EQ(Friend::numberConstantCount(c, parse("(preorder[1,4,6,x0])")), 1);
+    ASSERT_EQ(Friend::numberConstantCount(c, parse("!(=[2,x0])")), 1);
+    ASSERT_EQ(Friend::numberConstantCount(c, parse("(strictOrder[1,4,x0,x1])")), 0);
+}
+
+TEST(conjecturer, truth_table_reads_true_false_and_unknown_cells) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const conj::FactTable table = smallFactTable();
+    ASSERT_EQ(Friend::truthTable(c, conj::parseLiteralText("(preorder[1,4,x0,x1])"), 2, table),
+              std::string("TTTFTTFFT"));
+    ASSERT_EQ(Friend::truthTable(c, conj::parseLiteralText("!(preorder[1,4,x0,x1])"), 2, table),
+              std::string("FFFTFFTTF"));
+    const std::string sums = Friend::truthTable(c, conj::parseLiteralText("(in3[x0,x1,x2,4])"), 3, table);
+    ASSERT_EQ(sums.size(), std::size_t(27));
+    ASSERT_EQ(sums[2 * 9 + 1 * 3 + 0], '?');  // 2 + 1 lies beyond the bound
+    ASSERT_EQ(sums[1 * 9 + 1 * 3 + 2], 'T');  // 1 + 1 = 2
+    ASSERT_EQ(sums[0 * 9 + 0 * 3 + 1], 'F');  // 0 + 0 = 1
+}
+
+TEST(conjecturer, literal_classes_pair_equal_tables_under_a_correspondence) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    int shapes = 0;
+    const std::vector<conj::EquivalenceMember> members = Friend::literalClasses(
+        c, {kTwinNegated, kTwinPositive, kConstantRow, kAddonRow}, {kAddonRow}, smallFactTable(), shapes);
+    // in3, ¬(x ≤ y), ¬(0 = x), x < y and 1 ≤ x take part; x ∈ ℕ and 1 ∣ x are constant.
+    ASSERT_EQ(shapes, 5);
+    ASSERT_EQ(members.size(), std::size_t(2));
+    ASSERT_EQ(members[0].classIndex, 0);
+    ASSERT_EQ(members[0].representative, std::string("(preorder[1,4,6,x0])"));
+    ASSERT_EQ(members[0].member, std::string("!(=[2,x0])"));
+    ASSERT_TRUE((members[0].correspondence == std::vector<int>{0}));
+    ASSERT_EQ(members[0].forward, kForwardA);
+    ASSERT_EQ(members[0].backward, kBackwardA);
+    ASSERT_EQ(members[1].classIndex, 1);
+    ASSERT_EQ(members[1].representative, std::string("(strictOrder[1,4,x0,x1])"));
+    ASSERT_EQ(members[1].member, std::string("!(preorder[1,4,x0,x1])"));
+    ASSERT_TRUE((members[1].correspondence == std::vector<int>{1, 0}));
+    ASSERT_EQ(members[1].forward, kForwardB);
+    ASSERT_EQ(members[1].backward, kBackwardB);
+    // Without the addon mark, the addon row's literals form one more class.
+    const std::vector<conj::EquivalenceMember> withAddon =
+        Friend::literalClasses(c, {kTwinNegated, kTwinPositive, kAddonRow}, {}, smallFactTable(), shapes);
+    ASSERT_EQ(withAddon.size(), std::size_t(3));
+}
+
+TEST(conjecturer, literal_classes_choose_positive_then_fewer_constants_then_equality) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    int shapes = 0;
+    // 0 = c and 0 ∣ c: both positive with one number each; the equality represents the class.
+    const std::vector<std::string> pool = {kFtaAnchor + "(>[9,10,11](in3[9,10,11,4])(=[2,11])))",
+                                           kFtaAnchor + "(>[9,10,11](in3[9,10,11,4])(preorder[1,5,2,11])))"};
+    const std::vector<conj::EquivalenceMember> members = Friend::literalClasses(c, pool, {}, smallFactTable(), shapes);
+    ASSERT_EQ(members.size(), std::size_t(1));
+    ASSERT_EQ(members[0].representative, std::string("(=[2,x0])"));
+    ASSERT_EQ(members[0].member, std::string("(preorder[1,5,2,x0])"));
+}
+
+TEST(conjecturer, lemma_row_types_what_its_premise_does_not) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const auto parse = conj::parseLiteralText;
+    ASSERT_EQ(Friend::lemmaRow(c, parse("(preorder[1,4,6,x0])"), parse("!(=[2,x0])")), kForwardA);
+    ASSERT_EQ(Friend::lemmaRow(c, parse("!(=[2,x0])"), parse("(preorder[1,4,6,x0])")), kBackwardA);
+    ASSERT_EQ(Friend::lemmaRow(c, parse("!(preorder[1,4,x1,x0])"), parse("(strictOrder[1,4,x0,x1])")), kBackwardB);
+}
+
+TEST(conjecturer, on_batch_anchor_maps_an_earlier_anchor_slot_by_slot) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    std::string mapped;
+    const std::string peano = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in2[7,8,3])(preorder[1,4,7,8])))";
+    ASSERT_TRUE(Friend::onBatchAnchor(c, peano, {"AnchorPeano"}, mapped));
+    ASSERT_EQ(mapped, kFtaAnchor + "(>[9,10](in2[9,10,3])(preorder[1,4,9,10])))");
+    // An anchor no proved connection names cannot serve, whatever its arity.
+    ASSERT_FALSE(Friend::onBatchAnchor(c, peano, {}, mapped));
+    ASSERT_TRUE(Friend::onBatchAnchor(c, kForwardA, {}, mapped));
+    ASSERT_EQ(mapped, kForwardA);
+    // An anchor with more slots than the batch's is no anchor the batch extends.
+    ASSERT_FALSE(Friend::onBatchAnchor(
+        c, "(>[1,2,3,4,5,6,7,8,9](AnchorWide[1,2,3,4,5,6,7,8,9])(>[10](in[10,1])(=[10,10])))", {"AnchorWide"},
+        mapped));
+}
+
+TEST(conjecturer, earlier_theorem_keys_read_the_theorems_file) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const auto folder = scratchFolder("conjecturer_earlier_theorem_keys");
+    const std::string peanoTheorem = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](preorder[1,4,6,7])!(=[2,7])))";
+    writeText(folder / "compressed_out_theorems.txt", "");
+    // Without a proved connection of the batch's anchor to Peano's, no Peano theorem counts.
+    writeText(folder / "theorems.txt", peanoTheorem + "\n\n");
+    ASSERT_TRUE(Friend::earlierTheoremKeys(c, folder / "theorems.txt").empty());
+    // A connection that maps the slots otherwise than slot by slot does not count either.
+    const std::string crossed = kFtaAnchor + "(AnchorPeano[1,2,3,5,4,6]))";
+    writeText(folder / "theorems.txt", peanoTheorem + "\n" + crossed + "\n");
+    std::set<std::string> keys = Friend::earlierTheoremKeys(c, folder / "theorems.txt");
+    ASSERT_EQ(keys.count(Friend::equivalenceKey(c, kForwardA)), std::size_t(0));
+    // The connection row FTA ⇒ Peano, slot by slot: the Peano theorem serves, written over FTA's anchor.
+    const std::string connection = kFtaAnchor + "(AnchorPeano[1,2,3,4,5,6]))";
+    writeText(folder / "theorems.txt", peanoTheorem + "\n" + connection + "\n");
+    keys = Friend::earlierTheoremKeys(c, folder / "theorems.txt");
+    ASSERT_EQ(keys.size(), std::size_t(2));
+    ASSERT_EQ(keys.count(Friend::equivalenceKey(c, kForwardA)), std::size_t(1));
+    // A theorem and a connection an earlier batch's compression moved to
+    // compressed_out_theorems.txt still count (D-770).
+    writeText(folder / "theorems.txt", "");
+    writeText(folder / "compressed_out_theorems.txt", peanoTheorem + "\n" + connection + "\n");
+    ASSERT_TRUE(Friend::earlierTheoremKeys(c, folder / "theorems.txt") == keys);
+    writeText(folder / "theorems.txt", connection + "\n");
+    writeText(folder / "compressed_out_theorems.txt", peanoTheorem + "\n");
+    ASSERT_TRUE(Friend::earlierTheoremKeys(c, folder / "theorems.txt") == keys);
+    std::filesystem::remove_all(folder);
+}
+
+TEST(conjecturer, read_fact_table_reads_the_anchor_files_of_a_folder) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const auto folder = scratchFolder("conjecturer_read_fact_table");
+    writeText(folder / "simple_facts_fta_2.txt", "(AnchorFTA[N,i0,s,+,*,i1,i2,id])\n(preorder[N,+,i1,j2])\n");
+    writeText(folder / "simple_facts_gauss_5.txt", "(AnchorGauss[N,i0,s,+,*,i1,i2,id])\n!(preorder[N,+,i1,j2])\n");
+    const conj::FactTable table = Friend::readFactTable(c, folder);
+    ASSERT_EQ(table.bound, 2);
+    ASSERT_TRUE(table.facts.at("preorder[N,+,1,2]"));
+    std::filesystem::remove_all(folder);
+}
+
+TEST(conjecturer, equivalence_candidates_file_round_trips) {
+    conj::Conjecturer c("FTA");
+    std::vector<conj::EquivalenceMember> members = twinClasses(c);
+    members[1].backwardEarlier = true;
+    const auto folder = scratchFolder("conjecturer_candidates_file");
+    conj::writeEquivalenceCandidatesFile(folder / "candidates.txt", members, {kAddonRow});
+    std::set<std::string> addons;
+    const std::vector<conj::EquivalenceMember> read =
+        conj::readEquivalenceCandidatesFile(folder / "candidates.txt", addons);
+    ASSERT_TRUE((addons == std::set<std::string>{kAddonRow}));
+    ASSERT_EQ(read.size(), members.size());
+    for (std::size_t i = 0; i < read.size(); ++i) {
+        ASSERT_EQ(read[i].classIndex, members[i].classIndex);
+        ASSERT_EQ(read[i].representative, members[i].representative);
+        ASSERT_EQ(read[i].member, members[i].member);
+        ASSERT_TRUE(read[i].correspondence == members[i].correspondence);
+        ASSERT_EQ(read[i].forwardEarlier, members[i].forwardEarlier);
+        ASSERT_EQ(read[i].forward, members[i].forward);
+        ASSERT_EQ(read[i].backwardEarlier, members[i].backwardEarlier);
+        ASSERT_EQ(read[i].backward, members[i].backward);
+    }
+    std::filesystem::remove_all(folder);
+}
+
+TEST(conjecturer, write_equivalence_candidates_marks_lemmas_an_earlier_batch_proved) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const auto folder = scratchFolder("conjecturer_write_candidates");
+    writeText(folder / "theorems.txt", "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](preorder[1,4,6,7])!(=[2,7])))\n"
+                                           + kFtaAnchor + "(AnchorPeano[1,2,3,4,5,6]))\n");
+    writeText(folder / "compressed_out_theorems.txt", "");
+    Friend::writeEquivalenceCandidates(c, {kTwinNegated, kTwinPositive}, {}, folder, smallFactTable());
+    std::set<std::string> addons;
+    const std::vector<conj::EquivalenceMember> members =
+        conj::readEquivalenceCandidatesFile(folder / conj::kEquivalenceCandidatesFile, addons);
+    ASSERT_EQ(members.size(), std::size_t(2));
+    ASSERT_TRUE(members[0].forwardEarlier);
+    ASSERT_FALSE(members[0].backwardEarlier);
+    std::vector<std::string> roundRows = {kBackwardA, kForwardB, kBackwardB};
+    std::sort(roundRows.begin(), roundRows.end());
+    ASSERT_EQ(readText(folder / conj::kEquivalenceRoundConjecturesFile),
+              roundRows[0] + "\n" + roundRows[1] + "\n" + roundRows[2] + "\n");
+    std::filesystem::remove_all(folder);
+}
+
+TEST(conjecturer, proved_merge_rules_need_both_directions) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<conj::EquivalenceMember> members = twinClasses(c);
+    std::vector<std::pair<bool, bool>> proved;
+    // Class A's backward lemma proved in its head-switched spelling; class B's backward lemma unproved.
+    const std::string switched = kFtaAnchor + "(>[9](in[9,1])(>[]!(preorder[1,4,6,9])(=[2,9]))))";
+    const std::vector<conj::EquivalenceMember> rules =
+        Friend::provedMergeRules(c, members, {kForwardA, switched, kForwardB}, proved);
+    ASSERT_EQ(rules.size(), std::size_t(1));
+    ASSERT_EQ(rules[0].member, std::string("!(=[2,x0])"));
+    const std::vector<std::pair<bool, bool>> expected = {{true, true}, {true, false}};
+    ASSERT_TRUE(proved == expected);
+    // A lemma an earlier batch proved needs no round row.
+    std::vector<conj::EquivalenceMember> earlier = members;
+    earlier[1].backwardEarlier = true;
+    ASSERT_EQ(Friend::provedMergeRules(c, earlier, {kForwardA, kBackwardA, kForwardB}, proved).size(),
+              std::size_t(2));
+}
+
+// A member is a merge rule when both its lemma keys are proved or marked
+// earlier; class A's backward lemma counts in its head-switched spelling.
+TEST(conjecturer, merge_rule_members_need_both_lemma_keys) {
+    conj::Conjecturer c("FTA");
+    const std::vector<conj::EquivalenceMember> members = twinClasses(c);
+    const std::string switched = kFtaAnchor + "(>[9](in[9,1])(>[]!(preorder[1,4,6,9])(=[2,9]))))";
+    std::set<std::string> keys;
+    for (const std::string& row : {kForwardA, switched, kForwardB}) keys.insert(c.equivalenceKey(row));
+    std::vector<std::pair<bool, bool>> proved;
+    ASSERT_TRUE((c.mergeRuleMembers(members, keys, proved) == std::vector<std::size_t>{0}));
+    const std::vector<std::pair<bool, bool>> expected = {{true, true}, {true, false}};
+    ASSERT_TRUE(proved == expected);
+    keys.insert(c.equivalenceKey(kBackwardB));
+    ASSERT_TRUE((c.mergeRuleMembers(members, keys, proved) == std::vector<std::size_t>{0, 1}));
+    // An earlier batch's mark needs no key.
+    std::vector<conj::EquivalenceMember> earlier = members;
+    earlier[1].backwardEarlier = true;
+    keys.erase(c.equivalenceKey(kBackwardB));
+    ASSERT_TRUE((c.mergeRuleMembers(earlier, keys, proved) == std::vector<std::size_t>{0, 1}));
+    ASSERT_TRUE(c.mergeRuleMembers(members, {}, proved).empty());
+}
+
+TEST(conjecturer, map_literal_maps_only_typed_literals) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<conj::EquivalenceMember> rules = twinClasses(c);
+    conj::ChainLiteral literal = conj::parseLiteralText("!(=[2,11])");
+    ASSERT_EQ(Friend::mapLiteral(c, literal, rules, {"11"}, kAnchorSlots), 0);
+    ASSERT_EQ(conj::literalText(literal), std::string("(preorder[1,4,6,11])"));
+    literal = conj::parseLiteralText("!(=[2,11])");
+    ASSERT_EQ(Friend::mapLiteral(c, literal, rules, {}, kAnchorSlots), -1);
+    ASSERT_EQ(conj::literalText(literal), std::string("!(=[2,11])"));
+    // ¬(c ≤ b) is b < c: the correspondence exchanges the variables.
+    literal = conj::parseLiteralText("!(preorder[1,4,11,10])");
+    ASSERT_EQ(Friend::mapLiteral(c, literal, rules, {"10", "11"}, kAnchorSlots), 1);
+    ASSERT_EQ(conj::literalText(literal), std::string("(strictOrder[1,4,10,11])"));
+    // An anchor argument where the member has a variable is no match.
+    literal = conj::parseLiteralText("!(=[2,6])");
+    ASSERT_EQ(Friend::mapLiteral(c, literal, rules, {}, kAnchorSlots), -1);
+}
+
+TEST(conjecturer, merge_spellings_give_twins_one_key_and_find_stated_lemmas) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<conj::EquivalenceMember> rules = twinClasses(c);
+    int stating = 0;
+    int unchanged = 0;
+    const std::vector<std::string> positive = Friend::mergeKeys(c, kTwinPositive, rules, stating, unchanged);
+    ASSERT_EQ(stating, -1);
+    ASSERT_EQ(unchanged, 3);
+    const std::vector<std::string> negated = Friend::mergeKeys(c, kTwinNegated, rules, stating, unchanged);
+    ASSERT_EQ(unchanged, 1);
+    ASSERT_EQ(negated.front(), positive.front());
+    // The mixed spelling has its contrapositive as a second key.
+    const std::vector<std::string> mixed = Friend::mergeKeys(c, kTwinMixed, rules, stating, unchanged);
+    ASSERT_EQ(mixed.size(), std::size_t(2));
+    ASSERT_EQ(mixed.front(), positive.front());
+    (void)Friend::mergeKeys(c, kLemmaRow, rules, stating, unchanged);
+    ASSERT_EQ(stating, 1);
+}
+
+TEST(conjecturer, merge_keeps_the_representative_twin_and_drops_stated_lemmas) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<conj::EquivalenceMember> rules = twinClasses(c);
+    // a + b = c, a < b, b ≰ a ⇒ 1 ≤ c: one premise repeats the other up to the class.
+    const std::string repeated = kFtaAnchor
+        + "(>[9,10,11](in3[9,10,11,4])(>[](strictOrder[1,4,9,10])(>[]!(preorder[1,4,10,9])(preorder[1,4,6,11])))))";
+    const std::string existence = kFtaAnchor + "(>[9]!(>[10](in[10,1])!(in2[10,9,3]))(=[9,2])))";
+    std::vector<std::string> pool = {kTwinNegated, kTwinMixed, kLemmaRow, repeated, kTwinPositive, existence, kAddonRow};
+    const std::vector<conj::MergeDrop> drops = Friend::mergeEquivalentRows(c, pool, {kAddonRow}, rules);
+    std::vector<std::string> expected = {kTwinPositive, existence, kAddonRow};
+    std::sort(expected.begin(), expected.end());
+    ASSERT_TRUE(pool == expected);
+    ASSERT_EQ(drops.size(), std::size_t(4));
+    ASSERT_EQ(drops[0].row, kTwinNegated);
+    ASSERT_EQ(drops[0].reason, std::string("twin"));
+    ASSERT_EQ(drops[0].cited, kTwinPositive);
+    ASSERT_EQ(drops[1].row, kTwinMixed);
+    ASSERT_EQ(drops[2].row, kLemmaRow);
+    ASSERT_EQ(drops[2].reason, std::string("lemma"));
+    ASSERT_EQ(drops[2].cited, std::string("(strictOrder[1,4,x0,x1])|!(preorder[1,4,x0,x1])"));
+    ASSERT_EQ(drops[3].row, repeated);
+    ASSERT_EQ(drops[3].cited, kTwinPositive);
+    // Without merge rules the twins state different things: nothing merges.
+    std::vector<std::string> untouched = {kTwinNegated, kTwinPositive};
+    ASSERT_TRUE(Friend::mergeEquivalentRows(c, untouched, {}, {}).empty());
+}
+
+// A representative that types fewer variables than its member: x = y for
+// 0 + x = y. Row B (s(c) = d, 0 + a = b ⇒ a ≤ d) maps onto the mapped form
+// of row A (c + 1 = d, a = b ⇒ a ≤ d), but there a and b are no numbers, so
+// B does not imply A and the two stay apart; A's own mapping keeps its typing.
+TEST(conjecturer, merge_keeps_rows_apart_when_the_mapped_form_loses_a_typing) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    conj::EquivalenceMember zeroPlus;
+    zeroPlus.classIndex = 0;
+    zeroPlus.representative = "(=[x0,x1])";
+    zeroPlus.member = "(in3[2,x0,x1,4])";
+    zeroPlus.correspondence = {0, 1};
+    conj::EquivalenceMember successor;
+    successor.classIndex = 1;
+    successor.representative = "(in2[x0,x1,3])";
+    successor.member = "(in3[x0,6,x1,4])";
+    successor.correspondence = {0, 1};
+    const std::vector<conj::EquivalenceMember> rules = {zeroPlus, successor};
+    const std::string rowA = kFtaAnchor + "(>[9,10](in3[9,6,10,4])(>[11,12](=[11,12])(preorder[1,4,11,10]))))";
+    const std::string rowB = kFtaAnchor + "(>[9,10](in2[9,10,3])(>[11,12](in3[2,11,12,4])(preorder[1,4,11,10]))))";
+    int stating = 0;
+    int unchanged = 0;
+    const std::vector<std::string> keysA = Friend::mergeKeys(c, rowA, rules, stating, unchanged);
+    ASSERT_EQ(unchanged, 2);
+    const std::vector<std::string> keysB = Friend::mergeKeys(c, rowB, rules, stating, unchanged);
+    ASSERT_EQ(unchanged, 2);
+    // B's key is its spelling as written: its mapped form would lose the typing of a and b.
+    std::vector<std::string> anchorArgs;
+    std::vector<conj::ChainLiteral> premises;
+    conj::ChainLiteral head;
+    ASSERT_TRUE(Friend::readLiteralChain(c, rowB, anchorArgs, premises, head));
+    ASSERT_EQ(keysB.front(), Friend::smallestSpelling(c, premises, head, anchorArgs));
+    ASSERT_TRUE(keysA.front() != keysB.front());
+    std::vector<std::string> pool = {rowA, rowB};
+    ASSERT_TRUE(Friend::mergeEquivalentRows(c, pool, {}, rules).empty());
+    ASSERT_EQ(pool.size(), std::size_t(2));
+}
+
+// Two twins with as many premises and as many literals in representative
+// spelling: the smaller text stays. a ≤ b, 1 ≤ a ⇒ ¬(0 = b) and
+// a ≤ b, ¬(0 = a) ⇒ 1 ≤ b both map to a ≤ b, 1 ≤ a ⇒ 1 ≤ b; `!` sorts before `(`.
+TEST(conjecturer, merge_keeps_the_smaller_text_of_equal_twins) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::string headTwin = kFtaAnchor + "(>[9,10](preorder[1,4,9,10])(>[](preorder[1,4,6,9])!(=[2,10]))))";
+    const std::string premiseTwin = kFtaAnchor + "(>[9,10](preorder[1,4,9,10])(>[]!(=[2,9])(preorder[1,4,6,10]))))";
+    ASSERT_TRUE(premiseTwin < headTwin);
+    std::vector<std::string> pool = {headTwin, premiseTwin};
+    const std::vector<conj::MergeDrop> drops = Friend::mergeEquivalentRows(c, pool, {}, twinClasses(c));
+    ASSERT_EQ(drops.size(), std::size_t(1));
+    ASSERT_EQ(drops[0].row, headTwin);
+    ASSERT_EQ(drops[0].reason, std::string("twin"));
+    ASSERT_EQ(drops[0].cited, premiseTwin);
+    ASSERT_TRUE(pool == std::vector<std::string>{premiseTwin});
+}
+
+// A correspondence that is no exchange of two variables: the member's
+// variable i stands for the representative's variable corr[i], never the
+// inverse (a 3-cycle tells them apart).
+TEST(conjecturer, map_literal_follows_a_three_variable_correspondence) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    conj::EquivalenceMember cycle;
+    cycle.classIndex = 0;
+    cycle.representative = "(in3[x0,x1,x2,4])";
+    cycle.member = "(in3[x0,x1,x2,5])";
+    cycle.correspondence = {1, 2, 0};
+    conj::ChainLiteral literal = conj::parseLiteralText("(in3[9,10,11,5])");
+    ASSERT_EQ(Friend::mapLiteral(c, literal, {cycle}, {"9", "10", "11"}, kAnchorSlots), 0);
+    ASSERT_EQ(conj::literalText(literal), std::string("(in3[11,9,10,4])"));
+    // A variable bound twice by the member's distinct variables is no match.
+    literal = conj::parseLiteralText("(in3[9,9,11,5])");
+    ASSERT_EQ(Friend::mapLiteral(c, literal, {cycle}, {"9", "11"}, kAnchorSlots), -1);
+}
+
+TEST(conjecturer, prune_mirror_pair_rows_keeps_pairs_of_kept_rows) {
+    const std::vector<std::string> rows = {"A\tB", "A\tC", "D\tB"};
+    ASSERT_TRUE((conj::pruneMirrorPairRows(rows, {"A", "B", "D"}) == std::vector<std::string>{"A\tB", "D\tB"}));
+    ASSERT_TRUE(conj::pruneMirrorPairRows(rows, {}).empty());
+}
+
+TEST(conjecturer, merge_equivalent_conjectures_rewrites_the_lists_of_a_folder) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::switchEquivalenceRound(c, true);
+    const auto folder = scratchFolder("conjecturer_merge_folder");
+    writeText(folder / "conjectures.txt",
+              kTwinNegated + "\n" + kTwinPositive + "\n" + kLemmaRow + "\n" + kAddonRow + "\n");
+    writeText(folder / "mirror_pairs.txt",
+              kTwinNegated + "\t" + kTwinPositive + "\n" + kAddonRow + "\t" + kTwinPositive + "\n");
+    conj::writeEquivalenceCandidatesFile(folder / conj::kEquivalenceCandidatesFile, twinClasses(c), {kAddonRow});
+    writeText(folder / conj::kEquivalenceRoundTheoremsFile,
+              kForwardA + "\n" + kBackwardA + "\n" + kForwardB + "\n" + kBackwardB + "\n");
+    c.mergeEquivalentConjectures(folder);
+    std::vector<std::string> kept = {kTwinPositive, kAddonRow};
+    std::sort(kept.begin(), kept.end());
+    ASSERT_EQ(readText(folder / "conjectures.txt"), kept[0] + "\n" + kept[1] + "\n");
+    ASSERT_EQ(readText(folder / "mirror_pairs.txt"), kAddonRow + "\t" + kTwinPositive + "\n");
+    // Every lemma proved: the merge leaves no bridge.
+    ASSERT_EQ(readText(folder / conj::kEquivalenceBridgesFile), std::string());
+    ASSERT_EQ(readText(folder / conj::kEquivalenceAddedBridgesFile), std::string());
+    std::filesystem::remove_all(folder);
+}
+
+// The round left class A's backward lemma unproved: the merge keeps the rows
+// class A would merge, appends the lemma as a goal of the main run and lists
+// it as a bridge (D-770).
+TEST(conjecturer, merge_equivalent_conjectures_hands_an_unproved_lemma_to_the_main_run) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    Friend::switchEquivalenceRound(c, true);
+    const auto folder = scratchFolder("conjecturer_merge_bridges");
+    writeText(folder / "conjectures.txt", kTwinPositive + "\n" + kAddonRow + "\n");
+    writeText(folder / "mirror_pairs.txt", "");
+    conj::writeEquivalenceCandidatesFile(folder / conj::kEquivalenceCandidatesFile, twinClasses(c), {kAddonRow});
+    writeText(folder / conj::kEquivalenceRoundTheoremsFile, kForwardA + "\n" + kForwardB + "\n" + kBackwardB + "\n");
+    c.mergeEquivalentConjectures(folder);
+    std::vector<std::string> pool = {kTwinPositive, kAddonRow, kBackwardA};
+    std::sort(pool.begin(), pool.end());
+    ASSERT_EQ(readText(folder / "conjectures.txt"), pool[0] + "\n" + pool[1] + "\n" + pool[2] + "\n");
+    ASSERT_EQ(readText(folder / conj::kEquivalenceBridgesFile), kBackwardA + "\n");
+    // No conjecture states it: a lemma added only as a bridge.
+    ASSERT_EQ(readText(folder / conj::kEquivalenceAddedBridgesFile), kBackwardA + "\n");
+    std::filesystem::remove_all(folder);
+}
+
+// Each unproved lemma direction of a class that is no merge rule is a
+// bridge: a pool row with its statement (here the addon row, the
+// contrapositive of class B's backward lemma) or the lemma row, appended.
+TEST(conjecturer, bridge_rows_hand_every_unproved_lemma_to_the_main_run) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    const std::vector<conj::EquivalenceMember> members = twinClasses(c);
+    ASSERT_EQ(Friend::equivalenceKey(c, kAddonRow), Friend::equivalenceKey(c, kBackwardB));
+    std::vector<std::string> pool = {kTwinPositive, kAddonRow};
+    std::vector<std::string> added = {"stale"};
+    const std::vector<std::string> bridges =
+        Friend::bridgeRows(c, members, {{false, false}, {true, false}}, pool, added);
+    std::vector<std::string> expectedAdded = {kForwardA, kBackwardA};
+    std::sort(expectedAdded.begin(), expectedAdded.end());
+    ASSERT_TRUE(added == expectedAdded);
+    std::vector<std::string> expectedBridges = {kForwardA, kBackwardA, kAddonRow};
+    std::sort(expectedBridges.begin(), expectedBridges.end());
+    ASSERT_TRUE(bridges == expectedBridges);
+    std::vector<std::string> expectedPool = {kTwinPositive, kAddonRow, kForwardA, kBackwardA};
+    std::sort(expectedPool.begin(), expectedPool.end());
+    ASSERT_TRUE(pool == expectedPool);
+    // Both directions of every class proved: no bridge, the pool unchanged.
+    std::vector<std::string> untouched = {kTwinPositive};
+    ASSERT_TRUE(Friend::bridgeRows(c, members, {{true, true}, {true, true}}, untouched, added).empty());
+    ASSERT_TRUE(added.empty());
+    ASSERT_TRUE(untouched == std::vector<std::string>{kTwinPositive});
+}
+
+// The merge reads a chain of atoms of the batch's expressions only.
+TEST(conjecturer, merge_readable_needs_a_chain_of_the_batch_expressions) {
+    using conj::testing::Friend;
+    conj::Conjecturer c("FTA");
+    ASSERT_TRUE(Friend::mergeReadable(c, kTwinPositive));
+    ASSERT_TRUE(Friend::mergeReadable(c, kBackwardB));
+    // An existence premise is no chain of atoms.
+    ASSERT_FALSE(Friend::mergeReadable(c, kFtaAnchor + "(>[9]!(>[10](in[10,1])!(in2[10,9,3]))(=[9,2])))"));
+    // A compiled name the batch does not configure.
+    ASSERT_FALSE(Friend::mergeReadable(c, kFtaAnchor + "(>[9](in[9,1])(or15[9,2,6])))"));
+}
+
+// At a seam the main run proved class B's backward lemma, the bridge: class B
+// becomes a merge rule, so the twins it makes of the representative row
+// retire and so does the row stating its lemma; a group with a proved
+// member retires whole; without a new rule nothing retires
+// (D-770).
+TEST(conjecturer, session_merge_retires_the_twins_a_completed_class_makes) {
+    conj::Conjecturer c("FTA");
+    const std::vector<conj::EquivalenceMember> members = twinClasses(c);
+    const std::vector<std::string> round = {kForwardA, kBackwardA, kForwardB};
+    const std::string existence = kFtaAnchor + "(>[9]!(>[10](in[10,1])!(in2[10,9,3]))(=[9,2])))";
+    const std::vector<std::string> open = {kTwinNegated, kTwinPositive, kTwinMixed, kLemmaRow, existence};
+
+    // No new rule: the round's classes merged these rows already.
+    ASSERT_TRUE(c.sessionMerge(open, {}, members, round).empty());
+    ASSERT_TRUE(c.sessionMerge(open, {kForwardA}, members, round).empty());
+
+    const std::vector<conj::MergeDrop> drops = c.sessionMerge(open, {kBackwardB}, members, round);
+    ASSERT_EQ(drops.size(), std::size_t(3));
+    ASSERT_EQ(drops[0].row, kTwinNegated);
+    ASSERT_EQ(drops[0].reason, std::string("twin"));
+    ASSERT_EQ(drops[0].cited, kTwinPositive);
+    ASSERT_EQ(drops[1].row, kTwinMixed);
+    ASSERT_EQ(drops[1].cited, kTwinPositive);
+    ASSERT_EQ(drops[2].row, kLemmaRow);
+    ASSERT_EQ(drops[2].reason, std::string("lemma"));
+    ASSERT_EQ(drops[2].cited, std::string("(strictOrder[1,4,x0,x1])|!(preorder[1,4,x0,x1])"));
+
+    // The representative row proved too: the whole group is covered.
+    const std::vector<conj::MergeDrop> covered =
+        c.sessionMerge({kTwinNegated, kTwinMixed}, {kBackwardB, kTwinPositive}, members, round);
+    ASSERT_EQ(covered.size(), std::size_t(2));
+    ASSERT_EQ(covered[0].row, kTwinNegated);
+    ASSERT_EQ(covered[0].cited, kTwinPositive);
+    ASSERT_EQ(covered[1].row, kTwinMixed);
+    ASSERT_EQ(covered[1].cited, kTwinPositive);
+}
+
+TEST(conjecturer, theorems_folder_is_the_configured_folder_below_the_output_root) {
+    conj::Conjecturer c("FTA");
+    ASSERT_EQ(c.theoremsFolder(), gl::outputFolder(conj::testing::Friend::config(c).theorems_folder));
+}
+
+// The guarded preconditions of the equivalence round's functions, one per
+// mode of GL_TEST_EQUIVALENCE_ASSERT; `tests/test_equivalence_round.py` runs
+// each mode alone (GL_UNIT_TEST_ONLY) and expects its assert. Without the
+// variable the test does nothing.
+TEST(conjecturer, equivalence_assertion_probe) {
+    using conj::testing::Friend;
+    const std::string mode = gl::tests::testEnvironment("GL_TEST_EQUIVALENCE_ASSERT").value_or("");
+    if (mode.empty()) return;
+    const std::string anchorFact = "(AnchorFTA[N,i0,s,+,*,i1,i2,id])";
+    conj::Conjecturer c("FTA");
+    if (mode == "fact_contradiction") {
+        (void)conj::parseFactTable({{6, {anchorFact, "(=[i1,j2])", "!(=[i1,j2])"}}}, "AnchorFTA");
+    } else if (mode == "fact_shape") {
+        (void)conj::parseFactTable({{6, {anchorFact, "(>[x](in[x,N])(in[x,N]))"}}}, "AnchorFTA");
+    } else if (mode == "fact_anchor") {
+        (void)conj::parseFactTable({{6, {"(=[i1,j1])"}}}, "AnchorFTA");
+    } else if (mode == "literal_text") {
+        (void)conj::parseLiteralText("(preorder[1,4");
+    } else if (mode == "candidates_line") {
+        const auto folder = scratchFolder("conjecturer_assertion_probe");
+        writeText(folder / conj::kEquivalenceCandidatesFile, "member\t0\t(=[2,x0])\n");
+        std::set<std::string> addons;
+        (void)conj::readEquivalenceCandidatesFile(folder / conj::kEquivalenceCandidatesFile, addons);
+    } else if (mode == "mirror_pair") {
+        (void)conj::pruneMirrorPairRows({"a row without its tab"}, {});
+    } else if (mode == "batch_anchor") {
+        std::string mapped;
+        (void)Friend::onBatchAnchor(c, "(in[9,1])", {}, mapped);
+    } else if (mode == "earlier_theorems") {
+        (void)Friend::earlierTheoremKeys(c, gl::projectRoot() / ".debug" / "conjecturer_no_such_folder" / "theorems.txt");
+    } else if (mode == "lemma_row") {
+        Friend::clearNumberSet(c);
+        (void)Friend::lemmaRow(c, conj::parseLiteralText("(preorder[1,4,6,x0])"),
+                               conj::parseLiteralText("!(=[2,x0])"));
+    } else if (mode == "merge_spellings") {
+        int stating = 0;
+        int unchanged = 0;
+        (void)Friend::mergeKeys(c, "(in[9,1])", twinClasses(c), stating, unchanged);
+    } else if (mode == "merge_switch_off") {
+        Friend::switchEquivalenceRound(c, false);
+        c.mergeEquivalentConjectures(scratchFolder("conjecturer_assertion_probe"));
+    } else if (mode == "bridge_pairs") {
+        std::vector<std::string> pool;
+        std::vector<std::string> added;
+        (void)Friend::bridgeRows(c, twinClasses(c), {{true, true}}, pool, added);
+    }
+    ASSERT_TRUE(false);
 }

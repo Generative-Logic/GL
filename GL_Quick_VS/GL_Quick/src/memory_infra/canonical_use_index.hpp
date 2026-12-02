@@ -1,30 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
 #include "canonical_dependency_edges.hpp"
+#include "infra/rt_tracker.hpp"
+#include "scratch_string.hpp"
 
 namespace gl {
 
@@ -44,6 +29,43 @@ class CanonicalUseIndex {
     int32_t revision_ = 0;
     int32_t sourceCount_ = -1;
     uint32_t sourceEpoch_ = 0;
+    // The record a synchronize visit indexes and the tokens it received in
+    // that visit; null outside a visit (visitFresh).
+    ColdHashSet<PodKeyStore<int64_t>>* freshTokens_ = nullptr;
+    int64_t freshRecord_ = 0;
+    int32_t freshRecordId_ = 0;
+
+    /// @brief Run one synchronize visit of a record whose list is empty.
+    ///
+    /// @details
+    /// The record is marked live with an empty dependency list (a new key, a
+    /// retired key, or a modified key just erased). During the visit `add`
+    /// tells a repeated token from a new one by a per-visit token set instead
+    /// of walking the record's list, so a record with many occurrences no
+    /// longer costs occurrences times distinct tokens. The set lives in a
+    /// scratch frame popped after the visit.
+    /// @tparam Visit Callback that indexes the record.
+    /// @param key Stable logical record key.
+    /// @param scratch Caller-owned scratch arena for the token set.
+    /// @param visit The synchronize callback.
+    /// @return Nothing.
+    /// @invariant No visit is nested in another; the record's list is empty
+    ///            at entry (asserted).
+    /// @see add, CanonicalDependencyEdges::insertFresh.
+    template<class Visit>
+    void visitFresh(int64_t key, LbArena& scratch, Visit& visit) {
+        assert(freshTokens_ == nullptr && "visitFresh: visits do not nest");
+        const int32_t recordId = edges_.markRecord(key);
+        assert(edges_.recordHasNoEdges(recordId) && "visitFresh: the visited record starts empty");
+        ScratchScope frame(scratch);
+        DirtyState dirty = DirtyState::Clean;
+        ColdHashSet<PodKeyStore<int64_t>> tokens(&scratch, &dirty);
+        freshTokens_ = &tokens;
+        freshRecord_ = key;
+        freshRecordId_ = recordId;
+        visit(key);
+        freshTokens_ = nullptr;
+    }
 public:
     /// @brief Bind empty dependency postings to a resident arena.
     /// @details No logical record or token is created by construction.
@@ -63,6 +85,17 @@ public:
     void add(int64_t record, NameId scope, StrSpan member) {
         assert(scope != 0 && !member.empty());
         const int64_t token = packInt32Pair(names_.mint(member), scope);
+        if (freshTokens_ != nullptr) {
+            // A synchronize visit: the record started empty, so a token is on
+            // its list exactly when this visit added it.
+            assert(record == freshRecord_ && "CanonicalUseIndex::add: a visit indexes its own record");
+            const int32_t before = freshTokens_->count();
+            freshTokens_->mint(token);
+            if (freshTokens_->count() == before) return;
+            edges_.insertFresh(token, freshRecordId_, revision_);
+            revisions_.upsert(token, revision_);
+            return;
+        }
         if (edges_.insert(token, record, revision_))
             revisions_.upsert(token, revision_);
     }
@@ -134,12 +167,13 @@ public:
         for (int32_t i = 1; i <= modified_.count(); ++i) {
             const int64_t key = modified_.keyAt(i);
             erase(key, scratch);
-            if (map.lookup(key) != 0) { edges_.markRecord(key); visit(key); }
+            if (map.lookup(key) != 0) visitFresh(key, scratch, visit);
         }
         modified_.resetToFresh();
         const bool appended = sourceCount_ >= 0 && count >= sourceCount_
             && epoch - sourceEpoch_ == static_cast<uint32_t>(count - sourceCount_);
         if (!appended) {
+            RT_SCOPE_HERE("CANONICAL_SYNC_RESCAN");
             DirtyState dirty = DirtyState::Clean;
             PagedVector<int64_t> retired(&scratch, &dirty);
             for (int32_t i = 1; i <= edges_.recordCount(); ++i) {
@@ -151,8 +185,7 @@ public:
         for (int32_t i = appended ? sourceCount_ + 1 : 1; i <= count; ++i) {
             const int64_t key = map.keyAt(i);
             if (edges_.liveRecord(key)) continue;
-            edges_.markRecord(key);
-            visit(key);
+            visitFresh(key, scratch, visit);
         }
         sourceCount_ = count;
         sourceEpoch_ = epoch;

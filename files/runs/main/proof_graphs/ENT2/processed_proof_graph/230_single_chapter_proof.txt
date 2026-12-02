@@ -1,0 +1,14 @@
+!(=[x,m])	main	equality1	!(=[m,y])	main	(=[m,x])	main	(=[y,m])	main
+(=[m,x])	main	symmetry of equality	(=[x,m])	main
+!(=[m,y])	main	equality1	!(=[y,y])	main	(=[y,m])	main
+!(=[y,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[ñ](preorder[N,+,ñ,x̃])!(=[ỹ,ñ]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[m,y,s])	main	(preorder[N,+,y,m])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[n](preorder[N,+,n,x])!(=[y,n]))))	main	theorem
+(=[y,m])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ñ,m̃](preorder[N,+,ñ,m̃])(>[](preorder[N,+,m̃,ñ])(=[ñ,m̃]))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(preorder[N,+,y,m])	main	(preorder[N,+,m,y])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(preorder[N,+,m,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(preorder[N,+,x̃,ỹ])))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(in2[m,y,s])	main
+(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorGauss[N,i0,s,+,*,i1,i2,id]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(in2[m,y,s])	main	equality1	(in2[x,y,s])	main	(=[x,m])	main
+(=[x,m])	main	task formulation
+(preorder[N,+,y,m])	main	task formulation
+(in2[x,y,s])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

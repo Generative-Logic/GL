@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -13,10 +14,10 @@ and a commercial license — see https://generative-logic.com/license.
 
 ## Purpose
 
-[`proof_export`](../../../proof_export) translates selected processed GL proof
+[`proof_export`](../../../python/proof_export) translates selected processed GL proof
 chapters into a backend-neutral typed certificate and then renders that
 certificate for Lean 4. It is downstream of processed-proof-graph generation
-and independent of [`verifier.py`](../../../verifier.py): neither imports the
+and independent of [`verifier.py`](../../../python/verifier.py): neither imports the
 other, and the export command never runs GL.
 
 The one-chapter theorem method is `single chapter proof`; its processed source
@@ -34,19 +35,22 @@ and its Lean module calls their proved theorems. Counts follow the run.
 Every public context requires induction for its fixed structure. A fully bound
 anchor implication explicitly carries its own induction premise inside that
 binder. This convention also applies to its compiled definition and expansion;
-it does not assert that a bare anchor implies induction. `proof_export/nat.py`
+it does not assert that a bare anchor implies induction. `python/proof_export/nat.py`
 / `write_nat_model` proves all three anchors on Lean's Nat, supplies induction
 from Nat.rec, and creates a concrete instance of every public theorem. The
 single default Lake target includes all those instances.
 
-The shortcut remains for development. It replays the captured full-run FTA
-input, including preceding proof chapters, into its own output tree. It produces
-no Lean export;
-`proof_export/live.py` / `skip_export` removes stale generated certification
+The shortcut remains for development. It runs the run's last batches again in
+their own subfolders, from the subfolders the batches before them left, and
+finishes the run's books from the view of the run's path. It produces no Lean export;
+`python/proof_export/live.py` / `skip_export` removes stale generated certification
 before its HTML pages are rendered. Historical external-snapshot certificates
 remain renderer fixtures only. Their explicit theorem parameters now include
 the induction requirement for the quantified structure and cannot be accepted
 by the connected natural-number writer.
+
+
+**Batches without history.** A graph family (main or incubator) whose batches prove with the prover parameter `trackHistory` off writes its theorem list but no chapter; `run_modes.full_run` then skips this stage for that family (`family_tracks_history`, [D-656](../40_decisions.md#d-656)).
 
 ## Data flow
 
@@ -67,7 +71,7 @@ processed proof graph + config + tracked GL binary + selection
                     including all concrete Nat instances
 ```
 
-[`proof_export/certificate.py`](../../../proof_export/certificate.py) owns
+[`python/proof_export/certificate.py`](../../../python/proof_export/certificate.py) owns
 certificate schemas 2 and 3. It resolves the theorem registry, assigns stable step
 identities, topologically orders rows, records typed expressions and proof
 scope, rejects missing self-contained dependencies, and emits portable source
@@ -76,7 +80,10 @@ theorem identifier and source index. The complete selected theorem-dependency
 graph is alpha-resolved and asserted acyclic before action emission. Schema 3
 also hashes its dependency certificate, validates integration-scope boundaries,
 and proves from the compiled definition closure that each reformulated output
-has a non-recursive constructive witness.
+has a non-recursive constructive witness. A schema-2 (Peano) chapter with a row
+outside `main` records the same scope contexts and scope fields through the
+schema-3 scope pass; a schema-2 chapter at `main` only records none (section
+*Scopes in a schema-2 chapter*).
 
 FTA extends the same schema with an explicit external theorem-list scope. A raw
 source index is resolved only inside its declared theorem list, so shortcut
@@ -87,7 +94,7 @@ permutation of universal Horn premises. It also validates OR branch scopes,
 contradiction-assumption scopes, OR convergence, inequality symmetry, and the
 single compilation action before emitting their neutral actions.
 
-[`proof_export/lean.py`](../../../proof_export/lean.py) owns Lean syntax. It
+[`python/proof_export/lean.py`](../../../python/proof_export/lean.py) owns Lean syntax. It
 generates the exact typed GL-binary definition closure, one named Lean fact for
 every certificate row, theorem-specific induction helpers, public theorems, and
 the manifests (`lean_manifest.json`, `lean_gauss_manifest.json`,
@@ -132,7 +139,14 @@ cited parent to the accumulated negations to construct the last construction
 disjunct. The parent is applied in its own premise order: a folded premise may
 stand before a shared premise that binds variables it does not use
 (`certificate.py`, `_or_construction_disjuncts`, records `or_parent_order`;
-`lean.py`, `_or_parent_arguments`, applies it). GL keeps one OR operator per canonical body
+`lean.py`, `_or_parent_arguments`, applies it). The prover folds after moving
+the parent's negated premises behind its other premises
+([D-690](../40_decisions.md#d-690)),
+so the alignment reads the parent in that order (`certificate.py`,
+`_negated_premises_last`); a negated premise that binds a variable the theorem
+binds at a later layer is applied with that variable first: the order names the
+layer's binders one by one (`["binder", [k, i]]`) and its premise alone
+(`["proof", k]`). GL keeps one OR operator per canonical body
 ([D-556](../40_decisions.md#d-556)),
 so an OR theorem may list its disjuncts in another order than its operator
 stores them: `certificate.py`, `_or_disjunct_positions`, gives each `or theorem`
@@ -146,9 +160,13 @@ an unresolvable first parent still asserts. Several constructed-OR
 theorems may share one compact head with their own bound-variable names:
 `certificate.py`, `binary_entries_with_overrides`, keeps one operator
 definition per head and requires every reconstruction to agree on everything
-except its head arguments (an operator the binary holds keeps GL's stored
-elements and signature, `_constructed_or_definition`; one the binary lacks is
-defined by its theorem in construction order), and `_chapter_certificate` gives each `or theorem`
+except its head arguments (an operator the batch's binary or the run's shared
+binary `GL_binary_shared.json` beside it holds keeps GL's stored elements and
+signature, `_constructed_or_definition`: the walk covers every `or theorem` of
+the graph, so the Peano certificate meets FTA's OR heads, which only the shared
+binary holds; an operator no binary holds — a shortcut-local head, a fixture
+folder without a shared binary — is defined by its theorem in construction
+order), and `_chapter_certificate` gives each `or theorem`
 step the head arguments of its own conclusion. OR convergence unfolds
 only the cited compact OR, splits every branch using the definition's
 left-associated grouping, and applies the matching cited branch result.
@@ -158,7 +176,11 @@ at that exact parent and every child result under that same compact OR and
 parent. Lean replay retains the parent's quantified variables, premises and
 witness guards before supplying each branch assumption. A parent-bound variable
 appearing in the child compact is not quantified a second time. A refuted case
-may instead cite its negation from the parent or an established ancestor.
+may instead cite its complement from the parent or an established ancestor: the
+negation of the case, or, for a negative case `¬X`, the positive fact `X`
+(`lean.py`, `_refutes_case`; the case `¬(y ∈ N)` of a negated conjunction
+refuted by `y ∈ N` is one). `_case_refutation` closes the case with
+`False.elim (fact branch_compact)` or `False.elim (branch_compact (fact))`.
 Exactly one dependency is required per definition case; missing, extra,
 duplicated or mismatched case evidence is rejected. When a branch is a compact existence proposition, the proof
 keeps that compact assumption, decodes its witness through the shared
@@ -178,6 +200,16 @@ escape the discharge: the exporter obtains each such witness from its exact
 recorded projector under the branch assumptions, then supplies its bundle to
 the guarded branch result. This handles both main and nested parents without
 adding any proof search.
+The branch is named `<parent>_boundary_orint_<or>_(<disjunct>)`; a goal-driven
+integration on `main` writes the `toBeProved` goal it serves before that payload:
+`main_boundary_<goal>_subproof_orint_<or>_(<disjunct>)`
+([D-239](../40_decisions.md#d-239), [I-170](../30_invariants.md#i-170)). The goal
+links the branch to the disproof cleanup and makes the preparation gate per goal;
+it adds no assumption. `certificate.py`, `_split_subproof_payload`, splits it off
+(the prover's and the verifier's grammar); `build_or_context` asserts that such a
+branch opens on `main` and that its goal is one MPL expression, then checks the
+remaining payload exactly as the bare family's and builds the same context
+([D-906](../40_decisions.md#d-906)).
 Theorem reformulation constructs the checked set or binary-relation output,
 proves its actual defining membership clauses, and then applies the single cited
 source theorem in its premise order to that output and the recorded remaining
@@ -204,6 +236,22 @@ The theorem-level FTA OR elimination obtains the domain membership needed by its
 OR parent from the recorded multiplicative preorder witness and AnchorFTA's
 multiplication output closure, splits the resulting compact OR, and applies the
 two cited branch theorems directly.
+That renderer covers antisymmetry, the or over a positive `=` and a positive `preorder`;
+`lean.py`, `_or_case_heads`, which marks a negated leaf's head with `!`, sends every other two-leaf or
+elimination, an or such as `preorder[...] ∨!(=[...])` included, to
+`_or_elimination_case_split` (the totality splits `b ≤ c ∨ c ≤ b` behind the
+FTA's generated addition lemmas, e.g. `a + b = c ⇒ a ≤ c`). It aligns each
+cited guard variant's shared premises and head with the merged theorem's (whose
+premises past the shared ones are the typings `in[x,X]` it states in the dropped
+guard's place, [D-684](../40_decisions.md#d-684)), instantiates the or theorem so
+that its leaves are the two guards (in either order), proves each or premise
+by a merged premise (a stated typing among them) or, for a typing `in[x,N]`, from a function premise through
+the anchor's `NaturalNumbers`, the operator's structure and its slot rule:
+`in3[x,y,z,f]` through `fXYZ` and `in3[1,2,3,f] ⇒ in[k,N]`, or the successor's
+`in2[x,y,s]` through `fXY` and `in2[1,2,s] ⇒ in[k,N]` (A13's
+`s(a) = b ⇒ a ≠ b`), splits the compact or and closes each case with the
+variant whose guard it is. Definitions are read off the corpus' compiled
+definitions; a variant, leaf or or premise outside this shape asserts.
 Equality1 rows name the cited source and each cited equality, eliminate those
 equalities in certificate order with Lean's equality recursor, and return the
 rewritten source. The exporter first asserts that source and target normalize to
@@ -225,14 +273,14 @@ the cited compound under the recorded scope prefix and use the same operations.
 For a compact implication, the projection reconstructs every premise of its
 instantiated chain without simplifying them: a reflexive equality must remain
 that equality when constructing the cited conjunction, rather than become `True`.
-`proof_export/lean.py` / `_negated_conjunction_projection` also replays the
+`python/proof_export/lean.py` / `_negated_conjunction_projection` also replays the
 flat exclusion chains of named conjunctions with more than two members. It
 introduces every recorded premise and reconstructs the exact binary source
 tree with one counterexample in the excluded position. Each premise must match
 one source component literally, with its original polarity; missing or extra
 premises and local binders assert. It does not search for a different proof.
 
-One-witness negated implication expansions use the same shared-witness projection mechanism. `proof_export/lean.py` / `_counterexample_witness_data` collects the full implication chain, including a binder introduced after an earlier premise, and forms one conjunction of its premises and negated head. The renderer explicitly proves the witness exists by denying that conjunction, reconstructing the cited universal and contradicting its negation. All projections reuse that one witness; multiple quantified witnesses assert rather than being translated independently.
+One-witness negated implication expansions use the same shared-witness projection mechanism. `python/proof_export/lean.py` / `_counterexample_witness_data` collects the full implication chain, including a binder introduced after an earlier premise, and forms one conjunction of its premises and negated head. The renderer explicitly proves the witness exists by denying that conjunction, reconstructing the cited universal and contradicting its negation. All projections reuse that one witness; multiple quantified witnesses assert rather than being translated independently.
 
 Negative OR expansions unfold the cited compact and explicitly rewrite `not_or` and `Classical.not_not` to obtain the conjunction of complemented disjuncts. The following disintegration rows use ordinary literal conjunction projections. The renderer uses only the cited fact, including when its proposition carries a scope prefix.
 
@@ -282,6 +330,17 @@ signatures (a theorem's own map, a definition's map). On the run that
 introduced it, the Peano and Gauss modules rendered byte-identically to the
 name-map rendering.
 
+**Variable names.** Lean states the theorems with the names the proof books
+show ([D-669](../40_decisions.md#d-669)):
+`lean_name` keeps a variable's spelling, and `a₁` is a Lean identifier as it
+is, since subscript digits belong to identifiers. A name with the bound mark,
+a combining tilde, is written escaped (`«ã»`, `«b̃₁»`), because the mark
+belongs to no Lean identifier. These names map one to one, so no two
+variables share a Lean name. A token that holds the mark or a subscript digit
+and has no book-name shape asserts. One letter names one type in an MPL folder,
+so the chapter map gives every name one type. The anchors' slots keep their
+fixed Lean names (`CONTEXT_NAMES`: `zero`, `succ`, `add`, …).
+
 ## Row replay and induction
 
 Definition expansion and conjunction projection use explicit generated terms.
@@ -314,9 +373,21 @@ and leave a step underivable from its complete citation — see
 [D-293](../40_decisions.md#d-293). The bundle lists the projected conjuncts in
 the order of the witness row's own conjunction, which is the existence's
 definition order, whatever order the chapter projects them in
-([`proof_export/lean.py`](../../../proof_export/lean.py),
+([`python/proof_export/lean.py`](../../../python/proof_export/lean.py),
 `_existence_projection_sources`): an OR case whose assumption supplies the
 witness extracts the bundle from that definition (`case_witness_extraction`).
+A projection can itself be guarded: its witness is quantified over another scope
+witness. When a row cites such a projection before the projection that
+establishes the witness its guard names, the scope entry obtains that other
+projection first (`_order_scope_projections`, called by
+`_scope_entry_with_guards`); every other projection keeps its cited place, the
+first cited projection of a witness establishes it, and projections whose guards
+form a cycle assert. The guard numbering (`witness_guard_N`) follows the obtain
+order: the entry's guards, the row's own witnesses, then each obtained witness.
+`_scope_entry_with_guards` returns that witness-to-guard map, and a row that
+applies a projected bundle by its guard name (an implication application, an
+equality substitution) reads it from there instead of numbering the citation
+again.
 
 Every row and every composition helper now uses an explicit Lean proof term;
 the renderer and the tracked Peano, Gauss, and FTA modules contain no `grind`.
@@ -325,7 +396,11 @@ witness projection follows the named conjunction path, and scoped facts are
 specialized at their recorded prefixes. Induction typing and zero helpers apply
 their cited rules directly; successor assumptions are returned by name;
 induction-hypothesis steps apply `induction_hypothesis` and discharge only the
-introduced premises; the public result applies `inductionProperty` explicitly.
+introduced premises, matched with backtracking across all goals
+(`solve_by_elim* only [<premises>]`): the specialized assumption may list them
+in another order, and two premises can share a predicate, where a greedy
+`assumption` binds a hypothesis variable to the wrong one (ENT2's E3, two power
+facts); the public result applies `inductionProperty` explicitly.
 The result is stricter than context restriction around search: the generated
 term itself records the route from each GL citation to its row.
 
@@ -360,7 +435,7 @@ chapter (a `local_step` dependency, no theorem reference; first met in F3's proo
 implication grouping is folded into `implication110`): `simpa only [<compact definition>] using
 row_<n>`. A fully quantified anchor introduces both its structure and that
 structure's `RelationalInduction` and `StrongRelationalInduction` premises, then
-applies the cited theorem using those inputs. The caller's induction proof is never generalized to unrelated
+applies the cited theorem using those inputs. A citation resolved as reflexivity (a cited `(=[a,a])` without a deriving row, which a join batch writes, [D-864](../40_decisions.md#d-864)) becomes a dependency of source kind `reflexivity` without a step; `lean.py`, `_dependency_fact`, renders it as `rfl`, which Lean checks against the rule's premise `a = a` it is applied to (`tests/test_lean_reflexivity.py` kernel-checks an implication applied with one reflexive premise). The caller's induction proof is never generalized to unrelated
 operations or domains. This applies to nullary selected-theorem carriers in
 Peano, Gauss and FTA alike; they cannot use a reference already specialized to
 the caller's structure. The structure is the cited theorem's own anchor, so a
@@ -421,7 +496,11 @@ second context premise `strongRelationalInduction` (`StrongRelationalInduction`
 in `ProofSupport.lean`): its step receives the property at every value `j`
 below the step value `m` (`add j x m`, `¬ j = m`), which the step helper's
 hypothesis row consumes through `apply induction_hypothesis` exactly like the
-weak one ([D-500](../40_decisions.md#d-500)).
+weak one ([D-500](../40_decisions.md#d-500)), and at every `j` with
+`mul x j m` and `¬ j = m`, the multiplication catcher
+([D-566](../40_decisions.md#d-566)), which a catcher row consumes through
+`apply induction_product_hypothesis`. The natural-number model proves both
+(`NatModel.strongInduction`).
 A helper's parameters are the free variables of its rows (`_helper_free_tokens`);
 the open witness slots of a cited integration-goal marker are bound by the rule
 read from it and never become parameters, and a variable copy counts as its
@@ -437,7 +516,7 @@ wrapper introduces that assumption only for the helper that requires it,
 passes it explicitly, and discharges the contradiction. Positive conclusions
 use `Classical.byContradiction`; negative conclusions introduce their positive
 counterpart directly. An existing property premise takes precedence, and any
-other unstated assumption still asserts. `proof_export/lean.py` /
+other unstated assumption still asserts. `python/proof_export/lean.py` /
 `_render_induction_theorem` implements this composition; the regression cases
 in `tests/test_lean_induction_reductio.py` cover both polarities, independent
 base/successor requirements, existing premises, and rejected extra assumptions.
@@ -498,7 +577,12 @@ Dependency cycles and ambiguous authorized imports remain errors.
  typing, zero, successor, hypothesis, and final-composition applications.
  `ScopeEntryTests` covers scope entry, per-dependency prefixes,
  and witness sharing directly, including the negative case where a cited
- guarded fact names a witness no cited projection establishes.
+ guarded fact names a witness no cited projection establishes, and a
+ projection cited before the projection its guard needs (ENT1 rung 1.24's
+ coprime subproof). `ProjectionOrderTests` covers that order directly,
+ including a transitive chain and projections whose guards form a cycle;
+ `tests.test_lean_projection_order` renders and kernel-checks an implication
+ row and an equality row that cite a guarded projection first.
 - `tests.test_proof_export_lean` checks the ordinary-type encoding,
  deterministic definition and theorem rendering, all corpus counts, schema-3
  scope metadata, constructive output totality, FTA external-theorem adaptations,
@@ -536,7 +620,7 @@ explicit child ELAN_HOME (`_lake_environment`) and records its exit status; a
 non-zero status raises `RuntimeError` explicitly, so `python -O` cannot remove
 the gate.
 
-The output is `files/full_proof_graph/lean_export/`: three selections,
+The output is `files/runs/main/full_proof_graph/lean_export/`: three selections,
 certificates under `certificates/<kind>/`, generated modules and manifests,
 concrete model and result modules, and `kernel_check.log`. The declaration
 counts are derived from this run; all public results must receive concrete
@@ -582,52 +666,99 @@ assumed from one registry generation.
 Nothing about the Lean export is tracked beyond the exporter, the renderer
 tests, two frozen fixture certificates under `tests/fixtures/lean_certificates/`,
 and the Lake skeleton in `lean_export/` (`lakefile.lean`, `lean-toolchain`,
-`lake-manifest.json`, `GLExport/ProofSupport.lean`) that `proof_export/live.py`
-copies into the connected export. The release package is
-`files/full_proof_graph/lean_export/`, including its Nat model and instances.
+`lake-manifest.json`, `GLExport/ProofSupport.lean`) that `python/proof_export/live.py`
+copies into the connected export. The release package is the connected export
+of every branch of run main, in its main book: `files/runs/main/full_proof_graph/lean_export/`
+for the first branch and `lean_export_<tip>/` for every other (`tree_books.lean_folder`;
+`release_public.py` / `lean_export_result_paths` reads the branches from the run file),
+each including its Nat model and instances.
 
-`release_public.py` / `check_live_lean_exports` requires the connected modules,
-a green `kernel_check.log`, and a root that imports NatResults. It reruns the
-single build and the contract tests; the release then publishes the package in
-the repository part and in its proof archive (`copy_proofs_into_tree`,
-`build_proofs_zip`) and checks that the archive carries every result file byte
-for byte and that the tree holds the archive's bytes (`lean_export_zip_issues`,
-`proof_tree_issues`; [D-456](../40_decisions.md#d-456),
+`release_public.py` / `check_live_lean_exports` requires, for every branch's export,
+the connected modules, a green `kernel_check.log`, and a root that imports NatResults,
+and refuses an export folder of no branch of the run (it would ship unchecked). It
+reruns each branch's build and the contract tests; the release then publishes the
+packages in the repository part and in its proof archive (`copy_proofs_into_tree`,
+`build_proofs_zip`) and checks that the archive carries every result file of every
+branch's export byte for byte, that each certificate's configuration hash matches the
+shipped configuration (`proof_input_issues`), and that the tree holds the archive's
+bytes (`lean_export_zip_issues`, `proof_tree_issues`; [D-456](../40_decisions.md#d-456),
 [D-606](../40_decisions.md#d-606)). Old
 shortcut Lean artifacts are excluded even if present on disk. The private
-snapshot overlays the same connected result package. Neither package includes
+snapshot copies every file of `files/` and overlays and byte-checks the first branch's
+package (`snapshot_project.py`, `LEAN_EXPORT_RESULT_PATHS`). Neither package includes
 the host-local `.lake/` cache.
 
 ### Flat integration construction
 
-`reformulation for integration flattened` maps to `definition_construct`. The certificate validates the one same-scope integration-goal template, recursively enumerates permitted definition unfoldings, and records an exact match to the row's premises with distinct bound witnesses; a leaf the unfolding reaches twice (an existence's binder premise that is also the first conjunct of the bundle it binds) reuses the premise of its first occurrence, because the prover names that premise once. `proof_export/flat_integration.py` and `render_flat_integration_term` supply explicit conjunction/existence constructors using only those recorded premises. `proof_export/lean.py` enters the recorded scope and introduces the row's binders and premises before applying that term. No proof search, additional theorem premise or admission shortcut is used. A disjunct's flat rule binds the disjunct's open arguments at argument positions of its head; the plan accepts the head equal to the template up to that renaming and builds the head itself.
+`reformulation for integration flattened` maps to `definition_construct`. The certificate validates the one same-scope integration-goal template, recursively enumerates permitted definition unfoldings, and records an exact match to the row's premises with distinct bound witnesses; a leaf the unfolding reaches twice (an existence's binder premise that is also the first conjunct of the bundle it binds) reuses the premise of its first occurrence, because the prover names that premise once. `python/proof_export/flat_integration.py` and `render_flat_integration_term` supply explicit conjunction/existence constructors using only those recorded premises. `python/proof_export/lean.py` enters the recorded scope and introduces the row's binders and premises before applying that term. No proof search, additional theorem premise or admission shortcut is used. A disjunct's flat rule binds the disjunct's open arguments at argument positions of its head; the plan accepts the head equal to the template up to that renaming and builds the head itself.
 
 ### Compact-first integration rows
 
-An integration row that states its compact implication ([D-503](../40_decisions.md#d-503)) becomes two certificate steps. `proof_export/integration_compact.py`, `compact_rule_rows`, derives the rule the compact stands for through its binary entry (locals `cr<line>_<k>`, bound at their first premise). The derived step `chapter_<n>_line_<l>_rule` (flag `derived_rule`) proves that rule with the row's own action, citations and schema-3 metadata; an introduction compact's derived step is `structural_or_introduce`, matched against the cited rule compact. The row's own step, action `integration_compact`, folds the rule into the compact: `lean.py` replays it as `simpa only [<compact>] using row_<l>_rule`. Derived steps carry no manifest disposition; coverage rows and `source_row_count` count source rows only. `binary_entries_with_overrides` skips an introduction compact row, which is no expansion of the compact it cites.
+An integration row that states its compact implication ([D-503](../40_decisions.md#d-503)) becomes two certificate steps. `python/proof_export/integration_compact.py`, `compact_rule_rows`, derives the rule the compact stands for through its binary entry (locals `cr<line>_<k>`, bound at their first premise). The derived step `chapter_<n>_line_<l>_rule` (flag `derived_rule`) proves that rule with the row's own action, citations and schema-3 metadata; an introduction compact's derived step is `structural_or_introduce`, matched against the cited rule compact. The row's own step, action `integration_compact`, folds the rule into the compact: `lean.py` replays it as `simpa only [<compact>] using row_<l>_rule`. Derived steps carry no manifest disposition; coverage rows and `source_row_count` count source rows only. `binary_entries_with_overrides` skips an introduction compact row, which is no expansion of the compact it cites. It also skips an occupied integration expansion (`is_occupied_integration_expansion`): once a marker replay has fixed an existence's witness, GL integrates through the occupied compact of [D-503](../40_decisions.md#d-503), and the `expansion for integration` row names that witness under an empty binder (`(>[](in3[y,d,t,*])(in3[e,t,f,+]))` for the goal `mac[+,*,e,y,d,f]`), so it is no expansion of the compact's definition; the definition stays GL's own.
 
 
 ### Scoped conjunction construction
 
 `reformulation for integration and` maps to `integration_conjoin`. In
-`proof_export/lean.py`, `_render_chapter_steps` first enters the complete
+`python/proof_export/lean.py`, `_render_chapter_steps` first enters the complete
 recorded scope (its variables and assumptions), then introduces the local
 conjunction premises. Only those local premises build the conjunction or
 its typed-extensionality equality. Scope assumptions cannot stand in for
 constructor arguments. `tests/test_lean_integration_conjoin.py` checks both
 main-scope and quantified membership-scope replay in the Lean kernel.
+The action reads the conjunction's definition from the step's
+`reformulation_definition`, which `certificate.py`,
+`_integration_conjoin_metadata`, records in both certificate schemas: through
+`_schema3_action_metadata` for Gauss and FTA, and through `_chapter_certificate`
+for the schema-2 Peano corpus, which meets the action only in the proof of a
+supplied AND conclusion (run `main`'s Peano chapters hold none)
+([D-907](../40_decisions.md#d-907)).
+`tests/test_lean_peano_integration_conjoin.py` builds such a Peano chapter's
+certificate and kernel-checks its rendering.
+
+### Scopes in a schema-2 chapter
+
+The Peano corpus is schema 2, and run `main`'s Peano chapters stand at `main`
+only. A supplied conclusion can open a scope there: Peano proves the OR
+conclusion `s(a) = b ⇒ (b ∈ N ∧ b ≠ 0) ∨ a = b` (release 16's scratch run) by
+goal-driven OR integration of its own goal, an OR case inside the branch and a
+contradiction there. `certificate.py`, `_chapter_certificate`, records the
+scope contexts and scope fields of such a chapter through
+`_schema2_scope_metadata`: it runs the schema-3 scope pass
+`_schema3_action_metadata`, which checks every scope of the chapter, and keeps
+only the scope fields (`SCOPE_METADATA_KEYS`: `scope_namespace`,
+`scope_context`, `or_definition_head`, `branch_namespace`, `selected_case`,
+`or_equality_plan`); reformulation definitions, totality evidence and flat
+integration plans stay schema 3. `_chapter_opens_scope` decides: a row or a
+citation outside `main`. A chapter at `main` only takes no field and no
+`scope_contexts`, so run `main`'s Peano certificate keeps its bytes. The
+renderer is the one Gauss and FTA use; it enters each scope through its context.
+`tests/test_lean_peano_or_goal_integration.py` builds the chapter's certificate
+from its rows (`tests/fixtures/peano_or_goal/`) and kernel-checks it with its
+six cited theorems as hypotheses
+([D-906](../40_decisions.md#d-906)).
 
 ### Binary OR expansion polarity
 
 Binary OR definition expansion uses only the named definition, `GLExport.orIffNotAndNot`, and `Classical.not_not`. The last equivalence cancels the doubled negation introduced when a disjunct is already negative, matching the recorded MPL De Morgan expansion in all four polarity combinations. It is an explicit logical equivalence, not proof search or an extra theorem premise. The generated-row kernel regression covers positive/positive, positive/negative, negative/positive and negative/negative leaves.
 
+### OR definitions read from expansion rows
+
+`certificate.py`, `binary_entries_with_overrides`, rebuilds the definition of every compact head that a selected expansion, compilation or reformulation row cites with distinct arguments (`_definition_from_expansion`) and lets it override the binary entry. An OR expansion is the negated conjunction of the complemented disjuncts, nested to the left from the third disjunct on: `!(&C1 C2)`, `!(&(&C1 C2)C3)`, `!(&(&(&C1 C2)C3)C4)` (the prover's `expandSignature` and the verifier's `_build_or_from_elements`, [`07_or_branching.md`](../20_core_concepts/07_or_branching.md)). `certificate.py`, `or_disjuncts_from_de_morgan`, reads the disjuncts back in their order for any number of disjuncts: a complement that is a negation gives its inner expression, any other complement is an application and gives its negation, because an OR element carries its true polarity ([I-175](../30_invariants.md#i-175)). A negated conjunction therefore always reads as an OR, a negated implication as an existence. The truth-table ORs of the hardware gates, four disjuncts each, take this path. `tests/test_or_definition_from_expansion.py` covers two to four disjuncts, both polarities, the flat form and the shapes that assert.
+
 ## Weaknesses
 
 - **Constructive reformulation coverage.** The checked definition must have one set or binary-relation output, an acyclic definition closure, matching forward membership clauses and exactly one reverse clause. Remaining source premises must match the recorded facts uniquely; malformed, missing or ambiguous matches assert. Ternary-relation outputs are outside the current totality contract.
+- **Suspected fragility: an OR theorem over a public-name OR.** `certificate.py`, `_or_construction_disjuncts`, asserts that the conclusion of an OR theorem is an application whose name starts with `or`. GL keeps one OR operator per canonical body ([D-556](../40_decisions.md#d-556)), so an OR theorem whose disjunction has the body of a configured OR such as `andGate` or `xorGate` would carry that name and assert. HWD1's run constructs no such theorem, so the case is untested.
 
 
 ### Known & tracked
 
+- **Bug, closed: the Lean export asserted on a Peano chapter of a supplied conjunction and disjunction** (found 2026-11-11, deferred by the maintainer). Two causes were known; both are repaired.
+ - *Closed (2026-12-01): an AND conclusion built at `main`.* A Peano chapter whose `reformulation for integration and` row builds the conclusion (action `integration_conjoin`) had no `reformulation_definition`: the Peano certificate is schema 2, and only `_schema3_action_metadata` wrote the field. `lean.py`, `_render_chapter_steps`, asserted `"reformulation_definition" in step`. Release 16's scratch run `r16and` (Peano supplied `x + y = z and x·y = w imply y + x = z and y·x = w`) met it in chapter 120. `_integration_conjoin_metadata` now records the field in both schemas (section *Scoped conjunction construction*, [D-907](../40_decisions.md#d-907)).
+ - *Closed (2026-12-01): a Peano row outside `main`.* The 2026-11-11 report: run `main`'s batches with Peano's supplied conjectures replaced by `(>[a,b](in2[a,b,s])(&(in[b,N])!(=[b,i0])))` and `(>[a,b](in2[a,b,s])!(&!(&(in[b,N])!(=[b,i0]))!(=[a,b])))` (after the Peano anchor): every batch proves, and `lean.py`, `_render_chapter_steps`, asserted `namespace in scope_contexts` while rendering a Peano theorem. Traced 2026-12-01 with those two rows (the AND row stayed unproved; the OR row was proved): the assert was on the OR row's chapter, at its `or branch assumption` row, namespace `main_boundary_(or1[y,N,i0,x])_subproof_orint_(or1[y,N,i0,x])_((=[x,y]))`, the goal-driven OR integration of the theorem's own OR goal at `main`, with one OR case nested in it. Three gaps stood behind it, now bridged ([D-906](../40_decisions.md#d-906)): the schema-2 chapter had no scope contexts (section *Scopes in a schema-2 chapter*); `build_or_context` accepted only the bare family `<parent>_boundary_orint_…` (it now accepts the goal-driven family on `main`, section *Data flow*, OR integration); and `or_eliminate` matched a refuted case only when the cited fact was the case's negation, while this proof refutes the case `!(in[y,N])` of a negated conjunction with the positive fact `(in[y,N])` (both forms of the action now take the complement in either polarity). Run `main`'s export is byte-identical: it has no Peano chapter with a scope and no goal-driven OR branch. **Untested:** no Gauss or FTA proof of this shape has run; their schema-3 certificates share the scope pass and the renderer, so the goal-driven branch and the mirrored refutation are expected to export there too. 
+- **Open, not traced: the verifier rejects two rows of a supplied OR conclusion's Peano proof by goal-driven OR integration at `main`.** Release 16's scratch run `r16scope` (branch ENT2, 2026-12-01): the Lean export of that proof (chapter 118, `or1[y,N,i0,x]`) passes the kernel check, and the verifier, first run on this view, reports 2 failures of 101,546 checks: one `or branch proven` row and one `or branch assumption` row (every other category 0 failures), so the run exits 1. The run log names no row; the view's only rows of these two tags in the goal-driven family `main_boundary_<goal>_subproof_orint_…` are chapter 118's rows 1 and 33, while `verifier.py`, `check_or_branch_proven` and `check_or_branch_assumption`, name only the bare family `<parent>_boundary_orint_…`. Cause not traced; by maintainer decision nothing is changed for it (`verifier.py` is sacred, [I-16](../30_invariants.md#i-16)). 
+- **Two-disjunct-only OR definition reading — corrected.** `_definition_from_expansion` read an OR only when every part of its negated conjunction was a negation. The left-nested expansion of three or more disjuncts, and a two-disjunct OR with a negative disjunct, fell into the existence branch and asserted (`assert isinstance(cursor, Negation)`). Run `main`'s books never met such a row; the expansion rows of HWD1's gates did, in the Lean export of run `hwd`. The OR branch now reads every width and polarity (section *OR definitions read from expansion rows*); every row the former reading accepted gives the same definition. 
 - **Binary-only OR convergence — corrected.** `lean.py` /
  `_render_chapter_steps` replays every definition case with a left-associated
  case pattern and exactly one matching dependency per case. Direct renderer
@@ -635,8 +766,8 @@ Binary OR definition expansion uses only the named definition, `GLExport.orIffNo
  rejected. 
 
 - **Every export input is a gitignored run artifact.** Both
- `files/processed_proof_graph/` and `files/shortcut/processed_proof_graph/`
- match `.gitignore`'s `**/processed_proof_graph/`, and so do the exports
+ the view's `files/runs/main/proof_graphs/<tip>/processed_proof_graph/` and every batch
+ subfolder match `.gitignore`'s `/files/runs/*/*/`, and so do the exports
  themselves. A certificate is reproducible only on a host whose matching
  pipeline run is still on disk; the recorded `theorem_list_sha256` makes that
  dependence loud instead of silent. Nothing tracked pins a graph generation
@@ -675,11 +806,15 @@ or `rec2` (`certificate.py`, `TWIN_PREDECESSOR_ALIAS`, the twin partner's
 predecessor, [D-581](../40_decisions.md#d-581));
 `_chapter_replacements` renders either alias with its source's identifier, and
 `_chapter_copy_sources` lets witness guards and helper parameters read the alias
-as its source.
+as its source. A copy of a copy (`a_copy_copy`) renders with the identifier of
+the token its chain ends in; the chain is followed through all of the
+chapter's identities (`_identity_root`), because the certificate may list the
+copy of the copy before the copy (ENT1's base case of a `bezGcd` induction did,
+and the copy of the copy was rendered as an unbound name).
 
 ## Immutable expression caches
 
-`proof_export/mpl.py` and `parse_mpl` share immutable parsed trees through a
+`python/proof_export/mpl.py` and `parse_mpl` share immutable parsed trees through a
 bounded cache keyed by exact source text. `alpha_key` memoizes the canonical
 bound-variable spelling of immutable expression values. Misses and evictions
 recompute the same strict functions; parsing errors still fail. Source spellings,
@@ -688,26 +823,28 @@ unchanged.
 
 ## Implication-chain composition
 
-Structural OR introductions retain the `expansion` tag and use the certificate action `structural_or_introduce`. `proof_export/or_introduction.py`, `match_or_introduction`, checks the cited compact implication's actual OR premise, complete ordered conjuncts, fixed arguments and scoped binders. The cited rule may also be a full implication chain, the flattened rule of a root integration goal ([D-492](../40_decisions.md#d-492)): its chain premises are then the candidates and its free names the fixed arguments. `_render_chapter_steps` constructs the checked conjunction tree and follows the exact OR injection path. Ordinary expansion remains a separate action; an introduction must not override the compact implication's definition.
+Structural OR introductions retain the `expansion` tag and use the certificate action `structural_or_introduce`. `python/proof_export/or_introduction.py`, `match_or_introduction`, checks the cited compact implication's actual OR premise, complete ordered conjuncts, fixed arguments and scoped binders. The cited rule may also be a full implication chain, the flattened rule of a root integration goal ([D-492](../40_decisions.md#d-492)): its chain premises are then the candidates and its free names the fixed arguments. `_render_chapter_steps` constructs the checked conjunction tree and follows the exact OR injection path. Ordinary expansion remains a separate action; an introduction must not override the compact implication's definition.
 
 An `implication composition` row becomes the certificate action `implication_compose`. Its two dependencies retain exact source expressions and scopes. `build_implication_composition_plan` verifies a bijection of both complete source binder sets through the intermediate expression onto the result binder, rejects bound-to-fixed specialization and collapsed binders, and returns ordered source argument lists and the binder group at each premise. The result lists the producer's complete premise list under the checked renaming, in the producer's order or in a permutation of it; the plan's `premise_order` names, for each producer premise, the result premise it pairs with ([D-509](../40_decisions.md#d-509)). The consumer has exactly one premise. `_render_chapter_steps` enters the recorded scope, specializes each cited proof at its own visible context, introduces every composed binder group and premise in the result's order, then applies every producer premise (each to its paired hypothesis) followed by the unary consumer. No proof search or additional assumption is used; admission demand controls construction eligibility rather than supplying a logical proof premise.
 
 ## Grouping and contraposition certificates
 
-`proof_export/contraposition.py`, `build_grouping_plan` and `build_contraposition_plan`, validate the exact cited unary sources, complete binder substitutions, fixed parameters, signs and scope joins. The `implication_group` certificate action carries a checked conjunction-construction tree; `implication_contrapose` carries the original source's argument substitution. The Lean renderer revalidates these plans and emits explicit source application, conjunction construction and contradiction. Both tags retain ordinary dependency closure and origin checking.
+`python/proof_export/contraposition.py`, `build_grouping_plan` and `build_contraposition_plan`, validate the exact cited unary sources, complete binder substitutions, fixed parameters, signs and scope joins. The `implication_group` certificate action carries a checked conjunction-construction tree; `implication_contrapose` carries the original source's argument substitution. The Lean renderer revalidates these plans and emits explicit source application, conjunction construction and contradiction. Both tags retain ordinary dependency closure and origin checking.
 
 ### Equality-supported OR convergence
 
-The `or_eliminate` action optionally carries `or_equality_plan`, produced by `match_equality_convergence`. Each case identifies its actual source and equality dependencies, or its retired-case refutation. The renderer recomputes the plan, introduces the parent binders and case assumption in order, specializes each cited fact at its true scope, and eliminates the equalities inside that case. It never assumes a noncanonical target fact or promotes a branch equality to the parent. The default exact-expression action is unchanged.
+The `or_eliminate` action optionally carries `or_equality_plan`, produced by `match_equality_convergence`. Each case identifies its actual source and equality dependencies, or its retired-case refutation. The renderer recomputes the plan, introduces the parent binders and case assumption in order, specializes each cited fact at its true scope, and eliminates the equalities inside that case. It never assumes a noncanonical target fact or promotes a branch equality to the parent. The default exact-expression action is unchanged. A retired case is the case's complement in either polarity (the plan compares with the complemented case); `_case_refutation` closes it, so a negative case retired on its positive fact applies the case to the fact.
+
+A case's cited facts can rest on witnesses established inside the case ([D-826](../40_decisions.md#d-826)). When the case assumption is an existence and the facts rest on one such witness, the renderer obtains it from the case assumption itself (`existsAndOfNotForallImpNot branch_compact`), as before. Otherwise, for example an existence unpacked inside a case that is a conjunction of equalities (HWD1's xor case split), it obtains each witness the way a convergence without equalities does: the case assumption's own witness from the case, every other from the row that projects it, applied to the case context and to the guards of the witnesses that row needs, and then applies the cited facts to the obtained witnesses and guards. `lean.py`, `_render_chapter_steps`: both forms of a case share the nested helpers `case_witness_extraction`, `is_case_witness` and `obtain_branch_witness`.
 
 ### Negated-conjunction case splits
 
-A case split may be rooted at a negated conjunction that is the premise of an implication being integrated ([D-460](../40_decisions.md#d-460)). `proof_export/or_convergence.py`, `case_split_cases`, instantiates the cases of either source: a compiled disjunction yields its definition elements, a negated conjunction its conjuncts complemented with double-negation cancellation. The certificate's `or disintegration` and `or convergence` metadata, `convergence_cases` and the `or_eliminate` renderer all use it. For a negated conjunction, `or_eliminate` unfolds the premise with `simp only [gl_andK, notAndIffNotOrNot, notNotIff]`; since GL conjunctions render left-associated, this yields the left-associated disjunction of complemented conjuncts that the case pattern expects. `notAndIffNotOrNot` and `notNotIff` are classical lemmas in `GLExport/ProofSupport.lean`.
+A case split may be rooted at a negated conjunction that is the premise of an implication being integrated ([D-460](../40_decisions.md#d-460)). `python/proof_export/or_convergence.py`, `case_split_cases`, instantiates the cases of either source: a compiled disjunction yields its definition elements, a negated conjunction its conjuncts complemented with double-negation cancellation. The certificate's `or disintegration` and `or convergence` metadata, `convergence_cases` and the `or_eliminate` renderer all use it. For a negated conjunction, `or_eliminate` unfolds the premise with `simp only [gl_andK, notAndIffNotOrNot, notNotIff]`; since GL conjunctions render left-associated, this yields the left-associated disjunction of complemented conjuncts that the case pattern expects. `notAndIffNotOrNot` and `notNotIff` are classical lemmas in `GLExport/ProofSupport.lean`.
 
 
 ## Contradiction evidence from nested scopes
 
-`proof_export/lean.py`, `_render_chapter_steps`, selects the deepest cited non-main context and requires every other cited context to be either that context or an ancestor with an identical binder/premise prefix. Namespace ancestry and structural prefix equality are both required; identical templates in sibling scopes do not license combining their facts. The deepest context must extend the conclusion's context by exactly one binder-free assumption, equal to the expression being negated. Each dependency and shared-witness projector still receives its own original context arguments. Only the child assumption is discharged; parent assumptions and witness guards remain in scope.
+`python/proof_export/lean.py`, `_render_chapter_steps`, selects the deepest cited non-main context and requires every other cited context to be either that context or an ancestor with an identical binder/premise prefix. Namespace ancestry and structural prefix equality are both required; identical templates in sibling scopes do not license combining their facts. The deepest context must extend the conclusion's context by exactly one binder-free assumption, equal to the expression being negated. Each dependency and shared-witness projector still receives its own original context arguments. Only the child assumption is discharged; parent assumptions and witness guards remain in scope.
 
 `tests/test_lean_nested_contradiction.py` covers both source polarities, dependency orders, direct and deeper ancestors, same-scope evidence, and Lean kernel replay. Negative cases retain rejection of siblings, incompatible prefixes, the wrong discharge premise, skipped layers and bound child assumptions. Native inference, provenance and certificate scope records are unchanged.
 
@@ -731,7 +868,7 @@ Integration goals appear without a derivation, so a goal row and the rule reform
 `certificate.py`, `_chapter_certificate`, records a `definition_project` action with one same-namespace local source and an explicit path from `definition_projection.py`, `build_definition_projection_plan`. The path lists the named definition or binary conjunction at each hop, the constituent index and the primitive product projections. Instantiation avoids binder capture. `lean.py`, `_render_chapter_steps`, rechecks the path against its typed definitions and emits a direct `.1`/`.2` proof term; transparent definition reduction is checked by Lean. This rule adds no axiom and does not replay discarded graph rows. The same compacted rows feed the GL verifier and HTML; step counts include all scopes, with expanded projection work reported separately.
 
 ## Local definition folds and main-variable prefixes
-`proof_export/lean.py`, `_render_chapter_steps`, applies each local definition-fold source to its own recorded `main_prefix`, after introducing the target row's unbound variables. A source proved before a shared witness is introduced remains universally quantified; a later consumer must apply it to that witness explicitly. Folding a definition never changes the source quantification or chooses a new witness. Missing source-prefix metadata asserts.
+`python/proof_export/lean.py`, `_render_chapter_steps`, applies each local definition-fold source to its own recorded `main_prefix`, after introducing the target row's unbound variables. A source proved before a shared witness is introduced remains universally quantified; a later consumer must apply it to that witness explicitly. Folding a definition never changes the source quantification or chooses a new witness. Missing source-prefix metadata asserts.
 
 Integration discharge follows the same rule with `scoped_prefix`: introduce the target's main prefix, then apply the earlier child-scope fact at its recorded free parameters. Logical binders and premises remain inside the folded definition. A guarded-witness discharge enters only those remaining logical scope binders; it does not introduce the source's free prefix twice.
 
@@ -751,9 +888,13 @@ Ordinary `definition_expand` in `_render_chapter_steps` uses the same exact-pref
 
 ## Integration witnesses already present in the chapter
 
-`proof_export/lean.py`, `_render_chapter_steps`, records the ordered witness variables of every integration-template definition equivalence. Empty-bound classical reformulation applies that exact list even when an earlier disintegration already introduced the same variable in the chapter. The universal parameter prefix records which variables still need introduction; it is not the definition's witness list. Missing source equivalences and empty construction witness lists assert. `tests/test_lean_integration_available_witness.py` kernel-checks both available and freshly generalized cases.
+`python/proof_export/lean.py`, `_render_chapter_steps`, records the ordered witness variables of every integration-template definition equivalence. Empty-bound classical reformulation applies that exact list even when an earlier disintegration already introduced the same variable in the chapter. The universal parameter prefix records which variables still need introduction; it is not the definition's witness list. Missing source equivalences and empty construction witness lists assert. `tests/test_lean_integration_available_witness.py` kernel-checks both available and freshly generalized cases.
+
+## Equality substitution rows
+
+An `equality1` row is rendered by `python/proof_export/lean.py` (action `equality_substitute`) as an elimination on fresh copies of the equated names: the source and the cited equalities are reverted into the goal, every name the equalities equate is generalized in that goal (`generalize a = equality_name_k`), and `cases` then substitutes each equality in turn before the source closes the goal. The substitutions touch a variable that no earlier row of the chapter mentions. Running `cases` on the row's own names instead substitutes in every row of the chapter that mentions them, once per equality; the full-adder chapter of run `hwd` (920 rows, 337 equality eliminations) then exceeded Lean's elaboration budget, while the kernel accepts the same proofs in the generalized form. `tests/test_lean_equality1_main_prefix.py` holds the exact text and replays it in the kernel.
 
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

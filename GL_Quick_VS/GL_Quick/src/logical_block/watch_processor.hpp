@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -38,7 +21,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -115,13 +98,12 @@ public:
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param canonicalTemplates Borrowed CanonicalTemplateMatcher interface or state; must outlive this component.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
 /// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
 /// @param caseLedger Borrowed CaseLedger interface or state; must outlive this component.
 /// @param caseProcessor Borrowed CaseProcessor interface or state; must outlive this component.
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-WatchProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const bool& ceFilteringActive, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, ProofHistory& proofHistory);
+WatchProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, ProofHistory& proofHistory);
 
 private:
 /// @brief Pack a watch-ledger key.
@@ -284,7 +266,7 @@ public:
         ///        the next watch drain.
         ///
         /// @details
-        /// Called next to `recordNegationWatchFor` at the three registration
+        /// Called next to `recordNegationWatchFor` at the registration
         /// seams; both polarities are staged (a positive arrival probes the
         /// negation ledger, a negated one probes the positive rows). Rows
         /// at phase-3-ignored scopes and non-watch shapes are defined
@@ -567,8 +549,8 @@ public:
         ///
         /// @details
         /// Called right after every `intKnownStatements` upsert of a
-        /// statement (`addStatement`, `drainStagedEquiProducts`, the
-        /// status-4 fact load); a positive row, an equality shape or an
+        /// statement (`addStatement`, `drainStagedEquiProducts`); a
+        /// positive row, an equality shape or an
         /// anchor is a defined no-op, so the callers need no shape probe.
         ///
         /// @param mb The owning LB.
@@ -654,7 +636,6 @@ private:
 
 CanonicalTemplateMatcher& canonicalTemplates;
 Canonicalizer& canonicalizer;
-const bool& ceFilteringActive;
 const ProverParameters& parameters;
 CaseLedger& caseLedger;
 CaseProcessor& caseProcessor;

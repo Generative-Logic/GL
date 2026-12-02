@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "../proof/worker_context.hpp"
@@ -64,6 +47,13 @@ namespace gl {
 /// the sorted `\x01`-joined premises in a `ColdHashSet` on the gen-scratch
 /// page tier). The sink runs synchronously once per new list, with spans
 /// into @p table that stay valid for the call.
+/// A list never holds more than `ExecutionParameters::MAX_EXPRESSIONS`
+/// premises (D-805): a rule with more premises
+/// gets no head record in any batch (`HashRuleInstaller::addToHashMemory`,
+/// the permutation table) and never fires. Along one path of the walk the
+/// list only grows (a premise already on it is skipped, never removed), so a
+/// path that would add one premise more ends there; its extended choices,
+/// whose elements may all be on the list already, are still walked.
 ///
 /// Caller: the compile-time integration set
 /// (`IntegrationRuleCompiler::compileIntegrationImplications`), whose flat
@@ -166,6 +156,8 @@ inline void forEachFlatIntegrationVariant(const WorkInstruction& table, int32_t 
         return fromConfig ? Kind::Choice : Kind::Dissolve;
     };
 
+    static_assert(ExecutionParameters::MAX_EXPRESSIONS <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS,
+        "a flat variant's premise list fits the stack run");
     StrSpan prem[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
     int32_t premN = 0;
     struct Frame { int32_t entity; int32_t next; const Frame* parent; };
@@ -193,13 +185,13 @@ inline void forEachFlatIntegrationVariant(const WorkInstruction& table, int32_t 
             for (int32_t i = 0; i < premN && !onList; ++i) onList = equalSpans(prem[i], elem);
             if (onList) {
                 self(entity, k + 1, depth, parent, self);
-            } else {
-                assert(premN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
-                    && "forEachFlatIntegrationVariant: premise count exceeds cap");
+            } else if (premN < ExecutionParameters::MAX_EXPRESSIONS) {
                 prem[premN++] = elem;
                 self(entity, k + 1, depth, parent, self);
                 --premN;
             }
+            // Else one premise more: every completion of this path is longer
+            // than any rule that fires, so the path ends here.
         }
         if (kind == Kind::Dissolve || kind == Kind::Choice) {
             assert(depth < ExecutionParameters::MAX_INSTRUCTION_ELEMENTS

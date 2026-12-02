@@ -1,0 +1,6 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](andGate[i0,i1,a,b,c])(in3[a,b,c,*])))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](orGate[i0,i1,a,b,c])(>[d](andGate[i0,i1,a,b,d])(>[e](in3[c,d,e,+])(in3[a,b,e,+])))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](xorGate[i0,i1,a,b,c])(>[d](andGate[i0,i1,a,b,d])(>[e](in3[i2,d,e,*])(>[f](in3[c,e,f,+])(in3[a,b,f,+]))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,t](xorGate[i0,i1,a,b,t])(>[u](andGate[i0,i1,a,b,u])(>[c,v](andGate[i0,i1,t,c,v])(>[y](orGate[i0,i1,u,v,y])(in3[u,v,y,+]))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(>[t](in3[a,b,t,+])(>[l](in3[t,c,l,+])(>[u](in3[i2,y,u,*])(in3[x,u,l,+]))))))
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c,x,y](fullAdder[i0,i1,a,b,c,x,y])(adderEq[+,*,a,b,c,x,y,i2])))

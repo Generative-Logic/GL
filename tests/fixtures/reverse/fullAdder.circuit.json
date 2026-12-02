@@ -1,0 +1,5833 @@
+{
+ "creator": "Yosys 0.71 (read_verilog -sv; hierarchy -check -top fullAdder; proc; opt_clean; techmap; aigmap; opt_clean), attributes removed",
+ "modules": {
+  "andGate": {
+   "ports": {
+    "a": {
+     "direction": "input",
+     "bits": [
+      2
+     ]
+    },
+    "b": {
+     "direction": "input",
+     "bits": [
+      3
+     ]
+    },
+    "c": {
+     "direction": "output",
+     "bits": [
+      4
+     ]
+    }
+   },
+   "cells": {
+    "$auto$aigmap.cc:118:execute$358": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       5
+      ],
+      "B": [
+       6
+      ],
+      "Y": [
+       7
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$366": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       8
+      ],
+      "B": [
+       9
+      ],
+      "Y": [
+       10
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$374": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       11
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$378": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       12
+      ],
+      "B": [
+       13
+      ],
+      "Y": [
+       14
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$382": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       15
+      ],
+      "B": [
+       16
+      ],
+      "Y": [
+       17
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$388": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "B": [
+       "0"
+      ],
+      "Y": [
+       18
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$392": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       19
+      ],
+      "B": [
+       20
+      ],
+      "Y": [
+       21
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$396": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       22
+      ],
+      "B": [
+       23
+      ],
+      "Y": [
+       24
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$402": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       25
+      ],
+      "B": [
+       26
+      ],
+      "Y": [
+       27
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$410": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "B": [
+       "0"
+      ],
+      "Y": [
+       28
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$414": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       29
+      ],
+      "B": [
+       30
+      ],
+      "Y": [
+       31
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$418": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       32
+      ],
+      "B": [
+       33
+      ],
+      "Y": [
+       34
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$424": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       35
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$428": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       36
+      ],
+      "B": [
+       37
+      ],
+      "Y": [
+       38
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$432": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       39
+      ],
+      "B": [
+       40
+      ],
+      "Y": [
+       41
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$438": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       42
+      ],
+      "B": [
+       43
+      ],
+      "Y": [
+       44
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$446": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       45
+      ],
+      "B": [
+       46
+      ],
+      "Y": [
+       47
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$454": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       48
+      ],
+      "B": [
+       49
+      ],
+      "Y": [
+       50
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$462": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       51
+      ],
+      "B": [
+       52
+      ],
+      "Y": [
+       53
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$470": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       54
+      ],
+      "B": [
+       55
+      ],
+      "Y": [
+       56
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$478": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       57
+      ],
+      "B": [
+       58
+      ],
+      "Y": [
+       59
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$486": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       60
+      ],
+      "B": [
+       61
+      ],
+      "Y": [
+       62
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$494": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       63
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$498": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       64
+      ],
+      "B": [
+       65
+      ],
+      "Y": [
+       66
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$502": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       67
+      ],
+      "B": [
+       68
+      ],
+      "Y": [
+       69
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$508": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       70
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$512": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       71
+      ],
+      "B": [
+       72
+      ],
+      "Y": [
+       73
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$516": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       74
+      ],
+      "B": [
+       75
+      ],
+      "Y": [
+       76
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$520": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "x"
+      ],
+      "B": [
+       77
+      ],
+      "Y": [
+       78
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$524": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       79
+      ],
+      "B": [
+       80
+      ],
+      "Y": [
+       81
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$528": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       82
+      ],
+      "B": [
+       83
+      ],
+      "Y": [
+       84
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$354": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       5
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$356": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       6
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$360": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       7
+      ],
+      "Y": [
+       85
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$362": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       17
+      ],
+      "Y": [
+       8
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$364": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       24
+      ],
+      "Y": [
+       9
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$368": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       10
+      ],
+      "Y": [
+       86
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$370": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       12
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$372": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       13
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$376": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       11
+      ],
+      "Y": [
+       15
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$380": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       14
+      ],
+      "Y": [
+       16
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$384": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       19
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$386": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "Y": [
+       20
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$390": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       18
+      ],
+      "Y": [
+       22
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$394": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       21
+      ],
+      "Y": [
+       23
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$398": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       34
+      ],
+      "Y": [
+       25
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$400": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       41
+      ],
+      "Y": [
+       26
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$404": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       27
+      ],
+      "Y": [
+       87
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$406": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       29
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$408": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "Y": [
+       30
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$412": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       28
+      ],
+      "Y": [
+       32
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$416": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       31
+      ],
+      "Y": [
+       33
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$420": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       36
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$422": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       37
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$426": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       35
+      ],
+      "Y": [
+       39
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$430": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       38
+      ],
+      "Y": [
+       40
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$434": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       88
+      ],
+      "Y": [
+       42
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$436": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       89
+      ],
+      "Y": [
+       43
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$440": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       44
+      ],
+      "Y": [
+       80
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$442": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       90
+      ],
+      "Y": [
+       45
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$444": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       91
+      ],
+      "Y": [
+       46
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$448": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       47
+      ],
+      "Y": [
+       89
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$450": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       92
+      ],
+      "Y": [
+       48
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$452": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       93
+      ],
+      "Y": [
+       49
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$456": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       50
+      ],
+      "Y": [
+       88
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$458": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       94
+      ],
+      "Y": [
+       51
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$460": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       95
+      ],
+      "Y": [
+       52
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$464": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       53
+      ],
+      "Y": [
+       79
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$466": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       96
+      ],
+      "Y": [
+       54
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$468": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       97
+      ],
+      "Y": [
+       55
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$472": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       56
+      ],
+      "Y": [
+       95
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$474": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       98
+      ],
+      "Y": [
+       57
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$476": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       99
+      ],
+      "Y": [
+       58
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$480": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       59
+      ],
+      "Y": [
+       94
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$482": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       69
+      ],
+      "Y": [
+       60
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$484": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       76
+      ],
+      "Y": [
+       61
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$488": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       62
+      ],
+      "Y": [
+       100
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$490": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       64
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$492": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       65
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$496": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       63
+      ],
+      "Y": [
+       67
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$500": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       66
+      ],
+      "Y": [
+       68
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$504": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       71
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$506": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       72
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$510": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       70
+      ],
+      "Y": [
+       74
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$514": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       73
+      ],
+      "Y": [
+       75
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$518": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       79
+      ],
+      "Y": [
+       77
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$522": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       78
+      ],
+      "Y": [
+       82
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$526": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       81
+      ],
+      "Y": [
+       83
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$530": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       84
+      ],
+      "Y": [
+       4
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$109": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       87
+      ],
+      "Y": [
+       99
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$119": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       86
+      ],
+      "Y": [
+       96
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$122": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       85
+      ],
+      "Y": [
+       97
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$80": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       100
+      ],
+      "Y": [
+       98
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$86": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "B": [
+       98
+      ],
+      "Y": [
+       92
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$88": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "B": [
+       99
+      ],
+      "Y": [
+       93
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$90": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "B": [
+       96
+      ],
+      "Y": [
+       90
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$92": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "B": [
+       97
+      ],
+      "Y": [
+       91
+      ]
+     }
+    }
+   },
+   "netnames": {
+    "$auto$aigmap.cc:117:execute$357": {
+     "hide_name": 1,
+     "bits": [
+      7
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$365": {
+     "hide_name": 1,
+     "bits": [
+      10
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$373": {
+     "hide_name": 1,
+     "bits": [
+      11
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$377": {
+     "hide_name": 1,
+     "bits": [
+      14
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$381": {
+     "hide_name": 1,
+     "bits": [
+      17
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$387": {
+     "hide_name": 1,
+     "bits": [
+      18
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$391": {
+     "hide_name": 1,
+     "bits": [
+      21
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$395": {
+     "hide_name": 1,
+     "bits": [
+      24
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$401": {
+     "hide_name": 1,
+     "bits": [
+      27
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$409": {
+     "hide_name": 1,
+     "bits": [
+      28
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$413": {
+     "hide_name": 1,
+     "bits": [
+      31
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$417": {
+     "hide_name": 1,
+     "bits": [
+      34
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$423": {
+     "hide_name": 1,
+     "bits": [
+      35
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$427": {
+     "hide_name": 1,
+     "bits": [
+      38
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$431": {
+     "hide_name": 1,
+     "bits": [
+      41
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$437": {
+     "hide_name": 1,
+     "bits": [
+      44
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$445": {
+     "hide_name": 1,
+     "bits": [
+      47
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$453": {
+     "hide_name": 1,
+     "bits": [
+      50
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$461": {
+     "hide_name": 1,
+     "bits": [
+      53
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$469": {
+     "hide_name": 1,
+     "bits": [
+      56
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$477": {
+     "hide_name": 1,
+     "bits": [
+      59
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$485": {
+     "hide_name": 1,
+     "bits": [
+      62
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$493": {
+     "hide_name": 1,
+     "bits": [
+      63
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$497": {
+     "hide_name": 1,
+     "bits": [
+      66
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$501": {
+     "hide_name": 1,
+     "bits": [
+      69
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$507": {
+     "hide_name": 1,
+     "bits": [
+      70
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$511": {
+     "hide_name": 1,
+     "bits": [
+      73
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$515": {
+     "hide_name": 1,
+     "bits": [
+      76
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$519": {
+     "hide_name": 1,
+     "bits": [
+      78
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$523": {
+     "hide_name": 1,
+     "bits": [
+      81
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$527": {
+     "hide_name": 1,
+     "bits": [
+      84
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$353": {
+     "hide_name": 1,
+     "bits": [
+      5
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$355": {
+     "hide_name": 1,
+     "bits": [
+      6
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$359": {
+     "hide_name": 1,
+     "bits": [
+      85
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$361": {
+     "hide_name": 1,
+     "bits": [
+      8
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$363": {
+     "hide_name": 1,
+     "bits": [
+      9
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$367": {
+     "hide_name": 1,
+     "bits": [
+      86
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$369": {
+     "hide_name": 1,
+     "bits": [
+      12
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$371": {
+     "hide_name": 1,
+     "bits": [
+      13
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$375": {
+     "hide_name": 1,
+     "bits": [
+      15
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$379": {
+     "hide_name": 1,
+     "bits": [
+      16
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$383": {
+     "hide_name": 1,
+     "bits": [
+      19
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$385": {
+     "hide_name": 1,
+     "bits": [
+      20
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$389": {
+     "hide_name": 1,
+     "bits": [
+      22
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$393": {
+     "hide_name": 1,
+     "bits": [
+      23
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$397": {
+     "hide_name": 1,
+     "bits": [
+      25
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$399": {
+     "hide_name": 1,
+     "bits": [
+      26
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$403": {
+     "hide_name": 1,
+     "bits": [
+      87
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$405": {
+     "hide_name": 1,
+     "bits": [
+      29
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$407": {
+     "hide_name": 1,
+     "bits": [
+      30
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$411": {
+     "hide_name": 1,
+     "bits": [
+      32
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$415": {
+     "hide_name": 1,
+     "bits": [
+      33
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$419": {
+     "hide_name": 1,
+     "bits": [
+      36
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$421": {
+     "hide_name": 1,
+     "bits": [
+      37
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$425": {
+     "hide_name": 1,
+     "bits": [
+      39
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$429": {
+     "hide_name": 1,
+     "bits": [
+      40
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$433": {
+     "hide_name": 1,
+     "bits": [
+      42
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$435": {
+     "hide_name": 1,
+     "bits": [
+      43
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$439": {
+     "hide_name": 1,
+     "bits": [
+      80
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$441": {
+     "hide_name": 1,
+     "bits": [
+      45
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$443": {
+     "hide_name": 1,
+     "bits": [
+      46
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$447": {
+     "hide_name": 1,
+     "bits": [
+      89
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$449": {
+     "hide_name": 1,
+     "bits": [
+      48
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$451": {
+     "hide_name": 1,
+     "bits": [
+      49
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$455": {
+     "hide_name": 1,
+     "bits": [
+      88
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$457": {
+     "hide_name": 1,
+     "bits": [
+      51
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$459": {
+     "hide_name": 1,
+     "bits": [
+      52
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$463": {
+     "hide_name": 1,
+     "bits": [
+      79
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$465": {
+     "hide_name": 1,
+     "bits": [
+      54
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$467": {
+     "hide_name": 1,
+     "bits": [
+      55
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$471": {
+     "hide_name": 1,
+     "bits": [
+      95
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$473": {
+     "hide_name": 1,
+     "bits": [
+      57
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$475": {
+     "hide_name": 1,
+     "bits": [
+      58
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$479": {
+     "hide_name": 1,
+     "bits": [
+      94
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$481": {
+     "hide_name": 1,
+     "bits": [
+      60
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$483": {
+     "hide_name": 1,
+     "bits": [
+      61
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$487": {
+     "hide_name": 1,
+     "bits": [
+      100
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$489": {
+     "hide_name": 1,
+     "bits": [
+      64
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$491": {
+     "hide_name": 1,
+     "bits": [
+      65
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$495": {
+     "hide_name": 1,
+     "bits": [
+      67
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$499": {
+     "hide_name": 1,
+     "bits": [
+      68
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$503": {
+     "hide_name": 1,
+     "bits": [
+      71
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$505": {
+     "hide_name": 1,
+     "bits": [
+      72
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$509": {
+     "hide_name": 1,
+     "bits": [
+      74
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$513": {
+     "hide_name": 1,
+     "bits": [
+      75
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$517": {
+     "hide_name": 1,
+     "bits": [
+      77
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$521": {
+     "hide_name": 1,
+     "bits": [
+      82
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$525": {
+     "hide_name": 1,
+     "bits": [
+      83
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$87": {
+     "hide_name": 1,
+     "bits": [
+      92
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$89": {
+     "hide_name": 1,
+     "bits": [
+      93
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$91": {
+     "hide_name": 1,
+     "bits": [
+      90
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$93": {
+     "hide_name": 1,
+     "bits": [
+      91
+     ]
+    },
+    "$procmux$10_CMP": {
+     "hide_name": 1,
+     "bits": [
+      98
+     ]
+    },
+    "$procmux$11_CMP": {
+     "hide_name": 1,
+     "bits": [
+      99
+     ]
+    },
+    "$procmux$12_CMP": {
+     "hide_name": 1,
+     "bits": [
+      96
+     ]
+    },
+    "$procmux$13_CMP": {
+     "hide_name": 1,
+     "bits": [
+      97
+     ]
+    },
+    "a": {
+     "hide_name": 0,
+     "bits": [
+      2
+     ]
+    },
+    "b": {
+     "hide_name": 0,
+     "bits": [
+      3
+     ]
+    },
+    "c": {
+     "hide_name": 0,
+     "bits": [
+      4
+     ]
+    }
+   }
+  },
+  "fullAdder": {
+   "ports": {
+    "a": {
+     "direction": "input",
+     "bits": [
+      2
+     ]
+    },
+    "b": {
+     "direction": "input",
+     "bits": [
+      3
+     ]
+    },
+    "c": {
+     "direction": "input",
+     "bits": [
+      4
+     ]
+    },
+    "x": {
+     "direction": "output",
+     "bits": [
+      5
+     ]
+    },
+    "y": {
+     "direction": "output",
+     "bits": [
+      6
+     ]
+    }
+   },
+   "cells": {
+    "andGate_1": {
+     "hide_name": 0,
+     "type": "andGate",
+     "connections": {
+      "a": [
+       2
+      ],
+      "b": [
+       3
+      ],
+      "c": [
+       7
+      ]
+     }
+    },
+    "andGate_2": {
+     "hide_name": 0,
+     "type": "andGate",
+     "connections": {
+      "a": [
+       8
+      ],
+      "b": [
+       4
+      ],
+      "c": [
+       9
+      ]
+     }
+    },
+    "orGate_1": {
+     "hide_name": 0,
+     "type": "orGate",
+     "connections": {
+      "a": [
+       7
+      ],
+      "b": [
+       9
+      ],
+      "c": [
+       6
+      ]
+     }
+    },
+    "xorGate_1": {
+     "hide_name": 0,
+     "type": "xorGate",
+     "connections": {
+      "a": [
+       2
+      ],
+      "b": [
+       3
+      ],
+      "c": [
+       8
+      ]
+     }
+    },
+    "xorGate_2": {
+     "hide_name": 0,
+     "type": "xorGate",
+     "connections": {
+      "a": [
+       8
+      ],
+      "b": [
+       4
+      ],
+      "c": [
+       5
+      ]
+     }
+    }
+   },
+   "netnames": {
+    "a": {
+     "hide_name": 0,
+     "bits": [
+      2
+     ]
+    },
+    "b": {
+     "hide_name": 0,
+     "bits": [
+      3
+     ]
+    },
+    "c": {
+     "hide_name": 0,
+     "bits": [
+      4
+     ]
+    },
+    "t": {
+     "hide_name": 0,
+     "bits": [
+      8
+     ]
+    },
+    "u": {
+     "hide_name": 0,
+     "bits": [
+      7
+     ]
+    },
+    "v": {
+     "hide_name": 0,
+     "bits": [
+      9
+     ]
+    },
+    "x": {
+     "hide_name": 0,
+     "bits": [
+      5
+     ]
+    },
+    "y": {
+     "hide_name": 0,
+     "bits": [
+      6
+     ]
+    }
+   }
+  },
+  "orGate": {
+   "ports": {
+    "a": {
+     "direction": "input",
+     "bits": [
+      2
+     ]
+    },
+    "b": {
+     "direction": "input",
+     "bits": [
+      3
+     ]
+    },
+    "c": {
+     "direction": "output",
+     "bits": [
+      4
+     ]
+    }
+   },
+   "cells": {
+    "$auto$aigmap.cc:118:execute$180": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       5
+      ],
+      "B": [
+       6
+      ],
+      "Y": [
+       7
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$188": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       8
+      ],
+      "B": [
+       9
+      ],
+      "Y": [
+       10
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$196": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       11
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$200": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       12
+      ],
+      "B": [
+       13
+      ],
+      "Y": [
+       14
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$204": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       15
+      ],
+      "B": [
+       16
+      ],
+      "Y": [
+       17
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$210": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "B": [
+       "0"
+      ],
+      "Y": [
+       18
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$214": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       19
+      ],
+      "B": [
+       20
+      ],
+      "Y": [
+       21
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$218": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       22
+      ],
+      "B": [
+       23
+      ],
+      "Y": [
+       24
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$224": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       25
+      ],
+      "B": [
+       26
+      ],
+      "Y": [
+       27
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$232": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "B": [
+       "0"
+      ],
+      "Y": [
+       28
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$236": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       29
+      ],
+      "B": [
+       30
+      ],
+      "Y": [
+       31
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$240": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       32
+      ],
+      "B": [
+       33
+      ],
+      "Y": [
+       34
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$246": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       35
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$250": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       36
+      ],
+      "B": [
+       37
+      ],
+      "Y": [
+       38
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$254": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       39
+      ],
+      "B": [
+       40
+      ],
+      "Y": [
+       41
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$260": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       42
+      ],
+      "B": [
+       43
+      ],
+      "Y": [
+       44
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$268": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       45
+      ],
+      "B": [
+       46
+      ],
+      "Y": [
+       47
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$276": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       48
+      ],
+      "B": [
+       49
+      ],
+      "Y": [
+       50
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$284": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       51
+      ],
+      "B": [
+       52
+      ],
+      "Y": [
+       53
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$292": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       54
+      ],
+      "B": [
+       55
+      ],
+      "Y": [
+       56
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$300": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       57
+      ],
+      "B": [
+       58
+      ],
+      "Y": [
+       59
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$308": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       60
+      ],
+      "B": [
+       61
+      ],
+      "Y": [
+       62
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$316": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       63
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$320": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       64
+      ],
+      "B": [
+       65
+      ],
+      "Y": [
+       66
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$324": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       67
+      ],
+      "B": [
+       68
+      ],
+      "Y": [
+       69
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$330": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       70
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$334": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       71
+      ],
+      "B": [
+       72
+      ],
+      "Y": [
+       73
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$338": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       74
+      ],
+      "B": [
+       75
+      ],
+      "Y": [
+       76
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$342": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "x"
+      ],
+      "B": [
+       77
+      ],
+      "Y": [
+       78
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$346": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       79
+      ],
+      "B": [
+       80
+      ],
+      "Y": [
+       81
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$350": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       82
+      ],
+      "B": [
+       83
+      ],
+      "Y": [
+       84
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$176": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       5
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$178": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       6
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$182": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       7
+      ],
+      "Y": [
+       85
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$184": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       17
+      ],
+      "Y": [
+       8
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$186": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       24
+      ],
+      "Y": [
+       9
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$190": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       10
+      ],
+      "Y": [
+       86
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$192": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       12
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$194": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       13
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$198": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       11
+      ],
+      "Y": [
+       15
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$202": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       14
+      ],
+      "Y": [
+       16
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$206": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       19
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$208": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "Y": [
+       20
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$212": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       18
+      ],
+      "Y": [
+       22
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$216": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       21
+      ],
+      "Y": [
+       23
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$220": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       34
+      ],
+      "Y": [
+       25
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$222": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       41
+      ],
+      "Y": [
+       26
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$226": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       27
+      ],
+      "Y": [
+       87
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$228": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       29
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$230": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "Y": [
+       30
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$234": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       28
+      ],
+      "Y": [
+       32
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$238": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       31
+      ],
+      "Y": [
+       33
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$242": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       36
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$244": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       37
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$248": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       35
+      ],
+      "Y": [
+       39
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$252": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       38
+      ],
+      "Y": [
+       40
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$256": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       88
+      ],
+      "Y": [
+       42
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$258": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       89
+      ],
+      "Y": [
+       43
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$262": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       44
+      ],
+      "Y": [
+       80
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$264": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       90
+      ],
+      "Y": [
+       45
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$266": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       91
+      ],
+      "Y": [
+       46
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$270": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       47
+      ],
+      "Y": [
+       89
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$272": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       92
+      ],
+      "Y": [
+       48
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$274": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       93
+      ],
+      "Y": [
+       49
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$278": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       50
+      ],
+      "Y": [
+       88
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$280": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       94
+      ],
+      "Y": [
+       51
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$282": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       95
+      ],
+      "Y": [
+       52
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$286": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       53
+      ],
+      "Y": [
+       79
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$288": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       96
+      ],
+      "Y": [
+       54
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$290": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       97
+      ],
+      "Y": [
+       55
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$294": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       56
+      ],
+      "Y": [
+       95
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$296": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       98
+      ],
+      "Y": [
+       57
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$298": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       99
+      ],
+      "Y": [
+       58
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$302": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       59
+      ],
+      "Y": [
+       94
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$304": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       69
+      ],
+      "Y": [
+       60
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$306": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       76
+      ],
+      "Y": [
+       61
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$310": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       62
+      ],
+      "Y": [
+       100
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$312": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       64
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$314": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       65
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$318": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       63
+      ],
+      "Y": [
+       67
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$322": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       66
+      ],
+      "Y": [
+       68
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$326": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       71
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$328": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       72
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$332": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       70
+      ],
+      "Y": [
+       74
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$336": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       73
+      ],
+      "Y": [
+       75
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$340": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       79
+      ],
+      "Y": [
+       77
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$344": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       78
+      ],
+      "Y": [
+       82
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$348": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       81
+      ],
+      "Y": [
+       83
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$352": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       84
+      ],
+      "Y": [
+       4
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$132": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       100
+      ],
+      "Y": [
+       98
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$161": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       87
+      ],
+      "Y": [
+       99
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$171": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       86
+      ],
+      "Y": [
+       96
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$174": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       85
+      ],
+      "Y": [
+       97
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$138": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "B": [
+       98
+      ],
+      "Y": [
+       92
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$140": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "B": [
+       99
+      ],
+      "Y": [
+       93
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$142": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "B": [
+       96
+      ],
+      "Y": [
+       90
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$144": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "B": [
+       97
+      ],
+      "Y": [
+       91
+      ]
+     }
+    }
+   },
+   "netnames": {
+    "$auto$aigmap.cc:117:execute$179": {
+     "hide_name": 1,
+     "bits": [
+      7
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$187": {
+     "hide_name": 1,
+     "bits": [
+      10
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$195": {
+     "hide_name": 1,
+     "bits": [
+      11
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$199": {
+     "hide_name": 1,
+     "bits": [
+      14
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$203": {
+     "hide_name": 1,
+     "bits": [
+      17
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$209": {
+     "hide_name": 1,
+     "bits": [
+      18
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$213": {
+     "hide_name": 1,
+     "bits": [
+      21
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$217": {
+     "hide_name": 1,
+     "bits": [
+      24
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$223": {
+     "hide_name": 1,
+     "bits": [
+      27
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$231": {
+     "hide_name": 1,
+     "bits": [
+      28
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$235": {
+     "hide_name": 1,
+     "bits": [
+      31
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$239": {
+     "hide_name": 1,
+     "bits": [
+      34
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$245": {
+     "hide_name": 1,
+     "bits": [
+      35
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$249": {
+     "hide_name": 1,
+     "bits": [
+      38
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$253": {
+     "hide_name": 1,
+     "bits": [
+      41
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$259": {
+     "hide_name": 1,
+     "bits": [
+      44
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$267": {
+     "hide_name": 1,
+     "bits": [
+      47
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$275": {
+     "hide_name": 1,
+     "bits": [
+      50
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$283": {
+     "hide_name": 1,
+     "bits": [
+      53
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$291": {
+     "hide_name": 1,
+     "bits": [
+      56
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$299": {
+     "hide_name": 1,
+     "bits": [
+      59
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$307": {
+     "hide_name": 1,
+     "bits": [
+      62
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$315": {
+     "hide_name": 1,
+     "bits": [
+      63
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$319": {
+     "hide_name": 1,
+     "bits": [
+      66
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$323": {
+     "hide_name": 1,
+     "bits": [
+      69
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$329": {
+     "hide_name": 1,
+     "bits": [
+      70
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$333": {
+     "hide_name": 1,
+     "bits": [
+      73
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$337": {
+     "hide_name": 1,
+     "bits": [
+      76
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$341": {
+     "hide_name": 1,
+     "bits": [
+      78
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$345": {
+     "hide_name": 1,
+     "bits": [
+      81
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$349": {
+     "hide_name": 1,
+     "bits": [
+      84
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$175": {
+     "hide_name": 1,
+     "bits": [
+      5
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$177": {
+     "hide_name": 1,
+     "bits": [
+      6
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$181": {
+     "hide_name": 1,
+     "bits": [
+      85
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$183": {
+     "hide_name": 1,
+     "bits": [
+      8
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$185": {
+     "hide_name": 1,
+     "bits": [
+      9
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$189": {
+     "hide_name": 1,
+     "bits": [
+      86
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$191": {
+     "hide_name": 1,
+     "bits": [
+      12
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$193": {
+     "hide_name": 1,
+     "bits": [
+      13
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$197": {
+     "hide_name": 1,
+     "bits": [
+      15
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$201": {
+     "hide_name": 1,
+     "bits": [
+      16
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$205": {
+     "hide_name": 1,
+     "bits": [
+      19
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$207": {
+     "hide_name": 1,
+     "bits": [
+      20
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$211": {
+     "hide_name": 1,
+     "bits": [
+      22
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$215": {
+     "hide_name": 1,
+     "bits": [
+      23
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$219": {
+     "hide_name": 1,
+     "bits": [
+      25
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$221": {
+     "hide_name": 1,
+     "bits": [
+      26
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$225": {
+     "hide_name": 1,
+     "bits": [
+      87
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$227": {
+     "hide_name": 1,
+     "bits": [
+      29
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$229": {
+     "hide_name": 1,
+     "bits": [
+      30
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$233": {
+     "hide_name": 1,
+     "bits": [
+      32
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$237": {
+     "hide_name": 1,
+     "bits": [
+      33
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$241": {
+     "hide_name": 1,
+     "bits": [
+      36
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$243": {
+     "hide_name": 1,
+     "bits": [
+      37
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$247": {
+     "hide_name": 1,
+     "bits": [
+      39
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$251": {
+     "hide_name": 1,
+     "bits": [
+      40
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$255": {
+     "hide_name": 1,
+     "bits": [
+      42
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$257": {
+     "hide_name": 1,
+     "bits": [
+      43
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$261": {
+     "hide_name": 1,
+     "bits": [
+      80
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$263": {
+     "hide_name": 1,
+     "bits": [
+      45
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$265": {
+     "hide_name": 1,
+     "bits": [
+      46
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$269": {
+     "hide_name": 1,
+     "bits": [
+      89
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$271": {
+     "hide_name": 1,
+     "bits": [
+      48
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$273": {
+     "hide_name": 1,
+     "bits": [
+      49
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$277": {
+     "hide_name": 1,
+     "bits": [
+      88
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$279": {
+     "hide_name": 1,
+     "bits": [
+      51
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$281": {
+     "hide_name": 1,
+     "bits": [
+      52
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$285": {
+     "hide_name": 1,
+     "bits": [
+      79
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$287": {
+     "hide_name": 1,
+     "bits": [
+      54
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$289": {
+     "hide_name": 1,
+     "bits": [
+      55
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$293": {
+     "hide_name": 1,
+     "bits": [
+      95
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$295": {
+     "hide_name": 1,
+     "bits": [
+      57
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$297": {
+     "hide_name": 1,
+     "bits": [
+      58
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$301": {
+     "hide_name": 1,
+     "bits": [
+      94
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$303": {
+     "hide_name": 1,
+     "bits": [
+      60
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$305": {
+     "hide_name": 1,
+     "bits": [
+      61
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$309": {
+     "hide_name": 1,
+     "bits": [
+      100
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$311": {
+     "hide_name": 1,
+     "bits": [
+      64
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$313": {
+     "hide_name": 1,
+     "bits": [
+      65
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$317": {
+     "hide_name": 1,
+     "bits": [
+      67
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$321": {
+     "hide_name": 1,
+     "bits": [
+      68
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$325": {
+     "hide_name": 1,
+     "bits": [
+      71
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$327": {
+     "hide_name": 1,
+     "bits": [
+      72
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$331": {
+     "hide_name": 1,
+     "bits": [
+      74
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$335": {
+     "hide_name": 1,
+     "bits": [
+      75
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$339": {
+     "hide_name": 1,
+     "bits": [
+      77
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$343": {
+     "hide_name": 1,
+     "bits": [
+      82
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$347": {
+     "hide_name": 1,
+     "bits": [
+      83
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$139": {
+     "hide_name": 1,
+     "bits": [
+      92
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$141": {
+     "hide_name": 1,
+     "bits": [
+      93
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$143": {
+     "hide_name": 1,
+     "bits": [
+      90
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$145": {
+     "hide_name": 1,
+     "bits": [
+      91
+     ]
+    },
+    "$procmux$5_CMP": {
+     "hide_name": 1,
+     "bits": [
+      98
+     ]
+    },
+    "$procmux$6_CMP": {
+     "hide_name": 1,
+     "bits": [
+      99
+     ]
+    },
+    "$procmux$7_CMP": {
+     "hide_name": 1,
+     "bits": [
+      96
+     ]
+    },
+    "$procmux$8_CMP": {
+     "hide_name": 1,
+     "bits": [
+      97
+     ]
+    },
+    "a": {
+     "hide_name": 0,
+     "bits": [
+      2
+     ]
+    },
+    "b": {
+     "hide_name": 0,
+     "bits": [
+      3
+     ]
+    },
+    "c": {
+     "hide_name": 0,
+     "bits": [
+      4
+     ]
+    }
+   }
+  },
+  "xorGate": {
+   "ports": {
+    "a": {
+     "direction": "input",
+     "bits": [
+      2
+     ]
+    },
+    "b": {
+     "direction": "input",
+     "bits": [
+      3
+     ]
+    },
+    "c": {
+     "direction": "output",
+     "bits": [
+      4
+     ]
+    }
+   },
+   "cells": {
+    "$auto$aigmap.cc:118:execute$536": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       5
+      ],
+      "B": [
+       6
+      ],
+      "Y": [
+       7
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$544": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       8
+      ],
+      "B": [
+       9
+      ],
+      "Y": [
+       10
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$552": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       11
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$556": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       12
+      ],
+      "B": [
+       13
+      ],
+      "Y": [
+       14
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$560": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       15
+      ],
+      "B": [
+       16
+      ],
+      "Y": [
+       17
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$566": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "B": [
+       "0"
+      ],
+      "Y": [
+       18
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$570": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       19
+      ],
+      "B": [
+       20
+      ],
+      "Y": [
+       21
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$574": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       22
+      ],
+      "B": [
+       23
+      ],
+      "Y": [
+       24
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$580": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       25
+      ],
+      "B": [
+       26
+      ],
+      "Y": [
+       27
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$588": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "B": [
+       "0"
+      ],
+      "Y": [
+       28
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$592": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       29
+      ],
+      "B": [
+       30
+      ],
+      "Y": [
+       31
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$596": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       32
+      ],
+      "B": [
+       33
+      ],
+      "Y": [
+       34
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$602": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       35
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$606": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       36
+      ],
+      "B": [
+       37
+      ],
+      "Y": [
+       38
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$610": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       39
+      ],
+      "B": [
+       40
+      ],
+      "Y": [
+       41
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$616": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       42
+      ],
+      "B": [
+       43
+      ],
+      "Y": [
+       44
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$624": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       45
+      ],
+      "B": [
+       46
+      ],
+      "Y": [
+       47
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$632": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       48
+      ],
+      "B": [
+       49
+      ],
+      "Y": [
+       50
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$640": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       51
+      ],
+      "B": [
+       52
+      ],
+      "Y": [
+       53
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$648": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       54
+      ],
+      "B": [
+       55
+      ],
+      "Y": [
+       56
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$656": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       57
+      ],
+      "B": [
+       58
+      ],
+      "Y": [
+       59
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$664": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       60
+      ],
+      "B": [
+       61
+      ],
+      "Y": [
+       62
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$672": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       63
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$676": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       64
+      ],
+      "B": [
+       65
+      ],
+      "Y": [
+       66
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$680": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       67
+      ],
+      "B": [
+       68
+      ],
+      "Y": [
+       69
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$686": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "B": [
+       "1"
+      ],
+      "Y": [
+       70
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$690": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       71
+      ],
+      "B": [
+       72
+      ],
+      "Y": [
+       73
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$694": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       74
+      ],
+      "B": [
+       75
+      ],
+      "Y": [
+       76
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$698": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "x"
+      ],
+      "B": [
+       77
+      ],
+      "Y": [
+       78
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$702": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       79
+      ],
+      "B": [
+       80
+      ],
+      "Y": [
+       81
+      ]
+     }
+    },
+    "$auto$aigmap.cc:118:execute$706": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       82
+      ],
+      "B": [
+       83
+      ],
+      "Y": [
+       84
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$532": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       5
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$534": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       6
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$538": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       7
+      ],
+      "Y": [
+       85
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$540": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       17
+      ],
+      "Y": [
+       8
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$542": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       24
+      ],
+      "Y": [
+       9
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$546": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       10
+      ],
+      "Y": [
+       86
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$548": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       12
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$550": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       13
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$554": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       11
+      ],
+      "Y": [
+       15
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$558": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       14
+      ],
+      "Y": [
+       16
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$562": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       19
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$564": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "Y": [
+       20
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$568": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       18
+      ],
+      "Y": [
+       22
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$572": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       21
+      ],
+      "Y": [
+       23
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$576": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       34
+      ],
+      "Y": [
+       25
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$578": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       41
+      ],
+      "Y": [
+       26
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$582": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       27
+      ],
+      "Y": [
+       87
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$584": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       29
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$586": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "Y": [
+       30
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$590": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       28
+      ],
+      "Y": [
+       32
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$594": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       31
+      ],
+      "Y": [
+       33
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$598": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       36
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$600": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       37
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$604": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       35
+      ],
+      "Y": [
+       39
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$608": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       38
+      ],
+      "Y": [
+       40
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$612": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       88
+      ],
+      "Y": [
+       42
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$614": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       89
+      ],
+      "Y": [
+       43
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$618": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       44
+      ],
+      "Y": [
+       80
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$620": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       90
+      ],
+      "Y": [
+       45
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$622": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       91
+      ],
+      "Y": [
+       46
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$626": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       47
+      ],
+      "Y": [
+       89
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$628": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       92
+      ],
+      "Y": [
+       48
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$630": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       93
+      ],
+      "Y": [
+       49
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$634": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       50
+      ],
+      "Y": [
+       88
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$636": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       94
+      ],
+      "Y": [
+       51
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$638": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       95
+      ],
+      "Y": [
+       52
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$642": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       53
+      ],
+      "Y": [
+       79
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$644": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       96
+      ],
+      "Y": [
+       54
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$646": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       97
+      ],
+      "Y": [
+       55
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$650": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       56
+      ],
+      "Y": [
+       95
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$652": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       98
+      ],
+      "Y": [
+       57
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$654": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       99
+      ],
+      "Y": [
+       58
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$658": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       59
+      ],
+      "Y": [
+       94
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$660": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       69
+      ],
+      "Y": [
+       60
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$662": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       76
+      ],
+      "Y": [
+       61
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$666": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       62
+      ],
+      "Y": [
+       100
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$668": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       3
+      ],
+      "Y": [
+       64
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$670": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       65
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$674": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       63
+      ],
+      "Y": [
+       67
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$678": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       66
+      ],
+      "Y": [
+       68
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$682": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       2
+      ],
+      "Y": [
+       71
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$684": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "Y": [
+       72
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$688": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       70
+      ],
+      "Y": [
+       74
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$692": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       73
+      ],
+      "Y": [
+       75
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$696": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       79
+      ],
+      "Y": [
+       77
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$700": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       78
+      ],
+      "Y": [
+       82
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$704": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       81
+      ],
+      "Y": [
+       83
+      ]
+     }
+    },
+    "$auto$aigmap.cc:126:execute$708": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       84
+      ],
+      "Y": [
+       4
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$28": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       100
+      ],
+      "Y": [
+       98
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$57": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       87
+      ],
+      "Y": [
+       99
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$67": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       86
+      ],
+      "Y": [
+       96
+      ]
+     }
+    },
+    "$auto$simplemap.cc:227:simplemap_lognot$70": {
+     "hide_name": 1,
+     "type": "$_NOT_",
+     "connections": {
+      "A": [
+       85
+      ],
+      "Y": [
+       97
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$34": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "B": [
+       98
+      ],
+      "Y": [
+       92
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$36": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "B": [
+       99
+      ],
+      "Y": [
+       93
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$38": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "1"
+      ],
+      "B": [
+       96
+      ],
+      "Y": [
+       90
+      ]
+     }
+    },
+    "$auto$simplemap.cc:460:simplemap_pmux$40": {
+     "hide_name": 1,
+     "type": "$_AND_",
+     "connections": {
+      "A": [
+       "0"
+      ],
+      "B": [
+       97
+      ],
+      "Y": [
+       91
+      ]
+     }
+    }
+   },
+   "netnames": {
+    "$auto$aigmap.cc:117:execute$535": {
+     "hide_name": 1,
+     "bits": [
+      7
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$543": {
+     "hide_name": 1,
+     "bits": [
+      10
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$551": {
+     "hide_name": 1,
+     "bits": [
+      11
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$555": {
+     "hide_name": 1,
+     "bits": [
+      14
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$559": {
+     "hide_name": 1,
+     "bits": [
+      17
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$565": {
+     "hide_name": 1,
+     "bits": [
+      18
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$569": {
+     "hide_name": 1,
+     "bits": [
+      21
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$573": {
+     "hide_name": 1,
+     "bits": [
+      24
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$579": {
+     "hide_name": 1,
+     "bits": [
+      27
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$587": {
+     "hide_name": 1,
+     "bits": [
+      28
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$591": {
+     "hide_name": 1,
+     "bits": [
+      31
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$595": {
+     "hide_name": 1,
+     "bits": [
+      34
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$601": {
+     "hide_name": 1,
+     "bits": [
+      35
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$605": {
+     "hide_name": 1,
+     "bits": [
+      38
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$609": {
+     "hide_name": 1,
+     "bits": [
+      41
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$615": {
+     "hide_name": 1,
+     "bits": [
+      44
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$623": {
+     "hide_name": 1,
+     "bits": [
+      47
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$631": {
+     "hide_name": 1,
+     "bits": [
+      50
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$639": {
+     "hide_name": 1,
+     "bits": [
+      53
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$647": {
+     "hide_name": 1,
+     "bits": [
+      56
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$655": {
+     "hide_name": 1,
+     "bits": [
+      59
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$663": {
+     "hide_name": 1,
+     "bits": [
+      62
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$671": {
+     "hide_name": 1,
+     "bits": [
+      63
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$675": {
+     "hide_name": 1,
+     "bits": [
+      66
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$679": {
+     "hide_name": 1,
+     "bits": [
+      69
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$685": {
+     "hide_name": 1,
+     "bits": [
+      70
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$689": {
+     "hide_name": 1,
+     "bits": [
+      73
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$693": {
+     "hide_name": 1,
+     "bits": [
+      76
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$697": {
+     "hide_name": 1,
+     "bits": [
+      78
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$701": {
+     "hide_name": 1,
+     "bits": [
+      81
+     ]
+    },
+    "$auto$aigmap.cc:117:execute$705": {
+     "hide_name": 1,
+     "bits": [
+      84
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$531": {
+     "hide_name": 1,
+     "bits": [
+      5
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$533": {
+     "hide_name": 1,
+     "bits": [
+      6
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$537": {
+     "hide_name": 1,
+     "bits": [
+      85
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$539": {
+     "hide_name": 1,
+     "bits": [
+      8
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$541": {
+     "hide_name": 1,
+     "bits": [
+      9
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$545": {
+     "hide_name": 1,
+     "bits": [
+      86
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$547": {
+     "hide_name": 1,
+     "bits": [
+      12
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$549": {
+     "hide_name": 1,
+     "bits": [
+      13
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$553": {
+     "hide_name": 1,
+     "bits": [
+      15
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$557": {
+     "hide_name": 1,
+     "bits": [
+      16
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$561": {
+     "hide_name": 1,
+     "bits": [
+      19
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$563": {
+     "hide_name": 1,
+     "bits": [
+      20
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$567": {
+     "hide_name": 1,
+     "bits": [
+      22
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$571": {
+     "hide_name": 1,
+     "bits": [
+      23
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$575": {
+     "hide_name": 1,
+     "bits": [
+      25
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$577": {
+     "hide_name": 1,
+     "bits": [
+      26
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$581": {
+     "hide_name": 1,
+     "bits": [
+      87
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$583": {
+     "hide_name": 1,
+     "bits": [
+      29
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$585": {
+     "hide_name": 1,
+     "bits": [
+      30
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$589": {
+     "hide_name": 1,
+     "bits": [
+      32
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$593": {
+     "hide_name": 1,
+     "bits": [
+      33
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$597": {
+     "hide_name": 1,
+     "bits": [
+      36
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$599": {
+     "hide_name": 1,
+     "bits": [
+      37
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$603": {
+     "hide_name": 1,
+     "bits": [
+      39
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$607": {
+     "hide_name": 1,
+     "bits": [
+      40
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$611": {
+     "hide_name": 1,
+     "bits": [
+      42
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$613": {
+     "hide_name": 1,
+     "bits": [
+      43
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$617": {
+     "hide_name": 1,
+     "bits": [
+      80
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$619": {
+     "hide_name": 1,
+     "bits": [
+      45
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$621": {
+     "hide_name": 1,
+     "bits": [
+      46
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$625": {
+     "hide_name": 1,
+     "bits": [
+      89
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$627": {
+     "hide_name": 1,
+     "bits": [
+      48
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$629": {
+     "hide_name": 1,
+     "bits": [
+      49
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$633": {
+     "hide_name": 1,
+     "bits": [
+      88
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$635": {
+     "hide_name": 1,
+     "bits": [
+      51
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$637": {
+     "hide_name": 1,
+     "bits": [
+      52
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$641": {
+     "hide_name": 1,
+     "bits": [
+      79
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$643": {
+     "hide_name": 1,
+     "bits": [
+      54
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$645": {
+     "hide_name": 1,
+     "bits": [
+      55
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$649": {
+     "hide_name": 1,
+     "bits": [
+      95
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$651": {
+     "hide_name": 1,
+     "bits": [
+      57
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$653": {
+     "hide_name": 1,
+     "bits": [
+      58
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$657": {
+     "hide_name": 1,
+     "bits": [
+      94
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$659": {
+     "hide_name": 1,
+     "bits": [
+      60
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$661": {
+     "hide_name": 1,
+     "bits": [
+      61
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$665": {
+     "hide_name": 1,
+     "bits": [
+      100
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$667": {
+     "hide_name": 1,
+     "bits": [
+      64
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$669": {
+     "hide_name": 1,
+     "bits": [
+      65
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$673": {
+     "hide_name": 1,
+     "bits": [
+      67
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$677": {
+     "hide_name": 1,
+     "bits": [
+      68
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$681": {
+     "hide_name": 1,
+     "bits": [
+      71
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$683": {
+     "hide_name": 1,
+     "bits": [
+      72
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$687": {
+     "hide_name": 1,
+     "bits": [
+      74
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$691": {
+     "hide_name": 1,
+     "bits": [
+      75
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$695": {
+     "hide_name": 1,
+     "bits": [
+      77
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$699": {
+     "hide_name": 1,
+     "bits": [
+      82
+     ]
+    },
+    "$auto$aigmap.cc:125:execute$703": {
+     "hide_name": 1,
+     "bits": [
+      83
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$35": {
+     "hide_name": 1,
+     "bits": [
+      92
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$37": {
+     "hide_name": 1,
+     "bits": [
+      93
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$39": {
+     "hide_name": 1,
+     "bits": [
+      90
+     ]
+    },
+    "$auto$simplemap.cc:465:simplemap_pmux$41": {
+     "hide_name": 1,
+     "bits": [
+      91
+     ]
+    },
+    "$procmux$15_CMP": {
+     "hide_name": 1,
+     "bits": [
+      98
+     ]
+    },
+    "$procmux$16_CMP": {
+     "hide_name": 1,
+     "bits": [
+      99
+     ]
+    },
+    "$procmux$17_CMP": {
+     "hide_name": 1,
+     "bits": [
+      96
+     ]
+    },
+    "$procmux$18_CMP": {
+     "hide_name": 1,
+     "bits": [
+      97
+     ]
+    },
+    "a": {
+     "hide_name": 0,
+     "bits": [
+      2
+     ]
+    },
+    "b": {
+     "hide_name": 0,
+     "bits": [
+      3
+     ]
+    },
+    "c": {
+     "hide_name": 0,
+     "bits": [
+      4
+     ]
+    }
+   }
+  }
+ }
+}

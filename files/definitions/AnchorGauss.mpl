@@ -1,3 +1,4 @@
+(AnchorGauss[N,i0,s,+,*,i1,i2,id]) :=
 (&
 	(NaturalNumbers[N,i0,s,+,*])
 	(&

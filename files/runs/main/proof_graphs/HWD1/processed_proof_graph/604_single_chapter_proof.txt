@@ -1,0 +1,17 @@
+(primeseq[N,+,*,i1,i2,g])	main	validity name	(prime[N,+,*,i1,i2,q])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])
+(prime[N,+,*,i1,i2,q])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])	or convergence	(or12[x,q,P,n,p])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])	(prime[N,+,*,i1,i2,p])	main	(=[q,p])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((and23[x,n,q,p]))	(prime[N,+,*,i1,i2,q])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((in2[x,q,P]))
+(=[q,p])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((and23[x,n,q,p]))	disintegration	(&(=[x,n])(=[q,p]))	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((and23[x,n,q,p]))
+(&(=[x,n])(=[q,p]))	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((and23[x,n,q,p]))	expansion	(and23[x,n,q,p])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((and23[x,n,q,p]))
+(and23[x,n,q,p])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((and23[x,n,q,p]))	or disintegration	(or12[x,q,P,n,p])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])
+(prime[N,+,*,i1,i2,q])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((in2[x,q,P]))	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(prime[N,+,*,i1,i2,ỹ]))	main	(in2[x,q,P])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((in2[x,q,P]))
+(in2[x,q,P])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])_boundary_ordis_(or12[x,q,P,n,p])_((in2[x,q,P]))	or disintegration	(or12[x,q,P,n,p])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])
+(or12[x,q,P,n,p])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(or12[x̃,ỹ,P,n,p]))	main	(in2[x,q,g])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])
+(in2[x,q,g])	main_boundary_(primeseq[N,+,*,i1,i2,g])_subproof_(primeseq[N,+,*,i1,i2,g])	premise element	(>[x,q](in2[x,q,g])(prime[N,+,*,i1,i2,q]))_integration_goal	main
+(>[x,q](in2[x,q,g])(prime[N,+,*,i1,i2,q]))_integration_goal	main	expansion for integration	(primeseq[N,+,*,i1,i2,g])_integration_goal	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(prime[N,+,*,i1,i2,ỹ]))	main	expansion	(primeseq[N,+,*,i1,i2,P])	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(or12[x̃,ỹ,P,n,p]))	main	expansion	(implication6899[g,P,n,p])	main
+(implication6899[g,P,n,p])	main	disintegration	(&(implication6899[g,P,n,p])(implication6900[P,n,p,g]))	main
+(&(implication6899[g,P,n,p])(implication6900[P,n,p,g]))	main	expansion	(appendToSequence[n,p,P,g])	main
+(appendToSequence[n,p,P,g])	main	task formulation
+(prime[N,+,*,i1,i2,p])	main	task formulation
+(primeseq[N,+,*,i1,i2,P])	main	task formulation

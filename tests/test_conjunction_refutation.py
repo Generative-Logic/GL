@@ -1,7 +1,8 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschraenkt).
-# Dual-licensed under AGPLv3 and a commercial license.
-# See https://generative-logic.com/license. Contributions require CLA.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 """Exact structural refutation, provenance and Lean replay tests."""
 
@@ -13,7 +14,7 @@ import tempfile
 import unittest
 
 from proof_export.conjunction_refutation import (
-    build_conjunction_refutation_plan, is_conjunction_refutation_expansion)
+    build_conjunction_refutation_plan, build_helper_formulation_plan, is_conjunction_refutation_expansion)
 from proof_export.mpl import parse_mpl
 from tests.lean_toolchain import LEAN_PROJECT, lean_environment, lean_executable
 
@@ -192,6 +193,125 @@ class ConjunctionRefutationTests(unittest.TestCase):
                     f'({statement}) := by\n'
                     + '\n'.join(lines) + f'\n  exact row_2\nend guarded_{selected}\n')
             lean = Path(directory)/'Guarded.lean'; lean.write_text('\n'.join(examples),encoding='utf-8')
+            result = subprocess.run([lean_executable(), str(lean)],
+                cwd=LEAN_PROJECT, env=lean_environment(),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_helper_formulation_needs_only_the_definition(self):
+        registry = definitions()
+        first = '(>[x,y]!(in[x,I])(>[](in[y,N])!(typing[x,I,y,N])))'
+        second = '(>[x,y](in[x,I])(>[]!(in[y,N])!(typing[x,I,y,N])))'
+        source = '(>[i,p]!(typing[i,I,p,N])!(in2[i,p,f]))'
+        for target, selected in ((first, 0), (second, 1)):
+            plan = build_helper_formulation_plan(parse_mpl(target), registry)
+            self.assertEqual(plan['selected'], selected)
+            self.assertEqual(plan, self.plan(target, source))
+        fixed = build_helper_formulation_plan(parse_mpl('(>[x]!(in[x,I])(>[](in[p,N])!(typing[x,I,p,N])))'), registry)
+        self.assertEqual(fixed['bound_variables'], ['x'])
+        for invalid in [
+            '(>[x,y](in[x,I])(>[](in[y,N])!(typing[x,I,y,N])))',
+            '(>[x,y]!(in[x,I])(>[]!(in[y,N])!(typing[x,I,y,N])))',
+            '(>[x,y]!(in[x,I])!(typing[x,I,y,N]))',
+            '(>[x,y](in[y,N])(>[]!(in[x,I])!(typing[x,I,y,N])))',
+            '(>[x,y,z]!(in[x,I])(>[](in[y,N])!(typing[x,I,y,N])))',
+            '(>[x]!(in[y,I])(>[y](in[x,N])!(typing[y,I,x,N])))',
+            '(>[x,y]!(in[x,I])(>[](in[y,N])!(pair[x,I,y,N])))',
+            '(>[x,y]!(in[x,I])(>[](in[y,N])(typing[x,I,y,N])))',
+        ]:
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                build_helper_formulation_plan(parse_mpl(invalid), registry)
+        registry['outer'] = {'category': 'and', 'signature': '(outer[u_1,u_2,u_3,u_4])',
+                             'arity': 4, 'elements': ['(typing[u_1,u_2,u_3,u_4])', '(in[u_1,u_2])']}
+        self.assertEqual(build_helper_formulation_plan(
+            parse_mpl('(>[i,p]!(typing[i,I,p,N])(>[](in[i,I])!(outer[i,I,p,N])))'), registry)['unfolding'], ['outer'])
+        with self.assertRaises(AssertionError):
+            build_helper_formulation_plan(parse_mpl('(>[i,p]!(in[p,N])(>[](in[i,I])!(outer[i,I,p,N])))'), registry)
+
+    def test_helper_formulation_verifier_cites_nothing(self):
+        from verifier import check_helper_formulation
+        from tests.test_harness import make_proof_line, make_state_minimal
+        state = make_state_minimal(); state.current_gl_binary = definitions()
+        target = '(>[x,y]!(in[x,I])(>[](in[y,N])!(typing[x,I,y,N])))'
+        row = make_proof_line(target, 'main', 'helper formulation')
+        self.assertTrue(check_helper_formulation(row, [row], state))
+        scoped = make_proof_line(target, 'main_boundary_left', 'helper formulation')
+        self.assertTrue(check_helper_formulation(scoped, [scoped], state))
+        source = '(>[i,p]!(typing[i,I,p,N])!(in2[i,p,f]))'
+        cited = make_proof_line(target, 'main', 'helper formulation', source, 'main')
+        self.assertFalse(check_helper_formulation(cited, [make_proof_line(source, 'main', 'task formulation'), cited], state))
+        for invalid in ['(>[x,y](in[x,I])(>[](in[y,N])!(typing[x,I,y,N])))',
+                        '(>[x,y]!(in[x,I])(>[](in[y,N])!(pair[x,I,y,N])))',
+                        '!(typing[x,I,y,N])',
+                        '(>[x,y]!(in[x,I])(>[](in[y,N])!(unknown[x,I,y,N])))']:
+            with self.subTest(invalid=invalid):
+                line = make_proof_line(invalid, 'main', 'helper formulation')
+                self.assertFalse(check_helper_formulation(line, [line], state))
+
+    def test_helper_formulation_certificate_and_lean_replay(self):
+        from proof_export.certificate import _chapter_certificate
+        from proof_export.graph import Chapter, ProofRow, parse_scoped_expression
+        from proof_export.lean import _render_chapter_steps
+        with tempfile.TemporaryDirectory(prefix='helper_formulation_') as directory:
+            examples = []
+            for selected in (0, 1):
+                registry = definitions()
+                target = ('(>[i,p]!(in[i,I])(>[](in[p,N])!(typing[i,I,p,N])))' if selected == 0
+                          else '(>[i](in[i,I])(>[p]!(in[p,N])!(typing[i,I,p,N])))')
+                rows = (ProofRow(1, parse_scoped_expression(target), 'main', 'helper formulation', ()),)
+                file = Path(directory)/'1_single_chapter_proof.txt'
+                file.write_text(f'{target}\tmain\thelper formulation\n', encoding='utf-8')
+                signatures = {'in': ('element', 'set'), 'typing': ('element', 'set', 'element', 'set')}
+                certificate = _chapter_certificate(Chapter(file, 1, 'single_chapter_proof', rows),
+                    signatures, {}, {}, binary_entries=registry)
+                step = certificate['steps'][-1]
+                self.assertEqual((step['action'], step['dependencies']), ('conjunction_refute', []))
+                self.assertEqual(step['refutation']['selected'], selected)
+                lines, manifest = _render_chapter_steps(certificate, 'helper', {},
+                    {name: name for name in ('I', 'N')}, ambient_variables={'I', 'N'},
+                    binary_definitions=registry)
+                self.assertEqual(len(manifest), 1)
+                statement = ('∀ i p, ¬ I i → N p → ¬ gl_typing i I p N' if selected == 0
+                             else '∀ i, I i → ∀ p, ¬ N p → ¬ gl_typing i I p N')
+                examples.append(f'namespace helper_{selected}\n'
+                    'def gl_typing {α : Type} (i : α) (I : α → Prop) (p : α) (N : α → Prop) : Prop := I i ∧ N p\n'
+                    f'example {{α : Type}} (I N : α → Prop) : ({statement}) := by\n'
+                    + '\n'.join(lines) + f'\n  exact row_1\nend helper_{selected}\n')
+            lean = Path(directory)/'Helper.lean'; lean.write_text('\n'.join(examples), encoding='utf-8')
+            result = subprocess.run([lean_executable(), str(lean)],
+                cwd=LEAN_PROJECT, env=lean_environment(),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_member_with_equal_arguments_replays_in_lean(self):
+        # The refuted member compares two arguments of the definition that are
+        # the same variable, as b < b in FTA2's proof of a one-element ordered
+        # sequence: simp only rewrote b = b to True there and the projection
+        # failed in Lean; the step now unfolds the definition.
+        from proof_export.certificate import _chapter_certificate
+        from proof_export.graph import Chapter, ProofRow, parse_scoped_expression
+        from proof_export.lean import _render_chapter_steps
+        registry = definitions()
+        registry['strict'] = {'category': 'and', 'signature': '(strict[u_1,u_2,u_3])', 'arity': 3,
+                              'elements': ['(in[u_1,u_3])', '!(=[u_1,u_2])']}
+        target = '(>[b](in[b,S])(>[](=[b,b])!(strict[b,b,S])))'
+        with tempfile.TemporaryDirectory(prefix='equal_arguments_') as directory:
+            rows = (ProofRow(1, parse_scoped_expression(target), 'main', 'helper formulation', ()),)
+            file = Path(directory)/'1_single_chapter_proof.txt'
+            file.write_text(f'{target}\tmain\thelper formulation\n', encoding='utf-8')
+            signatures = {'in': ('element', 'set'), 'strict': ('element', 'element', 'set')}
+            certificate = _chapter_certificate(Chapter(file, 1, 'single_chapter_proof', rows),
+                signatures, {}, {}, binary_entries=registry)
+            step = certificate['steps'][-1]
+            self.assertEqual((step['action'], step['dependencies']), ('conjunction_refute', []))
+            lines, manifest = _render_chapter_steps(certificate, 'equal', {}, {'S': 'S'},
+                ambient_variables={'S'}, binary_definitions=registry)
+            self.assertEqual(len(manifest), 1)
+            self.assertIn('    unfold gl_strict at refutation_whole', lines)
+            lean = Path(directory)/'Equal.lean'
+            lean.write_text('def gl_strict {α : Type} (a b : α) (S : α → Prop) : Prop := S a ∧ ¬ (a = b)\n'
+                'example {α : Type} (S : α → Prop) : (∀ b, S b → b = b → ¬ gl_strict b b S) := by\n'
+                + '\n'.join(lines) + '\n  exact row_1\n', encoding='utf-8')
             result = subprocess.run([lean_executable(), str(lean)],
                 cwd=LEAN_PROJECT, env=lean_environment(),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', timeout=60)

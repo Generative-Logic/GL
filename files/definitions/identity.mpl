@@ -1,3 +1,4 @@
+(identity[X,id]) :=
 (&
 	(>[x,y]
 		(in2[x,y,id])

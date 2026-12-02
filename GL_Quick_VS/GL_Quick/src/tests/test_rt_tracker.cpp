@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the runtime-measurement infrastructure
@@ -46,8 +29,11 @@
 
 #include "../memory.hpp"
 #include "../infra/rt_tracker.hpp"
+#include "../infra/kernel_timing.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -191,9 +177,10 @@ TEST(rt_tracker, under_trigger_writes_no_file) {
 // ---------------------------------------------------------------------------
 //
 // Trigger 0 s, every scope close calls refreshIfTriggered() which writes
-// the snapshot. We verify the file appears, contains the chain header,
-// contains the section label, and the trailing hidden-row line is
-// absent because everything is above 2 %.
+// the snapshot. We verify the file appears, contains the chain header and
+// the section label. Display threshold 0 % shows every row, so the row is
+// there however long a write takes: under a nonzero threshold a slow write
+// would push the 2 ms row below its share of the call's elapsed time.
 
 TEST(rt_tracker, over_trigger_writes_table_with_chain_and_label) {
     SyntheticChain c;
@@ -203,7 +190,7 @@ TEST(rt_tracker, over_trigger_writes_table_with_chain_and_label) {
     {
         ::gl::rt_tracker::RTTracker tracker(c.leaf,
                                             /*triggerSeconds=*/0,
-                                            /*minPercentage=*/2);
+                                            /*minPercentage=*/0);
         path = rtFilePath(tracker.chainFilename());
 
         std::error_code ec;
@@ -498,9 +485,8 @@ TEST(rt_tracker, recursive_label_collapses_onto_live_section) {
 // counted. resetRtAggregate isolates the test from earlier trackers.
 
 // All three phase walls register; the aggregate header prints each tree's
-// attributed / wall line (phase 2 included — the CPU-route request trees
-// need a denominator for their wall~s column, and a CUDA batch shows the
-// device wall alone with 0 s attributed).
+// attributed / wall line (phase 2 included — the phase 2 tree needs a
+// denominator for its wall~s column).
 TEST(rt_tracker, aggregate_registers_all_three_phase_walls) {
     ::gl::rt_tracker::resetRtAggregate();
     ::gl::rt_tracker::addRtPhaseWallSeconds(1, 2.0);
@@ -514,7 +500,7 @@ TEST(rt_tracker, aggregate_registers_all_three_phase_walls) {
     const std::string body = readWholeFile(aggPath);
     ASSERT_NE(body.find("Phase-1 tree               : 0.00 s attributed / 2.00 s wall"),
               std::string::npos);
-    ASSERT_NE(body.find("Phase-2 tree (CPU route)   : 0.00 s attributed / 4.00 s wall"),
+    ASSERT_NE(body.find("Phase-2 tree               : 0.00 s attributed / 4.00 s wall"),
               std::string::npos);
     ASSERT_NE(body.find("Phase-3 tree               : 0.00 s attributed / 8.00 s wall"),
               std::string::npos);
@@ -557,4 +543,380 @@ TEST(rt_tracker, aggregate_folds_all_trackers_trigger_independent) {
 
     ::gl::rt_tracker::resetRtAggregate();
     std::filesystem::remove(aggPath, ec);
+}
+
+// ---------------------------------------------------------------------------
+// The finalize tree (root PH2_FINALIZE): its own header line, its own wall.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Read an aggregate file with its line ends normalized to '\n': the
+/// aggregate is written in text mode, so on Windows its lines end in "\r\n".
+std::string readAggregateText(const std::string& path) {
+    std::string text = readWholeFile(path);
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    return text;
+}
+
+/// Return the aggregate line that starts with @p prefix, without its newline,
+/// or an empty string when no line starts with it.
+std::string aggregateLine(const std::string& body, const std::string& prefix) {
+    const std::size_t at = body.find(prefix);
+    if (at == std::string::npos) return std::string();
+    const std::size_t end = body.find('\n', at);
+    return body.substr(at, end - at);
+}
+
+/// Return @p text without leading and trailing spaces.
+std::string trimmedText(std::string text) {
+    text.erase(0, text.find_first_not_of(' '));
+    text.erase(text.find_last_not_of(' ') + 1);
+    return text;
+}
+
+/// Return the trimmed `|`-separated field @p index (0 = the path, 1 =
+/// seconds, 4 = wall~s, 5 = hits, 6 = iter) of the aggregate table row whose
+/// path is exactly @p path, or an empty string when no row has that path.
+std::string aggregateRowField(const std::string& body, const std::string& path, int index) {
+    std::istringstream lines(body);
+    std::string line;
+    while (std::getline(lines, line)) {
+        const std::size_t bar = line.find('|');
+        if (bar == std::string::npos || trimmedText(line.substr(0, bar)) != path) continue;
+        std::size_t begin = 0;
+        for (int field = 0; field < index; ++field) begin = line.find('|', begin) + 1;
+        return trimmedText(line.substr(begin, line.find('|', begin) - begin));
+    }
+    return std::string();
+}
+
+/// Return the trimmed `wall~s` field of the aggregate row whose path is
+/// exactly @p path.
+std::string aggregateWallField(const std::string& body, const std::string& path) {
+    return aggregateRowField(body, path, 4);
+}
+
+} // anonymous namespace
+
+// addRtFinalizeWallSeconds sums its registrations into the finalize line's
+// wall; without a registration the wall reads '-'. The finalize line follows
+// the three phase lines, which keep their form.
+TEST(rt_tracker, aggregate_finalize_wall_sums_registrations) {
+    const std::string aggPath = ".rt/_aggregate_unit_test_finalize_wall.log";
+    std::error_code ec;
+    ::gl::rt_tracker::resetRtAggregate();
+    std::filesystem::remove(aggPath, ec);
+    ::gl::rt_tracker::dumpRtAggregate(aggPath);
+    std::string body = readAggregateText(aggPath);
+    ASSERT_EQ(aggregateLine(body, "Finalize tree"),
+              std::string("Finalize tree              : 0.00 s attributed / - wall"));
+
+    ::gl::rt_tracker::addRtFinalizeWallSeconds(1.0);
+    ::gl::rt_tracker::addRtFinalizeWallSeconds(1.5);
+    ::gl::rt_tracker::dumpRtAggregate(aggPath);
+    body = readAggregateText(aggPath);
+    ASSERT_EQ(aggregateLine(body, "Finalize tree"),
+              std::string("Finalize tree              : 0.00 s attributed / 2.50 s wall"
+                          " = 0.00x parallel"));
+    ASSERT_NE(body.find("Phase-2 tree               : 0.00 s attributed / 0.00 s wall\n"
+                        "Finalize tree              : "), std::string::npos);
+    ::gl::rt_tracker::resetRtAggregate();
+    std::filesystem::remove(aggPath, ec);
+}
+
+// A tracker rooted at PH2_FINALIZE on a finalize-pool thread lands in the
+// finalize tree, not in the phase-2 tree; its rows scale the registered pool
+// wall, and no time is reported outside a pool.
+TEST(rt_tracker, aggregate_finalize_tree_counts_pool_calls_against_the_wall) {
+    SyntheticChain c;
+    buildSyntheticChain(c, "(AnchorPeano[N,i0,s])", "(=[f,g])");
+    ::gl::rt_tracker::resetRtAggregate();
+    ::gl::rt_tracker::setRtFinalizePoolThread(true);
+    {
+        ::gl::rt_tracker::RTTracker tracker(c.leaf, /*triggerSeconds=*/9999,
+                                            /*minPercentage=*/0);
+        ::gl::rt_tracker::RTScope root(tracker, "PH2_FINALIZE");
+        ::gl::rt_tracker::RTScope drain(tracker, "FIN_DRAIN_ALGEBRA");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ::gl::rt_tracker::setRtFinalizePoolThread(false);
+    ::gl::rt_tracker::addRtFinalizeWallSeconds(0.01);
+
+    const std::string aggPath = ".rt/_aggregate_unit_test_finalize_pool.log";
+    std::error_code ec;
+    std::filesystem::remove(aggPath, ec);
+    ::gl::rt_tracker::dumpRtAggregate(aggPath);
+    const std::string body = readAggregateText(aggPath);
+    const std::string line = aggregateLine(body, "Finalize tree");
+    ASSERT_NE(line.find(" s attributed / 0.01 s wall = "), std::string::npos);
+    ASSERT_NE(line.find("x parallel"), std::string::npos);
+    ASSERT_EQ(line.find("0.00 s attributed"), std::string::npos);
+    ASSERT_EQ(line.find("outside a finalize pool"), std::string::npos);
+    ASSERT_NE(body.find("Phase-2 tree               : 0.00 s attributed"), std::string::npos);
+    ASSERT_NE(body.find("PH2_FINALIZE > FIN_DRAIN_ALGEBRA "), std::string::npos);
+    ASSERT_NE(aggregateWallField(body, "PH2_FINALIZE > FIN_DRAIN_ALGEBRA"), std::string("-"));
+    ::gl::rt_tracker::resetRtAggregate();
+    std::filesystem::remove(aggPath, ec);
+}
+
+// A finalize tracker on an unmarked thread counts in the finalize tree and is
+// named apart as time outside a pool; a non-finalize tracker on the same
+// thread is not. Only the exact root PH2_FINALIZE is the finalize tree: a
+// longer root label lands in the phase-2 tree. Once a pool registers its wall,
+// the ratio counts the pool calls only.
+TEST(rt_tracker, aggregate_finalize_tree_names_calls_outside_a_pool) {
+    SyntheticChain c;
+    buildSyntheticChain(c, "(AnchorPeano[N,i0,s])", "(=[h,k])");
+    ::gl::rt_tracker::resetRtAggregate();
+    {
+        ::gl::rt_tracker::RTTracker tracker(c.leaf, 9999, 0);
+        ::gl::rt_tracker::RTScope root(tracker, "PH2_FINALIZE");
+        ::gl::rt_tracker::RTScope apply(tracker, "FIN_APPLY_FIRING_RECORDS");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    {
+        ::gl::rt_tracker::RTTracker tracker(c.leaf, 9999, 0);
+        ::gl::rt_tracker::RTScope load(tracker, "PH1_CLAIM_LOAD");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    {
+        ::gl::rt_tracker::RTTracker tracker(c.leaf, 9999, 0);
+        ::gl::rt_tracker::RTScope other(tracker, "PH2_FINALIZE_LIKE");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    const std::string aggPath = ".rt/_aggregate_unit_test_finalize_outside.log";
+    std::error_code ec;
+    std::filesystem::remove(aggPath, ec);
+    ::gl::rt_tracker::dumpRtAggregate(aggPath);
+    std::string body = readAggregateText(aggPath);
+    std::string line = aggregateLine(body, "Finalize tree");
+    const std::string prefix = "Finalize tree              : ";
+    ASSERT_EQ(line.rfind(prefix, 0), static_cast<std::size_t>(0));
+    const std::string attributed = line.substr(prefix.size(), line.find(" s attributed") - prefix.size());
+    ASSERT_NE(attributed, std::string("0.00"));
+    ASSERT_NE(line.find(" s attributed / - wall (" + attributed
+                        + " s ran outside a finalize pool, without a wall)"), std::string::npos);
+    ASSERT_EQ(body.find("Phase-2 tree               : 0.00 s attributed"), std::string::npos);
+
+    ::gl::rt_tracker::setRtFinalizePoolThread(true);
+    {
+        ::gl::rt_tracker::RTTracker tracker(c.leaf, 9999, 0);
+        ::gl::rt_tracker::RTScope root(tracker, "PH2_FINALIZE");
+        ::gl::rt_tracker::RTScope apply(tracker, "FIN_APPLY_FIRING_RECORDS");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ::gl::rt_tracker::setRtFinalizePoolThread(false);
+    ::gl::rt_tracker::addRtFinalizeWallSeconds(1.0);
+    ::gl::rt_tracker::dumpRtAggregate(aggPath);
+    body = readAggregateText(aggPath);
+    line = aggregateLine(body, "Finalize tree");
+    ASSERT_NE(line.find(" s attributed / 1.00 s wall = "), std::string::npos);
+    ASSERT_NE(line.find(" s ran outside a finalize pool, without a wall;"
+                        " the ratio counts the pool calls only)"), std::string::npos);
+    ::gl::rt_tracker::resetRtAggregate();
+    std::filesystem::remove(aggPath, ec);
+}
+
+namespace {
+
+/// Sum of the numeric `wall~s` fields of the finalize rows (root
+/// PH2_FINALIZE) of an aggregate text; @p dashes counts the rows whose field
+/// is '-'.
+double finalizeWallSum(const std::string& body, int& dashes) {
+    double sum = 0.0;
+    dashes = 0;
+    std::istringstream lines(body);
+    std::string line;
+    bool inTable = false;
+    while (std::getline(lines, line)) {
+        if (line.rfind("Parent > Section", 0) == 0) { inTable = true; continue; }
+        if (!inTable || line.rfind("---", 0) == 0) continue;
+        if (line.rfind("PH2_FINALIZE |", 0) != 0 && line.rfind("PH2_FINALIZE ", 0) != 0) continue;
+        std::size_t begin = 0;
+        for (int field = 0; field < 4; ++field) begin = line.find('|', begin) + 1;
+        std::string field = line.substr(begin, line.find('|', begin) - begin);
+        field.erase(0, field.find_first_not_of(' '));
+        field.erase(field.find_last_not_of(' ') + 1);
+        if (field == "-") ++dashes;
+        else sum += std::stod(field);
+    }
+    return sum;
+}
+
+/// One finalize tracker with the root PH2_FINALIZE and the child @p child,
+/// whose section lasts @p milliseconds, on the calling thread.
+void runFinalizeTracker(const gl::Memory& leaf, const char* child, int milliseconds) {
+    ::gl::rt_tracker::RTTracker tracker(leaf, 9999, 0);
+    ::gl::rt_tracker::RTScope root(tracker, "PH2_FINALIZE");
+    ::gl::rt_tracker::RTScope step(tracker, child);
+    std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+}
+
+} // anonymous namespace
+
+// refreshIfTriggered tests the time it is given: below the trigger nothing is
+// written, at or past it the snapshot is.
+TEST(rt_tracker, refresh_if_triggered_tests_the_given_time) {
+    SyntheticChain c;
+    buildSyntheticChain(c, "(AnchorPeano[N,i0,s])", "(=[t,u])");
+    std::string path;
+    {
+        ::gl::rt_tracker::RTTracker tracker(c.leaf, /*triggerSeconds=*/2,
+                                            /*minPercentage=*/0);
+        path = rtFilePath(tracker.chainFilename());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        ::gl::rt_tracker::RTScope s(tracker, "TIMED");
+        tracker.refreshIfTriggered(::gl::rt_tracker::RTTracker::Clock::now());
+        ASSERT_FALSE(std::filesystem::exists(path));
+        tracker.refreshIfTriggered(::gl::rt_tracker::RTTracker::Clock::now()
+                                   + std::chrono::seconds(3));
+        ASSERT_TRUE(std::filesystem::exists(path));
+    }
+    ASSERT_NE(readWholeFile(path).find("TIMED"), std::string::npos);
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+// RTRecordKinds: each record's time goes to its kind under the enclosing
+// section, hits count the records of a kind, iterations noted during a
+// record go to its kind, and a scope opened during a record nests under it.
+// Without a tracker on the thread the accumulator does nothing.
+TEST(rt_tracker, record_kinds_attribute_each_record_to_its_kind) {
+    {
+        ::gl::rt_tracker::RTRecordKinds inert;
+        inert.next("NO_TRACKER_KIND");
+    }
+    SyntheticChain c;
+    buildSyntheticChain(c, "(AnchorPeano[N,i0,s])", "(=[r,s])");
+    ::gl::rt_tracker::resetRtAggregate();
+    {
+        ::gl::rt_tracker::RTTracker tracker(c.leaf, 9999, 0);
+        ::gl::rt_tracker::RTScope loop(tracker, "KIND_LOOP");
+        ::gl::rt_tracker::RTRecordKinds kinds;
+        kinds.next("KIND_A");
+        ::gl::rt_tracker::rtNoteIterationsHere(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        kinds.next("KIND_B");
+        {
+            ::gl::rt_tracker::RTScope nested(tracker, "KIND_NESTED");
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        kinds.next("KIND_A");
+        ::gl::rt_tracker::rtNoteIterationsHere(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const std::string aggPath = ".rt/_aggregate_unit_test_record_kinds.log";
+    std::error_code ec;
+    std::filesystem::remove(aggPath, ec);
+    ::gl::rt_tracker::dumpRtAggregate(aggPath);
+    const std::string body = readAggregateText(aggPath);
+    const auto field = [&body](const std::string& path, int index) {
+        return aggregateRowField(body, path, index);
+    };
+    ASSERT_EQ(field("KIND_LOOP > KIND_A", 5), std::string("2"));
+    ASSERT_EQ(field("KIND_LOOP > KIND_A", 6), std::string("2"));
+    ASSERT_EQ(field("KIND_LOOP > KIND_B", 5), std::string("1"));
+    ASSERT_EQ(field("KIND_LOOP > KIND_B > KIND_NESTED", 5), std::string("1"));
+    ASSERT_GE(std::stod(field("KIND_LOOP > KIND_A", 1)), 0.01);
+    ASSERT_EQ(body.find("NO_TRACKER_KIND"), std::string::npos);
+    ::gl::rt_tracker::resetRtAggregate();
+    std::filesystem::remove(aggPath, ec);
+}
+
+// A finalize row's wall share counts its time in the pools only: a row folded
+// only outside a pool shows '-', and the pool rows' shares add up to the
+// registered pool wall.
+TEST(rt_tracker, aggregate_finalize_row_wall_counts_pool_time_only) {
+    SyntheticChain c;
+    buildSyntheticChain(c, "(AnchorPeano[N,i0,s])", "(=[w,x])");
+    ::gl::rt_tracker::resetRtAggregate();
+    ::gl::rt_tracker::setRtFinalizePoolThread(true);
+    runFinalizeTracker(c.leaf, "FIN_POOL_ONLY", 20);
+    runFinalizeTracker(c.leaf, "FIN_MIXED", 20);
+    ::gl::rt_tracker::setRtFinalizePoolThread(false);
+    runFinalizeTracker(c.leaf, "FIN_OUTSIDE_ONLY", 20);
+    runFinalizeTracker(c.leaf, "FIN_MIXED", 20);
+    ::gl::rt_tracker::addRtFinalizeWallSeconds(1.0);
+    const std::string aggPath = ".rt/_aggregate_unit_test_finalize_row_wall.log";
+    std::error_code ec;
+    std::filesystem::remove(aggPath, ec);
+    ::gl::rt_tracker::dumpRtAggregate(aggPath);
+    const std::string body = readAggregateText(aggPath);
+    ASSERT_EQ(aggregateWallField(body, "PH2_FINALIZE > FIN_OUTSIDE_ONLY"), std::string("-"));
+    ASSERT_NE(aggregateWallField(body, "PH2_FINALIZE > FIN_POOL_ONLY"), std::string("-"));
+    ASSERT_NE(aggregateWallField(body, "PH2_FINALIZE > FIN_MIXED"), std::string("-"));
+    // The root's own pool time can be 0 at the clock's resolution, so its
+    // field may read '-' as well.
+    int dashes = 0;
+    const double sum = finalizeWallSum(body, dashes);
+    ASSERT_GE(dashes, 1);
+    ASSERT_LT(std::abs(sum - 1.0), 0.02);
+    ::gl::rt_tracker::resetRtAggregate();
+    std::filesystem::remove(aggPath, ec);
+}
+
+// The finalize ratio is the pool time over the pool wall: the printed ratio
+// equals (attributed - outside) / wall within the printed rounding.
+TEST(rt_tracker, aggregate_finalize_ratio_is_pool_time_over_pool_wall) {
+    SyntheticChain c;
+    buildSyntheticChain(c, "(AnchorPeano[N,i0,s])", "(=[y,z])");
+    ::gl::rt_tracker::resetRtAggregate();
+    ::gl::rt_tracker::setRtFinalizePoolThread(true);
+    runFinalizeTracker(c.leaf, "FIN_RATIO_POOL", 200);
+    ::gl::rt_tracker::setRtFinalizePoolThread(false);
+    runFinalizeTracker(c.leaf, "FIN_RATIO_OUTSIDE", 100);
+    ::gl::rt_tracker::addRtFinalizeWallSeconds(0.10);
+    const std::string aggPath = ".rt/_aggregate_unit_test_finalize_ratio.log";
+    std::error_code ec;
+    std::filesystem::remove(aggPath, ec);
+    ::gl::rt_tracker::dumpRtAggregate(aggPath);
+    const std::string line = aggregateLine(readAggregateText(aggPath), "Finalize tree");
+    const auto number = [&line](const std::string& before, const std::string& after) {
+        const std::size_t begin = line.find(before) + before.size();
+        return std::stod(line.substr(begin, line.find(after, begin) - begin));
+    };
+    const double attributed = number("Finalize tree              : ", " s attributed");
+    const double wall = number(" s attributed / ", " s wall");
+    const double ratio = number(" s wall = ", "x parallel");
+    const double outside = number("parallel (", " s ran outside");
+    ASSERT_EQ(wall, 0.10);
+    ASSERT_GE(outside, 0.09);
+    ASSERT_LT(std::abs(ratio - (attributed - outside) / wall), 0.005 + 0.01 / wall + 1e-9);
+    ::gl::rt_tracker::resetRtAggregate();
+    std::filesystem::remove(aggPath, ec);
+}
+
+// ---------------------------------------------------------------------------
+// [KERNEL-SEAMS] line (infra/kernel_timing.hpp).
+// ---------------------------------------------------------------------------
+
+TEST(rt_tracker, kernel_seams_line_lists_setup_barrier_steps_and_total) {
+    gl::KernelTiming timing;
+    timing.setup = 0.001;
+    timing.phase1 = 9.0;   // phase walls have their own lines and stay out
+    timing.phase2 = 9.0;
+    timing.phase3 = 9.0;
+    timing.barrier.mail = 0.002;
+    timing.barrier.drain = 0.003;
+    timing.barrier.quiesce = 0.004;
+    timing.barrier.discharge = 0.005;
+    timing.barrier.tail = 0.006;
+    timing.barrier.total = 0.02;
+    timing.total = 0.5;
+    ASSERT_EQ(gl::formatKernelSeamsLine(timing, 64),
+        std::string("[KERNEL-SEAMS] setup_seconds=0.001000 barrier_seconds=0.020000"
+                    " barrier_mail_seconds=0.002000 barrier_drain_seconds=0.003000"
+                    " barrier_quiesce_seconds=0.004000 barrier_discharge_seconds=0.005000"
+                    " barrier_tail_seconds=0.006000 kernel_seconds=0.500000"
+                    " active_logical_blocks=64"));
+}
+
+TEST(rt_tracker, kernel_seams_line_of_default_timing_is_all_zero) {
+    const std::string line = gl::formatKernelSeamsLine(gl::KernelTiming{}, 0);
+    ASSERT_EQ(line.rfind("[KERNEL-SEAMS] setup_seconds=0.000000 barrier_seconds=0.000000", 0),
+              static_cast<std::size_t>(0));
+    ASSERT_NE(line.find(" active_logical_blocks=0"), std::string::npos);
+    ASSERT_EQ(line.find("9.0"), std::string::npos);
 }

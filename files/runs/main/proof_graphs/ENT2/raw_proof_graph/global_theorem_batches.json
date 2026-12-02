@@ -1,0 +1,41 @@
+{
+ "schema": 1,
+ "batches": [
+  {
+   "batch": "Peano",
+   "id": "9bd915580301f6e856932e2563fdc204f5548c4ccbe345c6b9d470108061ef0c",
+   "position": 2,
+   "rows": 225
+  },
+  {
+   "batch": "Gauss",
+   "id": "e2dc0d6783eb332887caa2073b00ad6a5be1100e1b0494b4b64e271423aaa8ce",
+   "position": 6,
+   "rows": 41
+  },
+  {
+   "batch": "FTA1",
+   "id": "834d12ab0eb679d0a1a333b45498d6a4437caa1835ee32ba881e5fdfb51ca811",
+   "position": 8,
+   "rows": 718
+  },
+  {
+   "batch": "FTA2",
+   "id": "f9efb4131d1a57f1ac374202bd26417eea5888d4b026c55008f152d3f2ef7bfa",
+   "position": 9,
+   "rows": 80
+  },
+  {
+   "batch": "ENT1",
+   "id": "8d7e07e2f2ea3aae18f913313119a7c3fbada3f5ca1f316238bc8b70cabcef3d",
+   "position": 10,
+   "rows": 38
+  },
+  {
+   "batch": "ENT2",
+   "id": "468c3314547df21e0fbf55419692a88fb3cde07b4d1e1cd6ff0862ae43777b7f",
+   "position": 11,
+   "rows": 40
+  }
+ ]
+}

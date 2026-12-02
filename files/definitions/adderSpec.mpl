@@ -1,0 +1,23 @@
+(adderSpec[N,s,+,*,i0,k,W,A,B,C,S]) :=
+!(>[a]
+	(placeVal[N,s,+,*,i0,k,W,A,a])
+	(>[b]
+		(placeVal[N,s,+,*,i0,k,W,B,b])
+		(>[x]
+			(placeVal[N,s,+,*,i0,k,W,S,x])
+			(>[m]
+				(in2[k,m,s])
+				(>[w]
+					(in2[m,w,W])
+					(>[c]
+						(in2[i0,c,C])
+						(>[y]
+							(in2[m,y,C])
+							!(adderEq[+,*,a,b,c,x,y,w])
+						)
+					)
+				)
+			)
+		)
+	)
+)

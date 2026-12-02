@@ -1,33 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the memory-playbook instrumentation — pool
 ///        attribution by purpose and prover step, the arena / registry /
-///        sealed-page / LB-store purpose wiring, the process census, the
-///        physical view of the per-structure tracker, and the CUDA host-arena
-///        byte measures.
+///        sealed-page / LB-store purpose wiring, the process census and the
+///        physical view of the per-structure tracker.
 ///
 /// @details
 /// Every instrument is observability only; these tests pin the accounting
@@ -50,7 +32,6 @@
 #include "../memory_infra/sealed_pages.hpp"
 #include "../memory_infra/steward.hpp"
 #include "../infra/memory_census.hpp"
-#include "../gpu/phase2_projection.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -108,11 +89,11 @@ TEST(memory_playbook, pool_purpose_split_sums_to_the_peak) {
     ASSERT_EQ(at.inUse[idx(gl::PoolPurpose::ScratchGen)], int64_t(0));
 
     // A new high re-snapshots the whole split at that instant.
-    char* e = m.acquireBlock(gl::PoolPurpose::GpuHost);
+    char* e = m.acquireBlock(gl::PoolPurpose::Registry);
     at = m.attribution();
     ASSERT_EQ(at.peakBlocks, int64_t(4));
     ASSERT_EQ(at.atPeak[idx(gl::PoolPurpose::Sealed)], int64_t(1));
-    ASSERT_EQ(at.atPeak[idx(gl::PoolPurpose::GpuHost)], int64_t(1));
+    ASSERT_EQ(at.atPeak[idx(gl::PoolPurpose::Registry)], int64_t(1));
     ASSERT_EQ(at.atPeak[idx(gl::PoolPurpose::ScratchGen)], int64_t(0));
     ASSERT_EQ(sumRow(at.atPeak), int64_t(4));
 
@@ -122,7 +103,7 @@ TEST(memory_playbook, pool_purpose_split_sums_to_the_peak) {
     m.releaseBlock(f);
     for (char* x : { a, b }) m.releaseBlock(x, gl::PoolPurpose::LbState);
     m.releaseBlock(d, gl::PoolPurpose::Sealed);
-    m.releaseBlock(e, gl::PoolPurpose::GpuHost);
+    m.releaseBlock(e, gl::PoolPurpose::Registry);
     at = m.attribution();
     ASSERT_EQ(sumRow(at.inUse), int64_t(0));
     ASSERT_EQ(m.blocksInUse(), int64_t(0));
@@ -147,25 +128,25 @@ TEST(memory_playbook, step_peaks_keep_their_own_instant) {
     char* a = m.acquireBlock(gl::PoolPurpose::LbState);
     char* b = m.acquireBlock(gl::PoolPurpose::ScratchString);
     m.releaseBlock(b, gl::PoolPurpose::ScratchString);
-    m.setAttributionPhase(gl::PoolPhase::Phase2Device);
-    char* c = m.acquireBlock(gl::PoolPurpose::GpuHost);
-    char* d = m.acquireBlock(gl::PoolPurpose::GpuHost);
+    m.setAttributionPhase(gl::PoolPhase::Phase2Execute);
+    char* c = m.acquireBlock(gl::PoolPurpose::Registry);
+    char* d = m.acquireBlock(gl::PoolPurpose::Registry);
     char* e = m.acquireBlock(gl::PoolPurpose::Sealed);
     m.setAttributionPhase(gl::PoolPhase::Phase3);   // grants nothing
     const gl::PoolAttribution at = m.attribution();
 
     ASSERT_EQ(at.phasePeak[idx(gl::PoolPhase::Phase1)], int64_t(2));
     ASSERT_EQ(at.phaseAtPeak[idx(gl::PoolPhase::Phase1)][idx(gl::PoolPurpose::ScratchString)], int64_t(1));
-    ASSERT_EQ(at.phasePeak[idx(gl::PoolPhase::Phase2Device)], int64_t(4));
-    ASSERT_EQ(at.phaseAtPeak[idx(gl::PoolPhase::Phase2Device)][idx(gl::PoolPurpose::GpuHost)], int64_t(2));
-    ASSERT_EQ(sumRow(at.phaseAtPeak[idx(gl::PoolPhase::Phase2Device)]), int64_t(4));
+    ASSERT_EQ(at.phasePeak[idx(gl::PoolPhase::Phase2Execute)], int64_t(4));
+    ASSERT_EQ(at.phaseAtPeak[idx(gl::PoolPhase::Phase2Execute)][idx(gl::PoolPurpose::Registry)], int64_t(2));
+    ASSERT_EQ(sumRow(at.phaseAtPeak[idx(gl::PoolPhase::Phase2Execute)]), int64_t(4));
     // A step that grants nothing still reports the level it ran at.
     ASSERT_EQ(at.phasePeak[idx(gl::PoolPhase::Phase3)], int64_t(4));
     // A step never entered stays zero.
     ASSERT_EQ(at.phasePeak[idx(gl::PoolPhase::Phase2Finalize)], int64_t(0));
 
     m.releaseBlock(a, gl::PoolPurpose::LbState);
-    for (char* x : { c, d }) m.releaseBlock(x, gl::PoolPurpose::GpuHost);
+    for (char* x : { c, d }) m.releaseBlock(x, gl::PoolPurpose::Registry);
     m.releaseBlock(e, gl::PoolPurpose::Sealed);
 }
 
@@ -274,26 +255,12 @@ TEST(memory_playbook, census_folds_samples_into_the_current_step) {
     ASSERT_EQ(gl::memory_census::phaseMaxima().samples[idx(gl::PoolPhase::Phase1)], int64_t(0));
 }
 
-TEST(memory_playbook, census_keeps_gpu_maxima_and_device_totals) {
+TEST(memory_playbook, census_report_writes_the_process_lines) {
     gl::memory_census::resetForTest();
-    gl::memory_census::noteGpuChunk({ 100, 200, 10, 5, 3, 50, 40 });
-    gl::memory_census::noteGpuChunk({ 300, 50, 1, 1, 1, 1, 1 });
-    gl::memory_census::noteGpuDevice(8000, 7000, 6000);
-    gl::memory_census::noteGpuDevice(8000, 7000, 6000);   // a repeat must match
-    const gl::memory_census::GpuMaxima g = gl::memory_census::gpuMaxima();
-    ASSERT_EQ(g.chunks, int64_t(2));
-    ASSERT_EQ(g.maxOfEach.projection, uint64_t(300));
-    ASSERT_EQ(g.maxOfEach.shards, uint64_t(200));
-    ASSERT_EQ(g.maxChunkTotal, uint64_t(408));   // first chunk sums to 408
-    ASSERT_TRUE(g.deviceSeen);
-    ASSERT_EQ(g.deviceBudgetBytes, uint64_t(6000));
-
     std::ostringstream diag, md;
     gl::memory_census::writeReport(diag, md);
     const std::string d = diag.str();
     ASSERT_TRUE(d.find("[process-memory]") != std::string::npos);
-    ASSERT_TRUE(d.find("[gpu-memory]") != std::string::npos);
-    ASSERT_TRUE(d.find("max_chunk_host_total_bytes=408") != std::string::npos);
     ASSERT_TRUE(md.str().find("### Process memory") != std::string::npos);
     gl::memory_census::resetForTest();
 }
@@ -322,25 +289,6 @@ TEST(memory_playbook, live_bytes_is_the_sum_of_the_named_terms) {
     ASSERT_TRUE(sawSharedRecords);
     ASSERT_TRUE(terms > 40);
     ASSERT_EQ(sum, ((m).lbMemory).liveBytes());
-}
-
-TEST(memory_playbook, host_arena_bytes_follow_the_reserved_capacity) {
-    std::vector<int32_t> a;
-    a.reserve(10);
-    std::vector<char> b;
-    b.reserve(7);
-    ASSERT_EQ(gl::gpu::vectorCapacityBytes(a, b),
-              uint64_t(a.capacity() * sizeof(int32_t) + b.capacity()));
-    ASSERT_EQ(gl::gpu::vectorCapacityBytes(), uint64_t(0));
-
-    gl::gpu::Phase2TaskProjectionCapacity capacity{};
-    capacity.tasks = 2;
-    capacity.batches = 8;
-    capacity.terms = 8;
-    capacity.stumps = 4;
-    gl::gpu::Phase2TaskProjectionArena arena(capacity);
-    ASSERT_EQ(arena.hostBytes(), gl::gpu::Phase2TaskProjectionArena::hostLayout(capacity).roundedBytes(262144));
-    ASSERT_TRUE(arena.hostBytes() > 0);
 }
 
 TEST(memory_playbook, compaction_gate_reads_parked_free_pages) {
@@ -458,20 +406,4 @@ TEST(memory_playbook, lb_memory_directories_live_in_its_shell) {
     lb.manager.releaseAll();
     // The shell still fits one LB-pool slot with room to spare.
     ASSERT_TRUE(sizeof(gl::Memory) <= static_cast<std::size_t>(gl::lbMemory().blockBytes()));
-}
-
-TEST(memory_playbook, gpu_host_report_separates_reservation_commit_and_registration) {
-    gl::GpuHostArena storage;
-    storage.reserve(262144);
-    auto& pool = gl::gpuHostStorage();
-    pool.setGpuHostPinned(storage.data(), storage.blockCount(), true);
-    std::ostringstream diagnostics, markdown;
-    gl::memory_census::writeReport(diagnostics, markdown);
-    ASSERT_TRUE(diagnostics.str().find("[GPU-HOST-MEMORY] reserved_bytes=") != std::string::npos);
-    ASSERT_TRUE(diagnostics.str().find(" pinned_bytes=262144") != std::string::npos);
-    ASSERT_TRUE(diagnostics.str().find("pool=gpu_host") != std::string::npos);
-    ASSERT_TRUE(markdown.str().find("Independent GPU-host reservation") != std::string::npos);
-    ASSERT_TRUE(gl::memory_census::poolTouchedBytes() >= pool.gpuHostCommittedBytes());
-    pool.setGpuHostPinned(storage.data(), storage.blockCount(), false);
-    ASSERT_TRUE(pool.gpuHostPeakPinnedBytes() >= 262144);
 }

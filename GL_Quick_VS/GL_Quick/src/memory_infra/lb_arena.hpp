@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -106,9 +89,9 @@ namespace gl {
     ///            block grant order from the global manager is absorbed by
     ///            resolution (the bump form of
     ///            I-107).
-    /// @invariant Pool exhaustion (a fresh block is needed and none remains)
-    ///            is an assert naming `static_pool_bytes`, never a fallback —
-    ///            it surfaces from `GlobalMemoryManager::acquireBlock`.
+    /// @invariant RAM exhaustion (a fresh block is needed and the RAM budget
+    ///            has no room) is the "RAM exhausted" assert, never a
+    ///            fallback — it surfaces from `GlobalMemoryManager::acquireBlock`.
     /// @see `GlobalMemoryManager` (block source), `ScratchArena` (the
     ///      per-worker alias of this class).
     class LbArena {
@@ -161,12 +144,15 @@ namespace gl {
         /// Aligns the cursor up to `align`, pads to the next block boundary
         /// if the request would straddle the current block, acquires fresh
         /// blocks from the global manager as the cursor crosses block
-        /// boundaries, then advances the cursor by `bytes`. Asserts
-        /// residency, a positive length that fits one block, and a
-        /// power-of-two `align` no greater than the block alignment.
+        /// boundaries, then advances the cursor by `bytes`. An allocation
+        /// larger than one block spreads over several blocks: it starts at a
+        /// block boundary and takes one contiguous run of blocks from the
+        /// contiguous-run pool (`allocLarge`), so the returned bytes are one
+        /// contiguous object of any size. Asserts residency, a positive
+        /// length, and a power-of-two `align` no greater than the block
+        /// alignment.
         ///
-        /// @param bytes Exact length of the allocation; `0 < bytes <=
-        ///              blockBytes`.
+        /// @param bytes Exact length of the allocation; > 0.
         /// @param align Power-of-two alignment of the returned offset, in
         ///              `[1, 16]` (the maximum element alignment the cold
         ///              containers carry). Defaults to 1 (byte strings).
@@ -1151,6 +1137,38 @@ namespace gl {
         ///
         /// @param blockIndex The block index the cursor has reached.
         void ensureBlock(int64_t blockIndex);
+
+        /// @brief The byte-bump allocation larger than one block: one
+        ///        contiguous run of blocks from `runMemory()`.
+        ///
+        /// @details
+        /// Returns every retained block past the last block holding live bytes
+        /// (`releaseByteBlocksFrom`), then appends the run's blocks to
+        /// `blocks_` in address order and moves the cursor to the run's first
+        /// byte. `resolve` of the returned offset therefore points at `bytes`
+        /// contiguous bytes: the blocks are consecutive in the arena's virtual
+        /// space AND in the address space. Only transient arenas (scratch,
+        /// sealed, compaction) allocate this way; a logic block's deloadable
+        /// arena never does (asserted: its raw image rebuilds the byte tier
+        /// from single blocks).
+        ///
+        /// @param bytes Exact length; > `blockBytes()`.
+        /// @return The virtual offset of the allocation.
+        ArenaOffset allocLarge(int32_t bytes);
+
+        /// @brief Return every byte-bump block at index `from` or later, runs
+        ///        whole, and truncate `blocks_`.
+        ///
+        /// @details
+        /// A run that starts before `from` and reaches past it keeps all its
+        /// blocks (a run is returned only whole), so the truncation point is
+        /// the first index at or after `from` that does not continue such a
+        /// run. Pool blocks return to the arena's pool in chunks, runs to
+        /// `runMemory()` with the length its directory records at the head.
+        ///
+        /// @param from First block index to return; <= `blocks_.size()`.
+        /// @return The new `blocks_` size (the truncation point).
+        int32_t releaseByteBlocksFrom(int32_t from);
 
         /// @brief Carve or reuse one physical page for `allocPage`.
         ///

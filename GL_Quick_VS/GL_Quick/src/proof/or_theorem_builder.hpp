@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../logical_block/admission_memory.hpp"
 #include "../logical_block/integration_processor.hpp"
@@ -64,7 +47,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -102,7 +85,6 @@
 #include "../compiler/compilation_reuse.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
-#include "../proof/or_candidate.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../memory_infra/steward.hpp"
@@ -130,6 +112,43 @@ namespace gl {
 class ScopeLifecycle;
 class TheoremPublisher;
 namespace tests { struct OrTheoremBuilderFixture; }
+
+/// @brief Move a disintegrated implication's negated premises behind its
+///        other premises, each variable bound at its first use.
+///
+/// @details
+/// An or theorem is read off a proved implication: each negated premise
+/// that binds no variable is a disjunct besides the head. The order of an
+/// implication's premises does not change what it states, as long as every
+/// variable is bound before it is used: `!a(x) → (p(x) → h(x))` states the
+/// same as `p(x) → (!a(x) → h(x))`. So the head switch and the fold first
+/// reshuffle the chain: the anchor link stays first, the other non-negated
+/// links follow in their order, and the negated links come last, in their
+/// order. Each variable the chain binds is then bound at the first link of
+/// the new order whose premise mentions it; a variable no premise mentions
+/// stays at its own link. The bound variables are then renamed so that they
+/// appear in the new text in the order in which the chain bound them (the
+/// first one to appear takes the first bound name, and so on), and every
+/// binder list follows that order: the text is in the first-appearance
+/// numbering the compiler gives a theorem's compact, so a broadcast or
+/// theorem expands to its own registered text. The head is renamed with the
+/// premises. A chain whose negated links already follow every other link is
+/// returned unchanged, so a theorem written that way keeps its exact text.
+///
+/// @param chain A chain from `ce::disintegrateImplication`: per link the
+///        premise text, the variables bound at the link and the premise's
+///        free variables. Its first link is the anchor, never negated.
+/// @param head  The chain's head, from the same call.
+/// @return The reshuffled chain, in the same format, and the renamed head.
+/// @invariant Every variable bound in @p chain is bound exactly once in the
+///            result, never at a link after one whose premise uses it.
+/// @see OrTheoremBuilder::headSwitchOne — the license and the companion.
+/// @see OrTheoremBuilder::constructOrTheorem — the fold.
+std::pair<std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>>, std::string>
+moveNegatedPremisesLast(
+    const std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>>& chain,
+    const std::string& head);
+
 /// @brief Or Theorem Builder operations for the proof algorithm.
 /// @details Uses explicit peer interfaces while the supplied logical blocks retain storage and proof state.
 class OrTheoremBuilder {
@@ -141,8 +160,6 @@ public:
 /// @param fullTheoremList Borrowed std::vector interface or state; must outlive this component.
 /// @param globalTheoremList Borrowed std::vector interface or state; must outlive this component.
 /// @param orBuiltByPair Borrowed std::vector interface or state; must outlive this component.
-/// @param orCandidates Borrowed std::vector interface or state; must outlive this component.
-/// @param orCandidatesMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param orInRunScannedRows Borrowed std::vector interface or state; must outlive this component.
 /// @param orPairsFromHeadSwitch Borrowed std::vector interface or state; must outlive this component.
 /// @param orRuleCompiler Borrowed OrRuleCompiler interface or state; must outlive this component.
@@ -154,15 +171,15 @@ public:
 /// @param scopeLifecycle Existing shared state or operation interface, borrowed for this component lifetime.
 /// @param deactivationSweepOwed Existing shared state or operation interface, borrowed for this component lifetime.
 /// @return None; construction binds the supplied references.
-OrTheoremBuilder(const CompiledDefinitionRegistry& definitions, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& fullTheoremList, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& globalTheoremList, std::map<std::pair<std::string, std::string>, std::string>& orBuiltByPair, std::vector<OrCandidate>& orCandidates, std::mutex& orCandidatesMutex, std::unordered_set<std::string>& orInRunScannedRows, std::vector<std::pair<std::string, std::string>>& orPairsFromHeadSwitch, OrRuleCompiler& orRuleCompiler, const ProverParameters& parameters, ProofHistory& proofHistory, std::mutex& theoremListMutex, TheoremPublisher& theoremPublisher, std::unordered_set<std::string>& orInRunCompanions, ScopeLifecycle& scopeLifecycle, bool& deactivationSweepOwed);
+OrTheoremBuilder(const CompiledDefinitionRegistry& definitions, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& fullTheoremList, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& globalTheoremList, std::map<std::pair<std::string, std::string>, std::string>& orBuiltByPair, std::unordered_set<std::string>& orInRunScannedRows, std::vector<std::pair<std::string, std::string>>& orPairsFromHeadSwitch, OrRuleCompiler& orRuleCompiler, const ProverParameters& parameters, ProofHistory& proofHistory, std::mutex& theoremListMutex, TheoremPublisher& theoremPublisher, std::unordered_set<std::string>& orInRunCompanions, ScopeLifecycle& scopeLifecycle, bool& deactivationSweepOwed);
 
 public:
 // Apply the head-switch (contrapositive) construction to a single
-        // theorem string. Returns the rebuilt implication if the chain has a
-        // negated, non-quantified premise; returns an empty string otherwise.
-        // The negated head takes that premise's place, or, when a later
-        // premise binds a variable of the head, the place right after the
-        // last such premise, so it is never used before its binder.
+        // theorem string. The chain's negated premises first move behind its
+        // other premises (`moveNegatedPremisesLast`). Returns the rebuilt
+        // implication if the last of them then binds no variable; returns an
+        // empty string otherwise. The negated head takes that premise's place
+        // and the premise, un-negated, becomes the head.
         // An already-negated head loses its `!` when it becomes the new
         // premise (double-negation cancellation) — GL has no universal `!!`
         // normalizer and a raw `!!(...)` breaks compiled-core consumers.
@@ -309,8 +326,6 @@ const CompiledDefinitionRegistry& definitions;
 std::vector< std::tuple<std::string, std::string, std::string, std::string >>& fullTheoremList;
 std::vector< std::tuple<std::string, std::string, std::string, std::string >>& globalTheoremList;
 std::map<std::pair<std::string, std::string>, std::string>& orBuiltByPair;
-std::vector<OrCandidate>& orCandidates;
-std::mutex& orCandidatesMutex;
 std::unordered_set<std::string>& orInRunScannedRows;
 std::vector<std::pair<std::string, std::string>>& orPairsFromHeadSwitch;
 OrRuleCompiler& orRuleCompiler;
@@ -318,17 +333,6 @@ const ProverParameters& parameters;
 ProofHistory& proofHistory;
 std::mutex& theoremListMutex;
 TheoremPublisher& theoremPublisher;
-
-public:
-/// @brief Register an input OR candidate pair.
-/// @details Appends at the existing single-threaded input-loading boundary.
-/// @param candidate Pair to append without changing its current flags.
-/// @return No value.
-void addCandidate(const OrCandidate& candidate) { orCandidates.push_back(candidate); }
-/// @brief Count registered input OR candidate pairs.
-/// @details Reads the existing candidate collection without mutation.
-/// @return Number of candidate pairs.
-size_t candidateCount() const { return orCandidates.size(); }
 };
 }
 #include "../proof/theorem_publisher.hpp"

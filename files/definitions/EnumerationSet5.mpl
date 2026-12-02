@@ -1,3 +1,4 @@
+(EnumerationSet5[a,b,c,d,e,M]) :=
 (&
 	(>[x]
 		(in[x,M])

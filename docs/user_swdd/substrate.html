@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 
 User-oriented SwDD — Chapter 3: The substrate (reference-level).
 -->
@@ -13,7 +14,7 @@ User-oriented SwDD — Chapter 3: The substrate (reference-level).
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GL Prover User SwDD — 3 · The substrate</title>
 <meta name="copyright" content="© 2025-2026 Generative Logic UG">
-<meta name="license" content="AGPL-3.0-or-later">
+<meta name="license" content="BUSL-1.1">
 <meta name="robots" content="noindex, nofollow, noai, noimageai">
 <link rel="stylesheet" href="assets/swdd.css">
 </head>
@@ -38,7 +39,6 @@ User-oriented SwDD — Chapter 3: The substrate (reference-level).
       <ul>
         <li><a href="prover.html#life">Life of a run</a></li>
         <li><a href="prover.html#cycles">Cycles</a></li>
-        <li><a href="prover.html#cuda-filter-classes">CUDA filter classes</a></li>
         <li><a href="prover.html#enter">How a theorem enters</a></li>
         <li><a href="prover.html#status">Status modes</a></li>
         <li><a href="prover.html#deactivate">Deactivation cascade</a></li>
@@ -48,7 +48,7 @@ User-oriented SwDD — Chapter 3: The substrate (reference-level).
     <li><a href="substrate.html" class="current">The substrate</a>
       <ul>
         <li><a href="substrate.html#lb">Logic blocks</a></li>
-        <li><a href="substrate.html#hash">Hash engine</a></li>
+        <li><a href="substrate.html#hash">Rule store &amp; join</a></li>
         <li><a href="substrate.html#mail">Mail</a></li>
         <li><a href="substrate.html#scope">Scope &amp; validity</a></li>
         <li><a href="substrate.html#compile">Compilation</a></li>
@@ -63,7 +63,7 @@ User-oriented SwDD — Chapter 3: The substrate (reference-level).
         <li><a href="mechanisms.html#integ">Integration</a></li>
         <li><a href="mechanisms.html#branch">Branching &amp; contradiction</a></li>
         <li><a href="mechanisms.html#induct">Induction</a></li>
-        <li><a href="mechanisms.html#fan5">Request-generation fan-out</a></li>
+        <li><a href="mechanisms.html#fan5">Rule-pool fan-out</a></li>
         <li><a href="mechanisms.html#cascade">Pending-rejection cascade</a></li>
       </ul>
     </li>
@@ -108,7 +108,7 @@ User-oriented SwDD — Chapter 3: The substrate (reference-level).
         <li><a href="compilation.html#names">The five name families</a></li>
         <li><a href="compilation.html#counters">Counters &amp; registry</a></li>
         <li><a href="compilation.html#namemap">NameMap &amp; scopes</a></li>
-        <li><a href="compilation.html#encoded">EncodedExpression → IntNormalizedKey</a></li>
+        <li><a href="compilation.html#encoded">EncodedExpression → integer key</a></li>
         <li><a href="compilation.html#pool">The static-memory floor</a></li>
         <li><a href="compilation.html#fail">Failure modes</a></li>
       </ul>
@@ -141,11 +141,23 @@ User-oriented SwDD — Chapter 3: The substrate (reference-level).
       <ul>
         <li><a href="auxiliary.html#engine">Same engine, two modes</a></li>
         <li><a href="auxiliary.html#ce">Counterexample filter</a></li>
-        <li><a href="auxiliary.html#j">The j-copy trick</a></li>
+        <li><a href="auxiliary.html#j">One name, fact-row search</a></li>
         <li><a href="auxiliary.html#comp">Compressor — throwaway trees</a></li>
         <li><a href="auxiliary.html#p1">Phase 1 — dependency graphs</a></li>
         <li><a href="auxiliary.html#p2">Phase 2 — greedy elimination</a></li>
         <li><a href="auxiliary.html#out">What lands on disk</a></li>
+      </ul>
+    </li>
+    <li><a href="hardware.html">Hardware compiler</a>
+      <ul>
+        <li><a href="hardware.html#what">What it does</a></li>
+        <li><a href="hardware.html#close">A close translation</a></li>
+        <li><a href="hardware.html#table">Truth tables</a></li>
+        <li><a href="hardware.html#structure">Structures</a></li>
+        <li><a href="hardware.html#refuse">What it refuses</a></li>
+        <li><a href="hardware.html#files">The two files</a></li>
+        <li><a href="hardware.html#view">The hardware view</a></li>
+        <li><a href="hardware.html#reverse">Reverse compilation</a></li>
       </ul>
     </li>
   </ol>
@@ -163,7 +175,7 @@ scope a fact is true in, and the compilation that makes hashing canonical.</p>
     <li><a href="#lb">3.1 &nbsp;Logic blocks</a>
       <ol><li><a href="#lb-tree">The block tree</a></li><li><a href="#lb-inside">Inside one block — the <code>Memory</code> fields</a></li><li><a href="#lb-life">Lifecycle &amp; per-core batching</a></li></ol></li>
     <li><a href="#hash">3.2 &nbsp;Hash engine</a>
-      <ol><li><a href="#hash-idea">Inference is a memory lookup</a></li><li><a href="#hash-store">The rule store — <code>HashMemory</code> &amp; <code>LocalMemoryValue</code></a></li><li><a href="#hash-cycle">The query-fire cycle</a></li><li><a href="#hash-local">A local rule, non-local facts — the request-generation fan-out</a></li></ol></li>
+      <ol><li><a href="#hash-idea">Inference is a memory lookup</a></li><li><a href="#hash-store">The rule store — rule records &amp; what the block keeps</a></li><li><a href="#hash-cycle">The query-fire cycle</a></li><li><a href="#hash-local">A local rule, non-local facts — the rule-pool fan-out</a></li><li><a href="#hash-join">The join engine</a></li><li><a href="#shared-facts">The shared facts of an incubator's anchor</a></li></ol></li>
     <li><a href="#mail">3.3 &nbsp;Mail</a>
       <ol><li><a href="#mail-proto">The cycle-boundary protocol</a></li><li><a href="#mail-chan">The two channels</a></li><li><a href="#mail-gate">Main-only gate &amp; deferred collectors</a></li></ol></li>
     <li><a href="#scope">3.4 &nbsp;Scope &amp; validity</a>
@@ -235,7 +247,7 @@ whole run; compressor blocks are independent throwaway trees.</figcaption>
 <tr><td><code>intEncodedStatements</code></td><td>the statement registry — 32-bit id rows only; string form reconstructed on demand via <code>decodeExpression</code>; statified — paged storage (<a href="memory.html">§6</a>)</td></tr>
 <tr><td><code>intLocalEncodedStatements{,Delta}</code> · <code>intLocalEncodedStatementsSet</code></td><td>local-only deposits (when <code>addStatement(local=true)</code>); the <code>Set</code> is a packed-int-key O(1) view feeding the disintegration locality gate</td></tr>
 <tr><td><code>intStatementLevelsMap</code></td><td>per-expression admission ordering — packed int keys, level sets; statified onto a cold set-map (<a href="memory.html">§6</a>)</td></tr>
-<tr><td><code>overallHashMemory</code> · <code>localHashMemory{,Delta}</code></td><td>the rule index visible here (inherited+local) and the per-scope local rules / pending delta</td></tr>
+<tr><td><code>joinRules</code> · <code>overallHashMemory</code> · <code>localPremisePatterns{,Delta}</code></td><td>the block's rules as join rule records with their four pools (§3.2.2); the implication chains, premise patterns and admission maps phases&nbsp;1 and&nbsp;3 read; the premise patterns of the local and the newly local rules</td></tr>
 <tr><td><code>stackOfValidity</code> · <code>nameMap</code></td><td>per-scope payload metadata (paged, cold); the scope-ID encoder (§3.4)</td></tr>
 <tr><td><code>equivalenceClassesMap</code></td><td>application-class components per <code>validityName</code>; drive equality multiplication (§4.2)</td></tr>
 <tr><td><code>canonicalEquivalenceClassesMap</code></td><td>complete components at each scope, joining its own classes with every ancestor; used for canonical identities at that exact scope</td></tr>
@@ -257,9 +269,9 @@ teardown. Main blocks persist for the run; compressor blocks are explicitly
 <code>delete</code>d. The driver carries the grid as <code>permanentBodies</code> (all
 LBs); cross-block mail is the pull model
 (<code>MailLog</code> on the analyzer — see §3.3, the per-core <code>boxes</code> and
-the old parent→children index are deleted). The counterexample filter has the parallel
-<code>permanentBodiesCE</code> set because
-it uses a different request generator and budget.
+the old parent→children index are deleted). The counterexample filter makes no
+block: it reads the fact table's lines into its own sorted table and searches
+that.
 </p>
 <p>Residual OR mail carries a source-continuation flag independently of disintegration and case-opening permission. The flag survives duplicate head writers and activates only an admitted known OR after absorption. Internal-mail deload preserves it with the other firing signals.</p>
 
@@ -285,70 +297,106 @@ override — keep a refuted branch alive just long enough to harvest its result.
 </figure>
 
 <!-- ===================== 3.2 HASH ENGINE ===================== -->
-<h2 id="hash">3.2 &nbsp;Hash engine</h2>
+<h2 id="hash">3.2 &nbsp;Rule store &amp; join engine</h2>
 
-<h3 id="hash-idea">3.2.1 &nbsp;Inference is a memory lookup</h3>
+<h3 id="hash-idea">3.2.1 &nbsp;Inference is a memory-access problem</h3>
 <p>
 A traditional prover searches for a derivation. A GL block asks: <i>does any rule I
-know already fire on what I have?</i> Every implication is hashed by its premise
-pattern; a matching fact is an O(1) lookup. Correctness rests on canonicality —
-alpha-equivalent expressions must hash identically — which §3.5 guarantees.
+know already fire on what I have?</i> Every implication is stored as a join rule record —
+its premise atoms, what it emits and the pools it is in (§3.2.2). The match is a join
+(§3.2.5): the block's facts are sorted integer rows, and a
+rule's premises are bound one after another, each found by binary search. Correctness
+rests on canonicality — alpha-equivalent expressions must encode identically — which
+§3.5 guarantees.
 </p>
 
-<h3 id="hash-store">3.2.2 &nbsp;The rule store — <code>HashMemory</code> &amp; <code>LocalMemoryValue</code></h3>
+<h3 id="hash-store">3.2.2 &nbsp;The rule store — rule records &amp; what the block keeps</h3>
 <p>
-<code>HashMemory</code>'s heart is <code>encodedMap</code>: a premise-pattern integer
-hash → a list of rule entries (<code>LocalMemoryValue</code>) sharing that pattern.
-Around it sit the admission and rejection maps (the subject of
-<a href="mechanisms.html#admit">§4.2</a>) and an owner-set existence index.
+A block's rules live in its <b>join rule store</b>: one record per installed copy of a
+rule. A record carries the rule's premise atoms — in the rule's sorted premise
+ordering, its variables numbered by first appearance — its rule data, the pools it
+belongs to and the rule that owns its copy. The four pools are bits of the record:
+<b>all</b> rules, the <b>local</b> rules, the rules installed since the last burst
+(<b>newly local</b>) and the rules <b>mailed</b> this burst. There is no map from
+premise keys to rules: the join reads the records directly (§3.2.5). The set of
+<i>premise cores</i> — which statements some rule uses as a premise — is built from
+the records' premise atoms.
 </p>
 <table>
-<tr><th><code>HashMemory</code> field</th><th>Role · key shape</th></tr>
-<tr><td><code>encodedMap</code></td><td>the rule registry: <code>IntNormalizedKey</code> → <code>list&lt;LocalMemoryValue&gt;</code>. One key can hold several rules.</td></tr>
+<tr><th>Rule record field</th><th>Role</th></tr>
+<tr><td>premise atoms</td><td>the rule's premises as predicate, sign and arguments, variables numbered by first appearance; what the join binds</td></tr>
+<tr><td>rule data</td><td>what to emit — the head's template, or the marker form of a derivative record — with the original implication and its tag category for the proof graph, the install levels, the scope the rule is active in and its flags, such as <i>product of disintegration</i> (a premise has a <code>u_</code> argument; gates OR-disintegration; head records only)</td></tr>
+<tr><td>pools</td><td>one bit per pool: all, local, newly local, mailed; the newly local and the mailed pool are emptied by starting a new generation</td></tr>
+<tr><td>rule owner</td><td>the installed rule that produced the copy, and the pools in which it still owns it; a removal leaves a copy that another rule still owns</td></tr>
+</table>
+<p>
+Beside the records a block keeps what phases&nbsp;1 and&nbsp;3 read, in one
+<code>HashMemory</code> (the overall memory) and two small premise-pattern indexes:
+</p>
+<table>
+<tr><th>Kept</th><th>Role · read by</th></tr>
+<tr><td><code>originals</code> and their head index</td><td>every installed implication chain (premises and head) with the rules that installed it; read by the integration goal scans, the necessity check, the contradiction demand and the compressor</td></tr>
+<tr><td><code>premisePatterns</code></td><td>the shape and argument pattern of every live premise, with its owners; read by the equality propagation, which builds only the spellings of a statement that a live premise reads, and by the equivalence stamps. The overall memory keeps them for all rules; two small indexes keep them for the local and for the newly local rules</td></tr>
+<tr><td>products of recursion</td><td>the statements recursion produced; read by the binding limits, the firing purity check and the admission policy</td></tr>
 <tr><td><code>admissionMap</code></td><td>algebra admission template — <b><code>u_</code>-prefixed</b>. Consulted by <code>isAdmitted</code>.</td></tr>
 <tr><td><code>admissionMapIntegration</code></td><td>integration-side template — <b><code>u_</code>-prefixed</b>. Consulted by <code>isAdmittedIntegration</code>.</td></tr>
 <tr><td><code>admissionSetIntegration</code></td><td>secondary integration admission — <b>bare concrete, <code>repl_</code> preserved</b>. Pass&nbsp;B <code>int_</code> fallback.</td></tr>
 <tr><td><code>rejectedMap</code></td><td><code>it_</code> rejections — <b>bare concrete</b>. Revived by <code>revisitRejected2</code>: a park at the key's own scope is erased and revived there; a park at a strict <i>ancestor</i> of the key's scope is released into the key's scope and kept. An equi-class rewrite re-keys an undemanded park in place under its new key and mails only a demanded one.</td></tr>
 <tr><td><code>rejectedMapIntegration</code></td><td>Depth-eligible ordinary integration constructions awaiting demand — <b>bare concrete</b>, with the original assigned depth retained for naming. Revived through internal mail by <code>revisitRejectedIntegration2</code> (same exact-scope / ancestor-scope rule); an equi-class rewrite preserves that assignment when re-keying an undemanded park or queuing a demanded replay. Replay does not recompute eligibility from its nested source.</td></tr>
-<tr><td><code>varsInRejectedMapIntegrationKeys</code></td><td>monotonic cache of args appearing in any rmi key — fast class-overlap short-circuit (never shrinks).</td></tr>
-<tr><td><code>rejectedMapSubproof</code></td><td>implication parts of an and that wait for a plain sibling part — key: the sibling's <b>bare ground text</b> at the preparing scope, canonical through that scope's equalities. Each entry stores the implication and its parent ands exactly as the instruction gave them; the subproof opens when the sibling becomes known. Scope-wiped with its scope.</td></tr>
-<tr><td><code>normalizedEncodedKeys</code></td><td>whole key → the list of the rules that installed it. Says a candidate is a complete request, by key presence alone (the owner list is never read on the hot path); a rule's removal deletes its owner, an owner-less key is erased at the end of the class apply; never scope-wiped (a stale key's request is skipped at the firing site).</td></tr>
-<tr><td><code>normalizedEncodedSubkeys</code></td><td>growable prefix → one record. One- and two-premise keys store an empty nine-byte frame with no loose flag, signatures or owners; presence permits growth, and the key stays until hash-memory reset. From three premises onward the record holds the loose flag, u_ signatures and (owner, signature) pairs; removal deletes the departing owner's pairs and unshared signatures, and cleanup erases an ownerless long key. Never scope-wiped. Retained short prefixes cannot fire removed rules because the live whole-key and encoded-rule indexes remain authoritative.</td></tr>
-<tr><td><code>remainingArgsOwners</code> · <code>originals</code></td><td>the owner lists of the remaining-args edges and of the implication chains — the same rule: one owner per installing rule, removal deletes one owner, empty deletes the entry.</td></tr>
-<tr><td><code>copyOwners</code></td><td>the rules behind each multiplication copy: when multiplication is on, a rule installs one copy per surviving variable partition and two rules can share a copy text, so the index owner is the copy and this list says which rules still need it — a copy leaves with its last rule.</td></tr>
+<tr><td><code>rejectedMapSubproof</code></td><td>implication parts of an and that wait for a plain sibling part — key: the sibling's <b>bare ground text</b> at the preparing scope, canonical through that scope's equalities. A sibling whose open arguments are the existence's own variables keys with those variables in their places and counts as known once some values fill it. Each entry stores the implication and its parent ands exactly as the instruction gave them; the subproof opens when the sibling becomes known. Scope-wiped with its scope.</td></tr>
 </table>
-<table>
-<tr><th><code>LocalMemoryValue</code> field</th><th>Role</th></tr>
-<tr><td><code>value</code></td><td>what to emit — the head's normalised template (head LMV) or the marker-form expression (marker LMV)</td></tr>
-<tr><td><code>levels</code></td><td><code>(statementLevel, equalityLevel)</code> at install time</td></tr>
-<tr><td><code>originalImplication</code> · <code>justification</code></td><td>full MPL + tag category for the proof graph — <i>empty on marker LMVs</i></td></tr>
-<tr><td><code>key</code> · <code>remainingArgs</code></td><td>the chain that keyed this entry; args still to bind at fire time</td></tr>
-<tr><td><code>validityName</code></td><td>the scope this rule is active in</td></tr>
-<tr><td><code>productOfDisintegration</code></td><td>true iff a premise has a <code>u_</code> arg; gates OR-disintegration. Stamped on <i>head</i> LMVs only.</td></tr>
-</table>
+<figure>
+<svg viewBox="0 0 760 200" role="img" aria-label="A block's rules are its join rule records, read by the join; one install also writes the chains, premise patterns, products of recursion and admission maps that phases 1 and 3 read">
+  <rect x="14" y="20" width="300" height="160" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="164" y="42" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">join rule record · one per copy</text>
+  <text x="164" y="66" fill="#F0E8DC" font-size="10.5" text-anchor="middle">premise atoms (sorted ordering)</text>
+  <text x="164" y="88" fill="#F0E8DC" font-size="10.5" text-anchor="middle">rule data: head, original, levels, scope</text>
+  <text x="164" y="110" fill="#F0E8DC" font-size="10.5" text-anchor="middle">pools: all · local · newly local · mailed</text>
+  <text x="164" y="132" fill="#F0E8DC" font-size="10.5" text-anchor="middle">rule owner of the copy</text>
+  <text x="164" y="162" fill="#8B8FA5" font-size="9.5" text-anchor="middle">read by the join (phase 2) · premise cores</text>
+  <rect x="446" y="20" width="300" height="160" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="596" y="42" fill="#5DCAA5" font-size="12" font-weight="bold" text-anchor="middle">kept beside the records</text>
+  <text x="596" y="66" fill="#F0E8DC" font-size="10.5" text-anchor="middle">implication chains + head index</text>
+  <text x="596" y="88" fill="#F0E8DC" font-size="10.5" text-anchor="middle">premise patterns: all · local · newly local</text>
+  <text x="596" y="110" fill="#F0E8DC" font-size="10.5" text-anchor="middle">products of recursion</text>
+  <text x="596" y="132" fill="#F0E8DC" font-size="10.5" text-anchor="middle">admission and rejected maps</text>
+  <text x="596" y="162" fill="#8B8FA5" font-size="9.5" text-anchor="middle">read by phases 1 and 3</text>
+  <path d="M314 100 H446" stroke="#8B8FA5" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <text x="380" y="92" fill="#8B8FA5" font-size="9.5" text-anchor="middle">one install</text>
+  <text x="380" y="116" fill="#8B8FA5" font-size="9.5" text-anchor="middle">writes both</text>
+</svg>
+<figcaption><b>One store for matching, a few indexes for phases 1 and 3.</b> The join
+reads only the rule records; the indexes beside them answer the questions phases&nbsp;1
+and&nbsp;3 ask — which chains end in a head, which spellings a live premise reads, which
+statements recursion produced, what is admitted or parked.</figcaption>
+</figure>
 <div class="note"><b>Installs are staged, maps are rewritten once.</b> A rule install
-produces hundreds of index records per copy (one per premise ordering and prefix whose
-operator names never decrease; each such prefix is built once).
-They are not written into the cold maps one by one — each in-place write would move
+writes one rule record per copy, carrying the bits of every pool it enters, and the
+copy's chains and premise patterns. The chains and patterns are not written into the cold
+maps one by one — each in-place write would move
 the map's whole tail — but staged in a per-worker scratch structure for the
 duration of an absorb window (the mail absorbs, the equivalence-class apply, or a
 single seeding install). At the window's close every touched map is rebuilt once in
 key order with the staged records merged into their runs; the resulting bytes are
 exactly what the one-by-one writes would have produced, so nothing downstream sees a
 difference, and the scratch returns to the worker's free pages at the close. Every
-reader seam asserts the staging is empty. In the incubator, an external-mail rule reaches
-the overall and the per-burst working instance from one key build, every record staged
-to both.</div>
-<div class="note"><b>Two insert sites, one map.</b> <code>addToHashMemory</code> writes a
-<b>head-implication LMV</b> (fires when the chain hash-matches; full provenance) and,
-via <code>makeNormalizedKeysForAdmission</code>, a <b>derivative LMV</b> capable of
-firing when one non-anchor premise is missing. An anchored actual rule keeps its
-anchor in every derivative key; the anchor is context and is never selected as
+reader seam asserts the staging is empty.</div>
+<div class="note"><b>Two insert sites, one store.</b> <code>addToHashMemory</code> writes a
+<b>head record</b> (fires when its premises bind; full provenance) and,
+via <code>makeNormalizedKeysForAdmission</code>, a <b>derivative record</b> per pool,
+capable of firing when one non-anchor premise is missing. An anchored actual rule keeps its
+anchor in every derivative record; the anchor is context and is never selected as
 missing. Regular, OR-demand, and compound-demand eligibility still counts and
 qualifies only the same non-anchor premises as before.</div>
+<div class="note"><b>No demand for every typed value.</b> A derivative record's
+premises are matched one by one. When one of them types a value that no other premise
+and not the missing premise names, that typing matches every value of the type in
+the scope: the demand would be filed once per value, while what it asks to build
+never depends on the value. The regular route installs no such record; the other
+routes are unchanged.</div>
 
 <figure>
-<svg viewBox="0 0 760 210" role="img" aria-label="An anchored actual rule retains its anchor when extracting a derivative admission key">
+<svg viewBox="0 0 760 210" role="img" aria-label="An anchored actual rule retains its anchor in the premises of its derivative admission record">
   <defs><marker id="anchor-key-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
   <rect x="14" y="25" width="240" height="82" rx="8" fill="#262938" stroke="#5DCAA5"/>
   <text x="134" y="45" fill="#5DCAA5" font-size="11.5" font-weight="bold" text-anchor="middle">actual anchored rule</text>
@@ -357,10 +405,10 @@ qualifies only the same non-anchor premises as before.</div>
   <text x="134" y="99" fill="#8B8FA5" font-size="9" text-anchor="middle">select one non-anchor premise as missing</text>
   <path d="M254 66 L290 66" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#anchor-key-ar)"/>
   <rect x="290" y="25" width="210" height="82" rx="8" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
-  <text x="395" y="45" fill="#EF9F27" font-size="11.5" font-weight="bold" text-anchor="middle">derivative key</text>
+  <text x="395" y="45" fill="#EF9F27" font-size="11.5" font-weight="bold" text-anchor="middle">derivative record</text>
   <text x="395" y="66" fill="#F0E8DC" font-size="10" text-anchor="middle">AnchorFTA[1,…,8] + guard +</text>
   <text x="395" y="83" fill="#F0E8DC" font-size="10" text-anchor="middle">preorder[1,4,6,9]</text>
-  <text x="395" y="99" fill="#8B8FA5" font-size="9" text-anchor="middle">normalize the complete retained key</text>
+  <text x="395" y="99" fill="#8B8FA5" font-size="9" text-anchor="middle">premises with the anchor retained</text>
   <path d="M500 66 L536 66" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#anchor-key-ar)"/>
   <rect x="536" y="25" width="210" height="82" rx="8" fill="#262938" stroke="#B084EB"/>
   <text x="641" y="45" fill="#B084EB" font-size="11.5" font-weight="bold" text-anchor="middle">slot relationship survives</text>
@@ -369,24 +417,26 @@ qualifies only the same non-anchor premises as before.</div>
   <text x="641" y="99" fill="#8B8FA5" font-size="9" text-anchor="middle">slot 6 cannot silently become slot 2</text>
   <text x="380" y="145" fill="#F0E8DC" font-size="11" text-anchor="middle">Normalization itself is unchanged: it preserves equality classes and accepts consistent alpha-renaming.</text>
   <text x="380" y="166" fill="#8B8FA5" font-size="10.5" text-anchor="middle">Without the retained anchor, the two preorder forms have the same one-expression normalized shape.</text>
-  <text x="380" y="187" fill="#8B8FA5" font-size="10.5" text-anchor="middle">The anchor supplies the missing positional context; no literal pinning or special request normalization is needed.</text>
+  <text x="380" y="187" fill="#8B8FA5" font-size="10.5" text-anchor="middle">The anchor supplies the missing positional context; no literal pinning is needed.</text>
 </svg>
 <figcaption><b>Retain context, then normalize normally.</b> The anchor makes an
-anchor-slot substitution observable in the hash key while ordinary variable
+anchor-slot substitution observable in the derivative record while ordinary variable
 renaming remains invisible.</figcaption>
 </figure>
 
 <h3 id="hash-cycle">3.2.3 &nbsp;The query-fire cycle</h3>
-<p>Per block, per cycle, inside the elementary step (the phase-2 hashburst):</p>
+<p>Per block, per cycle, inside the elementary step (the phase-2 burst). Steps&nbsp;1
+to&nbsp;3 are the join over the block's fact rows (§3.2.5); steps&nbsp;4 to&nbsp;6 fire what it
+finds:</p>
 <figure>
 <svg viewBox="0 0 760 250" role="img" aria-label="The six-step query-fire cycle with real function names">
   <defs><marker id="q-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
   <g font-size="11">
-    <rect x="12" y="56" width="118" height="58" rx="8" fill="#262938" stroke="#5DCAA5"/><text x="71" y="79" fill="#5DCAA5" font-weight="bold" text-anchor="middle">1 request</text><text x="71" y="96" fill="#8B8FA5" font-size="9" text-anchor="middle">generateEncoded-</text><text x="71" y="107" fill="#8B8FA5" font-size="9" text-anchor="middle">RequestsStatic</text>
+    <rect x="12" y="56" width="118" height="58" rx="8" fill="#262938" stroke="#5DCAA5"/><text x="71" y="79" fill="#5DCAA5" font-weight="bold" text-anchor="middle">1 rows</text><text x="71" y="96" fill="#8B8FA5" font-size="9" text-anchor="middle">sorted fact rows</text><text x="71" y="107" fill="#8B8FA5" font-size="9" text-anchor="middle">a rule pool's seed</text>
     <path d="M130 85 L150 85" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#q-ar)"/>
-    <rect x="150" y="56" width="118" height="58" rx="8" fill="#262938" stroke="#5DCAA5"/><text x="209" y="79" fill="#5DCAA5" font-weight="bold" text-anchor="middle">2 look up</text><text x="209" y="96" fill="#8B8FA5" font-size="9" text-anchor="middle">encodedMap via</text><text x="209" y="107" fill="#8B8FA5" font-size="9" text-anchor="middle">normalizedEncodedKeys</text>
+    <rect x="150" y="56" width="118" height="58" rx="8" fill="#262938" stroke="#5DCAA5"/><text x="209" y="79" fill="#5DCAA5" font-weight="bold" text-anchor="middle">2 join</text><text x="209" y="96" fill="#8B8FA5" font-size="9" text-anchor="middle">fewest rows first,</text><text x="209" y="107" fill="#8B8FA5" font-size="9" text-anchor="middle">binary search</text>
     <path d="M268 85 L288 85" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#q-ar)"/>
-    <rect x="288" y="56" width="118" height="58" rx="8" fill="#262938" stroke="#5DCAA5"/><text x="347" y="79" fill="#5DCAA5" font-weight="bold" text-anchor="middle">3 bind</text><text x="347" y="96" fill="#8B8FA5" font-size="9" text-anchor="middle">remainingArgs over</text><text x="347" y="107" fill="#8B8FA5" font-size="9" text-anchor="middle">each LMV</text>
+    <rect x="288" y="56" width="118" height="58" rx="8" fill="#262938" stroke="#5DCAA5"/><text x="347" y="79" fill="#5DCAA5" font-weight="bold" text-anchor="middle">3 bind</text><text x="347" y="96" fill="#8B8FA5" font-size="9" text-anchor="middle">complete binding</text><text x="347" y="107" fill="#8B8FA5" font-size="9" text-anchor="middle">passes the gates</text>
     <path d="M406 85 L426 85" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#q-ar)"/>
     <rect x="426" y="52" width="118" height="66" rx="8" fill="#262938" stroke="#B084EB"/><text x="485" y="74" fill="#B084EB" font-weight="bold" text-anchor="middle">4 admit?</text><text x="485" y="91" fill="#8B8FA5" font-size="9" text-anchor="middle">isAdmitted /</text><text x="485" y="103" fill="#8B8FA5" font-size="9" text-anchor="middle">isAllowedAsOperatorInput</text>
     <path d="M544 85 L564 85" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#q-ar)"/>
@@ -400,14 +450,14 @@ renaming remains invisible.</figcaption>
 fresh-variable gate; step&nbsp;6 is the only exit from the block.</figcaption>
 </figure>
 
-<h3 id="hash-local">3.2.4 &nbsp;A local rule, non-local facts — the request-generation fan-out</h3>
+<h3 id="hash-local">3.2.4 &nbsp;A local rule, non-local facts — the rule-pool fan-out</h3>
 <p>
 A rule a block owns may fire on facts it does not own (inherited from an ancestor
-scope) — correct, not a leak. Request generation fans out over four calls pairing
-a rule pool with the fact a request has to be new because of. Each call builds a
-whole request first and only then checks that the fact is inside it. The one call
-that reads the overall rule pool covers two such demands at once, because both
-draw on the same facts and differ only in what they demand a request carry.
+scope) — correct, not a leak. The join fans out over four rule pools, each paired
+with the fact a firing has to be new because of. A binding is completed first and only
+then checked for that fact. The one pass that reads the overall rule pool covers two
+such demands at once, because both draw on the same facts and differ only in what
+they demand a firing use.
 </p>
 <table>
 <tr><th>#</th><th>Rule pool</th><th>Mandatory facts from</th><th>Local?</th></tr>
@@ -417,10 +467,122 @@ draw on the same facts and differ only in what they demand a request carry.
 <tr><td>5</td><td>fresh local rules</td><td><b>nothing is mandatory</b></td><td>✗</td></tr>
 </table>
 <p>
-Batch&nbsp;5 is the one that demands nothing. There the <i>rule</i> is what is new,
+Pool&nbsp;5 is the one that demands nothing. There the <i>rule</i> is what is new,
 and a rule installed this cycle has to meet every visible fact rather than only the
-facts that arrived with it — so every complete request over that pool is generated.
+facts that arrived with it — so every complete binding over that pool fires.
 </p>
+
+<h3 id="hash-join">3.2.5 &nbsp;The join engine</h3>
+<p>
+Every batch matches its rules by a <b>join</b>; it is the only phase-2 engine. The
+install doors write each rule as written — its premises and its head — into the block's
+join rule records (§3.2.2). Each cycle a block sorts the facts it uses as rows and
+binds a rule's premises one after another, always taking next the premise with the
+fewest matching rows. The four rule pools of §3.2.4 stay, each with the same demand on
+which facts a firing must use; a rule kept in several pools fires each binding once, in
+the first pool whose demand the binding meets. A complete binding fires through the
+same gates and writes the same firing record (its texts sealed once per cycle and
+shared by every record that cites them), so phases&nbsp;1 and&nbsp;3 and the history read
+one kind of record.
+</p>
+<p>
+The join runs in two settings. In the <b>incubators</b> two variables may take the same
+value, so no copy of a rule is needed for a fact that repeats a value, and an equality
+premise whose two sides take one value holds without a fact; a binding whose conclusion
+the block already knows is not fired again, so a fact keeps the derivations of the cycle
+that first derived it. Every <b>other batch</b> runs the join in a <b>restricted
+setting</b>. Its phases&nbsp;1 and&nbsp;3 make the copies of rules, of variables and of
+the anchor's names, the second spellings and the classes, so the join must not do what
+those copies already do: every variable of a rule takes a different value, none takes a
+name the rule's premises fix, and no fact fills two premises. An equality
+<i>x</i>&nbsp;=&nbsp;<i>x</i> is read from its fact, the facts are read as stored, and a
+complete binding passes the limits a hash request had (one hypothesis scope, the cap on
+generated variables). These are exactly the bindings the hash request search, which the
+join replaced, could meet.
+</p>
+<p>
+Outside the incubators, a block whose join was long in the last burst is fired by <b>several cores at once</b>, up to all of them. Its
+work is numbered: each first fact a rule is joined from is one step, and 256 steps
+are one chunk. Every core walks the same steps and fires only the chunks it takes from
+one shared counter, so a core held up by a heavy chunk simply takes fewer. Each result
+carries the number of its chunk. When a result closes the block, the results up to that
+chunk are kept, from every core: exactly what one core alone would have produced.
+</p>
+<p>
+A binding whose result the block <b>already knows</b> is not written down: it would add
+no fact, only one more line of history for a known one. A few known results are still written, because something else reads
+them: the induction hypothesis, the block's anchor, a rule copy guarded by a gate, and
+a result that closes the block.
+</p>
+<p>
+The block's facts are sorted by name and then by their values in order, so a premise
+whose first value is already known finds its facts at once. A premise that knows only a
+later value, say the third, would have to look at every fact of its name. So the block
+can also keep a few <b>more sorted lists</b> of the same facts: one by the second value,
+one by the third, and so on up to the eighth, each only when at least 32 of the block's
+facts have a value at that place. A list is sorted when a premise first needs it in the
+cycle, so a cycle that never needs it pays nothing for it, and a premise with only a
+handful of facts to look at reads them directly. Such a premise then looks only at the
+facts that carry its known value. The bindings found are the same; far fewer facts are
+looked at.
+</p>
+<p>
+Phases&nbsp;1 and&nbsp;3 stay one code path and follow the batch kind. In an incubator a
+fact known with equal names is kept in its canonical spelling alone, and no second
+name for a variable, no renamed-anchor copy and no rule copy is made (the run
+setting <i>Rule copies with equal variables</i> must be off), since the join lets two
+rule variables take one value and a variable take an anchor constant. An incubator
+that does not disintegrate also installs no admission markers: it never admits a
+witness, so their construction requests would be lost. In such a
+batch no fact states <i>x</i>&nbsp;=&nbsp;<i>x</i>: the join and
+the goal-directed builder read that premise by reflexivity, and a fact
+<i>x</i>&nbsp;&ne;&nbsp;<i>x</i> or a goal <i>x</i>&nbsp;=&nbsp;<i>x</i> brings the one
+row <i>x</i>&nbsp;=&nbsp;<i>x</i> its contradiction or its proof needs. Every other
+batch keeps the phases&nbsp;1 and&nbsp;3 of a hash batch.
+</p>
+<figure><svg viewBox="0 0 760 210" role="img" aria-label="Every batch binds each rule's premises over sorted fact rows and fires complete bindings through the shared gates; in an incubator phases 1 and 3 run with the join's settings">
+<g fill="#1C1F2B" stroke="#5DCAA5"><rect x="10" y="20" width="200" height="96" rx="8"/><rect x="280" y="20" width="200" height="96" rx="8"/><rect x="550" y="20" width="200" height="96" rx="8"/></g>
+<g fill="#F0E8DC" text-anchor="middle" font-size="13"><text x="110" y="46">Rules, once each</text><text x="110" y="68">premises and head</text><text x="110" y="90">four pools</text><text x="380" y="46">Join over sorted rows</text><text x="380" y="68">fewest candidates first</text><text x="380" y="90">free or restricted binding</text><text x="650" y="46">Shared firing</text><text x="650" y="68">gates and record</text><text x="650" y="90">phase 3 applies</text></g>
+<path d="M210 68 H280 M480 68 H550" stroke="#5DCAA5" stroke-width="2"/>
+<text x="380" y="140" fill="#EF9F27" font-size="11" text-anchor="middle">The used facts of the block are the rows; the hash engine's keys are not read.</text>
+<rect x="10" y="156" width="740" height="44" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
+<text x="380" y="175" fill="#F0E8DC" font-size="13" text-anchor="middle">Incubators: phases 1 and 3 in the join's setting</text>
+<text x="380" y="193" fill="#F0E8DC" font-size="11" text-anchor="middle">canonical forms only &#183; no variable, anchor or rule copies &#183; x = x by reflexivity</text>
+</svg><figcaption>Every batch matches by the join and fires through the shared gates and record; the phases around it run one code path, in the incubators with the join's settings, in the other batches as for a hash batch.</figcaption></figure>
+
+<h3 id="shared-facts">3.2.6 &nbsp;The shared facts of an incubator's anchor</h3>
+<p>
+Every conjecture of an incubator has its own block below the anchor block, and the
+anchor block derives the facts all of them reason with. An incubator that does not
+disintegrate keeps these facts <b>once</b>, in one store beside the blocks, instead of
+mailing a copy of every fact to every block. The anchor block still mails what a block
+must have from the start: its rules, and its equalities, from which a block builds its
+classes.
+ From its second visit on, a block does not search again what it searched before: it remembers which of its statements it has matched against the store and joins only its new statements and the store's new facts.</p>
+<p>
+At the start of each cycle a block <b>takes in</b> the facts it needs, and only those: a
+fact that contradicts something the block knows, a fact that is one of its goals, and
+the facts that complete a rule together with a fact the block derived itself. Rules
+that find nothing of the block's own among their premises are the anchor block's
+business; their conclusions are facts of the store already. A block that has set two
+names equal reads a fact about one of them in the block's own spelling, as its own
+fact. A taken fact arrives like mail, with one derivation of it, so the block's proof
+stays complete. A block that did nothing in the last cycle looks only at the facts that
+are new.
+</p>
+<figure><svg viewBox="0 0 760 230" role="img" aria-label="The anchor block mails rules and equalities to every block and puts every other fact once into a shared store; each block below takes in only the facts its own facts need">
+<g fill="#1C1F2B" stroke="#5DCAA5"><rect x="280" y="14" width="200" height="54" rx="8"/><rect x="20" y="150" width="200" height="60" rx="8"/><rect x="280" y="150" width="200" height="60" rx="8"/><rect x="540" y="150" width="200" height="60" rx="8"/></g>
+<rect x="540" y="14" width="200" height="54" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
+<g fill="#F0E8DC" text-anchor="middle" font-size="13"><text x="380" y="37">Anchor block</text><text x="380" y="56" font-size="11">derives the facts</text><text x="640" y="37">Shared fact store</text><text x="640" y="56" font-size="11">each fact once</text><text x="120" y="176">Conjecture block</text><text x="380" y="176">Conjecture block</text><text x="640" y="176">Conjecture block</text></g>
+<g fill="#8B8FA5" text-anchor="middle" font-size="11"><text x="120" y="196">takes in what it needs</text><text x="380" y="196">takes in what it needs</text><text x="640" y="196">takes in what it needs</text></g>
+<path d="M480 41 H540" stroke="#EF9F27" stroke-width="2"/>
+<path d="M380 68 V110 M120 110 H640 M120 110 V150 M380 110 V150 M640 110 V150" stroke="#5DCAA5" stroke-width="2" fill="none"/>
+<path d="M700 68 V150 M690 68 C690 120 470 110 440 150 M680 68 C680 112 220 100 180 150" stroke="#EF9F27" stroke-width="1.5" fill="none" stroke-dasharray="5 4"/>
+<text x="250" y="103" fill="#5DCAA5" font-size="11" text-anchor="middle">mail: rules and equalities, to every block</text>
+<text x="604" y="128" fill="#EF9F27" font-size="11" text-anchor="end">on demand</text>
+</svg><figcaption>The anchor's facts are stored once. With the numbers 0 to 15 the first incubator has
+about 9,100 blocks and 5,000 anchor facts; a block takes in about 140 of them, and the whole
+batch holds 3.4 million facts and derived statements instead of 26.6 million.</figcaption></figure>
 
 <!-- ===================== 3.3 MAIL ===================== -->
 <h2 id="mail">3.3 &nbsp;Mail</h2>
@@ -445,7 +607,7 @@ start — the pull delivers
 (every payload arrives as a <code>statement</code> — atomic facts route to
 <code>addStatement</code> and compact implication forms <code>(implication&lt;N&gt;[…])</code>
 route to <code>addStatement</code> with <code>status=3</code>, which recovers the rule
-into hash memory without re-disintegration; origins merged; positive 2-arg equality
+into the rule store without re-disintegration; origins merged; positive 2-arg equality
 origins additionally synced into the matching
 <code>EquivalenceClass.equalityOriginMap</code> so the merge logic doesn't re-derive
 them into cycles), then clears it. <b>An LB's cycle-N execution cannot depend on
@@ -570,7 +732,7 @@ single-threaded after the worker join, in sorted order (<a href="parallel.html">
 <table>
 <tr><th>Collector</th><th>Producer → drain action</th></tr>
 <tr><td><code>inductionMemoryBlocks</code></td><td>recursion branch of <code>addStatement</code> → <code>activateZeroCondition</code></td></tr>
-<tr><td><code>updateGlobalTuples</code></td><td>worker <code>updateGlobal</code> calls → global theorem registry + OR-pair completion</td></tr>
+<tr><td><code>updateGlobalTuples</code></td><td>worker <code>updateGlobal</code> calls → global theorem registry</td></tr>
 <tr><td><code>updateGlobalDirectTuples</code></td><td>worker <code>updateGlobalDirect</code> → direct-theorem emission</td></tr>
 <tr><td><code>pendingCompactionQueue</code></td><td>any worker that proves an implication → after <code>pool.join()</code>, compile it to <code>(implication&lt;N&gt;[…])</code> compact form, allocate the next global <code>N</code> single-threaded, deposit into the producer's own <code>mailOut.statements</code> for next-cycle broadcast (the channel-unification half of §3.3.2; race-prevention rationale in <a href="parallel.html">Chapter&nbsp;5</a>)</td></tr>
 </table>
@@ -696,10 +858,10 @@ Past precompilation, every string expression has an <code>EncodedExpression</cod
 form (head name, top-level negation, argument list with iteration/level metadata,
 the original string for round-trip, its <code>validityName</code>).
 <code>NameMap::encode</code> collapses every name to an <code>int32_t</code>; the
-resulting <code>IntNormalizedKey</code> is a packed <code>(name_id, arg_ids…)</code>
+resulting normalized integer key is a packed <code>(name_id, arg_ids…)</code>
 array — cheap to hash, fast to compare. The string form is canonical but slow; the
-integer form is the hot path. This is why §3.2's lookup is O(1) <i>and</i> correct:
-two alpha-equivalent expressions normalise to the same <code>IntNormalizedKey</code>.
+integer form is the hot path. This is why the join's integer comparisons are correct:
+two alpha-equivalent expressions normalise to the same integer key.
 </p>
 
 <h3 id="compile-impl">3.5.3 &nbsp;Implication compaction</h3>
@@ -711,9 +873,9 @@ compact <code>(implication&lt;N&gt;[args])</code> atom and deposited as a
 antecedent). Compaction is now the <b>sole</b> path by which an implication
 reaches another LB: the older parallel <code>Mail::implications</code> tuple
 channel (§3.3.2) is deleted. The receiver's <code>addStatement</code> recognises
-the compact head and recovers the rule into its hash memory under
-<code>status=3</code> — no re-disintegration, just rebuild the chain hashes from
-the compact atom.
+the compact head and recovers the rule into its rule store under
+<code>status=3</code> — no re-disintegration, just rebuild the rule records and chains
+from the compact atom.
 </p>
 <ul class="inv">
 <li><b>Deferred, never inline.</b> Broadcast sites call
@@ -788,9 +950,9 @@ log; in an incubator batch that log is read by the anchor block only.</figcaptio
 <h2 id="delta">3.6 &nbsp;Delta machinery — what one cycle added</h2>
 <p>
 Several mechanisms need to know, at the end of a cycle, <i>what changed</i>
-during that cycle — not the cumulative state. The request-generation fan-out
-(§<a href="#hash-local">3.2.4</a>) uses it to feed fresh local rules against
-fresh local facts; the deferred compaction queue uses it to know what
+during that cycle — not the cumulative state. The rule-pool fan-out
+(§<a href="#hash-local">3.2.4</a>) uses it to join fresh local rules against
+the visible facts; the deferred compaction queue uses it to know what
 implications need compact-form atoms; the chapter walker uses it for goal
 reachability. The mechanism is the <b>delta</b> pair: a <code>…Delta</code>
 container alongside every cumulative container, cleared at burst start,
@@ -800,7 +962,7 @@ appended to on every emission.
 <table>
 <tr><th>Cumulative</th><th>Delta — appended during the cycle, drained at end</th></tr>
 <tr><td><code>intLocalEncodedStatements</code></td><td><code>intLocalEncodedStatementsDelta</code> — feeds the locality gate inside Pass B</td></tr>
-<tr><td><code>localHashMemory</code></td><td><code>localHashMemoryDelta</code> — rules installed since burst start; the “fresh rules” pool in batch&nbsp;5</td></tr>
+<tr><td>the local pool of the rule records</td><td>the newly local pool — rules installed since the last burst; the unseeded pool&nbsp;5 of the join. Emptied in the phase-2 finalize by a new generation, together with its premise-pattern index</td></tr>
 <tr><td><code>exprOriginMap</code></td><td>(no explicit delta — implicit by mailOut snapshot)</td></tr>
 </table>
 
@@ -825,7 +987,7 @@ appended to on every emission.
   <rect x="560" y="40" width="180" height="60" rx="9" fill="#262938" stroke="#5DCAA5"/>
   <text x="650" y="62" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">cycle end</text>
   <text x="650" y="80" fill="#F0E8DC" font-size="10" text-anchor="middle">Delta consumed</text>
-  <text x="650" y="92" fill="#8B8FA5" font-size="9" text-anchor="middle">by batch 5 of next cycle</text>
+  <text x="650" y="92" fill="#8B8FA5" font-size="9" text-anchor="middle">by the next cycle's join</text>
 
   <text x="380" y="166" fill="#8B8FA5" font-size="11" text-anchor="middle">Every cycle starts with empty deltas. By cycle end the delta exactly equals "what this cycle added" —</text>
   <text x="380" y="184" fill="#8B8FA5" font-size="11" text-anchor="middle">no scan over the cumulative container needed, no clearing logic that could miss a write.</text>
@@ -838,9 +1000,8 @@ every emission; only the delta is cleared.</figcaption>
 <div class="key">
 <b>The delta is what makes the fan-out fast.</b> Without it, every
 cycle would have to scan the full cumulative store to find “rules installed
-since last cycle” — quadratic over a long run. With it, batches 2 and 5
-walk a vector of length equal to the cycle's emissions, typically a handful
-to a few dozen entries.
+since last cycle” — quadratic over a long run. With it, pools 2 and 5 of the join
+read only what the cycle added, typically a handful to a few dozen entries.
 </div>
 
 <!-- ===================== 3.7 ===================== -->
@@ -890,7 +1051,10 @@ names that goal (the <code>&lt;goal&gt;_subproof_</code> and
 hypothetical-disintegration shapes) for the subtree wipe, and additionally
 clears what a scope wipe cannot reach — the goal's preparation gates, its
 origin-history rows, orphaned internal-mail origins, and OR cohorts whose
-parent scope died. A <b>proof</b> hit (the seed's negation is a goal — the
+parent scope died. A history row in which the goal occurs only negated
+(<code>!goal</code>, for example a premise's definition expansion
+<code>a ≤ b ∧ a ≠ b</code> when <code>a = b</code> is disproved) states what
+the disproof establishes and stays. A <b>proof</b> hit (the seed's negation is a goal — the
 emitted theorem's head is exactly that goal, so the reductio twin proved it)
 closes the goal the way an ordinary success does: the goal row is erased and
 its scopes queue for the wipe, but history, gates, and cohorts all stay —
@@ -925,7 +1089,7 @@ fire. A double miss (the goal already closed) does nothing.
   <text x="380" y="226" fill="#8B8FA5" font-size="10" text-anchor="end">I-50: never call wipeSubtree mid-kernel.</text>
 </svg>
 <figcaption><b>Deferred cleanup.</b> The wipe is decided during inference and applied after the shared call
-finishes its inference loops. Phase 1 wipes before GPU request construction. The deferral is the entire reason the kernel can iterate
+finishes its inference loops. Phase 1 wipes before the join builds its rows. The deferral is the entire reason the kernel can iterate
 local containers without iterator invalidation hazards.</figcaption>
 </figure>
 
@@ -953,9 +1117,9 @@ Next, how they combine into actual reasoning:
 
 <div class="foot">
 <b>License.</b> Generative Logic prover reference. © 2025-2026 Generative Logic UG
-(haftungsbeschränkt). Dual-licensed under the <b>GNU Affero General Public License
-v3 or later</b> and a <b>commercial license</b>; this document and the proof
-artefacts it describes inherit the same terms — commercial terms at
+(haftungsbeschränkt). Licensed under the <b>Business Source License 1.1</b>;
+production use requires a <b>commercial license</b>. This document and the
+published proof artifacts carry the same license — commercial terms at
 <a href="https://generative-logic.com/license">generative-logic.com/license</a>.
 </div>
 

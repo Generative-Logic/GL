@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Induction helpers may close their recorded terminal goal by contradiction."""
@@ -122,13 +122,39 @@ class InductionReductioTests(unittest.TestCase):
         self.assertEqual(manifest["method"], "strong induction")
         self.assertIn("(∀ induction_j induction_x, add induction_j induction_x induction_m → "
                       "¬ induction_j = induction_m →", source)
+        self.assertIn("(∀ induction_x induction_j, mul induction_x induction_j induction_m → "
+                      "¬ induction_j = induction_m →", source)
         self.assertIn("intro induction_n induction_n_member induction_m induction_successor", source)
-        self.assertIn("    intro induction_hypothesis", source)
+        self.assertIn("    intro induction_hypothesis induction_product_hypothesis", source)
         self.assertIn("exact strongRelationalInduction", source)
         self.assertNotIn("exact relationalInduction", source)
         weak = "\n".join(render_induction(induction_fixture(reductio_roles=()))[0])
         self.assertIn("exact relationalInduction", weak)
         self.assertNotIn("exact strongRelationalInduction", weak)
+
+    def test_strong_step_rows_apply_their_own_hypothesis(self):
+        """A strong step row bounded by a sum is proved by the step's sum
+        hypothesis; a row bounded by a product, the multiplication catcher
+        (D-566), by the step's product hypothesis."""
+        fixture = induction_fixture(reductio_roles=())
+        fixture["method"] = "strong induction"
+        rows = {
+            "sum": "(>[w1,w2](in3[w1,w2,v1,+])(>[]!(=[w1,v1])(=[w1,w1])))",
+            "product": "(>[w3,w4](in3[w3,w4,v1,*])(>[]!(=[w4,v1])(=[w4,w4])))",
+        }
+        for chapter in fixture["chapters"]:
+            if chapter["role"] != "check_induction_condition":
+                continue
+            chapter["variable_types"] = {**chapter["variable_types"],
+                                         **{f"w{index}": "element" for index in range(1, 5)}}
+            for number, (kind, mpl) in enumerate(rows.items(), start=10):
+                chapter["steps"].insert(1, {
+                    "id": f"chapter_3_line_{number}", "source_line": number,
+                    "source_tag": "recursion", "action": "induction_assumption",
+                    "namespace": "main", "conclusion": {"mpl": mpl}, "dependencies": []})
+        source = "\n".join(render_induction(fixture)[0])
+        self.assertEqual(source.count("apply induction_hypothesis"), 1)
+        self.assertEqual(source.count("apply induction_product_hypothesis"), 1)
 
     def test_unknown_method_is_rejected(self):
         fixture = induction_fixture()

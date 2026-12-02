@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -61,7 +62,7 @@ The relevant axiom for our theorem is the **identity rule for `+`**: every natur
 
 ## Stage 1 — Conjecturer emits it
 
-The conjecturer enumerates candidates by combining expressions under the anchor. Our theorem appears in `files/theorems/conjectures.txt` in raw bound-variable-index form. **Pre-unification** byte form (sparse anchor binder — no longer the shipped form, see the binder-rule note below):
+The conjecturer enumerates candidates by combining expressions under the anchor. Our theorem appears in `files/runs/main/Peano/theorems/conjectures.txt` (Peano's own subfolder) in raw bound-variable-index form. **Pre-unification** byte form (sparse anchor binder — no longer the shipped form, see the binder-rule note below):
 
 ```text
 (>[2,3,4,6](AnchorPeano[1,2,3,4,5,6])(>[7](in2[2,7,3])(in3[2,6,7,4])))
@@ -75,7 +76,7 @@ Decoded with the anchor's slot map `1 → N, 2 → i0, 3 → s, 4 → +, 5 → *
 
 **Outer anchor binder — unified rule ([I-4](30_invariants.md#i-4), [I-11](30_invariants.md#i-11) inverted, [D-75](40_decisions.md#d-75)).** The outer `>[...]` binds **every** anchor-atom argument in occurrence order (the anchor atom is the first premise, so occurrence order = anchor-atom order), not only the body-referenced subset. So this theorem's outer binder is the full `>[1,2,3,4,5,6]` (= `N,i0,s,+,*,i1`) — slots `N` and `*` are now bound too. The earlier rationale ("not binding unused slots avoids widening the quantifier universe") was retired: the free/bound status of single-occurrence anchor symbols was never load-bearing for the hash engine, and a theorem is by definition an implication with zero `u_` (unchangeable) parameters, so every variable in it is bound. The byte-accurate post-unification artefacts here will be refreshed from disk after the next full pipeline run.
 
-The conjecturer also produces reshuffled / mirrored variants (canonicalised argument orders + the mirror with the output premise swapped to head). Those go to `files/theorems/reshuffled_conjectures.txt` and `files/theorems/reshuffled_mirrored_conjectures.txt`, and the mirror is **also folded into `conjectures.txt`** so the prover proves it for real (D-112) instead of fabricating a `mirrored statement` row. Our theorem's mirror then appears in the global theorem list as a genuinely-proved theorem (row refreshed from disk after the next full run):
+The conjecturer also produces reshuffled / mirrored variants (canonicalised argument orders + the mirror with the output premise swapped to head). Those go to `files/runs/main/theorems/reshuffled_conjectures.txt` and `files/runs/main/theorems/reshuffled_mirrored_conjectures.txt`, and the mirror is **also folded into `conjectures.txt`** so the prover proves it for real (D-112) instead of fabricating a `mirrored statement` row. Our theorem's mirror then appears in the global theorem list as a genuinely-proved theorem (row refreshed from disk after the next full run):
 
 ```text
 (>[i0,s,+,i1](AnchorPeano[N,i0,s,+,*,i1])(>[v1](in3[i0,i1,v1,+])(in2[i0,v1,s])))	single chapter proof	-1
@@ -89,9 +90,9 @@ The conjecturer also produces reshuffled / mirrored variants (canonicalised argu
 
 Normalisation renames argument positions to canonical order. Since our theorem is already canonical, reshuffling produces essentially the same string.
 
-CE filtering tests the candidate against `files/simple_facts/simple_facts_peano_5.txt` (and `_6.txt`). The candidate reads as "for every `v1` with `s(0) = v1`, `0 + 1 = v1`". The CE filter asks: *can this ever be false against the fact table?*
+CE filtering tests the candidate against `files/runs/main/simple_facts/simple_facts_peano_5.txt` (and `_6.txt`). The candidate reads as "for every `v1` with `s(0) = v1`, `0 + 1 = v1`". The CE filter asks: *can this ever be false against the fact table?*
 
-The fact table contains `(in2[i0,i1,s])` (i.e. `s(0) = 1`) and `(in3[i0,i1,i1,+])` (i.e. `0 + 1 = 1`). Under these, our candidate specialises to `1 = 1` — true. No contradiction, so the candidate survives and is written to `files/theorems/filtered_conjectures.txt`.
+The fact table contains `(in2[i0,i1,s])` (i.e. `s(0) = 1`) and `(in3[i0,i1,i1,+])` (i.e. `0 + 1 = 1`). Under these, our candidate specialises to `1 = 1` — true. No contradiction, so the candidate survives and is written to `files/runs/main/theorems/filtered_conjectures.txt`.
 
 ---
 
@@ -132,7 +133,7 @@ No elimination. Theorem survives into the output `theorems.txt`.
 
 ## Stage 5 — Raw proof graph
 
-The visualiser walks `exprOriginMap` backwards from the theorem's head. The result is a chapter file in `files/raw_proof_graph/` with raw names (prover-internal form: `x`-prefixed anchor copies, numeric-indexed bound variables, no `v1` yet).
+The visualiser walks `exprOriginMap` backwards from the theorem's head. The result is a chapter file in `files/runs/main/Peano/raw_proof_graph/` (Peano's own subfolder; the run's view `files/runs/main/proof_graphs/ENT1/` joins every main batch's chapters) with raw names (prover-internal form: `x`-prefixed anchor copies, numeric-indexed bound variables, no `v1` yet).
 
 The chapter has ≈5 rows, each a proof step leading from the task-formulation premises up to the head.
 
@@ -148,7 +149,7 @@ The processor applies the four-priority renaming scheme. For our theorem:
 - **Priority 3.** No additional non-anchor vars found in chapter lines.
 - **Priority 4.** `_copy` suffix derivation: `0_copy` already resolved by Priority 2.5.
 
-Output: `files/processed_proof_graph/0_single_chapter_proof.txt`:
+Output: `files/runs/main/proof_graphs/ENT1/processed_proof_graph/0_single_chapter_proof.txt`:
 
 ```text
 (in3[i0,i1,v1,+])	main	implication	(>[s,+,i1](AnchorPeano[N,i0,s,+,*,i1])(>[v1,v2](in2[v1,v2,s])(in3[v1,i1,v2,+])))	main	(AnchorPeano[N,0_copy,s,+,*,i1])	main	(in2[i0,v1,s])	main
@@ -181,7 +182,7 @@ Priority 1+2 seeded the chapter's v-numbering from this expression, so the chapt
 
 ## Stage 7 — HTML export
 
-The HTML generator renders `files/processed_proof_graph/0_single_chapter_proof.txt` into `files/full_proof_graph/chapter<N>.html`. For each row:
+The HTML generator renders `files/runs/main/proof_graphs/ENT1/processed_proof_graph/0_single_chapter_proof.txt` into `files/runs/main/full_proof_graph/chapter<N>.html`. For each row:
 
 - The `<title>` tag shows the theorem's MPL expression and a readable caption: the premise `s(0) = v1` defines `v1`, so the caption reads *"s(0) = 0 + 1"*.
 - The proof-line `<div>` for row 1 renders:
@@ -298,4 +299,4 @@ Each of those concepts has its own chapter in [`20_core_concepts/`](20_core_conc
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

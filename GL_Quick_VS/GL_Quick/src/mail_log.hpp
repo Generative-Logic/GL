@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -386,7 +369,9 @@ namespace gl {
         /// @brief Serialize one LB's outgoing mail and append it to its chain.
         ///
         /// @details
-        /// Called at the single-threaded post-join seam, once per LB per cycle.
+        /// Called at the single-threaded post-join seam: once per LB per cycle in
+        /// the commit sweep, and a second time for the root and the incubator
+        /// anchor LB at the end of the drain window (their theorem mail).
         /// O(blob): `Codec<Mail>` serializes `src` (only `statements` +
         /// `exprOriginMap` — see mergeBatchInto), the bytes are APPENDED to
         /// `mailBlobPool` (never shifting another LB's bytes), one `BlobRef` is
@@ -398,7 +383,26 @@ namespace gl {
         /// @param lb   The producing LB.
         /// @param src  The LB's `mailOut` for this cycle (moved-from on return).
         void commit(const Memory* lb, Mail src) {
-            const std::vector<char> bytes = Codec<Mail>::serialize(src);
+            commitBlob(lb, Codec<Mail>::serialize(src));
+        }
+
+        /// @brief Append one serialized batch to a block's chain.
+        ///
+        /// @details
+        /// The chain bookkeeping of both `commit` overloads: the bytes are
+        /// appended to `mailBlobPool`, one `BlobRef` links to the block's
+        /// previous batch, and the block's chain head is bumped. Also the
+        /// commit of a batch its caller serialized itself: the anchor block's
+        /// remaining mail in a batch with shared anchor facts, whose blob
+        /// carries its statement flags
+        /// (D-868).
+        ///
+        /// @param lb    The producing LB.
+        /// @param bytes The serialized batch (`Codec<Mail>::serialize`).
+        /// @return Nothing.
+        /// @invariant Called at single-threaded seams only.
+        /// @see commit, appendDetachedBlob.
+        void commitBlob(const Memory* lb, const std::vector<char>& bytes) {
             const std::uint32_t start =
                 static_cast<std::uint32_t>(mailBlobPool.size());
             mailBlobPool.appendRun(bytes.data(),
@@ -428,7 +432,8 @@ namespace gl {
         /// serializer differs (`Codec<Mail>::serialize(const DeloadableMailOut&)`,
         /// which emits the same bytes as the equivalent heap `Mail`). Called at the
         /// single-threaded post-join commit barrier + the grid-build startup
-        /// commit, once per LB per cycle.
+        /// commit: once per LB per cycle in the sweep, plus the same-barrier
+        /// theorem-mail commit of the root and the incubator anchor LB.
         ///
         /// @param lb   The producing LB.
         /// @param src  The LB's deloadable `mailOut` for this cycle.
@@ -436,27 +441,40 @@ namespace gl {
             // The blob carries GLOBAL mailInterner ids; serialize decodes src's
             // private mailbox ids via lb->mailOutInterner and re-interns globally
             // (single-threaded commit seam, so the mint is race-free).
-            const std::vector<char> bytes =
-                Codec<Mail>::serialize(src, lb->mailOutInterner);
+            commitBlob(lb, Codec<Mail>::serialize(src, lb->mailOutInterner));
+        }
+
+        /// @brief Append one serialized batch to the blob pool without linking
+        ///        it into any block's chain.
+        ///
+        /// @details
+        /// The blob is no block's mail: no pull finds it. Its reader names it
+        /// by the returned location and decodes it with `readBlobInto`, like
+        /// a pulled batch. The shared fact store keeps one such blob per
+        /// anchor fact (the fact's statement and the history it rests on), so
+        /// a block below the anchor takes a single fact in through the mail
+        /// absorb (D-868). Called at the
+        /// single-threaded commit seam only. The blob lives as long as the
+        /// pool: a batch that keeps detached blobs does not roll its mail
+        /// history (`retireDeliveredBatches` would drop them).
+        ///
+        /// @param bytes The serialized batch (`Codec<Mail>::serialize`).
+        /// @return The blob's location; `prev` is -1 (no chain).
+        /// @invariant Called single-threaded, between the parallel phases.
+        /// @see readBlobInto, SharedFactStore::divert.
+        BlobRef appendDetachedBlob(const std::vector<char>& bytes) {
+            assert(!bytes.empty() && "MailLog::appendDetachedBlob: an empty blob");
             const std::uint32_t start =
                 static_cast<std::uint32_t>(mailBlobPool.size());
             mailBlobPool.appendRun(bytes.data(),
                                    static_cast<int32_t>(bytes.size()));
-            const int64_t k = lbKey(lb);
-            const MailHead* h = mailHeads.find(k);
-            const std::int32_t prev = (h != nullptr) ? h->lastRef : -1;
-            const std::int32_t cnt = (h != nullptr) ? h->count : 0;
-            const std::int32_t refIdx = mailRefs.size();
-            mailRefs.push_back(BlobRef{
-                start, static_cast<std::uint32_t>(bytes.size()), prev });
-            mailHeads.upsert(k, MailHead{ refIdx, cnt + 1 });
-            totalCommittedHistoryBytes +=
-                static_cast<std::uint64_t>(bytes.size()) + sizeof(BlobRef);
+            totalCommittedHistoryBytes += static_cast<std::uint64_t>(bytes.size());
             const std::uint64_t retained =
                 static_cast<std::uint64_t>(mailBlobPool.size())
                 + static_cast<std::uint64_t>(mailRefs.size()) * sizeof(BlobRef);
             if (retained > peakRetainedHistoryBytes)
                 peakRetainedHistoryBytes = retained;
+            return BlobRef{ start, static_cast<std::uint32_t>(bytes.size()), -1 };
         }
 
         /// @brief Reassemble and decode one blob from the (possibly page-straddling)

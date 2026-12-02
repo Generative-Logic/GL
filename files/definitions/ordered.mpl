@@ -1,3 +1,4 @@
+(ordered[N,+,P]) :=
 (>[i,x]
 	(in2[i,x,P])
 	(>[j,y]

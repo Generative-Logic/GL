@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 // Named negated conjunctions supply exclusion implications. Numbered
 // conjunctions stay flat; neither kind opens or parks case scopes, except as
@@ -34,6 +17,8 @@
 #include "compiled_definition_fixture.hpp"
 
 #include <algorithm>
+#include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -232,6 +217,73 @@ TEST(negated_and_demorgan, digit_prefix_with_named_suffix_is_not_numbered) {
     ASSERT_TRUE(((ea.body).orDisjunctCount).empty());
     ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis).empty());
     ASSERT_TRUE(((((ea.body).overallHashMemory)).rejectedMapOrdis2).empty());
+}
+
+TEST(negated_and_demorgan, one_element_definition_negation_is_its_negated_element) {
+    // A named "and" with one element is an alias of that element
+    // (D-786): its negation registers
+    // the negated element with an `expansion` row citing the negated
+    // definition, and opens no exclusion implication, OR source or cohort.
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["aliasDef"] = gl::LogicalEntity("and",
+        {"(in3[u_3,u_2,u_1,u_4])"}, "(aliasDef[u_1,u_2,u_3,u_4])", 4);
+    const int32_t rules = ((((ea.body).overallHashMemory)).originals).count();
+    const std::string source = "!(aliasDef[a,b,c,+])";
+    const std::string leaf = "!(in3[c,b,a,+])";
+    depositAtMain(ea, source, /*doNotDisintegrate=*/false);
+
+    ASSERT_TRUE(gl::lookupStatementFlags(((ea.body).intKnownStatements), ((ea.body).nameMap),
+        gl::StrSpan(leaf), gl::StrSpan("main", 4)) != nullptr);
+    ASSERT_TRUE(gl::lookupStatementFlags(((ea.body).intKnownStatements), ((ea.body).nameMap),
+        gl::StrSpan(source), gl::StrSpan("main", 4)) != nullptr);
+    bool foundExpansion = false;
+    const auto history = gl::decodeOriginMapSorted(((ea.body).exprOriginMap), ((ea.body).originInterner));
+    for (const auto& entry : history) {
+        if (entry.first.first != leaf) continue;
+        ASSERT_EQ(entry.first.second, std::string("main"));
+        for (const auto& line : entry.second) {
+            if (line.first != "expansion") continue;
+            ASSERT_EQ(line.second.size(), std::size_t{1});
+            ASSERT_EQ(line.second[0].original, source);
+            ASSERT_EQ(line.second[0].validityName, std::string("main"));
+            foundExpansion = true;
+        }
+    }
+    ASSERT_TRUE(foundExpansion);
+    ASSERT_EQ(((((ea.body).overallHashMemory)).originals).count(), rules);
+    ASSERT_TRUE(((ea.body).orImplications).sources.empty());
+    ASSERT_TRUE(((ea.body).orDisjunctCount).empty());
+}
+
+TEST(negated_and_demorgan, one_element_definition_negation_keeps_the_element_polarity) {
+    // The complement cancels a negated element: the negation of an alias of
+    // `!(in[a,N])` is `(in[a,N])`, never a double negation.
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["outsideDef"] = gl::LogicalEntity("and",
+        {"!(in[u_1,u_2])"}, "(outsideDef[u_1,u_2])", 2);
+    depositAtMain(ea, "!(outsideDef[a,N])", /*doNotDisintegrate=*/false);
+    ASSERT_TRUE(gl::lookupStatementFlags(((ea.body).intKnownStatements), ((ea.body).nameMap),
+        gl::StrSpan("(in[a,N])", 9), gl::StrSpan("main", 4)) != nullptr);
+    ASSERT_TRUE(gl::lookupStatementFlags(((ea.body).intKnownStatements), ((ea.body).nameMap),
+        gl::StrSpan("!!(in[a,N])", 11), gl::StrSpan("main", 4)) == nullptr);
+}
+
+TEST(negated_and_demorgan, one_element_definition_integration_premise_opens_no_cases) {
+    // As an integration premise the alias keeps the premise flag for its
+    // element and splits into no cases: one complemented element is no
+    // disjunction.
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["aliasDef"] = gl::LogicalEntity("and",
+        {"(in3[u_3,u_2,u_1,u_4])"}, "(aliasDef[u_1,u_2,u_3,u_4])", 4);
+    ((ea.body).primedForContradiction) = true;
+    ((ea.body).isActive) = true;
+    const std::string source = "!(aliasDef[a,b,c,+])";
+    depositPremiseAtMain(ea, source);
+    ASSERT_TRUE(gl::lookupStatementFlags(((ea.body).intKnownStatements), ((ea.body).nameMap),
+        gl::StrSpan("!(in3[c,b,a,+])", 15), gl::StrSpan("main", 4)) != nullptr);
+    ASSERT_TRUE(pendingCasesAtMain(ea, source).empty());
+    ASSERT_TRUE(((ea.body).orDisjunctCount).empty());
+    ASSERT_TRUE(((ea.body).orImplications).sources.empty());
 }
 
 TEST(negated_and_demorgan, named_exclusion_history_stays_at_the_source_scope) {
@@ -494,6 +546,110 @@ TEST(negated_and_demorgan, earlier_premise_or_ships_with_the_unconditional_ordis
         gl::mailInterner().intern(gl::StrSpan(staged)),
         gl::mailInterner().intern(gl::StrSpan("main", 4))), code, iter);
     ASSERT_EQ(code, gl::kMailStatementFlagUnconditionalOrdis);
+}
+
+TEST(negated_and_demorgan, root_premise_or_startup_row_carries_the_unconditional_ordis_flag) {
+    // A premise that is itself an OR, in a block without a goal: the OR
+    // opens nowhere there, and its seeding stages it for the
+    // unconditional-ordis mail. The grid
+    // build's startup row of the premise reaches every descendant before
+    // fillMailOut's flagged copy, which a descendant then refuses as known,
+    // so the startup row itself carries flag 6 (D-528, route (b) for the
+    // root OR). Without it, HWD row H1.2's goal block never opened or
+    // registered its gate premises' ORs.
+    // No induction triad is built: the test reads the seeding and its
+    // startup mail only.
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ea.parameters.weak_induction = false;
+    ea.parameters.strong_induction = false;
+
+    // The first compiled OR of the fixture (the registry is ordered by
+    // name), its every formal a fresh variable that occurs nowhere else, so
+    // the conjecture types without a conflict whatever the OR's leaves are.
+    std::string orName;
+    int32_t orArity = 0;
+    for (const auto& entry : ea.definitions.entries()) {
+        if (entry.second.category != "or") continue;
+        orName = entry.first;
+        orArity = 1 + static_cast<int32_t>(std::count(entry.second.signature.begin(),
+            entry.second.signature.end(), ','));
+        std::cout << "[root-or test] premise OR " << entry.first << " " << entry.second.signature;
+        for (const std::string& element : entry.second.elements) std::cout << " " << element;
+        std::cout << std::endl;
+        break;
+    }
+    ASSERT_FALSE(orName.empty());
+    ASSERT_TRUE(orArity > 0 && orArity < 11);
+    std::string binders;
+    for (int32_t i = 0; i < orArity; ++i)
+        binders += (i == 0 ? "" : ",") + std::to_string(9 + i);
+    const std::string premise = "(" + orName + "[" + binders + "])";
+    const std::string conj =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[" + binders + "]" + premise
+        + "(>[20,21](in2[20,21,3])(preorder[1,4,20,21]))))";
+    ea.proofGridBuilder.addTheoremToMemory(conj, ea.body, 0, false, ea.globalDependencies);
+    gl::Memory* anchorLB = ea.simpleMapStore.findChild(&ea.body, "(AnchorFTA[1,2,3,4,5,6,7,8])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* orLB = ea.simpleMapStore.findChild(anchorLB, premise);
+    ASSERT_TRUE(orLB != nullptr);
+    gl::Memory* goalLB = ea.simpleMapStore.findChild(orLB, "(in2[20,21,3])");
+    ASSERT_TRUE(goalLB != nullptr);
+
+    ASSERT_TRUE(((*orLB).orDisjunctCount).empty());
+    ASSERT_EQ(((*orLB).lbMemory.pendingUnconditionalOrdis).count(), 1);
+    const std::string staged = ((*orLB).nameMap).decode(
+        ((*orLB).lbMemory.pendingUnconditionalOrdis).decode(1));
+    ASSERT_EQ(staged, premise);
+
+    // The startup row as the grid build wrote it, before any fillMailOut.
+    const std::vector<char> blob =
+        gl::Codec<gl::Mail>::serialize(((*orLB).mailOut), ((*orLB).mailOutInterner));
+    gl::RoutingColdMail inbox;
+    gl::Codec<gl::Mail>::deserializeInto(
+        blob.data(), static_cast<int32_t>(blob.size()), inbox);
+    int32_t code = 0, iter = 0;
+    inbox.getStatementFlag(gl::packOriginKey(
+        gl::mailInterner().intern(gl::StrSpan(staged)),
+        gl::mailInterner().intern(gl::StrSpan("main", 4))), code, iter);
+    ASSERT_EQ(code, gl::kMailStatementFlagUnconditionalOrdis);
+
+    // A premise that is no OR keeps a flagless startup row.
+    int32_t plainCode = 0, plainIter = 0;
+    const std::vector<char> goalBlob =
+        gl::Codec<gl::Mail>::serialize(((*goalLB).mailOut), ((*goalLB).mailOutInterner));
+    gl::RoutingColdMail goalInbox;
+    gl::Codec<gl::Mail>::deserializeInto(
+        goalBlob.data(), static_cast<int32_t>(goalBlob.size()), goalInbox);
+    goalInbox.getStatementFlag(gl::packOriginKey(
+        gl::mailInterner().intern(gl::StrSpan("(in2[20,21,3])")),
+        gl::mailInterner().intern(gl::StrSpan("main", 4))), plainCode, plainIter);
+    ASSERT_EQ(plainCode, gl::kMailStatementFlagNone);
+}
+
+TEST(negated_and_demorgan, configured_disjunction_counts_as_an_inherited_or) {
+    // A configured definition compiled as category or (a disjunction under
+    // its public name, such as HWD's logic gates) is an inherited OR at the
+    // deposit door like a numbered or<N> (D-817):
+    // the door's status-3 gate asks CompiledDefinitionRegistry::isConfiguredOr
+    // besides the or<N> spelling. The FTA fixture configures no such
+    // definition, so the test registers one in this fixture's own registry.
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const std::string pubText = "(pubOr[9,10,11])";
+    const gl::StrSpan pub(pubText);
+    ASSERT_FALSE(ea.definitions.isConfiguredOr(pub));
+    gl::CompiledDefinitionFixture::expressionsFromConfig(ea.definitions).insert("pubOr");
+    ASSERT_FALSE(ea.definitions.isConfiguredOr(pub));   // configured, not yet compiled
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["pubOr"] =
+        gl::LogicalEntity("or", { "(in[u_1,u_2])", "(=[u_1,u_3])" }, "(pubOr[u_1,u_2,u_3])", 3);
+    ASSERT_TRUE(ea.definitions.isConfiguredOr(pub));
+    ASSERT_FALSE(gl::CompactExpressionSyntax::isOrCompactSpan(pub));
+    ASSERT_FALSE(ea.definitions.isConfiguredOr(gl::StrSpan("!(pubOr[9,10,11])")));
+    // A numbered OR is not configured; the door matches it by its spelling.
+    ASSERT_FALSE(ea.definitions.isConfiguredOr(gl::StrSpan("(or0[9,10,11])")));
+    ASSERT_TRUE(gl::CompactExpressionSyntax::isOrCompactSpan(gl::StrSpan("(or0[9,10,11])")));
+    // A configured definition of another category is no OR.
+    ASSERT_TRUE(ea.definitions.isConfiguredImplication(gl::StrSpan("(primeseq[1,4,5,6,7,9])")));
+    ASSERT_FALSE(ea.definitions.isConfiguredOr(gl::StrSpan("(primeseq[1,4,5,6,7,9])")));
 }
 
 TEST(negated_and_demorgan, forced_case_assumption_opens_with_force_witnesses) {

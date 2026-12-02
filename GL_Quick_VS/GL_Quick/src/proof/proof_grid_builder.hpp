@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../logical_block/admission_memory.hpp"
 #include "../logical_block/integration_processor.hpp"
@@ -64,7 +47,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -102,7 +85,7 @@
 #include "../compiler/compilation_reuse.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
-#include "../proof/or_candidate.hpp"
+#include "../proof/ordered_block_tasks.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../memory_infra/steward.hpp"
@@ -118,6 +101,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <numeric>
 #include <optional>
@@ -131,6 +115,7 @@ class BlockMailProcessor;
 class InductionUsefulness;
 class OrTheoremBuilder;
 class TheoremPublisher;
+class TheoremStore;
 namespace tests { struct ProofGridBuilderFixture; }
 /// @brief Proof Grid Builder operations for the proof algorithm.
 /// @details Uses explicit peer interfaces while the supplied logical blocks retain storage and proof state.
@@ -156,8 +141,9 @@ public:
 /// @param simpleMapStore Borrowed SimpleMapStore interface or state; must outlive this component.
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @param theoremPublisher Borrowed TheoremPublisher interface or state; must outlive this component.
+/// @param theoremStore The theorem store `destroyGrid` releases with the grid; must outlive this component.
 /// @return None; construction binds the supplied references.
-ProofGridBuilder(AdmissionMemory& admissionMemory, const ce::AnchorInfo& anchorInfo, AnchorScopeQueries& anchorScopeQueries, LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, HashRuleInstaller& hashRuleInstaller, InductionUsefulness& inductionUsefulness, IntegrationProcessor& integrationProcessor, LbStore& lbStore, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, ScopeTypeResolver& scopeTypes, SimpleMapStore& simpleMapStore, StatementMemory& statementMemory, TheoremPublisher& theoremPublisher);
+ProofGridBuilder(AdmissionMemory& admissionMemory, const ce::AnchorInfo& anchorInfo, AnchorScopeQueries& anchorScopeQueries, LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, HashRuleInstaller& hashRuleInstaller, InductionUsefulness& inductionUsefulness, IntegrationProcessor& integrationProcessor, LbStore& lbStore, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, ScopeTypeResolver& scopeTypes, SimpleMapStore& simpleMapStore, StatementMemory& statementMemory, TheoremPublisher& theoremPublisher, TheoremStore& theoremStore);
 
 public:
 // … no other prove() overloads …
@@ -204,7 +190,7 @@ std::set<std::string>
 /// gives nothing.
 ///
 /// @param compiled A conjecture after
-///                 `StructuralCompiler::precompileStructuralOperators`
+///                 `StructuralCompiler::compileConjecture`
 ///                 (every premise and the head a simple, possibly negated,
 ///                 atom; every argument bound).
 /// @param digits   The conjecture's digit arguments (`findDigitArgs`).
@@ -236,7 +222,7 @@ public:
 /// canonical already, so for them the call is the identity.
 ///
 /// @param compiled A conjecture after
-///                 `StructuralCompiler::precompileStructuralOperators`:
+///                 `StructuralCompiler::compileConjecture`:
 ///                 every premise and the head a simple, possibly negated,
 ///                 atom; every argument a bound variable.
 /// @return The canonical spelling.
@@ -246,18 +232,69 @@ public:
 /// @see prepareBatch — the caller; addTheoremToMemory.
 std::string canonicalConjecture(const std::string& compiled) const;
 
-/// @brief Compile conjectures and prepare their logical-block grid.
-/// @details Preserves mirror generation, registration, anchor preprocessing and startup mail order. The conjecture vector and raw-to-compiled map remain caller-owned at their original lifetimes.
-/// @param filteredConjectures Surviving conjectures, extended with distinct mirrors.
-/// @param rawToCompiled Caller-owned mapping for changed compiled forms.
-/// @param structuralCompiler Compiler operation for nested structural forms.
+/// @brief Number the variables of an MPL text in first-occurrence order.
+///
+/// @details
+/// Every list item of the text, between a `[` or `,` and the next `,` or
+/// `]` (the arguments of an atom and the variables of a binder list), that
+/// is a number is a variable. The first one met becomes `1`, the next new one
+/// `2`, and so on; every occurrence of one variable gets the same number.
+/// Other list items and every other byte stay as they are. Two texts that
+/// differ only in the numbers of their variables, gaps in the numbering
+/// included, get the same result.
+///
+/// @param text An MPL text in numbered form.
+/// @return The text with its variables renumbered.
+/// @invariant The renumbering is a bijection on the text's variables, so two
+///            texts with the same result differ by a renaming only. Every list
+///            of the text is closed (asserted).
+/// @see dropKnownTheorems — the caller.
+static std::string numberVariablesInOrder(const std::string& text);
+
+/// @brief Remove from a batch's compiled conjectures each one that restates a
+///        theorem the batch loaded as proved.
+///
+/// @details
+/// The batch applies the theorems it loaded as proved as rules, so it would
+/// prove such a conjecture again through the theorem itself: the conclusion's
+/// only derivation cites the chapter's own theorem, which a chapter never
+/// cites (D-715), and the theorem would be listed twice. So the conjecture
+/// opens no goal block (D-809).
+///
+/// A conjecture is compared in the form a theorem file stores: its canonical
+/// spelling (`canonicalConjecture`) expanded to base form
+/// (`DefinitionExpansion::expandToBaseForm`), as a batch writes its proved
+/// theorems. A loaded theorem is read as stored. Both are renumbered in
+/// first-occurrence order (`numberVariablesInOrder`), so the match holds up to
+/// a renaming of the variables. Nothing is compiled or minted. The kept
+/// conjectures keep their order.
+///
+/// @param compiledConjectures The batch's conjectures after
+///        `StructuralCompiler::compileConjecture`; the restating ones are
+///        removed.
+/// @param provedTheorems The theorems the batch loaded as proved, as read from
+///        the theorem file.
+/// @return Each removed conjecture with the proved theorem it restates, in the
+///         conjectures' order.
+/// @invariant Writes nothing but @p compiledConjectures; mints no registry
+///            entry.
+/// @see canonicalConjecture, numberVariablesInOrder,
+///      Prover::analyzeExpressions — the caller.
+std::vector<std::pair<std::string, std::string>> dropKnownTheorems(
+        std::vector<std::string>& compiledConjectures,
+        const std::vector<std::string>& provedTheorems) const;
+
+/// @brief Register compiled conjectures and prepare their logical-block grid.
+/// @details Preserves mirror generation, registration, anchor preprocessing and startup mail order. The conjecture vector and raw-to-compiled map remain caller-owned at their original lifetimes. The conjectures arrive compiled (`StructuralCompiler::compileConjecture`, called by `Prover::analyzeExpressions`): every premise and head a simple, possibly negated, atom; `canonicalConjecture` asserts it.
+/// @param filteredConjectures Surviving conjectures, compiled, extended with distinct mirrors.
+/// @param rawToCompiled Caller-owned mapping from a compiled conjecture to its canonical spelling where the two differ.
 /// @param orTheoremBuilder Mirror construction operation.
 /// @param globalDependencies Existing global dependency store.
 /// @param blockMailProcessor Ancestor-routing operation.
 /// @param dormantLogicBlocksAtGridBuild Dormant-block observation count.
 /// @param rollingMailHistoryEnabled Existing retention-policy result.
 /// @return No value.
-void prepareBatch(std::vector<std::string>& filteredConjectures, std::unordered_map<std::string, std::string>& rawToCompiled, StructuralCompiler& structuralCompiler, OrTheoremBuilder& orTheoremBuilder, Dependencies& globalDependencies, BlockMailProcessor& blockMailProcessor, int& dormantLogicBlocksAtGridBuild, bool& rollingMailHistoryEnabled);
+void prepareBatch(std::vector<std::string>& filteredConjectures, std::unordered_map<std::string, std::string>& rawToCompiled, OrTheoremBuilder& orTheoremBuilder, Dependencies& globalDependencies, BlockMailProcessor& blockMailProcessor, int& dormantLogicBlocksAtGridBuild, bool& rollingMailHistoryEnabled);
 
 private:
 
@@ -426,11 +463,173 @@ bool strongPremiseSymmetric(const std::vector<std::string>& premises,
 
 public:
 
+/// @brief Register one conjecture in the grid and seed its blocks at once.
+///
+/// @details
+/// `recordTheoremSeeding` followed by `runRecordedSeeding(0)`: the blocks are
+/// created and their seed work runs on the calling thread, in the order it is
+/// recorded, before the call returns. For callers that register a single
+/// conjecture; `prepareBatch` records every conjecture of the batch first and
+/// seeds them together on the worker slots.
+///
+/// @param expr            The conjecture (compiled, canonical).
+/// @param memory          The block the premise chain starts below (the root).
+/// @param iteration       Iteration stamped on the seeded statements.
+/// @param proved          Must be false: registration accepts conjectures only.
+/// @param dependencyTable The batch's dependency table.
+/// @return Nothing.
+/// @see recordTheoremSeeding, runRecordedSeeding.
 void addTheoremToMemory(const std::string& expr,
             Memory& memory,
             int iteration,
             bool proved,
             Dependencies& dependencyTable);
+
+/// @brief Create a conjecture's blocks and record their seed work.
+///
+/// @details
+/// Walks the conjecture's premise chain, creating each missing premise block,
+/// the induction triads, the contradiction blocks and the batch-wide records
+/// (dependency table, recursion counters, typed-equality entities,
+/// diagnostics) at once. Every write into a block after its creation — the
+/// seeds, history lines, rule installs, admission filings and flags — is
+/// appended to `seedTasks` as a task bound to that block, in the order it is
+/// written; a goal seed's task also names the block that owns the goal's
+/// numeral (`AdmissionMemory::goalAdmissionBlock`), whose admission map the
+/// goal writes. The goal step adds a row to `directTheorems`. Nothing is seeded
+/// until `runRecordedSeeding` (D-650). The induction triads run on the
+/// conjecture's digit arguments (`ScopeTypeResolver::findDigitArgs`), except a
+/// twin partner and a variable at a slot its interface marks as never inducted
+/// on (`ScopeTypeResolver::occursAtNoInductionSlot`,
+/// D-795), which gets no triad, weak
+/// or strong, and a `[induction slot]` line in the run diagnostics log.
+///
+/// @param expr            The conjecture (compiled, canonical).
+/// @param memory          The block the premise chain starts below (the root).
+/// @param iteration       Iteration stamped on the seeded statements.
+/// @param proved          Must be false: registration accepts conjectures only.
+/// @param dependencyTable The batch's dependency table.
+/// @return Nothing.
+/// @invariant Writes no block other than by creating it; reads no seeded state.
+/// @see runRecordedSeeding, addTheoremToMemory, prepareBatch.
+void recordTheoremSeeding(const std::string& expr,
+            Memory& memory,
+            int iteration,
+            bool proved,
+            Dependencies& dependencyTable);
+
+/// @brief Run the recorded seed work, then publish the directly proved
+///        conjectures.
+///
+/// @details
+/// With @p workerSlots 0 the tasks run on the calling thread in recorded
+/// order. Otherwise `runBlockTasksInOrder` runs them on worker slots
+/// `0 .. workerSlots-1`, every block's tasks in recorded order, and releases
+/// the slot's scratch after each task (every staging window closed inside the
+/// task). A goal admission whose climb leaves its task's blocks (a sub-goal
+/// registered inside a seed) is deferred during the sweep and replayed after
+/// it by `AdmissionMemory::drainGridBuildAncestorAdmissions`, in the drain's
+/// fixed order. Then each `directTheorems` row whose goal block already knew
+/// the head is published to the global theorem list, in registration order.
+/// Both lists are empty afterwards.
+///
+/// @param workerSlots Number of worker slots, or 0 for the calling thread.
+/// @return Nothing.
+/// @invariant Every block's own writes happen in the order
+///            `recordTheoremSeeding` recorded them; deferred ancestor
+///            admissions land after the sweep; the global theorem list grows
+///            in registration order.
+/// @see recordTheoremSeeding, runBlockTasksInOrder,
+///      TheoremPublisher::appendGlobalTheorem.
+void runRecordedSeeding(unsigned workerSlots);
+
+/// @brief Free bytes of the RAM limit below which the grid build moves a
+///        finished block to the SSD.
+///
+/// @details
+/// The steward's reserve (`steward::kReserveBlocks` main-pool blocks), the
+/// level at which it starts to evict during a burst. A unit test sets another
+/// value with `setBuildEvictionReserveForTest`.
+///
+/// @return The reserve in bytes, at least 0.
+/// @see evictBuiltBlock, MemorySteward.
+int64_t buildEvictionReserveBytes() const;
+
+/// @brief Set the reserve of `buildEvictionReserveBytes` (test seam).
+/// @param bytes The reserve in bytes; negative restores the default.
+/// @return Nothing.
+void setBuildEvictionReserveForTest(int64_t bytes) { buildEvictionReserveOverride_ = bytes; }
+
+/// @brief Blocks the grid build moved to the SSD since the builder was made.
+/// @return The count, at least 0.
+int64_t builtBlocksEvicted() const { return builtBlocksEvicted_.load(std::memory_order_relaxed); }
+
+/// @brief Move a block the grid build has finished writing to the SSD when
+///        the run's RAM is short.
+///
+/// @details
+/// No steward exists before `prove()`, so without this the grid build holds
+/// every block in RAM and a grid larger than the RAM limit stops with
+/// "RAM exhausted" before the first burst. The block's containers are written
+/// as a raw image and its pool blocks returned; its claim word becomes
+/// `Dumped`, the state in which the burst loop and the seams after it already
+/// find evicted blocks. Nothing is moved while the RAM budget has more free
+/// bytes than `buildEvictionReserveBytes`, when the run forbids SSD deload, or
+/// for a block that is not active (its reload door is the export's).
+///
+/// @param block A resident block no later build step writes without loading
+///              it first (`loadBuiltBlock`).
+/// @return True when the block was moved to the SSD.
+/// @invariant On true: the block is not resident and its claim is `Dumped`.
+/// @see bindSeedEviction, loadBuiltBlock, MemorySteward::evictOneForReload.
+bool evictBuiltBlock(Memory& block);
+
+/// @brief Let the seeding sweep evict each childless block after its last
+///        seed task.
+///
+/// @details
+/// Wraps the recorded seed tasks: the task that is the last one naming a
+/// block offers that block to `evictBuiltBlock` when its work is done. A
+/// block with a child stays in RAM: the seeds of the blocks below it read it,
+/// and the deferred ancestor admissions are written to it after the sweep.
+/// The root stays too. Without SSD deload the tasks are left as recorded.
+///
+/// @return Nothing.
+/// @invariant Every task's recorded work runs exactly as before; only what
+///            happens after the last task of a childless block is added.
+/// @see runRecordedSeeding, evictBuiltBlock.
+void bindSeedEviction();
+
+/// @brief Bring a block the grid build evicted back for one build step.
+///
+/// @details
+/// The steward-free seam door of the grid build (compare
+/// `TheoremPublisher::conjectureOpen`). A resident block is left alone. A cold
+/// block is reloaded: fully for a step that writes it, without its derived
+/// indexes for a pure read.
+///
+/// @param block    The block the step is about to touch.
+/// @param forWrite Whether the step writes the block.
+/// @return True when the block was cold; the caller then ends the step with
+///         `unloadBuiltBlock`.
+/// @invariant The block is resident on return; a cold block's claim is
+///            `Dumped` (the build evicted it).
+/// @see unloadBuiltBlock, evictBuiltBlock.
+bool loadBuiltBlock(Memory& block, bool forWrite);
+
+/// @brief Return a block `loadBuiltBlock` reloaded to the SSD.
+///
+/// @details
+/// After a step that wrote the block its image is written again; after a pure
+/// read the image on disk is still exact and the blocks are only released.
+/// The claim word stays `Dumped`.
+///
+/// @param block   The block `loadBuiltBlock` reported cold.
+/// @param written Whether the step wrote the block.
+/// @return Nothing.
+/// @invariant The block is not resident on return.
+/// @see loadBuiltBlock.
+void unloadBuiltBlock(Memory& block, bool written);
 
 public:
 /// @brief Whether a head-switched mirror is the SAME statement as
@@ -491,7 +690,8 @@ public:
 ///        x-substituted anchor expression as a `{-1}`-tier statement with
 ///        an `anchor handling` history line; recursion subtrees take one
 ///        of two containment modes (set-only, or the anchor-numeral
-///        exception).
+///        mode, which holds the copied anchor like a block outside
+///        recursion).
 ///
 /// @details
 /// For each LB whose ancestor chain reaches the batch anchor LB, the pass
@@ -510,11 +710,11 @@ public:
 /// I-188): a block-#1 root whose goal (the
 /// theorem head, queued verbatim at creation) cites a `(1)`-typed anchor
 /// slot value as a combinable argument (`goalCitesSlotValueAsArgument`)
-/// puts its whole subtree in the ANCHOR-NUMERAL EXCEPTION mode
-/// — untouched by this pass, so the ancestor's axed-anchor statement
-/// arriving by mail registers at the inert door and the historical
-/// premise-completion machinery runs there (anchor-numeral theorems such
-/// as unit-product need it). Every other recursion subtree — block-#2
+/// puts its whole subtree in the ANCHOR-NUMERAL mode: every LB mints its
+/// axed names and registers its own copied anchor, as outside recursion,
+/// so the armed doors refuse every derived x-citing deposit, the mailed
+/// ancestor form included, and the x-names stay in the copied anchor
+/// (D-788). Every other recursion subtree — block-#2
 /// `_induction_` side-chains always included — is SET-ONLY: axed names
 /// minted, no statement, the mailed ancestor form refused at the armed
 /// door (a descendant's trace-accumulated axed set is a superset of its
@@ -523,7 +723,7 @@ public:
 /// @param mb Subtree root to process; the sole production caller passes
 ///           the grid root once per grid build (from `buildGrid`).
 /// @param axedMode Threaded subtree mode: 0 outside recursion subtrees,
-///                 1 set-only containment, 2 anchor-numeral exception
+///                 1 set-only containment, 2 anchor-numeral mode
 ///                 (see the mode comment in the body); callers pass 0.
 /// @invariant Registration is level-tier `{-1}` (definitional, not
 ///            derived) and dedup-guarded by the `intKnownStatements`
@@ -531,6 +731,88 @@ public:
 /// @see `addExprToMemoryBlock` — the axed-containment door; SwDD
 ///      `20_core_concepts/06_anchors_and_scopes.md`.
 void prehandleAnchor(Memory* mb, int axedMode = 0);
+
+/// @brief Map each `(1)`-typed slot value of a batch-anchor expression that a
+///        trace cites to its x-copy name.
+///
+/// @details
+/// The anchor's slots are typed by `anchorInfo.definitionSets`; a slot typed
+/// `(1)` (an element of the base domain, such as `i0` or `i1`) is copied
+/// when its value in @p anchorExprKey is one of @p traceVariables and is not
+/// already an x-name: value `6` maps to `x6`. Every `(1)`-typed slot value is
+/// also collected into @p slotValues, the input of the anchor-numeral test.
+/// The copies let a rule bind an element argument to an anchor slot value
+/// (the element-versus-anchor-slot collision, I-36 family).
+///
+/// @param anchorExprKey The batch anchor expression as a theorem states it,
+///        with `anchorInfo.arity` arguments.
+/// @param traceVariables Every argument the trace cites: the exprKeys between
+///        an LB and its anchor LB.
+/// @param slotValues Receives every `(1)`-typed slot value; cleared first.
+/// @return Original slot value to x-copy name, for the cited slots only.
+/// @invariant Every `(1)`-typed slot index lies inside the anchor's argument
+///            list (asserted).
+/// @see prehandleAnchor.
+std::map<std::string, std::string> axedAnchorReplacements(
+    const std::string& anchorExprKey, const std::set<std::string>& traceVariables,
+    std::set<std::string>& slotValues) const;
+
+/// @brief Mint an LB's axed names and, when asked, register its axed anchor
+///        statement with an `anchor handling` history line.
+///
+/// @details
+/// Each x-copy in @p replacementMap is minted into `intAxedVariables`, which
+/// arms the containment doors against derived x-citing deposits. With
+/// @p withStatement and a non-empty map, the anchor expression with every
+/// copied value replaced is registered on the LB as a `{-1}`-tier
+/// (non-derived) statement at `main`, written directly past the doors, and,
+/// with history on, its `anchor handling` origin cites @p anchorExprKey on
+/// the same LB, so `buildStack` resolves any firing that cites the axed
+/// anchor. A statement already known is not registered again.
+///
+/// @param mb The LB to write; only its own interners and statement stores.
+/// @param anchorExprKey The original anchor expression.
+/// @param replacementMap Original slot value to x-copy name
+///        (`axedAnchorReplacements`).
+/// @param withStatement Whether to register the statement and history line
+///        (modes 0 and 2 of `prehandleAnchor`) or only to mint the names (set-only
+///        containment).
+/// @return Nothing.
+/// @invariant Writes only @p mb; registration is dedup-guarded by the
+///            `intKnownStatements` lookup.
+/// @see prehandleAnchor.
+void registerAxedAnchor(Memory& mb, const std::string& anchorExprKey,
+    const std::map<std::string, std::string>& replacementMap, bool withStatement);
+
+/// @brief Give a check block of the conjecture filter the anchor handling a
+///        conjecture's goal block receives in the main prover.
+///
+/// @details
+/// In the main prover a conjecture's goal block lies under the anchor LB
+/// below the chain of its premise LBs, and `prehandleAnchor` x-copies the
+/// `(1)`-typed anchor slots whose values those premises cite. A check block
+/// holds its facts at `main` in one root block, so the same trace is the
+/// arguments of every fact after the anchor: the anchor definition's atoms
+/// and the conjecture's premises. The copied anchor, registered as a
+/// non-derived statement with an `anchor handling` history line, frees the
+/// slot values for the rules' lemma variables, so a rule binds a variable
+/// to the value `1` (the element-versus-anchor-slot collision, I-36
+/// family). A compressor node holds no copy, because a later batch must
+/// redo every step a compressor node takes (D-718); dropping a conjecture
+/// is no such step (D-757). The goal does not count,
+/// as in the main prover, where the goal is no key of the trace.
+///
+/// @param block The check block, seeded with its facts and goal; a root
+///        block.
+/// @param facts The block's facts in chain order, the batch anchor first.
+/// @return Nothing.
+/// @invariant Compression is active and @p block is a root (asserted);
+///            @p facts starts with the batch anchor (asserted); writes only
+///            @p block, so it runs on a worker slot during the filter's
+///            parallel setup.
+/// @see prehandleAnchor, axedAnchorReplacements, registerAxedAnchor,
+///      filterRedundantConjectures.
+void handleCheckBlockAnchor(Memory& block, const std::vector<std::string>& facts);
 
 /// @brief Whether a goal cites a `(1)`-typed anchor slot value as a
 ///        combinable argument: the trigger of the anchor-numeral
@@ -564,10 +846,10 @@ public:
 ///        contract.
 ///
 /// @details
-/// The four `HashMemory` instances per LB are arena-backed (every `encodedMap`
+/// The four `HashMemory` instances per LB are arena-backed (every cold map
 /// on the cold `lbMemory.manager`) yet declared before that arena, so their
 /// `~PagedVector` would otherwise `freePage` on a dead arena. Empty each LB's
-/// `encodedMap` while the arena is alive — children before `delete`, the root in
+/// cold maps while the arena is alive — children before `delete`, the root in
 /// place — then drop the grid links. A deload-released LB is already empty, so
 /// the release is residency-gated.
 void destroyGrid();
@@ -590,6 +872,25 @@ ScopeTypeResolver& scopeTypes;
 SimpleMapStore& simpleMapStore;
 StatementMemory& statementMemory;
 TheoremPublisher& theoremPublisher;
+TheoremStore& theoremStore;
+// The grid build's seed work, recorded by `addTheoremToMemory` in the order
+// it used to run and run by `prepareBatch` on worker threads, every block's
+// tasks in that order (D-650).
+std::vector<BlockTask> seedTasks;
+// One row per registered conjecture, in registration order: the theorem its
+// goal step publishes directly when the goal block already knows the head.
+// The goal step's task fills the row; `prepareBatch` publishes the filled rows
+// in this order after the seeding.
+struct DirectTheorem {
+    std::string theorem;
+    const Memory* producer = nullptr;
+    bool known = false;
+};
+std::vector<DirectTheorem> directTheorems;
+// The test value of `buildEvictionReserveBytes`, or negative for the default.
+int64_t buildEvictionReserveOverride_ = -1;
+// Blocks `evictBuiltBlock` moved to the SSD (seed workers count at once).
+std::atomic<int64_t> builtBlocksEvicted_{ 0 };
 };
 }
 #include "../proof/theorem_publisher.hpp"

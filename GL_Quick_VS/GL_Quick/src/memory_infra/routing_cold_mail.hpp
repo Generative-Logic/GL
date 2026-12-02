@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -226,12 +209,7 @@ namespace gl {
         ///                  absent).
         /// @param iteration Out: the carried witness-generation stamp (-1 when
         ///                  absent or none carried).
-        /// @param fromPremise Optional out: whether the sender marked the
-        ///                  statement a product of its forced disintegration
-        ///                  (false when absent; D-522).
-        void getStatementFlag(int64_t key, int32_t& flagCode,
-            int32_t& iteration, bool* fromPremise = nullptr) const {
-            if (fromPremise != nullptr) *fromPremise = false;
+        void getStatementFlag(int64_t key, int32_t& flagCode, int32_t& iteration) const {
             if (!arenaInited_) {
                 flagCode = kMailStatementFlagNone;
                 iteration = -1;
@@ -246,7 +224,6 @@ namespace gl {
             const int32_t packed = statementFlags_.valueAt(id);
             flagCode = unpackMailStatementFlagCode(packed);
             iteration = unpackMailStatementFlagIteration(packed);
-            if (fromPremise != nullptr) *fromPremise = unpackMailStatementFromPremise(packed);
         }
 
         /// @brief Whether the statements column is empty.

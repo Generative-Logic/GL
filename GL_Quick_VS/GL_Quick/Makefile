@@ -12,7 +12,7 @@
 #   make USE_MIMALLOC=1     # (also pass -DUSE_MIMALLOC and -lmimalloc)
 #
 # A header change recompiles the units that include it, and a changed build
-# configuration (USE_MIMALLOC, USE_CUDA, the compilers or their flags)
+# configuration (USE_MIMALLOC, the compilers or their flags)
 # recompiles every unit, so `make clean` is never needed for a correct build.
 #
 # The Windows build uses MSBuild via the Visual Studio solution and
@@ -41,32 +41,14 @@ ifeq ($(USE_MIMALLOC),1)
   LDFLAGS  += -lmimalloc
 endif
 
-# CUDA Phase 2 route. Default OFF: a plain `make` builds the processor-only
-# binary (no CUDA toolkit needed; selecting the CUDA route on that binary
-# asserts at startup). `make USE_CUDA=1` compiles the two `.cu` translation
-# units with nvcc for the same device targets as the Visual Studio project,
-# defines GL_CUDA for every translation unit, and links the CUDA runtime.
-# Needs the CUDA toolkit (13.x; `CUDA_HOME` defaults to /usr/local/cuda) and
-# an NVIDIA driver on the run host. `main.py --GPU` selects the route.
-USE_CUDA  ?= 0
-CUDA_HOME ?= /usr/local/cuda
-NVCC      ?= $(CUDA_HOME)/bin/nvcc
-CUDA_ARCH ?= -gencode arch=compute_89,code=sm_89 -gencode arch=compute_120,code=sm_120
-
-ifeq ($(USE_CUDA),1)
-  CXXFLAGS += -DGL_CUDA -I$(CUDA_HOME)/include
-  LDFLAGS  += -L$(CUDA_HOME)/lib64 -Wl,-rpath,$(CUDA_HOME)/lib64 -lcudart -ldl
-  CU_SRCS  := $(wildcard src/gpu/*.cu) $(wildcard src/tests/*.cu)
-  CU_OBJS  := $(patsubst src/%.cu,build/%.cu.o,$(CU_SRCS))
-  # nvcc gets the same standard, optimisation level, include path and
-  # preprocessor definitions as the host compiler; host-only warning flags
-  # ride -Xcompiler.
-  NVCCFLAGS := $(CXXSTD) $(OPT) -lineinfo $(INCLUDES) $(filter -D%,$(CXXFLAGS)) $(CUDA_ARCH) -Xcompiler "$(WARN)"
-  CUDA_CONFIG := $(NVCC) $(NVCCFLAGS)
-else
-  CU_OBJS  :=
-  CUDA_CONFIG :=
+# Opt-in NVTX ranges for Nsight Systems profiling (GL_PHASE2_RT=1): set
+# NVTX_INCLUDE to the directory holding nvtx3/ (Nsight Systems ships it under
+# target-linux-x64/nvtx/include) to compile them in (GL_NVTX).
+NVTX_INCLUDE ?=
+ifneq ($(NVTX_INCLUDE),)
+  CXXFLAGS += -DGL_NVTX -I$(NVTX_INCLUDE)
 endif
+LDFLAGS += -ldl
 
 # Header dependencies: every compile also writes `build/<unit>.d`, the
 # project headers the unit includes (`-MP` adds an empty rule per header, so
@@ -74,15 +56,14 @@ endif
 # a header change recompile exactly the units that include it.
 DEPFLAGS := -MMD -MP
 
-# Build configuration: the compilers and their flags, which USE_MIMALLOC and
-# USE_CUDA change, are recorded in `build/config.stamp`. The stamp is
-# rewritten only when they differ from the previous build, and every object
-# and the link depend on it: switching between the processor and the CUDA
-# build, or turning mimalloc on or off, recompiles everything instead of
+# Build configuration: the compiler and its flags, which USE_MIMALLOC
+# changes, are recorded in `build/config.stamp`. The stamp is rewritten only
+# when they differ from the previous build, and every object and the link
+# depend on it: turning mimalloc on or off recompiles everything instead of
 # linking objects compiled for another configuration, while an unchanged
 # configuration leaves every object current.
 CONFIG_STAMP := build/config.stamp
-BUILD_CONFIG := $(CXX) $(CXXFLAGS) | $(LDFLAGS) | $(CUDA_CONFIG)
+BUILD_CONFIG := $(CXX) $(CXXFLAGS) | $(LDFLAGS)
 $(shell mkdir -p build; [ "$$(cat $(CONFIG_STAMP) 2>/dev/null)" = '$(BUILD_CONFIG)' ] || printf '%s\n' '$(BUILD_CONFIG)' > $(CONFIG_STAMP))
 
 # `src/*.cpp` is the production set; `src/infra/*.cpp` is the diagnostic
@@ -90,9 +71,8 @@ $(shell mkdir -p build; [ "$$(cat $(CONFIG_STAMP) 2>/dev/null)" = '$(BUILD_CONFI
 # code the prover calls into but that is operationally independent of
 # the algorithm); `src/memory_infra/*.cpp` is the statification set
 # (static memory hierarchy, paged containers, deload, steward — one
-# component per file); `src/gpu/*.cpp` is the portable host-side GPU projection
-# support (the sealing unit compiles to nothing without GL_CUDA; the CUDA
-# `.cu` translation units join the build only under USE_CUDA=1, see below);
+# component per file); `src/hardware/*.cpp` is the hardware compiler
+# (`--compile-hardware`);
 # `src/tests/*.cpp` is the unit-test harness
 # (test_harness.cpp + test_<module>.cpp), linked into the same
 # `gl_quick` binary so the `--unit-tests` flag in main.cpp can dispatch
@@ -100,7 +80,7 @@ $(shell mkdir -p build; [ "$$(cat $(CONFIG_STAMP) 2>/dev/null)" = '$(BUILD_CONFI
 # the patsubst rewrites `src/...` to `build/...` preserving the relative
 # subdirectory, and the `build/%.o` recipe handles arbitrary depth via
 # the `mkdir -p $(@D)` order-only step inside the recipe.
-SRCS := $(wildcard src/*.cpp) $(wildcard src/compiler/*.cpp) $(wildcard src/proof/*.cpp) $(wildcard src/inference/*.cpp) $(wildcard src/logical_block/*.cpp) $(wildcard src/infra/*.cpp) $(wildcard src/memory_infra/*.cpp) $(wildcard src/gpu/*.cpp) $(wildcard src/tests/*.cpp)
+SRCS := $(wildcard src/*.cpp) $(wildcard src/compiler/*.cpp) $(wildcard src/proof/*.cpp) $(wildcard src/inference/*.cpp) $(wildcard src/logical_block/*.cpp) $(wildcard src/infra/*.cpp) $(wildcard src/memory_infra/*.cpp) $(wildcard src/hardware/*.cpp) $(wildcard src/tests/*.cpp)
 OBJS := $(patsubst src/%.cpp,build/%.o,$(SRCS))
 TARGET := gl_quick
 
@@ -108,16 +88,12 @@ TARGET := gl_quick
 
 all: $(TARGET)
 
-$(TARGET): $(OBJS) $(CU_OBJS) $(CONFIG_STAMP)
-	$(CXX) $(OBJS) $(CU_OBJS) -o $@ $(LDFLAGS)
+$(TARGET): $(OBJS) $(CONFIG_STAMP)
+	$(CXX) $(OBJS) -o $@ $(LDFLAGS)
 
 build/%.o: src/%.cpp $(CONFIG_STAMP) | build
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) -c $< -o $@
-
-build/%.cu.o: src/%.cu $(CONFIG_STAMP) | build
-	@mkdir -p $(@D)
-	$(NVCC) $(NVCCFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -MT $@ -c $< -o $@
 
 build:
 	@mkdir -p build
@@ -126,4 +102,4 @@ clean:
 	@rm -rf build $(TARGET)
 
 # Header dependencies written by the compiles (none before the first build).
--include $(OBJS:.o=.d) $(CU_OBJS:.o=.d)
+-include $(OBJS:.o=.d)

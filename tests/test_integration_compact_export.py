@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Tests for compact-first integration rows in the certificate and the Lean
@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 from proof_export import lean  # noqa: E402
 from proof_export.certificate import _chapter_certificate  # noqa: E402

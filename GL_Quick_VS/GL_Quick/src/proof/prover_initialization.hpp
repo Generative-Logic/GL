@@ -1,28 +1,10 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
-#include "../proof/phase2_backend.hpp"
 #include "../proof/phase2_executor.hpp"
 #include "../proof/proof_barrier.hpp"
 #include "../proof/cached_proof_stack.hpp"
@@ -77,7 +59,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -115,7 +97,6 @@
 #include "../compiler/compilation_reuse.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
-#include "../proof/or_candidate.hpp"
 #include "../proof/variable_copy_detector.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -128,7 +109,6 @@
 #include <optional>
 #include <memory>
 namespace gl { namespace tests { struct ProverInitializationFixture; }
-namespace gpu { class CudaContextWarmup; }
 /// @brief The compiled state of one configuration: the definition registry and
 ///        the reuse state exactly as `ProverInitialization::initialize` leaves
 ///        them after compiling the configured definitions.
@@ -147,10 +127,8 @@ public:
 /// @brief Bind the inputs used to initialize one prover batch.
 /// @details Stores explicit references to the owners; construction does not run initialization.
 /// @param parameters Existing batch state or operation used during initialization.
-/// @param phase2Backend Existing batch state or operation used during initialization.
 /// @param body Existing batch state or operation used during initialization.
 /// @param allMappingsAna Existing batch state or operation used during initialization.
-/// @param allPermutationsAna Existing batch state or operation used during initialization.
 /// @param globalDependencies Existing batch state or operation used during initialization.
 /// @param definitions Existing batch state or operation used during initialization.
 /// @param anchorInfo Existing batch state or operation used during initialization.
@@ -162,9 +140,9 @@ public:
 /// @param compilationPersistence Existing batch state or operation used during initialization.
 /// @param compilationReuse Reuse component whose state a precompiled configuration replaces.
 /// @return Constructed initialization interface.
-ProverInitialization(ProverParameters& parameters, Phase2Backend& phase2Backend, Memory& body, std::map<int64_t, std::vector<std::vector<int> > >& allMappingsAna, std::map<int, std::vector<std::vector<int> > >& allPermutationsAna, Dependencies& globalDependencies, CompiledDefinitionRegistry& definitions, ce::AnchorInfo& anchorInfo, std::string& anchorID_, std::vector<Memory*>& permanentBodies, unsigned& logicalCores, StructuralCompiler& structuralCompiler, SupportingRuleCompiler& supportingRuleCompiler, CompilationPersistence& compilationPersistence, CompilationReuse& compilationReuse);
+ProverInitialization(ProverParameters& parameters, Memory& body, std::map<int64_t, std::vector<std::vector<int> > >& allMappingsAna, Dependencies& globalDependencies, CompiledDefinitionRegistry& definitions, ce::AnchorInfo& anchorInfo, std::string& anchorID_, std::vector<Memory*>& permanentBodies, unsigned& logicalCores, StructuralCompiler& structuralCompiler, SupportingRuleCompiler& supportingRuleCompiler, CompilationPersistence& compilationPersistence, CompilationReuse& compilationReuse);
 /// @brief Initialize the configuration, compiler and memory services for one batch.
-/// @details Executes the existing configuration loads, backend selection, pool
+/// @details Executes the existing configuration loads, phase 2 settings, pool
 /// setup, mapping construction, registry load and rule preparation in their
 /// order. The caller owns every referenced store.
 ///
@@ -175,17 +153,13 @@ ProverInitialization(ProverParameters& parameters, Phase2Backend& phase2Backend,
 /// compiled-registry input, so the installed state is exactly what this
 /// prover's own compile would produce.
 /// @param anchorID Requested anchor configuration.
-/// @param selectedPhase2Backend Optional caller-selected phase-two backend.
 /// @param glBinaryFile Optional compiled-registry input.
 /// @param precompiled Optional recorded compile of the same configuration;
 ///        exclusive with @p glBinaryFile (asserted).
 /// @return No value.
 /// @invariant Runs at the prover construction boundary, before any proof work.
-void initialize(const std::string& anchorID, const std::optional<Phase2Backend>& selectedPhase2Backend, const std::optional<std::filesystem::path>& glBinaryFile, const PrecompiledDefinitions* precompiled);
+void initialize(const std::string& anchorID, const std::optional<std::filesystem::path>& glBinaryFile, const PrecompiledDefinitions* precompiled);
 /// @brief Release the initialization interface.
-/// @details On the CUDA route this waits for the background creation of the
-/// CUDA context that `initialize` started (`gpu::CudaContextWarmup`); it is
-/// defined where that type is complete.
 /// @return No value.
 ~ProverInitialization();
 private:
@@ -196,10 +170,8 @@ private:
 /// @return Existing mapping table indexed by packed domain and target sizes.
 static std::map<int64_t, std::vector<std::vector<int>>> generateAllMappings(int n, int m);
 ProverParameters& parameters;
-Phase2Backend& phase2Backend;
 Memory& body;
 std::map<int64_t, std::vector<std::vector<int> > >& allMappingsAna;
-std::map<int, std::vector<std::vector<int> > >& allPermutationsAna;
 Dependencies& globalDependencies;
 CompiledDefinitionRegistry& definitions;
 ce::AnchorInfo& anchorInfo;
@@ -210,10 +182,5 @@ StructuralCompiler& structuralCompiler;
 SupportingRuleCompiler& supportingRuleCompiler;
 CompilationPersistence& compilationPersistence;
 CompilationReuse& compilationReuse;
-#ifdef GL_CUDA
-// Started by `initialize` on the CUDA route: creates the CUDA context while the
-// batch sets up, so the first CUDA phase-two pass does not wait for it.
-std::unique_ptr<gpu::CudaContextWarmup> cudaContextWarmup;
-#endif
 }; }
 

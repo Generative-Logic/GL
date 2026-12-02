@@ -1,0 +1,116 @@
+/* Generative Logic : A deterministic reasoning and knowledge generation engine.
+ Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
+#pragma once
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include "../compiler.hpp"
+#include "../parameters.hpp"
+#include "../memory_infra/str_ops.hpp"
+
+namespace gl {
+
+/// @brief The input and output slots of an atom over an operation at one of
+///        the listed anchor positions.
+///
+/// @details
+/// An operator atom such as `(in3[a,b,c,op])` states `a op b = c`. The atom
+/// qualifies when its configuration has the two-input operation shape
+/// (`ce::twoInputOperationSlot`) and the argument in its operation slot is
+/// the block's anchor argument at a position in @p positions. The caller
+/// chooses the list: the operators the batch declares cancellative
+/// (`ProverParameters::cancellativeAnchorPositions`, through
+/// `cancellativeOperationSlots`) or the declared commutative operators whose
+/// law is in force (`ProverParameters::commutativeLawPositions`). Any other
+/// atom, and every atom when the list is empty, does not qualify; that is a
+/// defined answer, not a failure.
+///
+/// The slots come from the configuration, so the caller reads the atom's two
+/// inputs and its output at the same indices in every atom of that operator.
+///
+/// @param cfg          The atom's operator configuration.
+/// @param args         The atom's argument spans.
+/// @param argN         Their count; equals the configured arity (asserted).
+/// @param anchorArgs   The block's anchor argument spans
+///                     (`ScopeSyntax::anchorArgumentSpans`).
+/// @param anchorN      Their count.
+/// @param positions    The listed anchor positions, 1-based, ascending.
+/// @param positionN    Their count; 0 when nothing is listed.
+/// @param firstInput   Receives the first input slot when the atom qualifies.
+/// @param secondInput  Receives the second input slot when the atom qualifies.
+/// @param output       Receives the output slot when the atom qualifies.
+/// @return `true` iff the atom is over an operation at a listed anchor
+///         position; the three slots are untouched otherwise.
+/// @invariant Pure; allocates and mints nothing.
+/// @see cancellativeOperationSlots, ce::twoInputOperationSlot,
+///      AdmissionMemory::witnessValueKnownAtScope.
+inline bool declaredOperationSlots(const ce::CoreExpressionConfig& cfg,
+        const StrSpan* args, int32_t argN, const StrSpan* anchorArgs, int32_t anchorN,
+        const int16_t* positions, int32_t positionN, int32_t& firstInput, int32_t& secondInput,
+        int32_t& output) {
+    assert(argN == cfg.arity && "declaredOperationSlots: arguments disagree with the configuration");
+    if (positionN == 0) return false;
+    int operation = -1;
+    if (!ce::twoInputOperationSlot(cfg.arity, cfg.inputIndices.data(),
+            static_cast<int>(cfg.inputIndices.size()), cfg.outputIndices.data(),
+            static_cast<int>(cfg.outputIndices.size()), operation))
+        return false;
+    for (int32_t p = 0; p < anchorN; ++p) {
+        if (!equalSpans(anchorArgs[p], args[operation])) continue;
+        if (!std::binary_search(positions, positions + positionN, static_cast<int16_t>(p + 1)))
+            continue;
+        firstInput = cfg.inputIndices[0];
+        secondInput = cfg.inputIndices[1];
+        output = cfg.outputIndices[0];
+        return true;
+    }
+    return false;
+}
+
+/// @brief The input and output slots of an atom over an operation the batch
+///        declares cancellative.
+///
+/// @details
+/// An operator atom such as `(in3[a,b,c,op])` states `a op b = c`. When the
+/// operation is declared cancellative (`parameters.cancellative_operators`,
+/// resolved to anchor positions in `ProverParameters::cancellativeAnchorPositions`),
+/// the output and either input determine the other input. The atom
+/// qualifies when its configuration has the two-input operation shape
+/// (`ce::twoInputOperationSlot`) and the argument in its operation slot is
+/// the block's anchor argument at a declared cancellative position
+/// (`declaredOperationSlots` over that list). Any other atom, and every atom
+/// of a batch that declares no cancellative operation, does not qualify;
+/// that is a defined answer, not a failure.
+///
+/// Shared by the known witness value check
+/// (`AdmissionMemory::witnessValueKnownAtScope`, D-680) and the identity of
+/// `_if_` scopes (`IfScopeIdentity::sameInstance`, D-724).
+///
+/// @param cfg          The atom's operator configuration.
+/// @param args         The atom's argument spans.
+/// @param argN         Their count; equals the configured arity (asserted).
+/// @param anchorArgs   The block's anchor argument spans
+///                     (`ScopeSyntax::anchorArgumentSpans`).
+/// @param anchorN      Their count.
+/// @param parameters   The batch's prover parameters.
+/// @param firstInput   Receives the first input slot when the atom qualifies.
+/// @param secondInput  Receives the second input slot when the atom qualifies.
+/// @param output       Receives the output slot when the atom qualifies.
+/// @return `true` iff the atom is over a declared cancellative operation;
+///         the three slots are untouched otherwise.
+/// @invariant Pure; allocates and mints nothing.
+/// @see declaredOperationSlots, ce::twoInputOperationSlot,
+///      AdmissionMemory::witnessValueKnownAtScope.
+inline bool cancellativeOperationSlots(const ce::CoreExpressionConfig& cfg,
+        const StrSpan* args, int32_t argN, const StrSpan* anchorArgs, int32_t anchorN,
+        const ProverParameters& parameters, int32_t& firstInput, int32_t& secondInput,
+        int32_t& output) {
+    return declaredOperationSlots(cfg, args, argN, anchorArgs, anchorN,
+        parameters.cancellativeAnchorPositions, parameters.cancellativeAnchorPositionCount,
+        firstInput, secondInput, output);
+}
+
+}

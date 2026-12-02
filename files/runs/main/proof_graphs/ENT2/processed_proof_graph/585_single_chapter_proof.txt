@@ -1,0 +1,23 @@
+(coprime[N,i0,s,*,p,m])	main	validity name	(in2[i0,y,s])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])
+(in2[i0,y,s])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	equality1	(in2[i0,i1,s])	main	(=[i1,y])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])
+(=[i1,y])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	symmetry of equality	(=[y,i1])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])
+(=[y,i1])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p̃](prime[N,+,*,i1,i2,p̃])(>[m̃]!(preorder[N,*,p̃,m̃])(>[ñ](preorder[N,*,ñ,p̃])(>[](preorder[N,*,ñ,m̃])(=[ñ,i1]))))))	main	!(preorder[N,*,p,m])	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,*,y,m])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	(preorder[N,*,y,p])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	(prime[N,+,*,i1,i2,p])	main
+(preorder[N,*,y,m])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(preorder[N,*,b̃,c̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,y,m,*])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])
+(in3[a,y,m,*])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(in3[b̃,ã,c̃,*])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[y,a,m,*])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])
+(in3[y,a,m,*])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	premise element	(>[y](in[y,N])(>[b](in3[y,b,p,*])(>[a](in3[y,a,m,*])(in2[i0,y,s]))))_integration_goal	main
+(preorder[N,*,y,p])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(preorder[N,*,b̃,c̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[b,y,p,*])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])
+(in3[b,y,p,*])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(in3[b̃,ã,c̃,*])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[y,b,p,*])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])
+(in3[y,b,p,*])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	premise element	(>[y](in[y,N])(>[b](in3[y,b,p,*])(>[a](in3[y,a,m,*])(in2[i0,y,s]))))_integration_goal	main
+(in[y,N])	main_boundary_(coprime[N,i0,s,*,p,m])_subproof_(coprime[N,i0,s,*,p,m])	premise element	(>[y](in[y,N])(>[b](in3[y,b,p,*])(>[a](in3[y,a,m,*])(in2[i0,y,s]))))_integration_goal	main
+(>[y](in[y,N])(>[b](in3[y,b,p,*])(>[a](in3[y,a,m,*])(in2[i0,y,s]))))_integration_goal	main	expansion for integration	(coprime[N,i0,s,*,p,m])_integration_goal	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[p](prime[N,+,*,i1,i2,p])(>[m]!(preorder[N,*,p,m])(>[n](preorder[N,*,n,p])(>[](preorder[N,*,n,m])(=[n,i1]))))))	main	theorem
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[](NaturalNumbers[N,i0,s,+,*])(>[](in2[i0,i1,s])(AnchorPeano[N,i0,s,+,*,i1])))	main	(NaturalNumbers[N,i0,s,+,*])	main	(in2[i0,i1,s])	main
+(>[](NaturalNumbers[N,i0,s,+,*])(>[](in2[i0,i1,s])(AnchorPeano[N,i0,s,+,*,i1])))	main	expansion	(implication36[N,i0,s,+,*,i1])	main
+(implication36[N,i0,s,+,*,i1])	main	reformulation for integration and	(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))_integration_goal	main
+(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))_integration_goal	main	expansion for integration	(AnchorPeano[N,i0,s,+,*,i1])_integration_goal	main
+!(preorder[N,*,p,m])	main	task formulation
+(prime[N,+,*,i1,i2,p])	main	task formulation
+(in2[i0,i1,s])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(NaturalNumbers[N,i0,s,+,*])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

@@ -1,0 +1,19 @@
+(=[p,y])	main	implication	(>[x̃](in[x̃,X])(>[ỹ](in2[x̃,ỹ,g])(>[z̃](in2[x̃,z̃,g])(=[ỹ,z̃]))))	main	(in2[i0,p,g])	main	(in2[i0,y,g])	main	(in[i0,X])	main
+(in[i0,X])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(in[x̃,X]))	main	(in2[i0,p,g])	main
+(in2[i0,y,g])	main	implication	(>[ỹ](in2[i0,ỹ,f])(in2[i0,ỹ,g]))	main	(in2[i0,y,f])	main
+(>[x̃](in[x̃,X])(>[ỹ](in2[x̃,ỹ,g])(>[z̃](in2[x̃,z̃,g])(=[ỹ,z̃]))))	main	expansion	(implication7[X,g])	main
+(implication7[X,g])	main	disintegration	(&(&(&(implication0[g,X])(implication1[g,N]))(implication6[X,N,g]))(implication7[X,g]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(in[x̃,X]))	main	expansion	(implication0[g,X])	main
+(implication0[g,X])	main	disintegration	(&(&(&(implication0[g,X])(implication1[g,N]))(implication6[X,N,g]))(implication7[X,g]))	main
+(&(&(&(implication0[g,X])(implication1[g,N]))(implication6[X,N,g]))(implication7[X,g]))	main	expansion	(fXY[g,X,N])	main
+(fXY[g,X,N])	main	disintegration	!(>[g](fXY[g,X,N])!(and0[i0,f,g,i0,p,X,s,*]))	main
+(in2[i0,p,g])	main	disintegration	(&(&(implication58[i0,f,g])(in2[i0,p,g]))(implication59[X,s,g,f,*]))	main
+(>[ỹ](in2[i0,ỹ,f])(in2[i0,ỹ,g]))	main	expansion	(implication58[i0,f,g])	main
+(implication58[i0,f,g])	main	disintegration	(&(&(implication58[i0,f,g])(in2[i0,p,g]))(implication59[X,s,g,f,*]))	main
+(&(&(implication58[i0,f,g])(in2[i0,p,g]))(implication59[X,s,g,f,*]))	main	expansion	(and0[i0,f,g,i0,p,X,s,*])	main
+(and0[i0,f,g,i0,p,X,s,*])	main	disintegration	!(>[g](fXY[g,X,N])!(and0[i0,f,g,i0,p,X,s,*]))	main
+!(>[g](fXY[g,X,N])!(and0[i0,f,g,i0,p,X,s,*]))	main	expansion	(existence2[X,N,i0,f,i0,p,s,*])	main
+(existence2[X,N,i0,f,i0,p,s,*])	main	disintegration	!(>[X](interval[N,+,i0,i0,X])!(existence2[X,N,i0,f,i0,p,s,*]))	main
+!(>[X](interval[N,+,i0,i0,X])!(existence2[X,N,i0,f,i0,p,s,*]))	main	expansion	(fold[N,s,+,*,f,i0,i0,p])	main
+(in2[i0,y,f])	main	task formulation
+(fold[N,s,+,*,f,i0,i0,p])	main	task formulation

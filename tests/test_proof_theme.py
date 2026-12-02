@@ -7,7 +7,8 @@ from pathlib import Path
 import proof_theme
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGE_SOURCES = ("generate_full_proof_graph.py", "proof_reader_html.py", "lean_pages.py")
+PAGE_SOURCES = ("python/generate_full_proof_graph.py", "python/proof_reader_html.py", "python/lean_pages.py",
+                "python/tree_books.py")
 
 
 def _definitions(css: str) -> set:

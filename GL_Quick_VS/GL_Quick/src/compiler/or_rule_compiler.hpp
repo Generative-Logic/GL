@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "compiled_definition_registry.hpp"
@@ -51,13 +34,14 @@ OrRuleCompiler(CompiledDefinitionRegistry& definitions, CompilationReuse& compil
         /// The registry-dedup-then-mint block of every or-operator mint
         /// (D-268), one or per canonical body (I-323,
         /// D-556). The canonical key of
-        /// @p elems (`CompilationReuse::canonicalReuseKey`: disjunct order
-        /// and `u_` numbering do not matter) finds a public or first, else
+        /// @p elems (`CompilationReuse::registryReuseKey`: disjunct order
+        /// and `u_` numbering do not matter; an or keeps the spelling of its
+        /// disjuncts) finds a public or first, else
         /// the numbered or registered under that body at its mint, its
         /// compilation or its binary load. The retained or may store its
         /// leaves in another order, so a reuse returns its signature's
-        /// argument permutation and records the ordered list for
-        /// `CompilationReuse::compiledOrByElements`. A miss mints
+        /// argument permutation and records the ordered list
+        /// (`CompilationReuse::rememberOrReuse`). A miss mints
         /// `or<orCounter>` with the canonical `(or<N>[u_1,..,u_arity])`
         /// signature, registers `compiledExpressions` (entity resolution),
         /// `coreExpressionMap` (expansion / disintegration) and its canonical
@@ -271,10 +255,14 @@ private:
         /// order), so list position `k + n` is the disintegrator's n-th
         /// emission. Per subset: the survivors in parent order are
         /// `u_`-renumbered (`renumberULeaves`, which also reports the parent
-        /// tokens in first-appearance order) and resolved through
-        /// `compiledOrByElements` — a miss asserts (I-185: the closure is
-        /// registered before this runs); the head is
-        /// `(reducedName[parent tokens in that order])`, the premises the
+        /// tokens in first-appearance order) and resolved by their canonical
+        /// body through `findOrMintOrOperator` — nothing is minted there, a
+        /// mint asserts (I-185: the closure registered every canonical body
+        /// before this runs). The reduced or may store the survivors in
+        /// another order or numbering (a reduction registered first by
+        /// another or that shares these leaves), so its argument permutation
+        /// orders the head: `(reducedName[parent tokens in its signature
+        /// order])`, the premises the
         /// excluded leaves negated in parent order; the chain is compiled like
         /// a K-rule (`reconstructImplicationFullBind` →
         /// `compileImplicationToCompact` → `prefixArgumentsWithU`).

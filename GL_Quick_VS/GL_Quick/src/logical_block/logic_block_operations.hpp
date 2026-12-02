@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../logical_block/statement_arrivals.hpp"
 #include "../project_paths.hpp"
@@ -39,7 +22,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -62,6 +45,7 @@
 #include "../logical_block/equivalence_span_pair.hpp"
 #include "../logical_block/equivalence_rewrite.hpp"
 #include "../logical_block/admission_policy.hpp"
+#include "../logical_block/if_scope_identity.hpp"
 #include "../logical_block/scope_type_resolver.hpp"
 #include "../logical_block/canonicalizer.hpp"
 #include "../logical_block/canonical_template_matcher.hpp"
@@ -125,8 +109,6 @@ public:
 /// @brief Bind inputs for logic block operations.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param blockIdentity Borrowed LogicBlockIdentity interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
-/// @param contradictionTable Borrowed std::vector interface or state; must outlive this component.
 /// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
 /// @param rejectedSources Borrowed RejectedSourceMemory interface or state; must outlive this component.
 /// @param blockMailProcessor Borrowed BlockMailProcessor interface or state; must outlive this component.
@@ -142,10 +124,11 @@ public:
 /// @param watchProcessor Borrowed WatchProcessor interface or state; must outlive this component.
 /// @param contradictionDemand Borrowed ContradictionDemand (the contradiction-scope demand drain of step 4b); must outlive this component.
 /// @param rejectedSourceReplay Borrowed RejectedSourceReplay (the demand-built OR event drain of step 4b); must outlive this component.
+/// @param ifScopeIdentity Borrowed IfScopeIdentity (the end-of-burst wipe of the smaller of two identical `_if_` scopes, D-724); must outlive this component.
 /// @param phase13TimingRows Borrowed per-worker timing storage, available when detailed phase timing is enabled.
 /// @param phase13TimingWorkers Borrowed unsigned interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-LogicBlockOperations(LogicBlockIdentity& blockIdentity, const bool& ceFilteringActive, std::vector<ContradictionItem>& contradictionTable, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, BlockMailProcessor& blockMailProcessor, CaseProcessor& caseProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, GoalProcessor& goalProcessor, ImplicationSubproofs& implicationSubproofs, InductionUsefulness& inductionUsefulness, OrImplicationProcessor& orImplicationProcessor, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor, ContradictionDemand& contradictionDemand, RejectedSourceReplay& rejectedSourceReplay
+LogicBlockOperations(LogicBlockIdentity& blockIdentity, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, BlockMailProcessor& blockMailProcessor, CaseProcessor& caseProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, GoalProcessor& goalProcessor, ImplicationSubproofs& implicationSubproofs, InductionUsefulness& inductionUsefulness, OrImplicationProcessor& orImplicationProcessor, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor, ContradictionDemand& contradictionDemand, RejectedSourceReplay& rejectedSourceReplay, const IfScopeIdentity& ifScopeIdentity
 #if PHASE13_DEEP_TIMING
 , int64_t*& phase13TimingRows
 #endif
@@ -242,12 +225,7 @@ public:
         ///     call 1 (one-step delay).
         ///
         /// @details
-        /// In counterexample mode, checks existing registered contradictions and
-        /// completed internal-mail heads against the loaded main-scope facts,
-        /// then returns. Mail, equivalence classes, goals and all other pipeline
-        /// stages are untouched in that mode; each clone ends after one burst.
-        ///
-        /// In ordinary mode, consolidates the absorb pipeline into a
+        /// Consolidates the absorb pipeline into a
         /// single reusable entry point. The two-mail input shape lets
         /// the caller choose between same-iteration (zero-delay) and
         /// cross-iteration (one-step-delay) routing for discharge
@@ -265,14 +243,14 @@ public:
         ///    with `status = 3` (each entry additionally staged into
         ///    `externalStatements` and `intExternalStatements` so the
         ///    burst's request generation sees the freshly-arrived rules
-        ///    and facts as workingMemory-eligible — `vName == "main"`
+        ///    and facts as mailed-pool-eligible — `vName == "main"`
         ///    asserted per element, [I-26](../../docs/30_invariants.md#i-26));
         ///    merge `externalMailIn->expandedImplications` into
         ///    `body.expandedImplications`.
         /// 2. **Absorb internal mail**: same four-step recipe but with
         ///    `status = 1` (no `intExternalStatements` staging — the
         ///    internal channel is integration-revival traffic, not a
-        ///    workingMemory feed).
+        ///    mailed-pool feed).
         /// 3. **Clear the internal channel** (`internalMailIn`). Clear
         ///    placement is **after drain, before** apply/discharge/fillMailOut
         ///    so any subsequent write to `internalMailOut` survives — this is
@@ -287,6 +265,15 @@ public:
         ///    publication. One explicit equivalence-class
         ///    application pass over the freshly-populated
         ///    `intLocalEncodedStatementsDelta`.
+        /// 4c. `dischargeContradiction(body, coreId)` — the main-scope
+        ///    contradiction sweep. A call whose sweep registers a primed
+        ///    contradiction block's contradiction ends here: it releases the
+        ///    phase-3 exclusion context and returns, steps 5 to 8 do not run,
+        ///    and the block does no further work
+        ///    (D-816); the barrier
+        ///    discharge of the burst empties what those steps would have
+        ///    consumed. A block whose contradiction is already registered
+        ///    never enters (asserted at entry).
         /// 5. `dischargeToBeProved(body, coreId, internalMailOut)` —
         ///    `toBeProved` closure pass. Discharge's two parent-scope
         ///    emission sites (OR-integration + NotOrScope) write to
@@ -295,11 +282,12 @@ public:
         ///    population from the same delta with `main` +
         ///    `allowedForMail` gates.
         /// 7. Clear `body.changedClassesThisStep` — the SOLE clear of the
-        ///    delta tracker anywhere in the pipeline. Every entry present
+        ///    delta tracker outside the barrier discharge. Every entry present
         ///    here was consumed by this call's `applyEquiClasses` / deferred
-        ///    cleanup sweep / recursion-products closure, except a class
-        ///    minted by `dischargeContradiction`'s head deposit — whose LB
-        ///    is deactivated in the same act and so has no future consumer.
+        ///    cleanup sweep / recursion-products closure. A call that
+        ///    registered a contradiction returned at step 4c; its entries die
+        ///    with the block at the barrier discharge, which empties the
+        ///    tracker of a block that never applies classes again.
         ///    Deltas minted OUTSIDE any `standardProcessing` call (LB
         ///    seeding, post-join barrier deposits) are cleared nowhere else
         ///    and survive to the next call's `applyEquiClasses` Pass 1.
@@ -360,7 +348,7 @@ private:
         /// induction implication's premise cursors (the two mint sites:
         /// `updateAdmissionMapRecursion`'s output substitution and
         /// `isAdmitted`'s cursor-witness admission). The marker-capture purity
-        /// gate in `checkLocalEncodedMemoryStatic` stages admission demand only
+        /// gate in `HashRuleEvaluator::fireRuleRecord` stages admission demand only
         /// on requests whose iteration-bearing premise arguments are all
         /// products of recursion. A name PROVEN EQUAL to a product of
         /// recursion denotes the same value, so demand built on it is anchored
@@ -389,7 +377,7 @@ private:
         ///            guarded by a `contains` probe — the cold set's insertion
         ///            order is a pure function of the step's class state
         ///            (deterministic deload bytes).
-        /// @see `checkLocalEncodedMemoryStatic` — the purity-gate consumer.
+        /// @see `HashRuleEvaluator::fireRuleRecord` — the purity-gate consumer.
 void enrichProductsOfRecursionFromChangedClasses(Memory& mb);
 
 private:
@@ -397,9 +385,7 @@ private:
 //#pragma optimize("", off)
 
 // The hash-engine bodies live in memory.cpp: addToHashMemory(),
-// makeNormalizedKeysForAdmission(), lessByName(), lessByOriginal(),
-// filterIntEncodedStatements(), generateEncodedRequestsStatic(), and
-// checkLocalEncodedMemoryStatic().
+// makeNormalizedKeysForAdmission(), lessByName() and lessByOriginal().
 
 // ========================================================================
 // Static pipeline: IntEncodedExpr-based, zero-alloc request generation
@@ -463,8 +449,6 @@ void reactToHypo(Memory& mb);
 private:
 
 LogicBlockIdentity& blockIdentity;
-const bool& ceFilteringActive;
-std::vector<ContradictionItem>& contradictionTable;
 const ProverParameters& parameters;
 RejectedSourceMemory& rejectedSources;
 BlockMailProcessor& blockMailProcessor;
@@ -480,6 +464,7 @@ UnaryIntegrationProcessor& unaryIntegrationProcessor;
 WatchProcessor& watchProcessor;
 ContradictionDemand& contradictionDemand;
 RejectedSourceReplay& rejectedSourceReplay;
+const IfScopeIdentity& ifScopeIdentity;
 #if PHASE13_DEEP_TIMING
 int64_t*& phase13TimingRows;
 #endif
@@ -688,12 +673,7 @@ inline bool LogicBlockOperations::parseHypoScopeVars(const StrSpan& validityName
         ///     call 1 (one-step delay).
         ///
         /// @details
-        /// In counterexample mode, checks existing registered contradictions and
-        /// completed internal-mail heads against the loaded main-scope facts,
-        /// then returns. Mail, equivalence classes, goals and all other pipeline
-        /// stages are untouched in that mode; each clone ends after one burst.
-        ///
-        /// In ordinary mode, consolidates the absorb pipeline into a
+        /// Consolidates the absorb pipeline into a
         /// single reusable entry point. The two-mail input shape lets
         /// the caller choose between same-iteration (zero-delay) and
         /// cross-iteration (one-step-delay) routing for discharge
@@ -711,14 +691,14 @@ inline bool LogicBlockOperations::parseHypoScopeVars(const StrSpan& validityName
         ///    with `status = 3` (each entry additionally staged into
         ///    `externalStatements` and `intExternalStatements` so the
         ///    burst's request generation sees the freshly-arrived rules
-        ///    and facts as workingMemory-eligible — `vName == "main"`
+        ///    and facts as mailed-pool-eligible — `vName == "main"`
         ///    asserted per element, [I-26](../../docs/30_invariants.md#i-26));
         ///    merge `externalMailIn->expandedImplications` into
         ///    `body.expandedImplications`.
         /// 2. **Absorb internal mail**: same four-step recipe but with
         ///    `status = 1` (no `intExternalStatements` staging — the
         ///    internal channel is integration-revival traffic, not a
-        ///    workingMemory feed).
+        ///    mailed-pool feed).
         /// 3. **Clear the internal channel** (`internalMailIn`). Clear
         ///    placement is **after drain, before** apply/discharge/fillMailOut
         ///    so any subsequent write to `internalMailOut` survives — this is
@@ -733,6 +713,15 @@ inline bool LogicBlockOperations::parseHypoScopeVars(const StrSpan& validityName
         ///    publication. One explicit equivalence-class
         ///    application pass over the freshly-populated
         ///    `intLocalEncodedStatementsDelta`.
+        /// 4c. `dischargeContradiction(body, coreId)` — the main-scope
+        ///    contradiction sweep. A call whose sweep registers a primed
+        ///    contradiction block's contradiction ends here: it releases the
+        ///    phase-3 exclusion context and returns, steps 5 to 8 do not run,
+        ///    and the block does no further work
+        ///    (D-816); the barrier
+        ///    discharge of the burst empties what those steps would have
+        ///    consumed. A block whose contradiction is already registered
+        ///    never enters (asserted at entry).
         /// 5. `dischargeToBeProved(body, coreId, internalMailOut)` —
         ///    `toBeProved` closure pass. Discharge's two parent-scope
         ///    emission sites (OR-integration + NotOrScope) write to
@@ -741,11 +730,12 @@ inline bool LogicBlockOperations::parseHypoScopeVars(const StrSpan& validityName
         ///    population from the same delta with `main` +
         ///    `allowedForMail` gates.
         /// 7. Clear `body.changedClassesThisStep` — the SOLE clear of the
-        ///    delta tracker anywhere in the pipeline. Every entry present
+        ///    delta tracker outside the barrier discharge. Every entry present
         ///    here was consumed by this call's `applyEquiClasses` / deferred
-        ///    cleanup sweep / recursion-products closure, except a class
-        ///    minted by `dischargeContradiction`'s head deposit — whose LB
-        ///    is deactivated in the same act and so has no future consumer.
+        ///    cleanup sweep / recursion-products closure. A call that
+        ///    registered a contradiction returned at step 4c; its entries die
+        ///    with the block at the barrier discharge, which empties the
+        ///    tracker of a block that never applies classes again.
         ///    Deltas minted OUTSIDE any `standardProcessing` call (LB
         ///    seeding, post-join barrier deposits) are cleared nowhere else
         ///    and survive to the next call's `applyEquiClasses` Pass 1.
@@ -795,37 +785,11 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                        ColdMail& internalMailIn,
                                        ColdMail& internalMailOut,
                                        int coreId) {
-            if (ceFilteringActive) {
-                assert(memoryBlock.contradictionIndex >= 0);
-                assert(static_cast<std::size_t>(memoryBlock.contradictionIndex)
-                    < contradictionTable.size());
-                assert(!memoryBlock.primedForContradiction && !memoryBlock.isPartOfRecursion);
-                watchProcessor.materializeWatchHits(memoryBlock, coreId);
-                if (memoryBlock.isActive) orImplicationProcessor.drainOrImplications(memoryBlock, internalMailIn);
-                goalProcessor.dischargeContradiction(memoryBlock, coreId);
-                // Completed heads are in the internal channel, before any absorb.
-                // CE only checks a main-scope head against the loaded main facts.
-                const unsigned slot = coreId >= 0 ? static_cast<unsigned>(coreId)
-                    : scratchArenas().slotCount() - 1;
-                ScratchArena& arena = scratchArenas().forSlot(slot);
-                for (int32_t row = 1; memoryBlock.isActive
-                    && row <= internalMailIn.statements_.count(); ++row) {
-                    const StrSpan key = internalMailIn.statements_.keyAt(row);
-                    assert(key.len >= 12 && "IntMailStatementKey blob truncated");
-                    int32_t originalId, validityId;
-                    std::memcpy(&originalId, key.ptr, sizeof(originalId));
-                    std::memcpy(&validityId, key.ptr + 4, sizeof(validityId));
-                    if (validityId != NameMap::MAIN_ID) continue;
-                    ScratchScope rowScope(arena);
-                    const StrSpan head = memoryBlock.nameMap.decodeView(originalId);
-                    const NameId opposite = memoryBlock.nameMap.lookup(gl::DefinitionExpansion::negateScratch(arena, head));
-                    if (memoryBlock.intKnownStatements.find(
-                        StatementKey{opposite, NameMap::MAIN_ID}) == nullptr) continue;
-                    contradictionTable[memoryBlock.contradictionIndex].successful = true;
-                    memoryBlock.isActive = false;
-                }
-                return;
-            }
+            // A registered contradiction block does no further work
+            // (D-816): its registering call
+            // returns after the contradiction sweep, and phase 3 skips it.
+            assert(!memoryBlock.contradictionRegistered()
+                && "standardProcessing: a contradiction block whose contradiction is registered does no further work");
 #if PHASE13_DEEP_TIMING
             const auto recordPhase13Detail =
                 [this, coreId](Phase13TimingSlot slot,
@@ -1516,7 +1480,6 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                 bool orSourceSig = false;
                                 bool forcedSig = false;
                                 bool premiseOrdisSig = false;
-                                bool fromPremiseSig = false;
                                 int32_t itSig = -1;
                                 int32_t integrationDepthSig = -1;
                                 int stmtStatus = status;
@@ -1554,7 +1517,7 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                         int32_t flagIter = -1;
                                         mail.getStatementFlag(
                                             packOriginKey(kOrig, kVal),
-                                            flagCode, flagIter, &fromPremiseSig);
+                                            flagCode, flagIter);
                                         if (flagCode ==
                                             kMailStatementFlagExternalDisintegrate) {
                                             stmtStatus = 5;
@@ -1616,22 +1579,6 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                                     &registered, rhSig, &internalMailOut, replayKinds,
                                     replayKinds != 0 ? integrationDepthSig : -1,
                                     /*integrationPremise=*/false, /*conjecturePremise=*/premiseOrdisSig);
-                                // A product of an ancestor's forced
-                                // disintegration joins this block's list as it
-                                // arrived, whether or not the block knew it
-                                // already, and in the form the door registered
-                                // (D-522).
-                                if (fromPremiseSig) {
-                                    const NameId arrivalId = memoryBlock.nameMap.lookup(StrSpan(statement));
-                                    const NameId arrivalScope = memoryBlock.nameMap.lookup(vName);
-                                    assert(arrivalId != 0 && arrivalScope != 0
-                                        && "standardProcessing: the door encodes every arrival");
-                                    memoryBlock.lbMemory.forcedProducts.mint(
-                                        packStatementKey(arrivalId, arrivalScope));
-                                    if (registered.originalId != 0)
-                                        memoryBlock.lbMemory.forcedProducts.mint(
-                                            packStatementKey(registered.originalId, registered.validityId));
-                                }
                                 if (orSourceSig) {
                                     const NameId scope = memoryBlock.nameMap.lookup(vName);
                                     assert(scope != 0);
@@ -1641,7 +1588,7 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
 
                                 // External-mail staging — enables request
                                 // generation to see freshly-arrived rules and
-                                // facts as workingMemory-eligible. I-26
+                                // facts as mailed-pool-eligible. I-26
                                 // (routing-channel main-only) asserted per item.
                                 // Staged in the door's CANONICAL form; two raw
                                 // arrivals collapsing to one canonical row
@@ -1757,7 +1704,9 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
 #if PHASE13_DEEP_TIMING
             const auto reactToHypothesisStarted = std::chrono::steady_clock::now();
 #endif
-            { RT_SCOPE_HERE("REACT_TO_HYPO");
+            // The hypothesis scopes and their copies exist only in a hash
+            // batch (D-863).
+            if (parameters.inference_engine == InferenceEngine::hash) { RT_SCOPE_HERE("REACT_TO_HYPO");
                 this->reactToHypo(memoryBlock);
             } // RT_SCOPE REACT_TO_HYPO
 #if PHASE13_DEEP_TIMING
@@ -1774,7 +1723,7 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
             {
                 RT_SCOPE_HERE("SP_APPLY_EQUI_CLASSES");
                 equivalenceProcessor.applyEquiClasses(memoryBlock);
-                unaryIntegrationProcessor.drainUnaryComposition(memoryBlock);
+                unaryIntegrationProcessor.drainUnaryComposition(memoryBlock, internalMailOut);
                 unaryIntegrationProcessor.transferUnaryIntegrationDemands(memoryBlock);
             }
 #if PHASE13_DEEP_TIMING
@@ -1890,6 +1839,20 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
 #if PHASE13_DEEP_TIMING
             recordPhase13Detail(Phase13TimingSlot::dischargeContradiction,
                                 dischargeContradictionStarted);
+#endif
+            // The sweep has just registered this contradiction block's
+            // contradiction (the entry assert excludes an earlier one): the
+            // theorem record is sealed and the history is complete, so the
+            // block does no further work
+            // (D-816). The call only releases
+            // the phase-3 exclusion context, which its scope cleanup would
+            // have released; the barrier discharge of this burst empties what
+            // the skipped steps leave.
+            if (memoryBlock.contradictionRegistered()) {
+                memoryBlock.phase3IgnoredOrRoots = nullptr;
+                return;
+            }
+#if PHASE13_DEEP_TIMING
             const auto dischargeToBeProvedStarted =
                 std::chrono::steady_clock::now();
 #endif
@@ -2083,6 +2046,15 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                     implicationSubproofs.retireSettledImplicationSubproofs(memoryBlock);
                 }
 
+                // Refuted OR-integration cases: a case whose own disjunct is
+                // refuted at its parent scope can close only through a
+                // contradiction its sibling cases reach directly; it joins
+                // the wipe drain below (D-789).
+                {
+                    RT_SCOPE_HERE("RETIRE_REFUTED_OR_INTEGRATION_CASES");
+                    caseProcessor.retireRefutedOrIntegrationCases(memoryBlock);
+                }
+
                 // Duplicate OR-integration families: of two open families under
                 // one parent whose ORs became class-equal after both opened, the
                 // one with the most statements survives; the others' cases join
@@ -2090,6 +2062,16 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
                 {
                     RT_SCOPE_HERE("RETIRE_DUPLICATE_OR_INTEGRATION_FAMILIES");
                     caseProcessor.retireDuplicateOrIntegrationFamilies(memoryBlock);
+                }
+
+                // Identical `_if_` scopes: of two open scopes of one firing
+                // scope that name the same hypothesis instance up to the
+                // classes there, the one with the most statements survives;
+                // the others join the wipe drain below
+                // (D-724).
+                {
+                    RT_SCOPE_HERE("RETIRE_DUPLICATE_IF_SCOPES");
+                    ifScopeIdentity.retireDuplicateIfScopes(memoryBlock);
                 }
 
                 // Induction trees whose hypothesis fired in a leaf this burst
@@ -2192,7 +2174,7 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
         /// induction implication's premise cursors (the two mint sites:
         /// `updateAdmissionMapRecursion`'s output substitution and
         /// `isAdmitted`'s cursor-witness admission). The marker-capture purity
-        /// gate in `checkLocalEncodedMemoryStatic` stages admission demand only
+        /// gate in `HashRuleEvaluator::fireRuleRecord` stages admission demand only
         /// on requests whose iteration-bearing premise arguments are all
         /// products of recursion. A name PROVEN EQUAL to a product of
         /// recursion denotes the same value, so demand built on it is anchored
@@ -2221,7 +2203,7 @@ inline void LogicBlockOperations::standardProcessing(Memory& memoryBlock,
         ///            guarded by a `contains` probe — the cold set's insertion
         ///            order is a pure function of the step's class state
         ///            (deterministic deload bytes).
-        /// @see `checkLocalEncodedMemoryStatic` — the purity-gate consumer.
+        /// @see `HashRuleEvaluator::fireRuleRecord` — the purity-gate consumer.
 inline void LogicBlockOperations::enrichProductsOfRecursionFromChangedClasses(Memory& mb) {
             if (mb.changedClassesThisStep.size() == 0) return;
             auto& por = mb.overallHashMemory.productsOfRecursionIds;

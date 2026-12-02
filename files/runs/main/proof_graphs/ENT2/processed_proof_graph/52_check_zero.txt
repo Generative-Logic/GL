@@ -1,0 +1,7 @@
+(preorder[N,+,a,c])	main	vacuous truth	(=[b,i0])	main	!(=[b,i0])	main	(=[b,i0])	main
+!(=[b,i0])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(>[]!(=[c̃,i0])!(=[b̃,i0]))))	main	!(=[c,i0])	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,c,*])	main
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(>[]!(=[c,i0])!(=[b,i0]))))	main	theorem
+(=[b,i0])	main	recursion
+!(=[c,i0])	main	task formulation
+(in3[a,b,c,*])	main	task formulation
+(AnchorPeano[N,i0,s,+,*,i1])	main	task formulation

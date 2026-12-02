@@ -1,44 +1,27 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "hash_rule_installer.hpp"
 #include "../logical_block/demand_built_rules.hpp"
-#include <optional>
+#include "join_rules.hpp"
+#include "../infra/join_mode.hpp"
 namespace gl {
 /// @brief Bind inputs for hash rule installer.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param admissionMarkers Borrowed AdmissionMarkerBuilder interface or state; must outlive this component.
-/// @param allPermutationsAna Borrowed std::map interface or state; must outlive this component.
 /// @param hashRuleClassifier Borrowed HashRuleClassifier interface or state; must outlive this component.
 /// @param implicationMultiplier Borrowed ImplicationMultiplier interface or state; must outlive this component.
 /// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
 /// @param unaryMemory Borrowed UnaryRuleMemory interface or state; must outlive this component.
 /// @param admissionMemory Borrowed AdmissionMemory interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-HashRuleInstaller::HashRuleInstaller(AdmissionMarkerBuilder& admissionMarkers, const std::map<int, std::vector<std::vector<int> > >& allPermutationsAna, HashRuleClassifier& hashRuleClassifier, ImplicationMultiplier& implicationMultiplier, const ProverParameters& parameters, UnaryRuleMemory& unaryMemory, AdmissionMemory& admissionMemory) : admissionMarkers(admissionMarkers), allPermutationsAna(allPermutationsAna), hashRuleClassifier(hashRuleClassifier), implicationMultiplier(implicationMultiplier), parameters(parameters), unaryMemory(unaryMemory), admissionMemory(admissionMemory) {}
+HashRuleInstaller::HashRuleInstaller(AdmissionMarkerBuilder& admissionMarkers, HashRuleClassifier& hashRuleClassifier, ImplicationMultiplier& implicationMultiplier, const ProverParameters& parameters, UnaryRuleMemory& unaryMemory, AdmissionMemory& admissionMemory) : admissionMarkers(admissionMarkers), hashRuleClassifier(hashRuleClassifier), implicationMultiplier(implicationMultiplier), parameters(parameters), unaryMemory(unaryMemory), admissionMemory(admissionMemory) {}
 
-/// @brief Install one or more `LocalMemoryValue` records into a `HashMemory`,
-    /// keyed on the canonical normalization of `key`.
+/// @brief Install one implication: one join rule record per multiplied
+    /// copy in the pools it enters, plus the copy's index entries.
     ///
     /// @details
     /// Path 1 of the hash-engine rule installation: head-implication LMV inserts.
@@ -55,21 +38,19 @@ HashRuleInstaller::HashRuleInstaller(AdmissionMarkerBuilder& admissionMarkers, c
     ///    multiplied copies is recorded in `mb.exprOriginMap` (and the mail-out
     ///    mirror) under the `"multiplied from"` tag, capped per `max_origin_per_expr`
     ///    (`compressor_max_origins_per_expr` in compressor mode).
-    /// 2. **Per-copy normalization + dedupe.** For each copy, build the
-    ///    `IntNormalizedKey` from the NameId-encoded key bytes; consult
-    ///    `normalizedEncodedKeys` and `normalizedEncodedSubkeys*` for fast
-    ///    rejection; if novel, allocate on the gen scratch arena byte-bump tier so the key
-    ///    pointer stays stable for the rest of the LB's lifetime.
-    /// 3. **LMV emit + admission.** Construct a `LocalMemoryValue` carrying
-    ///    the value, levels, justification, originalImplication, key,
-    ///    remainingArgs, validityName. Set `productOfDisintegration` per
+    /// 2. **Per-copy ordering.** For each copy, the first sorted ordering of
+    ///    its premises (`sortedPremiseOrdering`) is encoded; its variable
+    ///    numbering (`joinAtomsFromEncoded`) renames the head into its value
+    ///    variant.
+    /// 3. **Join record + admission.** Append the copy's join rule record
+    ///    (`appendJoinRule`) carrying the value, levels, justification,
+    ///    originalImplication, remainingArgs and validityName. Set `productOfDisintegration` per
     ///    [D-32](../../docs/agentic_swdd/40_decisions.md#d-32) when the producing
     ///    implication has at least one `u_`-prefixed premise arg (this gates
-    ///    later OR-disintegration on the head-firing path). Push into
-    ///    `targetIntMemory.encodedMap[normKey]`. When
+    ///    later OR-disintegration on the head-firing path). When
     ///    `performAdmissionMapUpdate == true`, also call into the admission
     ///    side via `updateAdmissionMap3` so the `(expression, scope)` pair
-    ///    is registered in `targetIntMemory.admissionMap`.
+    ///    is registered in the overall memory's admission map.
     ///
     /// @param key                     Pre-built normalization key (string form;
     ///                                NameId mirror is computed inside).
@@ -78,14 +59,16 @@ HashRuleInstaller::HashRuleInstaller(AdmissionMarkerBuilder& admissionMarkers, c
     ///                                that must travel with the head.
     /// @param mb                      Owning `Memory` (used for `exprOriginMap`,
     ///                                `mailOut`, `ruleInterner`).
-    /// @param secondTarget            Optional second instance receiving every
-    ///                                staged record of the same build (the
-    ///                                incubator's `workingMemory` beside
-    ///                                `overallHashMemory`); install-only,
-    ///                                never the first target.
-    /// @param targetIntMemory         The `HashMemory` to install into. Usually
-    ///                                `mb.localHashMemory` for fresh installs;
-    ///                                deltas go to `mb.localHashMemoryDelta`.
+    /// @param pools                   The pools of the block's join rule store
+    ///                                the rule enters (`JoinRuleStore` pool
+    ///                                bits; one bit for a removal). Every pool
+    ///                                receives the records of the same build,
+    ///                                in ascending bit order: the pool of all
+    ///                                rules (the overall memory's chains,
+    ///                                premise patterns and admission triggers),
+    ///                                the local and the new local pool (their
+    ///                                premise-pattern indexes), the mailed pool
+    ///                                (join records only).
     /// @param levels                  Ascending-unique level run — LB levels at
     ///                                which the rule is admissible.
     /// @param levelCount              The level count (`>= 0`).
@@ -113,6 +96,12 @@ HashRuleInstaller::HashRuleInstaller(AdmissionMarkerBuilder& admissionMarkers, c
     ///                                or a `_boundary_`-bearing form minted via
     ///                                `NameMap::encodePush` per
     ///                                [I-2](../../docs/agentic_swdd/30_invariants.md#i-2).
+    /// @param op                      `Install`, the `Remove` policy, or a
+    ///                                store `Arrival` (D-663):
+    ///                                the copies' history rows, rule-interner
+    ///                                mints, premise encodes, unary memory,
+    ///                                admission triggers and demands run, no
+    ///                                index entry is written.
     /// @param goalNearMiss            The rule is a root goal's flat
     ///                                integration rule: its admission build
     ///                                adds the near-miss demand variants
@@ -124,14 +113,15 @@ HashRuleInstaller::HashRuleInstaller(AdmissionMarkerBuilder& admissionMarkers, c
     ///                                cannot start eating
     ///                                (`AdmissionMemory::updateAdmissionMap`,
     ///                                D-586).
+    /// @param multiply                False installs (or removes) the rule as
+    ///                                given, without its multiplied copies
+    ///                                (D-628).
     ///
-    /// @pre  `mb.lbMemory.manager` is resident — the cold `encodedMap` and the
-    ///       two `normalizedEncoded*` owner maps install onto it. Keys are owning
-    ///       (`NormKey`); the former keyArena-backed `IntNormalizedKey`
-    ///       persistence is retired.
-    /// @post `targetIntMemory.encodedMap` and the related `normalizedEncoded*`
-    ///       sets are extended with the new LMV(s). Origin entries are added
-    ///       under the `"multiplied from"` tag for each non-zero copy.
+    /// @pre  `mb.lbMemory.manager` is resident — the join rule store and the
+    ///       owner maps install onto it.
+    /// @post The block's join rule store holds the new records. Origin
+    ///       entries are added under the `"multiplied from"` tag for each
+    ///       non-zero copy.
     /// @invariant [I-2](../../docs/agentic_swdd/30_invariants.md#i-2) — non-`"main"`
     ///            validityName must be minted via `NameMap::encodePush`.
     /// @invariant [I-3](../../docs/agentic_swdd/30_invariants.md#i-3) — when this function
@@ -141,8 +131,8 @@ HashRuleInstaller::HashRuleInstaller(AdmissionMarkerBuilder& admissionMarkers, c
     /// @invariant [I-25](../../docs/agentic_swdd/30_invariants.md#i-25) — cross-scope
     ///            deposits keep `validityName` end-to-end via
     ///            `ExpressionWithValidity` pairs.
-    /// @see `inference/hash_rule_installer.hpp::checkLocalEncodedMemoryStatic` — consumer of the
-    ///      LMVs installed here.
+    /// @see `HashRuleEvaluator::fireRuleRecord` — consumer of the LMVs installed
+    ///      here (through the join's rule records).
     /// @see `inference/hash_rule_installer.hpp::updateAdmissionMap3` — admission-side counterpart.
     /// @see `multiplyImplication` (`inference/hash_rule_installer.cpp`) — generator of the per-copy
     ///      key/value pairs.
@@ -150,7 +140,7 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
         StrSpan valueSpan,
         const StrSpan* remRun, int32_t remN,
         Memory& mb,
-        HashMemory& targetIntMemory,
+        int32_t pools,
         const int* levels, int32_t levelCount,
         StrSpan originalImplicationSpan,
         int maxAdmissionDepth,
@@ -162,9 +152,9 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
         StrSpan originalImplicationCleanSpan,
         StrSpan validityNameSpan,
         const RuleIndexOp& op,
-        HashMemory* secondTarget,
         bool goalNearMiss,
-        bool weakHypothesisInstall) {
+        bool weakHypothesisInstall,
+        bool multiply) {
 
         // 0% heap: the caller feeds spans over its own stable bytes and this
         // install body reads them directly (key = keyRun, value = valueSpan,
@@ -174,7 +164,11 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
 
         // A demand-built rule's head is built only for a demand on its
         // witness (D-596): a rule citing
-        // that head as a premise would never see it.
+        // that head as a premise would never see it. An equality
+        // introduction's head is exempt (`citesHead` skips it): its
+        // consumers stay installed, and its instances are built where a
+        // goal, a known negation or a variable-copy request asks for them
+        // (D-815).
         for (int32_t k = 0; k < keyN; ++k)
             assert(!DemandBuiltRuleRegistry::instance().citesHead(keyRun[k])
                 && "addToHashMemory: a rule cites a demand-built rule's head as a premise");
@@ -190,12 +184,33 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
         }
         assert((levelCount == 0 || levels[0] >= 0)
             && "rule install level run mixes the non-derived tier with real levels");
+        assert(pools != 0
+            && (pools & ~(JoinRuleStore::kPoolAll | JoinRuleStore::kPoolLocal
+                          | JoinRuleStore::kPoolNewLocal | JoinRuleStore::kPoolMailed)) == 0
+            && "addToHashMemory: a rule enters pools of the block's join rule store");
+        assert((!op.isRemove() || (pools & (pools - 1)) == 0)
+            && "addToHashMemory: a removal leaves one pool");
+        assert((!op.isRemove() || op.visited != nullptr)
+            && "addToHashMemory: a removal without its visited set");
+        assert((!op.indexOnly || op.kind == RuleIndexOp::Kind::Install)
+            && "index-only refill requires installation policy");
+        assert((!op.registrationOnly || op.isArrival())
+            && "registration-only policy requires shared arrival");
+        // The pools in ascending bit order, the pool of all rules first: the
+        // order of every per-pool write below. The pool of all rules is the
+        // overall memory's: its chains, admission triggers and unary memory
+        // belong to it alone.
+        int32_t poolRun[4];
+        int32_t poolN = 0;
+        for (int32_t bit = JoinRuleStore::kPoolAll; bit <= JoinRuleStore::kPoolMailed; bit <<= 1)
+            if ((pools & bit) != 0) poolRun[poolN++] = bit;
+        const bool toAll = (pools & JoinRuleStore::kPoolAll) != 0;
         // A removal leaves owner-less entries behind for the end-of-apply
-        // compaction (eraseOwnerlessEntries) — flag the instance.
-        assert((!op.isRemove() || (op.visited != nullptr && op.dropSet != nullptr))
-            && "addToHashMemory: a removal without its visited set or drop set");
-        if (op.isRemove()) targetIntMemory.ownerlessPending = true;
-        if (op.isRemove() && &targetIntMemory == &mb.overallHashMemory)
+        // compaction (eraseOwnerlessEntries / eraseOwnerlessPremisePatterns)
+        // — flag the pool's index. The mailed pool keeps none.
+        if (op.isRemove() && pools != JoinRuleStore::kPoolMailed)
+            mb.lbMemory.premisePatternsOwnerlessPending(pools) = true;
+        if (op.isRemove() && toAll)
             unaryMemory.forgetUnaryImplication(mb, originalImplicationSpan, validityNameSpan);
 
         // Own multiplyImplication loop — fully independent from addToHashMemory.
@@ -219,29 +234,51 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
         ScratchArena& mulGenArena = genScratchArenas().forSlot(mulGenSlot);
         DirtyState mulDirty = DirtyState::Clean;
         PagedVector<CopyRef> copies(&mulGenArena, &mulDirty);
-        // The rule-index staging serving this instance on this slot (an
-        // install only; a removal uses the direct doors): the install stages
-        // every index write into it; the window's closer flushes it. The
-        // install is a staging window of its own: a nested deposit into the
-        // same LB (a copy equality, an integration seed) shares the bindings
-        // and must not close them from under this install — the outermost
-        // window closes all four instances.
-        RuleIndexStaging* stagingPtr = op.isRemove()
-            ? nullptr : &ruleStagings().acquire(mulGenSlot, &targetIntMemory);
-        RuleIndexStaging& staging = stagingPtr != nullptr
-            ? *stagingPtr : ruleStagings().at(mulGenSlot, 0);   // never read on the remove path
-        // A second target (the incubator's workingMemory beside
-        // overallHashMemory) receives every staged record of the same build:
-        // the copies, permutations and keys are computed once and written to
-        // both stagings (D-333).
-        assert((secondTarget == nullptr || (!op.isRemove() && secondTarget != &targetIntMemory))
-            && "addToHashMemory: a second target is an install-only twin of a different instance");
-        RuleIndexStaging* const staging2Ptr = (secondTarget != nullptr)
-            ? &ruleStagings().acquire(mulGenSlot, secondTarget) : nullptr;
+        // The premise-pattern index of every pool that keeps one, in pool
+        // order (the mailed pool keeps none: its rules enter the pool of all
+        // rules in the same build), and for an install the rule-index staging
+        // serving each on this slot (a removal uses the direct doors): the
+        // overall memory's for the pool of all rules (its chains and premise
+        // patterns), the index's own for the local and the new local pool.
+        // Every pool receives the records of the same build: the copies and
+        // the join record are computed once. The install stages every index
+        // write; the window's closer flushes the stagings. The install is a
+        // staging window of its own: a nested deposit into the same LB (a
+        // copy equality, an integration seed) shares the bindings and must
+        // not close them from under this install — the outermost window
+        // closes all three indexes.
+        PremisePatternMap* patternIndexes[3] = { nullptr, nullptr, nullptr };
+        RuleIndexStaging* patternStagings[3] = { nullptr, nullptr, nullptr };
+        int32_t patternN = 0;
+        for (int32_t p = 0; p < poolN; ++p) {
+            if (poolRun[p] == JoinRuleStore::kPoolMailed) continue;
+            patternIndexes[patternN] = &mb.lbMemory.premisePatternsOfPool(poolRun[p]);
+            if (!op.isRemove())
+                patternStagings[patternN] =
+                    &gl::HashRuleIndex::acquireStagingOfPool(mb, poolRun[p], mulGenSlot);
+            ++patternN;
+        }
+        // The staging of the overall memory's chains (an install into the
+        // pool of all rules): the first staging, the pool of all rules
+        // leading the pool order.
+        RuleIndexStaging* const chainStaging =
+            (toAll && !op.isRemove()) ? patternStagings[0] : nullptr;
+        // The join records of this install: one per installed rule, in every
+        // pool the install writes.
+        JoinRuleStore* const joinStore =
+            (op.isRemove() || op.isArrival()) ? nullptr : &mb.joinRules;
         ++mb.ruleStagingArmDepth;
         {
             RT_SCOPE_HERE("HM_MULTIPLY");
-            implicationMultiplier.multiplyImplication(originalImplicationSpan, mulStrArena, copies);
+            if (multiply) {
+                implicationMultiplier.multiplyImplication(originalImplicationSpan, mulStrArena, copies);
+            } else {
+                // The rule as given is its only copy (D-628).
+                const ArenaOffset off = mulStrArena.alloc(originalImplicationSpan.len, 1);
+                std::memcpy(mulStrArena.resolve(off), originalImplicationSpan.ptr,
+                            static_cast<std::size_t>(originalImplicationSpan.len));
+                copies.push_back(CopyRef{ off, originalImplicationSpan.len });
+            }
             RT_NOTE_ITERATIONS_HERE(copies.size());   // copies produced
         }
 
@@ -266,7 +303,7 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
             } else {
                 // Track history for multiplied copies (L3 span-record door; drops
                 // the EWV / OriginLine build).
-                if (parameters.trackHistory) {
+                if (parameters.trackHistory && !op.indexOnly) {
                     RT_SCOPE_HERE("HM_COPY_HISTORY");
                     const OriginDep mulDeps[1] = {
                         { originalImplicationCleanSpan, validityNameSpan } };
@@ -288,6 +325,8 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
 
                 // Row 238: span twin — curKey from each triple's key (get<0>),
                 // curValue = head. Spans slice copySpan (mulStrArena, stable).
+                // A merged copy keeps its premise count, which the verifier's
+                // `multiplied from` check pairs one to one with the source's.
                 RT_SCOPE_HERE("HM_COPY_DISINT");
                 ce::disintegrateImplicationSpans(copySpan, curValueSpan,
                     [&curKeyRun, &curKeyN](StrSpan keySpan, const StrSpan*, int32_t) {
@@ -297,19 +336,19 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                     });
             }
 
-            // One encode per premise per copy: every whole-key permutation,
-            // every subkey prefix and every admission derivative below reads
-            // this memo. The lazy fill keeps the NameMap first-touch order
-            // (a premise is first read where it used to be first encoded).
+            // One encode per premise per copy: every sorted ordering and every
+            // admission derivative below reads this memo. The lazy fill keeps
+            // the NameMap first-touch order (a premise is first read where it
+            // used to be first encoded).
             KeyEncodeMemo encMemo;
             encMemo.bind(curKeyRun, curKeyN);
 
-            // The rule's owner identity in this HashMemory instance: the copy
+            // The rule's owner identity in the block's rule indexes: the copy
             // text's ruleInterner id + the install scope's NameMap id, recorded
-            // on every index entry the install below mints (whole keys, subkeys,
-            // remaining-args edges, the originals chain) so a later removal of
-            // this rule deletes exactly its owner from each. Minted here, before
-            // the chain ids, so the owner exists for the originals insert.
+            // on the originals chain and the join records the install below
+            // writes, so a later removal of this rule deletes exactly its
+            // owner from each. Minted here, before the chain ids, so the owner
+            // exists for the originals insert.
             int32_t copyImplId = 0;
             NameId ownerVid = 0;
             RuleOwner owner = 0;
@@ -322,43 +361,39 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                 ruleOwner = packRuleOwner(
                     mb.ruleInterner.encode(originalImplicationSpan), ownerVid);
             }
-            // The copy's owning rules (copyOwners, keyed by the packed copy
-            // owner): two rules can multiply into one copy text, so the
-            // install lists this rule on the copy and a removal delists it —
-            // the copy's index entries and LMVs are touched only when no
-            // other rule owns the copy any more. A removal then stages the
-            // copy's LMVs for the batched compaction: the pair every LMV
-            // record of this copy carries (originalImplicationId = the copy's
-            // id). The drop set follows the multiplication exactly — several
-            // copies, several pairs; no copy (the trivial-head skip), nothing
-            // staged, nothing installed.
-            char copyKey[sizeof(RuleOwner)];
-            std::memcpy(copyKey, &owner, sizeof(RuleOwner));
-            {
-            RT_SCOPE_HERE("HM_COPY_OWNERS");
-            if (!op.isRemove()) {
-                gl::HashRuleIndex::stageOwnerToRun(staging.copyOwners,
-                                StrSpan(copyKey, static_cast<int32_t>(sizeof(RuleOwner))),
-                                ruleOwner);
-                if (staging2Ptr != nullptr) {
-                    gl::HashRuleIndex::stageOwnerToRun(staging2Ptr->copyOwners,
-                                    StrSpan(copyKey, static_cast<int32_t>(sizeof(RuleOwner))),
-                                    ruleOwner);
-                }
-            } else {
-                if (gl::HashRuleIndex::removeOwnerFromRun(targetIntMemory.copyOwners,
-                                       StrSpan(copyKey, static_cast<int32_t>(sizeof(RuleOwner))),
-                                       ruleOwner, mulGenArena) > 0) {
+            // The copy's owning rules live on its join records
+            // (`JoinRuleRecord::ruleOwner`, `ownerPools`): two rules can
+            // multiply into one copy text, so the install stamps this rule on
+            // every record it appends for the copy, and a removal releases
+            // the rule's ownership of the copy in the removal's pool
+            // (`JoinRuleStore::releaseCopyOwner`) — the copy's index entries
+            // and join records are touched only when no other rule owns the
+            // copy any more. The removal follows the multiplication exactly —
+            // several copies, several releases; no copy (the trivial-head
+            // skip), nothing released, nothing installed. A copy above the
+            // install key bound carries its ownership on an owner-only record
+            // (below). An arrival appends no join record: the store holds the
+            // copy's owners (D-663).
+            if (op.isRemove()) {
+                RT_SCOPE_HERE("HM_COPY_OWNERS");
+                const int32_t remaining = mb.joinRules.releaseCopyOwner(
+                    owner, ruleOwner, pools);
+                if (remaining > 0) {
                     continue;   // another rule still owns this copy
                 }
-                op.dropSet->mint(owner);
+                // The rule's join records (head and marker records alike)
+                // leave the pool.
+                mb.joinRules.kill(owner, pools);
             }
-            } // RT_SCOPE HM_COPY_OWNERS
 
-            if (!op.isRemove() && &targetIntMemory == &mb.overallHashMemory
+            if (!op.isRemove() && !op.indexOnly && !op.registrationOnly
+                && toAll
                 && curKeyN > 0 && equalSpans(justificationSpan, StrSpan("implication", 11))) {
+                // Local unless the build also feeds the mailed pool (an
+                // external-mail absorb).
                 unaryMemory.rememberUnaryImplication(mb, curKeyRun, curKeyN, curValueSpan, copySpan,
-                    originalImplicationSpan, validityNameSpan, levels, levelCount, secondTarget == nullptr);
+                    originalImplicationSpan, validityNameSpan, levels, levelCount,
+                    (pools & JoinRuleStore::kPoolMailed) == 0, op.isArrival());
             }
 
             // --- Shared members (path-independent, needed for integration) ---
@@ -369,8 +404,9 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
             implRun[implRunN++] = curValueSpan;
             // Positional value-id mint (byte-identical to encodeValueVector, I-84);
             // the originals chain gains this rule as an owner via the raw
-            // encodeIdVecKeyInto door (no owning IdVecKey).
-            {
+            // encodeIdVecKeyInto door (no owning IdVecKey). A store arrival's
+            // chain lives in the store.
+            if (!op.isArrival()) {
                 RT_SCOPE_HERE("HM_ORIGINALS_CHAIN");
                 int32_t implIds[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1];
                 for (int32_t i = 0; i < implRunN; ++i)
@@ -379,20 +415,21 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                 const int32_t ivLen = encodeIdVecKeyInto(implIds, implRunN,
                     ivKeyBuf, static_cast<int32_t>(sizeof(ivKeyBuf)));
                 const StrSpan ivKey(ivKeyBuf, ivLen);
+                // The chains are the overall memory's: only the pool of all
+                // rules records them.
                 if (!op.isRemove()) {
-                    gl::HashRuleIndex::stageOwnerToRun(staging.originals, ivKey, owner);
-                    if (staging2Ptr != nullptr) gl::HashRuleIndex::stageOwnerToRun(staging2Ptr->originals, ivKey, owner);
-                } else if (op.firstVisit(RuleIndexOp::Chain, ivKey, owner, mulGenArena)) {
-                    gl::HashRuleIndex::removeOwnerFromRun(targetIntMemory.originals, ivKey, owner,
+                    if (chainStaging != nullptr)
+                        gl::HashRuleIndex::stageOwnerToRun(chainStaging->originals, ivKey, owner);
+                } else if (toAll
+                           && op.firstVisit(RuleIndexOp::Chain, ivKey, owner, mulGenArena)) {
+                    gl::HashRuleIndex::removeOwnerFromRun(mb.overallHashMemory.originals, ivKey, owner,
                                        mulGenArena);
                 }
             }
-            for (int32_t tgtIx = 0; tgtIx < 2; ++tgtIx) {
-                // Each target's own triggers, the second target after the
-                // first (a second target is an install-only twin).
-                HashMemory* const tgtPtr = (tgtIx == 0) ? &targetIntMemory : secondTarget;
-                if (tgtPtr == nullptr) continue;
-                HashMemory& trigTarget = *tgtPtr;
+            if (toAll) {
+                // The admission triggers are the overall memory's: only an
+                // install into the pool of all rules reads them.
+                HashMemory& trigTarget = mb.overallHashMemory;
                 // Decoded-lex INDEX over the triggers, sorted by decodeTemplateKeyView
                 // (template then validity, compareSpans) — reproduces the former
                 // std::sort(triggerRows) order (I-84). Per row copyFrom template +
@@ -402,7 +439,7 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                 auto& trig = trigTarget.triggersForAdmissionSetIntegration;
                 const int32_t trigN = trig.count();
                 RT_NOTE_ITERATIONS_HERE(trigN);
-                if (trigN > 0 && !op.isRemove()) {   // admission keys are install-only
+                if (trigN > 0 && !op.isRemove() && !op.indexOnly && !op.registrationOnly) {   // admission keys are install-only
                     const unsigned tgGenSlot = (gl::WorkerContext::coreId() >= 0)
                         ? static_cast<unsigned>(gl::WorkerContext::coreId())
                         : genScratchArenas().slotCount() - 1;
@@ -436,16 +473,14 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                 }
             }
 
-            {
+            // A store arrival's marker variants live in the store. Every
+            // pool receives its own marker variants, in pool order.
+            if (!op.isArrival()) {
             RT_SCOPE_HERE("HM_ADMISSION_NORMKEYS");
-            admissionMarkers.makeNormalizedKeysForAdmission(curKeyRun, curKeyN, targetIntMemory,
-                mb.nameMap, mb.ruleInterner, curValueSpan, minNumOperatorsKey,
-                copySpan, validityNameSpan, &mb, op, &encMemo, stagingPtr,
-                equalSpans(justificationSpan, StrSpan("integration", 11)), goalNearMiss);
-            if (secondTarget != nullptr) {
-                admissionMarkers.makeNormalizedKeysForAdmission(curKeyRun, curKeyN, *secondTarget,
-                    mb.nameMap, mb.ruleInterner, curValueSpan, minNumOperatorsKey,
-                    copySpan, validityNameSpan, &mb, op, &encMemo, staging2Ptr,
+            for (int32_t p = 0; p < poolN; ++p) {
+                admissionMarkers.makeNormalizedKeysForAdmission(curKeyRun, curKeyN, mb.joinRules,
+                    poolRun[p], mb.nameMap, mb.ruleInterner, curValueSpan, minNumOperatorsKey,
+                    copySpan, validityNameSpan, ruleOwner, &mb, op, &encMemo,
                     equalSpans(justificationSpan, StrSpan("integration", 11)), goalNearMiss);
             }
             }
@@ -465,7 +500,7 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                 curRemRun = remScratch;
             }
 
-            if (performAdmissionMapUpdate && !op.isRemove())
+            if (performAdmissionMapUpdate && !op.isRemove() && !op.indexOnly && !op.registrationOnly)
             {
                 RT_SCOPE_HERE("HM_UPDATE_ADMISSION_MAP");
                 // PREMISES ONLY (curKeyRun), never the head: the
@@ -491,22 +526,65 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                     weakHypothesisInstall);
             }
 
+            // A store arrival ends here: every record below is an index
+            // entry the stream's store holds (D-663). The
+            // copy's premises are still encoded into the block's name map,
+            // so each signed predicate a store core names is present in the
+            // block (addStoreCores).
+            if (op.isArrival()) {
+                for (int32_t i = 0; i < curKeyN; ++i) (void)encMemo.at(i, mb.nameMap);
+                continue;
+            }
+
             // --- Inner: add this single key/value to int hash memory ---
             const int32_t n = curKeyN;
             NameMap& nm = mb.nameMap;
 
             // Premise patterns of this copy (the request statement filter,
-            // premisePatternAdmits): every premise a rule of the copy reads in
-            // encodedMap is owned by the copy at the install scope. The memo
+            // premisePatternAdmits): every premise a rule of the copy reads is
+            // owned by the copy at the install scope. The memo
             // already holds the encode of each such premise, so the reads here
             // mint nothing. An install also reopens a scope a subtree wipe
             // closed; a removal deletes the copy's owners.
             const auto premisePatternsOfCopy = [&](bool everyPremiseEncoded) {
                 RT_SCOPE_HERE("HM_PREMISE_PATTERNS");
+                // Every premise-pattern index of the install's pools, in
+                // pool order (the mailed pool keeps none).
                 if (!op.isRemove()) {
-                    gl::HashRuleIndex::reopenPremisePatternScope(targetIntMemory, ownerVid);
-                    if (secondTarget != nullptr)
-                        gl::HashRuleIndex::reopenPremisePatternScope(*secondTarget, ownerVid);
+                    for (int32_t q = 0; q < patternN; ++q)
+                        gl::HashRuleIndex::reopenPremisePatternScope(*patternIndexes[q], ownerVid);
+                }
+                // The copy's first positive anchor premise: a slot of another
+                // premise that holds one of its variables is tied to that
+                // anchor slot (premiseAnchorTies). Copied: the memo may move
+                // on a later encode.
+                IntEncodedExpr anchorPremise{};
+                int32_t anchorIndex = -1;
+                for (int32_t i = 0; i < n && anchorIndex < 0; ++i) {
+                    if (!encMemo.filled[i]) continue;
+                    const IntEncodedExpr& candidate = encMemo.at(i, nm);
+                    if (candidate.isAnchor == 0 || candidate.negation != 0) continue;
+                    anchorPremise = candidate;
+                    anchorIndex = i;
+                }
+                const NameId equalityName = nm.lookup(StrSpan("=", 1));
+                bool everyPremiseEncodedHere = true;
+                for (int32_t i = 0; i < n; ++i)
+                    if (!encMemo.filled[i]) everyPremiseEncodedHere = false;
+                // The copy's colour words (colourCopyPremises). A copy with a
+                // premise the memo never encoded, or with more premises than
+                // a key holds, stays unranked.
+                int64_t colourWords[ExecutionParameters::MAX_EXPRESSIONS];
+                int64_t foreignNames[ExecutionParameters::MAX_EXPRESSIONS];
+                const bool coloured = everyPremiseEncodedHere && n <= ExecutionParameters::MAX_EXPRESSIONS;
+                if (coloured) {
+                    IntEncodedExpr copyPremises[ExecutionParameters::MAX_EXPRESSIONS];
+                    for (int32_t i = 0; i < n; ++i) copyPremises[i] = encMemo.at(i, nm);
+                    NameId chainAnchors[ExecutionParameters::MAX_ARITY];
+                    const int32_t chainAnchorN = blockChainAnchorNames(mb, chainAnchors,
+                        ExecutionParameters::MAX_ARITY);
+                    colourCopyPremises(copyPremises, n, anchorIndex, equalityName,
+                                       chainAnchors, chainAnchorN, colourWords, foreignNames);
                 }
                 for (int32_t i = 0; i < n; ++i) {
                     if (!encMemo.filled[i]) {
@@ -515,56 +593,53 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                         continue;
                     }
                     const IntEncodedExpr& premise = encMemo.at(i, nm);
+                    int32_t anchorSlot[ExecutionParameters::MAX_ARITY];
+                    const int64_t tieMask = (anchorIndex >= 0 && i != anchorIndex)
+                        ? premiseAnchorTies(premise, anchorPremise, anchorSlot) : 0;
                     if (op.isRemove()) {
-                        gl::HashRuleIndex::removePremisePattern(targetIntMemory, op, premise,
-                            ownerVid, copyImplId, mulGenArena);
+                        if (patternN > 0)
+                            gl::HashRuleIndex::removePremisePattern(*patternIndexes[0], op, premise,
+                                tieMask, anchorSlot, ownerVid, copyImplId, mulGenArena);
                         continue;
                     }
-                    gl::HashRuleIndex::stagePremisePattern(staging.premisePatterns, premise,
-                        ownerVid, copyImplId);
-                    if (staging2Ptr != nullptr) {
-                        gl::HashRuleIndex::stagePremisePattern(staging2Ptr->premisePatterns,
-                            premise, ownerVid, copyImplId);
+                    const int64_t colours = coloured ? colourWords[i] : kUnrankedPremiseColours;
+                    const int64_t foreign = coloured ? foreignNames[i] : 0;
+                    for (int32_t q = 0; q < patternN; ++q) {
+                        gl::HashRuleIndex::stagePremisePattern(patternStagings[q]->premisePatterns,
+                            premise, tieMask, anchorSlot, ownerVid, copyImplId);
+                        gl::HashRuleIndex::stagePremiseColours(patternStagings[q]->premisePatterns,
+                            premise, tieMask, colours, foreign);
                     }
                 }
             };
 
-            // intRemainingArgs: mint NameMap in curRemRun (sorted-lex) order ==
-            // the former set-lex mint order (I-84), then a sorted-ASCENDING copy
-            // for the Int16SetKey == the former std::set<NameId> iteration.
-            NameId intRemArgs[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
-            NameId intRemArgsSorted[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
-            {
-            RT_SCOPE_HERE("HM_REMARGS_MINT");
-            for (int32_t i = 0; i < curRemN; ++i) intRemArgs[i] = nm.encode(curRemRun[i]);
-            if (curRemN > 0)
-                std::memcpy(intRemArgsSorted, intRemArgs,
-                    static_cast<std::size_t>(curRemN) * sizeof(NameId));
-            std::sort(intRemArgsSorted, intRemArgsSorted + curRemN);
-            }
-
-            std::map<int, std::vector<std::vector<int>>>::const_iterator pit =
-                this->allPermutationsAna.find(static_cast<int>(n));
-            if (pit == this->allPermutationsAna.end()) {
-                // The copy has more premises than the permutation table holds:
-                // it gets no head or subkey record, but its admission-marker
+            if (n > parameters.sizeAllPermutationsAna) {
+                // The copy has more premises than an install key holds: it
+                // gets no head record, but its admission-marker
                 // variants (makeNormalizedKeysForAdmission above) are already
-                // in encodedMap. Their premises are exactly the ones the memo
-                // encoded, and those carry the copy's premise patterns.
+                // installed. Their premises are exactly the ones the memo
+                // encoded, and those carry the copy's premise patterns. An
+                // install appends the copy's owner-only record for the pools
+                // and the rule owner the head record would have had
+                // (`JoinRuleStore::appendOwnerOnly`): the rule owns the copy
+                // in those pools whether or not a marker variant qualified,
+                // so the removal's reference count and every ownership reader
+                // answer for this copy as for a copy with a head record. A
+                // removal released the rule's ownership above.
+                if (!op.isRemove()) {
+                    assert(joinStore != nullptr
+                        && "addToHashMemory: an install of a copy above the key bound writes the join store");
+                    joinStore->appendOwnerOnly(owner, ruleOwner, pools);
+                }
                 premisePatternsOfCopy(false);
                 continue;
             }
-            // The table entry for n only gates the install; its sorted
-            // permutations are walked directly below.
 
-            // idsRun[i] = the core expression span of curKeyRun[i] (the permutation
-            // sort gate; compareSpans == the former ids[i] std::string compare).
+            // idsRun[i] = the core expression span of curKeyRun[i], the text the
+            // premise ordering sorts by.
             StrSpan idsRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
             for (int32_t i = 0; i < n; ++i)
                 idsRun[i] = extractExpressionSpan(curKeyRun[i]);
-
-            NameId bufIgnored[ExecutionParameters::MAX_KEY_SLOTS];
-            NameId bufNotIgnored[ExecutionParameters::MAX_KEY_SLOTS];
 
             const unsigned genSlot = (gl::WorkerContext::coreId() >= 0)
                 ? static_cast<unsigned>(gl::WorkerContext::coreId())
@@ -575,21 +650,9 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                 : scratchArenas().slotCount() - 1;
             ScratchArena& strArena = scratchArenas().forSlot(strSlot);
 
-            // Batch the remaining-args insert across the permutation loop: the
-            // key (intRemArgsSorted/curRemN) is loop-invariant, so accumulate each
-            // permutation's NormKey on the gen-scratch byte-bump tier and do ONE
-            // RMW after the loop instead of one-per-permutation
-            // (D-199). The blobs survive the loop's self-framing helpers
-            // (appendLmvIdsRecord popTo's only its own frame).
-            const ArenaOffset remArgsBatchMark = genArena.cursor();
-            DirtyState remArgsBatchDirty = DirtyState::Clean;
-            PagedVector<gl::RemArgsBatchBlob> remArgsBatch(&genArena, &remArgsBatchDirty);
 
-            // Both shape detectors read only curKeyRun / curValueSpan, which
-            // do not vary across the installed permutations — one detection
-            // per multiplied copy, not one per permutation (at keyN >= 2 the
-            // subset-exclusion registry scan would otherwise repeat up to
-            // n! times).
+            // Both shape detectors read only curKeyRun / curValueSpan: one
+            // detection per multiplied copy.
             bool copyOrIntro = false;
             bool copySubsetExclusion = false;
             {
@@ -601,55 +664,35 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
 
             {
             RT_SCOPE_HERE("HM_WHOLEKEY_RECORDS");
-            // The permutations of the table whose operator names never
-            // decrease, in table order, without walking the other n! ones.
-            int64_t orderingsVisited = 0;
-            gl::HashKeyBuilder::forEachSortedOrdering(idsRun, n, [&](const int32_t* permutation) {
-                ++orderingsVisited;
+            // The premises in their first sorted ordering: the join record reads
+            // them in this order, which numbers the head template's variables.
+            int32_t ordering[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+            sortedPremiseOrdering(idsRun, n, ordering);
+            ScratchScope orderingScope(strArena);
 
-                ScratchScope permScope(strArena);
+            // Span-native int encode (no heap EncodedExpression -> no
+            // parseArgument): each key element becomes an IntEncodedExpr via
+            // the encodeExpression span twin; joinAtomsFromEncoded numbers the
+            // variables from it.
+            IntEncodedExpr intEncoded[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+            const NameId intEncCount = static_cast<NameId>(n);
+            assert(intEncCount <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                && "addToHashMemory: key element count exceeds cap");
+            {
+            RT_SCOPE_HERE("HM_WK_ENCODE");
+            for (int32_t k = 0; k < n; ++k) {
+                intEncoded[k] = encMemo.at(ordering[k], nm);
+            }
+            }
 
-                // Span-native int encode (no heap EncodedExpression -> no
-                // parseArgument): each key element becomes an IntEncodedExpr via
-                // the encodeExpression span twin, then makeIntNormalizedKeyFromEncoded*
-                // (byte-identical outBuf + reverseMap to the EncodedExpression form).
-                IntEncodedExpr intEncoded[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-                const NameId intEncCount = static_cast<NameId>(n);
-                assert(intEncCount <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
-                    && "addToHashMemory: key element count exceeds cap");
-                {
-                RT_SCOPE_HERE("HM_WK_ENCODE");
-                for (int32_t k = 0; k < n; ++k) {
-                    intEncoded[k] = encMemo.at(permutation[k], nm);
-                }
-                }
+            // Remove policy: no record (a removal kills the copy's join
+            // records by their owner, above).
+            if (!op.isRemove()) {
+                JoinAtom atoms[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                NameId variableNames[ExecutionParameters::MAX_KEY_SLOTS];
+                const int32_t variableCount = joinAtomsFromEncoded(intEncoded, n, atoms, variableNames);
 
-                NameId reverseMap[ExecutionParameters::MAX_KEY_SLOTS];
-                std::memset(reverseMap, 0, sizeof(reverseMap));
-                NameId numNormVars = 0;
-                NameId lenIgnored = 0;
-                NameId lenNotIgnored = 0;
-                {
-                RT_SCOPE_HERE("HM_WK_NORMKEY");
-                lenIgnored = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncodedWithMap(
-                    intEncoded, intEncCount, true, bufIgnored,
-                    ExecutionParameters::MAX_KEY_SLOTS, reverseMap, numNormVars);
-
-                lenNotIgnored = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncoded(
-                    intEncoded, intEncCount, false, bufNotIgnored,
-                    ExecutionParameters::MAX_KEY_SLOTS);
-                }
-
-                // Remove policy: this permutation's whole key and remaining-args
-                // edge lose the owner (first visit only); no LMV, no batch.
-                if (op.isRemove()) {
-                    gl::HashRuleIndex::removeRuleKeyEntries(targetIntMemory, op,
-                        static_cast<NameId>(n), bufNotIgnored, lenNotIgnored,
-                        intRemArgsSorted, curRemN, owner, genArena);
-                    return;
-                }
-
-                // Rename run { normalized-var name -> decimal id } from reverseMap.
+                // Rename run { variable name -> decimal id } from the record's numbering.
                 // decodeView keys: no NameMap mint falls between here and the last
                 // replaceKeysScratch use (the mints below are ruleInterner), so
                 // decodeView is I-3-safe. Byte-identical to the former lex-ordered
@@ -660,14 +703,14 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                 RT_SCOPE_HERE("HM_WK_VALUE_VARIANT");
                 StrReplacement mp2Pairs[ExecutionParameters::MAX_KEY_SLOTS];
                 int32_t mp2PairsN = 0;
-                for (NameId id = 1; id <= numNormVars; ++id) {
+                for (int32_t v = 0; v < variableCount; ++v) {
                     assert(mp2PairsN < ExecutionParameters::MAX_KEY_SLOTS
                         && "addToHashMemory: rename pair count exceeds cap");
                     char decTmp[12];
-                    const int32_t decN = writeDecimalDigits(decTmp, id);
+                    const int32_t decN = writeDecimalDigits(decTmp, v + 1);
                     char* decBuf = strArena.allocBytes(decN);
                     std::memcpy(decBuf, decTmp, static_cast<std::size_t>(decN));
-                    mp2Pairs[mp2PairsN].key = nm.decodeView(reverseMap[id]);
+                    mp2Pairs[mp2PairsN].key = nm.decodeView(variableNames[v]);
                     mp2Pairs[mp2PairsN].value = StrSpan(decBuf, decN);
                     ++mp2PairsN;
                 }
@@ -692,7 +735,7 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
 
                 // D-32: product-of-disintegration — true iff at least one premise
                 // (chain element) has an arg starting with "u_" (bound-variable
-                // placeholder). Consumed by checkLocalEncodedMemoryStatic to gate
+                // placeholder). Consumed by HashRuleEvaluator::fireRuleRecord to gate
                 // OR-disintegration on the head-firing path.
                 bool productOf = false;
                 {
@@ -726,151 +769,21 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
                 // compound-demand map opens it.
                 const bool subsetExclusion = copySubsetExclusion;
 
-                // encodedMap HEAD record + owner record + remaining-args index,
-                // all via the raw / id-run doors (no owning NormKey / LMV). The
-                // levels run is caller-owned ascending-unique (I-136) == the former
-                // std::set<int> serialize order.
-                {
-                RT_SCOPE_HERE("HM_LMV_APPEND");
-                stageLmvIdsRecord(staging.lmv,
-                    static_cast<NameId>(n), bufIgnored, lenIgnored,
-                    valueId, isMarker, nullptr, 0, remIds, curRemN,
-                    originalImplId, ownerVid, genArena,
-                    levels, levelCount, just, productOf, disintegrationAllowed,
-                    /*ordisOnly=*/false, subsetExclusion);
-                if (staging2Ptr != nullptr) {
-                    stageLmvIdsRecord(staging2Ptr->lmv,
-                        static_cast<NameId>(n), bufIgnored, lenIgnored,
-                        valueId, isMarker, nullptr, 0, remIds, curRemN,
-                        originalImplId, ownerVid, genArena,
+                // The rule's join record, read in the first sorted ordering:
+                // its premise order numbers the variables as this ordering's
+                // head template does.
+                if (joinStore != nullptr) {
+                    RT_SCOPE_HERE("HM_JOIN_RECORD");
+                    appendJoinRule(*joinStore, intEncoded, n, valueId, isMarker,
+                        nullptr, 0, remIds, curRemN, originalImplId, ownerVid,
                         levels, levelCount, just, productOf, disintegrationAllowed,
-                        /*ordisOnly=*/false, subsetExclusion);
+                        /*ordisOnly=*/false, subsetExclusion, /*ordis2Demand=*/false,
+                        owner, genArena, pools, ruleOwner);
                 }
-                }
-                {
-                RT_SCOPE_HERE("HM_WHOLEKEY_OWNER");
-                gl::HashRuleIndex::stageWholeKeyOwner(staging.wholeKeys,
-                    static_cast<NameId>(n), bufNotIgnored, lenNotIgnored, owner);
-                if (staging2Ptr != nullptr) {
-                    gl::HashRuleIndex::stageWholeKeyOwner(staging2Ptr->wholeKeys,
-                        static_cast<NameId>(n), bufNotIgnored, lenNotIgnored, owner);
-                }
-                }
-                // Accumulate this permutation's NormKey (Codec<NormKey> bytes:
-                // int16 numberExpressions ++ int16 length ++ data) for the one
-                // batched insert after the loop.
-                {
-                    const int32_t nkBlobLen = (lenNotIgnored + 2)
-                        * static_cast<int32_t>(sizeof(NameId));
-                    const ArenaOffset nkBlobOff = genArena.alloc(
-                        nkBlobLen, static_cast<int32_t>(alignof(NameId)));
-                    NameId* pnk =
-                        reinterpret_cast<NameId*>(genArena.resolve(nkBlobOff));
-                    pnk[0] = static_cast<NameId>(n);
-                    pnk[1] = lenNotIgnored;
-                    std::memcpy(pnk + 2, bufNotIgnored,
-                        static_cast<std::size_t>(lenNotIgnored) * sizeof(NameId));
-                    remArgsBatch.push_back(gl::RemArgsBatchBlob{ nkBlobOff, nkBlobLen });
-                }
-            });
-            RT_NOTE_ITERATIONS_HERE(orderingsVisited);   // sorted orderings installed
+            }
             } // RT_SCOPE HM_WHOLEKEY_RECORDS
-            {
-            RT_SCOPE_HERE("HM_REMARGS_BATCH");
-            // ONE RMW for the whole permutation batch into the invariant key.
-            gl::HashRuleIndex::stageRemainingArgsNormKeyBatch(
-                staging.remArgs,
-                staging.remArgsOwners,
-                intRemArgsSorted, curRemN, remArgsBatch, owner, genArena);
-            if (staging2Ptr != nullptr) {
-                gl::HashRuleIndex::stageRemainingArgsNormKeyBatch(
-                    staging2Ptr->remArgs,
-                    staging2Ptr->remArgsOwners,
-                    intRemArgsSorted, curRemN, remArgsBatch, owner, genArena);
-            }
-            genArena.popTo(remArgsBatchMark);
-            } // RT_SCOPE HM_REMARGS_BATCH
 
-            // --- makeNormalizedSubkeys equivalent ---
-            {
-            RT_SCOPE_HERE("HM_SUBKEYS");
-            // Every operator-name-sorted prefix of the premise permutations,
-            // each built and staged once, in the order the permutation table
-            // first reaches it (forEachSortedPrefix). The prefix's premises
-            // come from the per-copy memo and its normalized key extends the
-            // parent prefix's key by one premise (`appendExprToIntNormalizedKey`):
-            // after a prefix of length L the first `st.length()` slots ARE
-            // its subkey (the resumable builder's contract); leaving the prefix
-            // restores the parent's checkpoint. subEncoded[0..index] is the
-            // prefix in key order — what the signature record reads. A prefix
-            // the table reaches again would stage the same contribution, which
-            // the flush's sorted-unique merge drops.
-            IntEncodedExpr subEncoded[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-            NameId subBuf[ExecutionParameters::MAX_KEY_SLOTS];
-            gl::HashKeyBuilder st;
-            std::optional<gl::HashKeyBuilder::Checkpoint> parentKey[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-            int64_t prefixesVisited = 0;
-            gl::HashKeyBuilder::forEachSortedPrefix(idsRun, n,
-                [&](int32_t index, const int32_t* permut) {
-                    ++prefixesVisited;
-                    parentKey[index].emplace(st.checkpoint());
-
-                    const NameId subEncCount = static_cast<NameId>(index + 1);
-                    assert(subEncCount <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
-                        && "addToHashMemory subkey: element count exceeds cap");
-                    {
-                    RT_SCOPE_HERE("HM_SK_ENCODE");
-                    subEncoded[index] = encMemo.at(permut[index], nm);
-                    }
-
-                    NameId subLen = 0;
-                    {
-                    RT_SCOPE_HERE("HM_SK_NORMKEY");
-                    st.append(subEncoded[index], subBuf, ExecutionParameters::MAX_KEY_SLOTS);
-                    subLen = st.length();
-                    }
-
-                    // A subkey below kSubkeyUCheckMinElements has an empty
-                    // persistent record; from there on its
-                    // u_-signature record gains the owner with the signature's
-                    // index — via the raw-key door (no owning NormKey). Under
-                    // the remove policy only long subkeys lose owner pairs.
-                    if (op.isRemove()) {
-                        gl::HashRuleIndex::removeRuleSubkeyEntry(targetIntMemory, op,
-                            static_cast<NameId>(index + 1), subBuf, subLen,
-                            owner, genArena);
-                    } else if (subEncCount < gl::HashRuleIndex::kSubkeyUCheckMinElements) {
-                        RT_SCOPE_HERE("HM_SK_WRITE_SHORT");
-                        gl::HashRuleIndex::stageEmptySubkeyRecord(staging.subkeys,
-                            static_cast<NameId>(index + 1), subBuf, subLen);
-                        if (staging2Ptr != nullptr) {
-                            gl::HashRuleIndex::stageEmptySubkeyRecord(staging2Ptr->subkeys,
-                                static_cast<NameId>(index + 1), subBuf, subLen);
-                        }
-                    } else {
-                        RT_SCOPE_HERE("HM_SK_WRITE_MERGE");
-                        gl::HashRuleIndex::stageSubkeySignatures(staging.subkeys,
-                            static_cast<NameId>(index + 1), subBuf, subLen,
-                            subEncoded, subEncCount, owner);
-                        if (staging2Ptr != nullptr) {
-                            gl::HashRuleIndex::stageSubkeySignatures(staging2Ptr->subkeys,
-                                static_cast<NameId>(index + 1), subBuf, subLen,
-                                subEncoded, subEncCount, owner);
-                        }
-                    }
-                },
-                [&](int32_t index) { st.restore(*parentKey[index]); });
-            RT_NOTE_ITERATIONS_HERE(prefixesVisited);   // sorted prefixes staged
-            } // RT_SCOPE HM_SUBKEYS
             premisePatternsOfCopy(true);
-            if (!op.isRemove()) {
-                targetIntMemory.maxKeyLength =
-                    std::max(static_cast<NameId>(n), targetIntMemory.maxKeyLength);
-                if (secondTarget != nullptr) {
-                    secondTarget->maxKeyLength =
-                        std::max(static_cast<NameId>(n), secondTarget->maxKeyLength);
-                }
-            }
         }
 
         // The outermost window of this LB closes here (LB seeding, the CE
@@ -896,8 +809,8 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
 /// implication is installed as one admission-marker variant family
 /// (`AdmissionMarkerBuilder::installAdmissionMarkerVariants`: every element
 /// but the last is the key, @p markedArg the marked argument) into the
-/// three instances of the integration route — overall, local and delta, so
-/// the new rule meets every visible statement once — with justification
+/// three pools of the integration route — all rules, local and new local,
+/// so the new rule meets every visible statement once — with justification
 /// `goalDemand`, which the marker branch of the firing site exempts from
 /// the purity gate. A firing instantiates the head into the ordinary algebra
 /// demand of the output (`drainAdmissionKeysAlgebra`), which wakes an
@@ -916,13 +829,24 @@ void HashRuleInstaller::addToHashMemory(const StrSpan* keyRun, int32_t keyN,
 /// @param identity  The implication's identity text; with @p validity the
 ///                  owner of every index entry and LMV of the install.
 /// @param validity  The install scope, an existing scope name.
+/// @param stagePatterns Whether the present premises also become premise
+///                  patterns of the install's owner, as an ordinary
+///                  install stages them (I-300): a catch gate rule's
+///                  facts must reach the request window although no
+///                  other rule reads them
+///                  (D-880). Off for the
+///                  goal-driven demand variants.
 /// @return Nothing.
 /// @invariant Writes no originals chain; mints only through the marker
 ///            door; 0% heap.
 /// @see AdmissionMarkerBuilder::installAdmissionMarkerVariants,
 ///      IntegrationProcessor::serveGoalNearMiss.
 void HashRuleInstaller::installGoalDemandVariant(Memory& mb, const StrSpan* key, int32_t keyN,
-        StrSpan markedArg, StrSpan identity, StrSpan validity) {
+        StrSpan markedArg, StrSpan identity, StrSpan validity, bool stagePatterns) {
+    // A goal near-miss comes from a demand variant, which a batch whose
+    // markers are never served does not install (D-867).
+    assert(!markersLost(parameters)
+        && "installGoalDemandVariant: a batch that installs no demand variant has no goal near-miss");
     constexpr int32_t kKeyCap = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
     assert(keyN >= 2 && keyN <= kKeyCap
         && "installGoalDemandVariant: an implication needs present premises and its operator premise");
@@ -953,17 +877,33 @@ void HashRuleInstaller::installGoalDemandVariant(Memory& mb, const StrSpan* key,
     const NameId ownerVid = mb.nameMap.encode(validity);
     const RuleOwner owner = packRuleOwner(mb.ruleInterner.encode(identity), ownerVid);
     ++mb.ruleStagingArmDepth;
-    HashMemory* const targets[3] = {
-        &mb.overallHashMemory, &mb.localHashMemory, &mb.localHashMemoryDelta };
-    for (HashMemory* target : targets) {
+    const int32_t pools[3] = {
+        JoinRuleStore::kPoolAll, JoinRuleStore::kPoolLocal, JoinRuleStore::kPoolNewLocal };
+    for (const int32_t pool : pools) {
         KeyEncodeMemo memo;
         memo.bind(key, keyN);
-        RuleIndexStaging& staging = ruleStagings().acquire(slot, target);
+        // No rule owns the implication's copy, so its records carry no rule
+        // ownership (rule owner 0).
         admissionMarkers.installAdmissionMarkerVariants(key, static_cast<std::size_t>(keyN),
             static_cast<std::size_t>(index), markedArg, binary, key, index,
-            *target, mb.nameMap, mb.ruleInterner, identity, ownerVid, owner,
-            /*ordisOnly=*/false, /*ordis2Demand=*/false, RuleIndexOp{}, memo, staging,
+            mb.joinRules, pool, mb.nameMap, mb.ruleInterner, identity, ownerVid, owner,
+            /*ruleOwner=*/0, /*ordisOnly=*/false, /*ordis2Demand=*/false, RuleIndexOp{}, memo,
             RuleJustification::goalDemand);
+        if (stagePatterns) {
+            RuleIndexStaging& staging = gl::HashRuleIndex::acquireStagingOfPool(mb, pool, slot);
+            // The present premises as premise patterns of the owner, so
+            // the request statement filter admits their facts (I-300).
+            gl::HashRuleIndex::reopenPremisePatternScope(mb.lbMemory.premisePatternsOfPool(pool),
+                ownerVid);
+            for (int32_t i = 0; i < index; ++i) {
+                const IntEncodedExpr& premise = memo.at(i, mb.nameMap);
+                int32_t anchorSlot[ExecutionParameters::MAX_ARITY] = {};
+                gl::HashRuleIndex::stagePremisePattern(staging.premisePatterns, premise,
+                    0, anchorSlot, ownerVid, static_cast<int32_t>(static_cast<uint64_t>(owner) >> 32));
+                gl::HashRuleIndex::stagePremiseColours(staging.premisePatterns, premise,
+                    0, kUnrankedPremiseColours, 0);
+            }
+        }
     }
     --mb.ruleStagingArmDepth;
     if (mb.ruleStagingArmDepth == 0) {

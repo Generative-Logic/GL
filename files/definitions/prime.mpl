@@ -1,3 +1,4 @@
+(prime[N,+,*,i1,i2,p]) :=
 (&
 	(preorder[N,+,i2,p])
 	(>[d]

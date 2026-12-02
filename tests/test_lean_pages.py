@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Tests for the Lean twin pages of the HTML proof graph (``lean_pages``)."""
@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 import lean_pages  # noqa: E402
 
@@ -77,8 +78,8 @@ class HighlightTests(unittest.TestCase):
         self.assertEqual(rendered, '<span class="lc">-- exact here</span>')
 
 
-def _write_export(root: Path, graph_hash: str, kernel_exit: int = 0) -> None:
-    export = root / "full" / lean_pages.EXPORT_FOLDER
+def _write_export(root: Path, graph_hash: str, kernel_exit: int = 0, folder: str = lean_pages.EXPORT_FOLDER) -> None:
+    export = root / "full" / folder
     (export / "certificates" / "peano").mkdir(parents=True)
     (export / "GLExport" / "Generated").mkdir(parents=True)
     (export / lean_pages.KERNEL_LOG).write_text(f"$ lake build\nexit {kernel_exit}\n", encoding="utf-8")
@@ -143,6 +144,19 @@ class LoadTests(unittest.TestCase):
             self.assertEqual(sorted(view.theorems), [1, 10])
             with self.assertRaisesRegex(AssertionError, "stale Lean export"):
                 lean_pages.load_lean_export(root / "full", proc)
+
+    def test_a_tree_books_branch_export_is_read_from_its_own_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            proc = root / "proc"
+            proc.mkdir()
+            (proc / "global_theorem_list.txt").write_bytes(b"row\n")
+            _write_export(root, hashlib.sha256(b"row\n").hexdigest().upper(), folder="lean_export_HWD1")
+            self.assertIsNone(lean_pages.load_lean_export(root / "full", proc))
+            view = lean_pages.load_lean_export(root / "full", proc, folder="lean_export_HWD1")
+            self.assertEqual((view.folder, sorted(view.theorems)), ("lean_export_HWD1", [1, 10]))
+            self.assertIn("href='lean_export_HWD1/kernel_check.log'", lean_pages.render_index_summary(view, "HWD1"))
+            self.assertIn("Lean 4 export of branch HWD1: 2 theorems", lean_pages.render_index_summary(view, "HWD1"))
 
 
 class RenderTests(unittest.TestCase):

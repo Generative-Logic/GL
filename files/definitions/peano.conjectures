@@ -1,0 +1,91 @@
+(>[N,i0,s,+,*,i1]
+	(AnchorPeano[N,i0,s,+,*,i1])
+	(>[a,b]
+		(in2[a,b,s])
+		(>[c,d]
+			(in2[c,d,s])
+			(>[e]
+				(in3[e,b,d,+])
+				(in3[e,a,c,+])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1]
+	(AnchorPeano[N,i0,s,+,*,i1])
+	(>[x,y,z]
+		(in3[x,y,z,*])
+		(>[]
+			!(=[z,i0])
+			!(=[y,i0])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1]
+	(AnchorPeano[N,i0,s,+,*,i1])
+	(>[x,y,z]
+		(in3[x,y,z,*])
+		(>[]
+			!(=[z,i0])
+			(preorder[N,+,x,z])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1]
+	(AnchorPeano[N,i0,s,+,*,i1])
+	(>[x,y,z]
+		(in3[x,y,z,*])
+		(>[w]
+			(in2[w,y,s])
+			(>[]
+				(in2[x,z,s])
+				(in3[x,w,i1,*])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1]
+	(AnchorPeano[N,i0,s,+,*,i1])
+	(>[x,z]
+		(preorder[N,*,x,z])
+		(>[]
+			(in2[x,z,s])
+			(>[]
+				!(=[z,i0])
+				(preorder[N,*,x,i1])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1]
+	(AnchorPeano[N,i0,s,+,*,i1])
+	(>[x,y,z]
+		(in3[x,y,z,*])
+		(>[w]
+			(in2[w,y,s])
+			(>[v]
+				(in3[x,v,z,+])
+				(in3[x,w,v,*])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1]
+	(AnchorPeano[N,i0,s,+,*,i1])
+	(>[x,z]
+		(preorder[N,*,x,z])
+		(>[y]
+			(in3[x,y,z,+])
+			(>[]
+				!(=[z,i0])
+				(preorder[N,*,x,y])
+			)
+		)
+	)
+)

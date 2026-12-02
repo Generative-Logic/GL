@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -38,7 +21,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -118,7 +101,6 @@ public:
 /// @param admissionPolicy Borrowed AdmissionPolicy interface or state; must outlive this component.
 /// @param canonicalTemplates Borrowed CanonicalTemplateMatcher interface or state; must outlive this component.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param existenceRuleCompiler Borrowed ExistenceRuleCompiler interface or state; must outlive this component.
 /// @param hashRuleClassifier Borrowed HashRuleClassifier interface or state; must outlive this component.
@@ -130,8 +112,9 @@ public:
 /// @param caseProcessor Borrowed CaseProcessor interface or state; must outlive this component.
 /// @param rejectedSourceReplay Borrowed RejectedSourceReplay interface or state; must outlive this component.
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
+/// @param scopeTypes Borrowed ScopeTypeResolver interface or state; must outlive this component. It types an unnamed predicate through its parts for the dry run's definition-set search (I-267).
 /// @return None; construction binds the supplied references.
-DisintegrationProcessor(AdmissionPolicy& admissionPolicy, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const bool& ceFilteringActive, const CompiledDefinitionRegistry& definitions, ExistenceRuleCompiler& existenceRuleCompiler, HashRuleClassifier& hashRuleClassifier, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, CaseProcessor& caseProcessor, RejectedSourceReplay& rejectedSourceReplay, StatementMemory& statementMemory);
+DisintegrationProcessor(AdmissionPolicy& admissionPolicy, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, ExistenceRuleCompiler& existenceRuleCompiler, HashRuleClassifier& hashRuleClassifier, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, CaseProcessor& caseProcessor, RejectedSourceReplay& rejectedSourceReplay, StatementMemory& statementMemory, const ScopeTypeResolver& scopeTypes);
 
 private:
 
@@ -144,7 +127,10 @@ private:
 /// @brief Publish prepared auxiliary compacts through ordinary disintegration.
 /// @details Only template substitution and checked provenance occur here. Each
 /// contrapositive is a registered compact whose normal expansion installs its
-/// own rule. Collected traversal markers break reciprocal activation cycles.
+/// own rule. Each guarded supporting helper is recorded as a `helper
+/// formulation` without dependency: it holds by the definition of the
+/// conjunction it refutes (D-648). Collected
+/// traversal markers break reciprocal activation cycles.
 /// @param instance Fixed-argument source-family instance.
 /// @param ownerKey Current collected statement key.
 /// @param memoryBlock Resident target logic block.
@@ -162,6 +148,10 @@ private:
 /// @brief Publish prepared refutation compacts with exact structural history.
 /// @details Every template is instantiated without changing the shared registry.
 /// Structural expansion, compilation and ordinary rule expansion remain distinct.
+/// With @p skipKnown a compact already known at @p scope or a strict ancestor
+/// is left out together with its history rows: a respelled OR source
+/// publishes only what its scope does not see yet
+/// (D-844).
 /// @param mb Owning resident block.
 /// @param conjunction Fully fixed conjunction instance.
 /// @param scope Exact deepest supporting scope.
@@ -169,11 +159,12 @@ private:
 /// @param dependencyCount Exactly one supporting citation.
 /// @param levels Sorted nonempty supporting levels.
 /// @param levelCount Number of levels.
+/// @param skipKnown Leave out compacts known at @p scope or above.
 /// @param output Current internal-mail output channel.
-/// @return Void.
-void publishConjunctionRefutation(Memory& mb, StrSpan conjunction, NameId scope,
+/// @return Number of compacts published.
+int32_t publishConjunctionRefutation(Memory& mb, StrSpan conjunction, NameId scope,
             const OriginDep* dependencies, int32_t dependencyCount,
-            const int* levels, int32_t levelCount, ColdMail& output);
+            const int* levels, int32_t levelCount, bool skipKnown, ColdMail& output);
 
 public:
 /// @brief Publish fixed direct refutations for an admitted OR's AND alternatives.
@@ -185,6 +176,53 @@ public:
 /// @param output Current processing phase's output mail.
 /// @return Void.
 void activateDirectOrRefutations(Memory& mb, const IntEncodedExpr& statement, ColdMail& output);
+
+/// @brief Publish the conjunct-refutation compacts of a fixed positive OR at
+///        one scope.
+///
+/// @details
+/// The shared body of `activateDirectOrRefutations` and of the respelled
+/// publication of `OrImplicationProcessor::publishRespelledOrRefutations`
+/// (D-844): the OR's
+/// flattened leaves are read from the compiled registry and every positive
+/// `and` leaf publishes its prepared `!conjunct -> !leaf` compacts at
+/// @p scope through `publishConjunctionRefutation`, each with an `expansion`
+/// row citing @p dependency and a `compilation` row, into @p output. With
+/// @p skipKnown a compact already known at @p scope or a strict ancestor is
+/// left out with its rows. An OR without `and` leaves publishes nothing.
+///
+/// @param mb         Owning resident block.
+/// @param orText     The OR's text, every argument fixed (no `u_`).
+/// @param scope      The scope the compacts are published at.
+/// @param dependency The citation of the OR at @p scope or above.
+/// @param levels     Sorted nonempty supporting levels.
+/// @param levelCount Number of levels.
+/// @param skipKnown  Leave out compacts known at @p scope or above.
+/// @param output     Current internal-mail output channel.
+/// @return Number of compacts published.
+/// @invariant @p orText is a positive compiled OR (asserted); heap-free.
+/// @see unknownOrRefutations, publishConjunctionRefutation.
+int32_t publishOrRefutations(Memory& mb, StrSpan orText, NameId scope, const OriginDep& dependency,
+            const int* levels, int32_t levelCount, bool skipKnown, ColdMail& output);
+
+/// @brief Count the conjunct-refutation compacts of a fixed positive OR that
+///        a scope does not see.
+///
+/// @details
+/// The compacts `publishOrRefutations` would publish for @p orText, counted
+/// when no statement with the compact's text is known at @p scope or a
+/// strict ancestor (`StatementKnowledge::ancestorKnown`). A read: nothing is
+/// minted, written or published. Zero means every compact is visible at
+/// @p scope already, or the OR has no `and` leaf.
+///
+/// @param mb     Owning resident block.
+/// @param orText The OR's text, every argument fixed (no `u_`).
+/// @param scope  The scope the compacts would be published at.
+/// @return Number of compacts @p scope does not see.
+/// @invariant @p orText is a positive compiled OR (asserted); mints nothing;
+///            heap-free.
+/// @see publishOrRefutations.
+int32_t unknownOrRefutations(Memory& mb, StrSpan orText, NameId scope);
 
 public:
 
@@ -302,8 +340,10 @@ public:
 /// @details Admission preserves its ordinary routes and commits successful updates
 /// after permanent substitution. Ordinary integration requires an eligible depth
 /// and a source without algebra-witness inputs. Unresolved eligible sources park
-/// for ordinary mail replay; no temporary name or speculative witness history
-/// enters persistent state.
+/// for ordinary mail replay, except in a batch that admits no witness
+/// (`compressor_mode` or `ban_disintegration`), which stores no park and only
+/// offers the park keys at the rendezvous; no temporary name or speculative
+/// witness history enters persistent state.
 /// @param expr Concrete source expression.
 /// @param memoryBlock Owning logic block.
 /// @param iteration Firing generation; -1 retains the ordinary zero-generation normalization.
@@ -319,8 +359,7 @@ public:
 /// @param replayIntegrationDepth Original assigned depth for replay, or -1 for a new expansion.
 /// @param inheritedSource Preserve a relay carrier's no-cascade status in source parks.
 /// @param recursionHead The source was fired by the installed induction implication
-/// (I-229); requires @p forceDeep. Every published witness enters
-/// `Memory::recursionHeadWitnesses` (I-286).
+/// (I-229); requires @p forceDeep.
 /// @param integrationPremise The source is the deposited premise of an
 /// implication being integrated (D-460).
 /// @param conjecturePremise The source is a conjecture's non-anchor premise
@@ -380,7 +419,6 @@ private:
 AdmissionPolicy& admissionPolicy;
 CanonicalTemplateMatcher& canonicalTemplates;
 Canonicalizer& canonicalizer;
-const bool& ceFilteringActive;
 const CompiledDefinitionRegistry& definitions;
 ExistenceRuleCompiler& existenceRuleCompiler;
 HashRuleClassifier& hashRuleClassifier;
@@ -392,6 +430,7 @@ CaseLedger& caseLedger;
 CaseProcessor& caseProcessor;
 RejectedSourceReplay& rejectedSourceReplay;
 StatementMemory& statementMemory;
+const ScopeTypeResolver& scopeTypes;
 };
 }
 #include "../logical_block/admission_memory.hpp"

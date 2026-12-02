@@ -1,31 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../logical_block/statement_registry_operations.hpp"
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../memory.hpp"
+#include "../memory_infra/replacement_key_index.hpp"
 #include "../filter.hpp"
 #include "../compilation_state.hpp"
 #include "../compiler/expression_parser.hpp"
@@ -39,7 +23,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -156,8 +140,8 @@ public:
         /// `localEncoded*` containers are NOT touched: the caller invokes this
         /// only for a NON-local expression (absent from
         /// `intLocalEncodedStatementsSet`), so it is already absent from them. The
-        /// implication-specific `encodedMap` LMV walk + `expandedImplications`
-        /// erase done by `eradicateImplicationFromLB` are intentionally NOT
+        /// implication-specific `expandedImplications` erase done by
+        /// `eradicateImplicationFromLB` is intentionally NOT
         /// mirrored — a resent compound is not an implication.
         ///
         /// @param mb           Owning LB.
@@ -177,29 +161,42 @@ inline void resetResentExpressionRegistries(Memory& mb,
         ///
         /// @details
         /// Mints the expression and its scope (deliberately, in that order),
-        /// erases the levels row (probing first: a key without a row leaves
-        /// the map untouched, and the probe spares `eraseSet`'s full
-        /// compaction pass), erases the known row with its OR staging, and
-        /// clears the negation watch of a row that was known. The rows of
-        /// `intEncodedStatements` and `intExternalStatements` with the key
-        /// stay: the caller removes them with `eraseResentRows`, at once
-        /// (`resetResentExpressionRegistries`) or for all the resets of one
-        /// hook call together (the ordis hook's mail run, which neither reads
-        /// nor writes those lists).
+        /// stages the known row's OR change and clears the negation watch of
+        /// a row that was known. The rows themselves (levels, known,
+        /// `intEncodedStatements`, `intExternalStatements`) leave in
+        /// `eraseResentRows`, at once (`resetResentExpressionRegistries`) or
+        /// for all the resets of one hook call together (the ordis hook's mail
+        /// run, which reads none of those rows of the reset keys): each map
+        /// is compacted once instead of once per key
+        /// (D-843). A key reset earlier in the same run
+        /// (@p earlierKeys) counts as gone, as it was when each reset erased
+        /// its rows at once.
         ///
         /// @param mb           Owning LB.
         /// @param original     Expression text of the resent compound.
         /// @param validityName Validity-scope name of the resent compound.
+        /// @param earlierKeys  Keys this run reset before (may be nullptr when @p earlierN is 0).
+        /// @param earlierN     Their number (>= 0).
         /// @return `packStatementKey(original id, scope id)`.
         /// @invariant Caller guarantees `(original, validityName)` is absent
-        ///            from `mb.intLocalEncodedStatementsSet`.
+        ///            from `mb.intLocalEncodedStatementsSet`, and passes every
+        ///            returned key to `eraseResentRows` before any reader of the
+        ///            levels or known rows of those keys runs.
         /// @see resetResentExpressionRegistries, eraseResentRows.
-inline int64_t resetResentRegistryKeys(Memory& mb, StrSpan original, StrSpan validityName);
+inline int64_t resetResentRegistryKeys(Memory& mb, StrSpan original, StrSpan validityName,
+                                       const int64_t* earlierKeys, int32_t earlierN);
 
-/// @brief Remove the statement-list and external-staging rows of a set of
-        ///        reset expressions, one stable sweep per list.
+/// @brief Remove the levels, known, statement-list and external-staging
+        ///        rows of a set of reset expressions, one compacting pass per
+        ///        container.
         ///
         /// @details
+        /// The levels rows (`intStatementLevelsMap.eraseSetIf`) and known rows
+        /// (`intKnownStatements.eraseIf`) of @p keys leave in one compaction
+        /// each; a compaction keeps the survivors in order, so the maps end
+        /// exactly as erasing the keys one by one would leave them
+        /// (D-843), and a pass that matches nothing
+        /// leaves its map and its dirty state untouched.
         /// A row leaves `intEncodedStatements` or `intExternalStatements`
         /// when its packed `(originalId, validityId)` is one of @p keys
         /// (sorted and deduplicated on the gen-scratch tier, then a binary
@@ -226,8 +223,13 @@ private:
         /// tokens it contains, in the original class-member order, so deferred
         /// provenance stays identical. Each old run is cleared before its ordered
         /// replacement/wakeup; empty old keys are compacted in one final sweep.
-        /// Rewritten parks retain generation and flags. Admission is revalidated
-        /// by the normal replay. No empty source key survives the call.
+        /// Rewritten parks retain generation and flags, except that an
+        /// integration park only route 5 may admit (flag 16) drops that flag
+        /// when the rewrite replaces the only algebra witness of its key by an
+        /// ordinary value: the slot then has no algebra input, and its split
+        /// asks routes 3, 4 and 5 (D-726). Admission
+        /// is revalidated by the normal replay. No empty source key survives
+        /// the call.
         /// @tparam Integration Select the integration demand index.
         /// @tparam ClassT Read-only equivalence-class view.
         /// @param clss Class supplying substitutions and derivation levels.
@@ -594,8 +596,8 @@ namespace gl {
         /// `localEncoded*` containers are NOT touched: the caller invokes this
         /// only for a NON-local expression (absent from
         /// `intLocalEncodedStatementsSet`), so it is already absent from them. The
-        /// implication-specific `encodedMap` LMV walk + `expandedImplications`
-        /// erase done by `eradicateImplicationFromLB` are intentionally NOT
+        /// implication-specific `expandedImplications` erase done by
+        /// `eradicateImplicationFromLB` is intentionally NOT
         /// mirrored — a resent compound is not an implication.
         ///
         /// @param mb           Owning LB.
@@ -609,7 +611,7 @@ namespace gl {
 inline void EquivalenceAdmissionRewriter::resetResentExpressionRegistries(Memory& mb,
                                                      StrSpan original,
                                                      StrSpan validityName) {
-            const int64_t key = resetResentRegistryKeys(mb, original, validityName);
+            const int64_t key = resetResentRegistryKeys(mb, original, validityName, nullptr, 0);
             eraseResentRows(mb, &key, 1);
         }
 
@@ -630,7 +632,9 @@ inline void EquivalenceAdmissionRewriter::resetResentExpressionRegistries(Memory
         /// @see eraseResentRows.
 inline int64_t EquivalenceAdmissionRewriter::resetResentRegistryKeys(Memory& mb,
                                                      StrSpan original,
-                                                     StrSpan validityName) {
+                                                     StrSpan validityName,
+                                                     const int64_t* earlierKeys,
+                                                     int32_t earlierN) {
             RT_SCOPE_HERE("RESET_RESENT_REGISTRIES");
             // encode (not lookup) — deliberate: this call minted on a
             // never-seen expression before the migration too, and swapping it
@@ -640,19 +644,18 @@ inline int64_t EquivalenceAdmissionRewriter::resetResentRegistryKeys(Memory& mb,
             const NameId origId = mb.nameMap.encode(original);
             const NameId valId = mb.nameMap.encode(validityName);
             const int64_t key = packStatementKey(origId, valId);
-            {
-                RT_SCOPE_HERE("RESET_LEVELS_ERASE");
-                // A key without a row leaves the map and its dirty state
-                // untouched; the probe spares eraseSet's compaction pass.
-                if (mb.intStatementLevelsMap.lookup(key) != 0)
-                    mb.intStatementLevelsMap.eraseSet(key);
+            assert(earlierN >= 0 && (earlierN == 0 || earlierKeys != nullptr)
+                && "resetResentRegistryKeys: an earlier-key run");
+            // The levels and known rows leave in eraseResentRows; a key this
+            // run reset before is gone already for every reader.
+            bool resetBefore = false;
+            for (int32_t i = 0; i < earlierN && !resetBefore; ++i) {
+                resetBefore = earlierKeys[i] == key;
             }
-            const bool wasKnown = mb.intKnownStatements.find(
+            const bool wasKnown = !resetBefore && mb.intKnownStatements.find(
                 StatementKey{ origId, valId }) != nullptr;
-            {
-                RT_SCOPE_HERE("RESET_KNOWN_ERASE");
-                gl::StatementRegistryOperations::eraseKnownStatementKey(mb, origId, valId);
-            }
+            // The OR staging of the known-row erase, in the order of the resets.
+            StatementArrivals::stageOrFactChange(mb, key);
             watchProcessor.clearNegationWatchFor(mb, origId, valId, wasKnown);
             return key;
         }
@@ -692,6 +695,18 @@ inline void EquivalenceAdmissionRewriter::eraseResentRows(Memory& mb, const int6
             std::copy(keys, keys + keyCount, sorted);
             std::sort(sorted, sorted + keyCount);
             const int64_t* sortedEnd = std::unique(sorted, sorted + keyCount);
+            const auto resetKey = [&](const StatementKey& k) {
+                return std::binary_search(static_cast<const int64_t*>(sorted), sortedEnd,
+                    packStatementKey(k.orig, k.validity));
+            };
+            {
+                RT_SCOPE_HERE("RESET_LEVELS_ERASE");
+                mb.intStatementLevelsMap.eraseSetIf(resetKey);
+            }
+            {
+                RT_SCOPE_HERE("RESET_KNOWN_ERASE");
+                mb.intKnownStatements.eraseIf(resetKey);
+            }
             const auto resent = [&](const IntEncodedExpr& row) {
                 return std::binary_search(static_cast<const int64_t*>(sorted), sortedEnd,
                     packStatementKey(row.originalId, row.validityId));
@@ -707,8 +722,13 @@ inline void EquivalenceAdmissionRewriter::eraseResentRows(Memory& mb, const int6
         /// tokens it contains, in the original class-member order, so deferred
         /// provenance stays identical. Each old run is cleared before its ordered
         /// replacement/wakeup; empty old keys are compacted in one final sweep.
-        /// Rewritten parks retain generation and flags. Admission is revalidated
-        /// by the normal replay. No empty source key survives the call.
+        /// Rewritten parks retain generation and flags, except that an
+        /// integration park only route 5 may admit (flag 16) drops that flag
+        /// when the rewrite replaces the only algebra witness of its key by an
+        /// ordinary value: the slot then has no algebra input, and its split
+        /// asks routes 3, 4 and 5 (D-726). Admission
+        /// is revalidated by the normal replay. No empty source key survives
+        /// the call.
         /// @tparam Integration Select the integration demand index.
         /// @tparam ClassT Read-only equivalence-class view.
         /// @param clss Class supplying substitutions and derivation levels.
@@ -802,6 +822,26 @@ inline int32_t EquivalenceAdmissionRewriter::rewriteParkedExistences(const Class
                 }
                 if (!changed) continue;
                 assert(snapshot.count > 0);
+                // A park that only route 5 or only route 7 may admit (flag 16
+                // or 32) belongs to a slot with exactly one algebra-witness
+                // input, and that input is the only algebra witness its key
+                // can hold: the key's other arguments are arguments of the
+                // slot's source, every algebra witness among them an input
+                // (I-268). When the rewrite replaces it by an ordinary value,
+                // the slot has no algebra input left, the split of the
+                // rewritten source asks every integration route, and so does
+                // the rewritten park (I-302, D-726,
+                // D-887). An input outside the key
+                // stays unseen here, and its park keeps its flags.
+                const auto holdsAlgebraWitness = [](StrSpan text) {
+                    StrSpan arguments[ExecutionParameters::MAX_ARITY];
+                    const int32_t argumentN = getArgsSpans(text, arguments, ExecutionParameters::MAX_ARITY);
+                    for (int32_t a = 0; a < argumentN; ++a)
+                        if (classifyWitnessName(arguments[a], false).kind == WitnessNameKind::Algebra) return true;
+                    return false;
+                };
+                const bool inputLeftKey = Integration && holdsAlgebraWitness(StrSpan(keyBefore))
+                    && !holdsAlgebraWitness(StrSpan(keyAfter));
                 // Clear this source run before its replacement and wakeup, as
                 // required by the sequential rewrite contract. Empty old keys
                 // have no source records and are compacted together below.
@@ -861,14 +901,17 @@ inline int32_t EquivalenceAdmissionRewriter::rewriteParkedExistences(const Class
                     const int32_t n = rewrites.size();
                     int32_t* ids = n == 0 ? nullptr : reinterpret_cast<int32_t*>(arena.resolve(arena.alloc(n * 4, 4)));
                     for (int32_t j = 0; j < n; ++j) ids[j] = rewrites[j];
+                    const int32_t flags = inputLeftKey
+                        ? (source.flags() & ~(kRejectedFlagDoubleMarkerOnly | kRejectedFlagStepValueOnly))
+                        : source.flags();
                     {
                         RT_SCOPE_HERE("SOURCE_REWRITE_STORE");
                         if constexpr (Integration)
                             rejectedSources.updateRejectedMapIntegration(StrSpan(keyAfter), StrSpan(current), source.iteration(),
-                                source.flags(), levels, levelCount, mb.overallHashMemory, mb, validityName, ids, n, source.integrationDepth());
+                                flags, levels, levelCount, mb.overallHashMemory, mb, validityName, ids, n, source.integrationDepth());
                         else
                             rejectedSources.updateRejectedMap(StrSpan(keyAfter), StrSpan(current), source.iteration(),
-                                source.flags(), levels, levelCount, mb.overallHashMemory, mb, validityName, ids, n, source.integrationDepth());
+                                flags, levels, levelCount, mb.overallHashMemory, mb, validityName, ids, n, source.integrationDepth());
                     }
                 }
                 if constexpr (Integration) rejectedSourceReplay.revisitRejectedIntegration2(StrSpan(keyAfter), mb, validityName);
@@ -1223,72 +1266,97 @@ template <class ClassT>
                 memoryBlock.overallHashMemory.admissionMap.eraseBlobIf(
                     [&eraseSet](int64_t k) { return eraseSet.contains(k); });
             }
-            for (int32_t ii = 0; ii < static_cast<int32_t>(amInserts.size()); ++ii) {
-                const AmInsertRec& pi = amInserts[static_cast<std::size_t>(ii)];
+            // A group is a run of consecutive records with one canonical key
+            // K'. While the wakes of the canonical maintenance pass are
+            // deferred (`queueCanonicalWake`), the revisits below only queue,
+            // so nothing between two inserts of a group reads the admission
+            // map: the group's values are written with one run write, then
+            // each record's status, cache and wake steps follow in record
+            // order. With immediate wakes every record is its own group.
+            const bool wakesDeferred = memoryBlock.lbMemory.canonicalUses.deferWakes;
+            const int32_t amInsertN = static_cast<int32_t>(amInserts.size());
+            for (int32_t ii = 0; ii < amInsertN; ) {
+                const AmInsertRec& head = amInserts[static_cast<std::size_t>(ii)];
+                int32_t groupEnd = ii + 1;
+                while (wakesDeferred && groupEnd < amInsertN
+                       && amInserts[static_cast<std::size_t>(groupEnd)].keyTmplId == head.keyTmplId
+                       && amInserts[static_cast<std::size_t>(groupEnd)].depVldId == head.depVldId)
+                    ++groupEnd;
                 // keySpan / depSpan alias amStrings — stable through the drain
                 // (no amStrings mint here; the mints are NameMap/templateInterner
-                // via mintTemplateKey and valueInterner via insertAdmissionIdsBlob,
-                // all DIFFERENT interners), so they feed the span doors directly.
-                const StrSpan keySpan = amStrings.keyAt(pi.keyTmplId);
-                const StrSpan depSpan = amStrings.keyAt(pi.depVldId);
-                // Copy the two id runs out of the paged pools into contiguous
-                // arena buffers (PagedVector has no cross-page contiguity
-                // guarantee); the ids were minted in valueInterner DURING the
-                // walk, so no mint fires here — the deposit order is settled and
-                // the id-run blob door needs no value object.
+                // via mintTemplateKey, a DIFFERENT interner), so they feed the
+                // span doors directly.
+                const StrSpan keySpan = amStrings.keyAt(head.keyTmplId);
+                const StrSpan depSpan = amStrings.keyAt(head.depVldId);
+                // Serialize each record's value from the paged pools
+                // (PagedVector has no cross-page contiguity guarantee); the
+                // ids were minted in valueInterner DURING the walk, so no
+                // mint fires here.
                 const ArenaOffset dMark = amArena.cursor();
-                int32_t* keyIds = (pi.keyCount > 0)
-                    ? reinterpret_cast<int32_t*>(amArena.resolve(
-                          amArena.alloc(pi.keyCount * sizeof(int32_t), alignof(int32_t))))
-                    : nullptr;
-                for (int32_t j = 0; j < pi.keyCount; ++j)
-                    keyIds[j] = amKeyPool[static_cast<std::size_t>(pi.keyStart + j)];
-                int32_t* remIds = (pi.remCount > 0)
-                    ? reinterpret_cast<int32_t*>(amArena.resolve(
-                          amArena.alloc(pi.remCount * sizeof(int32_t), alignof(int32_t))))
-                    : nullptr;
-                for (int32_t j = 0; j < pi.remCount; ++j)
-                    remIds[j] = amRemPool[static_cast<std::size_t>(pi.remStart + j)];
+                const int32_t groupN = groupEnd - ii;
+                StrSpan* blobs = reinterpret_cast<StrSpan*>(amArena.resolve(amArena.alloc(
+                    groupN * static_cast<int32_t>(sizeof(StrSpan)),
+                    static_cast<int32_t>(alignof(StrSpan)))));
+                for (int32_t g = 0; g < groupN; ++g) {
+                    const AmInsertRec& pi = amInserts[static_cast<std::size_t>(ii + g)];
+                    int32_t* keyIds = (pi.keyCount > 0)
+                        ? reinterpret_cast<int32_t*>(amArena.resolve(
+                              amArena.alloc(pi.keyCount * sizeof(int32_t), alignof(int32_t))))
+                        : nullptr;
+                    for (int32_t j = 0; j < pi.keyCount; ++j)
+                        keyIds[j] = amKeyPool[static_cast<std::size_t>(pi.keyStart + j)];
+                    int32_t* remIds = (pi.remCount > 0)
+                        ? reinterpret_cast<int32_t*>(amArena.resolve(
+                              amArena.alloc(pi.remCount * sizeof(int32_t), alignof(int32_t))))
+                        : nullptr;
+                    for (int32_t j = 0; j < pi.remCount; ++j)
+                        remIds[j] = amRemPool[static_cast<std::size_t>(pi.remStart + j)];
+                    blobs[g] = serializeAdmissionIdsToArena(pi.depth, pi.sec,
+                        static_cast<uint8_t>(pi.flag), pi.ordis != 0,
+                        keyIds, pi.keyCount, remIds, pi.remCount, amArena);
+                }
 
-                // Write site — mint K'.
+                // Write site — mint K' and write the group's values.
                 const int64_t newPk = mintTemplateKey(memoryBlock.templateInterner,
                     memoryBlock.nameMap, keySpan, depSpan);
-                insertAdmissionIdsBlob(memoryBlock.overallHashMemory.admissionMap,
-                                       newPk, pi.depth, pi.sec, static_cast<uint8_t>(pi.flag),
-                                       keyIds, pi.keyCount, remIds, pi.remCount,
-                                       memoryBlock.valueInterner, amArena,
-                                       pi.ordis != 0);
-                memoryBlock.lbMemory.canonicalUses.algebraDemands.changed(newPk);
+                insertAdmissionBlobsSorted(memoryBlock.overallHashMemory.admissionMap,
+                    newPk, blobs, groupN, memoryBlock.valueInterner, amArena);
                 amArena.popTo(dMark);
 
-                // Move the status onto K', only if K' has no status entry yet
-                // (preserve an existing one).
-                if (memoryBlock.overallHashMemory.admissionStatusMap.find(newPk)
-                    == nullptr) {
-                    memoryBlock.overallHashMemory.admissionStatusMap.upsert(
-                        newPk, static_cast<uint8_t>(pi.sourceStatus ? 1 : 0));
-                }
+                for (int32_t g = 0; g < groupN; ++g) {
+                    const AmInsertRec& pi = amInserts[static_cast<std::size_t>(ii + g)];
+                    memoryBlock.lbMemory.canonicalUses.algebraDemands.changed(newPk);
 
-                // Populate vars-in-keys cache for K'.
-                StrSpan ktArgs[ExecutionParameters::MAX_ARITY];
-                const int32_t ktArgsN = getArgsSpans(keySpan, ktArgs,
-                                                     ExecutionParameters::MAX_ARITY);
-                for (int32_t ai = 0; ai < ktArgsN; ++ai) {
-                    if (!equalSpans(ktArgs[ai], StrSpan("marker", 6))) {
-                        memoryBlock.overallHashMemory.varsInAdmissionMapKeys.mint(memoryBlock.templateInterner.encode(ktArgs[ai]));
+                    // Move the status onto K', only if K' has no status entry yet
+                    // (preserve an existing one).
+                    if (memoryBlock.overallHashMemory.admissionStatusMap.find(newPk)
+                        == nullptr) {
+                        memoryBlock.overallHashMemory.admissionStatusMap.upsert(
+                            newPk, static_cast<uint8_t>(pi.sourceStatus ? 1 : 0));
                     }
-                }
 
-                // Fire revival: walk rejectedMap[K'] and queue matching
-                // source existences via revisitRejected2. Admission keys are
-                // already bare-marker form, so no u_-strip is needed. An
-                // ordis-tagged re-insert must not probe the GENERAL
-                // rejectedMap (its revival seam is revisitRejectedOrdis,
-                // which wakes on EVERY key gain — tagged or untagged).
-                if (pi.ordis == 0) {
-                    rejectedSourceReplay.revisitRejected2(keySpan, memoryBlock, depSpan);
+                    // Populate vars-in-keys cache for K'.
+                    StrSpan ktArgs[ExecutionParameters::MAX_ARITY];
+                    const int32_t ktArgsN = getArgsSpans(keySpan, ktArgs,
+                                                         ExecutionParameters::MAX_ARITY);
+                    for (int32_t ai = 0; ai < ktArgsN; ++ai) {
+                        if (!equalSpans(ktArgs[ai], StrSpan("marker", 6))) {
+                            memoryBlock.overallHashMemory.varsInAdmissionMapKeys.mint(memoryBlock.templateInterner.encode(ktArgs[ai]));
+                        }
+                    }
+
+                    // Fire revival: walk rejectedMap[K'] and queue matching
+                    // source existences via revisitRejected2. Admission keys are
+                    // already bare-marker form, so no u_-strip is needed. An
+                    // ordis-tagged re-insert must not probe the GENERAL
+                    // rejectedMap (its revival seam is revisitRejectedOrdis,
+                    // which wakes on EVERY key gain — tagged or untagged).
+                    if (pi.ordis == 0) {
+                        rejectedSourceReplay.revisitRejected2(keySpan, memoryBlock, depSpan);
+                    }
+                    rejectedSourceReplay.revisitRejectedOrdis(keySpan, memoryBlock, depSpan);
                 }
-                rejectedSourceReplay.revisitRejectedOrdis(keySpan, memoryBlock, depSpan);
+                ii = groupEnd;
             }
         }
 
@@ -1435,6 +1503,8 @@ template <class ClassT>
                 augPairs[subCount + si].value = amiUCanonSpan;
             }
             const int32_t augCount = 2 * subCount;
+            // The probe tests every text of a key against the same pairs.
+            const ReplacementKeyIndex augIndex(&amiArena, augPairs, augCount);
             ColdHashSet<BytesKeyStore> amiStrings(&amiArena, &amiDirty);
             PagedVector<AmiSortRow> amiRows(&amiArena, &amiDirty);
             // Insert-staging pools (page-tier). Drained after the walk.
@@ -1442,15 +1512,18 @@ template <class ClassT>
             PagedVector<int32_t> amiAppPool(&amiArena, &amiDirty);    // interned newAppliedVars ids
             PagedVector<AmiInsertRec> amiInserts(&amiArena, &amiDirty);
             const int32_t amiStoredCount = selected == nullptr ? ami.count() : selected->count();
-            for (int32_t id = 1; id <= amiStoredCount; ++id) {
-                const int64_t pk = selected == nullptr ? ami.keyAt(id) : selected->keyAt(id);
-                if (ami.lookup(pk) == 0) continue;
-                if (memoryBlock.phase3IgnoresScope(Codec<StatementKey>::decode(pk).validity)) continue;
-                StrSpan tKey, tVal;
-                decodeTemplateKeyView(pk, memoryBlock.templateInterner,
-                    memoryBlock.nameMap, tKey, tVal);
-                amiRows.push_back(AmiSortRow{ amiStrings.mint(tKey),
-                    amiStrings.mint(tVal), pk });
+            {
+                RT_SCOPE_HERE("AMI_COLLECT");
+                for (int32_t id = 1; id <= amiStoredCount; ++id) {
+                    const int64_t pk = selected == nullptr ? ami.keyAt(id) : selected->keyAt(id);
+                    if (ami.lookup(pk) == 0) continue;
+                    if (memoryBlock.phase3IgnoresScope(Codec<StatementKey>::decode(pk).validity)) continue;
+                    StrSpan tKey, tVal;
+                    decodeTemplateKeyView(pk, memoryBlock.templateInterner,
+                        memoryBlock.nameMap, tKey, tVal);
+                    amiRows.push_back(AmiSortRow{ amiStrings.mint(tKey),
+                        amiStrings.mint(tVal), pk });
+                }
             }
             const int32_t amiCount = amiRows.size();
             ScratchScope amiSortScope(amiArena);
@@ -1478,7 +1551,10 @@ template <class ClassT>
                 const StrSpan amiVldSpan = amiStrings.keyAt(amiCur.vldId);
                 ArenaIntegrationMap innerMap(
                     &genScratchArenas().forSlot(amiSlot), &memoryBlock.valueInterner);
-                innerMap.buildFromCold(ami, pk);
+                {
+                    RT_SCOPE_HERE("AMI_BUILD");
+                    innerMap.buildFromCold(ami, pk);
+                }
 
                 // Apply only when the class and the entry share the same scope
                 // (identical validityName) -- same rule as the algebra hooks.
@@ -1497,18 +1573,30 @@ template <class ClassT>
                 const ScratchString bareKey = gl::DefinitionExpansion::removeUPrefixScratch(amiStrArena, markedKey);
                 const ScratchString rewrittenBareKey = replaceKeysScratch(amiStrArena, StrSpan(bareKey), subPairs, subCount);
                 if (equalSpans(StrSpan(rewrittenBareKey), StrSpan(bareKey))) {
+                    RT_SCOPE_HERE("AMI_PROBE");
+                    // Iterations: the substitution pairs each probe tests.
+                    RT_NOTE_ITERATIONS_HERE(augCount);
+                    // The first text the substitution changes decides; the
+                    // test builds no string (replaceKeysChanges).
                     bool changed = false;
+                    int32_t probedTexts = 0;
                     const auto probe = [&](int32_t id) {
-                        const StrSpan text = memoryBlock.valueInterner.decodeView(id);
-                        if (!equalSpans(text, StrSpan(replaceKeysScratch(amiStrArena, text, augPairs, augCount)))) changed = true;
+                        ++probedTexts;
+                        changed = replaceKeysChangesIndexed(memoryBlock.valueInterner.decodeView(id), augPairs, augIndex);
                     };
-                    for (int32_t i = 0; i < innerMap.entries.size(); ++i) {
+                    for (int32_t i = 0; i < innerMap.entries.size() && !changed; ++i) {
                         probe(innerMap.entries[i].markedGoalId);
-                        if (innerMap.entries[i].pathVarsId != 0) probe(innerMap.entries[i].pathVarsId);
+                        if (!changed) probe(innerMap.entries[i].goalId);
+                        if (!changed && innerMap.entries[i].pathVarsId != 0) probe(innerMap.entries[i].pathVarsId);
                     }
-                    for (int32_t i = 0; i < innerMap.les.size(); ++i) probe(innerMap.les[i].sigId);
-                    for (int32_t i = 0; i < innerMap.elemCol.size(); ++i) probe(innerMap.elemCol[i]);
-                    for (int32_t i = 0; i < innerMap.valNodes.size(); ++i) probe(innerMap.valNodes[i].valueId);
+                    for (int32_t i = 0; i < innerMap.les.size() && !changed; ++i) probe(innerMap.les[i].sigId);
+                    for (int32_t i = 0; i < innerMap.elemCol.size() && !changed; ++i) probe(innerMap.elemCol[i]);
+                    for (int32_t i = 0; i < innerMap.valNodes.size() && !changed; ++i) probe(innerMap.valNodes[i].valueId);
+                    {
+                        // Iterations: the texts this probe read.
+                        RT_SCOPE_HERE("AMI_PROBE_TEXTS");
+                        RT_NOTE_ITERATIONS_HERE(probedTexts);
+                    }
                     if (!changed) continue;
                 }
 
@@ -1546,14 +1634,14 @@ template <class ClassT>
 
                 eraseSet.mint(pk);  // the changed key K is dropped
 
-                int32_t innerOrder[ExecutionParameters::MAX_INTEGRATION_ENTRIES];
-                const int32_t innerOrderN = innerMap.sortedIndices(
-                    innerOrder, ExecutionParameters::MAX_INTEGRATION_ENTRIES);
+                RT_SCOPE_HERE("AMI_REWRITE");
+                int32_t innerOrderN = 0;
+                const int32_t* innerOrder = innerMap.sortedIndexArray(innerOrderN);
                 for (int32_t io = 0; io < innerOrderN; ++io) {
                     const int32_t innerIdx = innerOrder[io];
-                    int32_t instrSecond[ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES];
-                    const int32_t instrSecondN = innerMap.valuesAt(innerIdx,
-                        instrSecond, ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES);
+                    int32_t instrSecondN = 0;
+                    const int32_t* instrSecond =
+                        innerMap.sortedValueArray(innerIdx, instrSecondN);
                     // Load the stored instruction straight into a WorkInstruction
                     // (no heap IntInstruction), then rewrite each field by augSubst
                     // into a fresh WorkInstruction and stage its flattened id run
@@ -1579,6 +1667,13 @@ template <class ClassT>
                         const StrSpan mgSpan = wiSrc.markedGoal();
                         newInstrWork.setMarkedGoal(StrSpan(replaceKeysScratch(
                             amiStrArena, mgSpan, augPairs, augCount)));
+                        // The original goal takes the same substitution, so a
+                        // root keeps goal == marked goal
+                        // (D-777).
+                        assert(!wiSrc.goal().empty()
+                            && "applyEquivalenceClassToAdmissionMapIntegration: a stored instruction serves a non-empty original goal");
+                        newInstrWork.setGoal(StrSpan(replaceKeysScratch(
+                            amiStrArena, wiSrc.goal(), augPairs, augCount)));
                     }
                     // The path list's names take their canonical form like the
                     // payload values, re-sorted and deduplicated
@@ -1659,81 +1754,123 @@ template <class ClassT>
             // canonical, so it is never itself one of the dropped keys.
             memoryBlock.overallHashMemory.admissionMapIntegration.eraseBlobIf(
                 [&eraseSet](int64_t k) { return eraseSet.contains(k); });
-            for (int32_t ii = 0; ii < static_cast<int32_t>(amiInserts.size()); ++ii) {
-                const AmiInsertRec& pi = amiInserts[static_cast<std::size_t>(ii)];
-                const StrSpan uSpan = amiStrings.keyAt(pi.uFormId);
-                const StrSpan bareSpan = amiStrings.keyAt(pi.bareId);
-                const StrSpan depSpan = amiStrings.keyAt(pi.depVldId);
-                // The rewritten instruction stays FLAT in amiInstrPool (the
-                // flattenWorkInstructionInto / Door-2 layout) — its run is copied
-                // verbatim into a byte-bump run at the findOrEmplaceFlattened
-                // boundary below; no heap IntInstruction is rebuilt.
-
-                // Cold round trip — decode K''s run, add the rewritten
-                // instruction + applied vars, write back. Items targeting the
-                // same K' accumulate: each re-decodes the prior write-back.
-                // All three drained keys are span-fed from amiStrings (uSpan /
-                // bareSpan / depSpan); no newKeyUForm / newKeyBare /
-                // depositValidity std::string is materialized.
-                const int64_t newPk = mintTemplateKey(memoryBlock.templateInterner,
-                    memoryBlock.nameMap, uSpan, depSpan);
-                const unsigned innerSlot = (gl::WorkerContext::coreId() >= 0)
-                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                    : genScratchArenas().slotCount() - 1;
+            // Every insert files its key at the class scope, and inside the
+            // canonical maintenance pass the drain's wakes only queue, so the
+            // parks those wakes read are unchanged: they are collected once.
+            assert(memoryBlock.lbMemory.canonicalUses.deferWakes
+                && "applyEquivalenceClassToAdmissionMapIntegration: runs inside a canonical maintenance pass");
+            PagedVector<int64_t> servedParks(&amiArena, &amiDirty);
+            PagedVector<int64_t> visibleParks(&amiArena, &amiDirty);
+            if (amiInserts.size() > 0) {
+                const NameId drainScope = memoryBlock.nameMap.lookup(validityName);
+                assert(drainScope != 0);
+                rejectedSourceReplay.collectServedIntegrationParks(memoryBlock, drainScope, StrSpan(), servedParks);
+                rejectedSourceReplay.collectVisibleIntegrationParks(memoryBlock, drainScope, visibleParks);
+            }
+            // The inserts of one source key are consecutive and file the same
+            // K': such a group decodes K''s run once, adds every rewritten
+            // instruction with its applied vars, and writes back once. K''s
+            // run is its entries in DecodedInstructionLess order with sorted,
+            // deduplicated values, so the one write stores the bytes a round
+            // trip per insert stores. Between the inserts of a group only the
+            // bare-form cache and the wake queue change (the wakes only queue,
+            // asserted above), never K''s run or the changed-record set.
+            const unsigned innerSlot = (gl::WorkerContext::coreId() >= 0)
+                ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                : genScratchArenas().slotCount() - 1;
+            const int32_t insertN = static_cast<int32_t>(amiInserts.size());
+            for (int32_t groupStart = 0; groupStart < insertN; ) {
+                int32_t groupEnd = groupStart + 1;
+                while (groupEnd < insertN
+                    && amiInserts[groupEnd].uFormId == amiInserts[groupStart].uFormId
+                    && amiInserts[groupEnd].depVldId == amiInserts[groupStart].depVldId)
+                    ++groupEnd;
                 ArenaIntegrationMap innerMap(
                     &genScratchArenas().forSlot(innerSlot), &memoryBlock.valueInterner);
-                innerMap.buildFromCold(
-                    memoryBlock.overallHashMemory.admissionMapIntegration, newPk);
-                // Stage the flattened run (amiInstrPool is a PagedVector — a page
-                // straddle is possible) into a contiguous byte-bump run on
-                // innerMap's own arena, then find-or-emplace it (mints NOTHING —
-                // the ids were minted at flatten time in C2). appendEntryFlattened
-                // copies the ids into innerMap's page-tier records, so the scope
-                // rewinds with nothing dangling (byte-bump/page-tier coexistence).
-                int32_t targetEntry = 0;
-                {
-                    ScratchScope c3Scope(*innerMap.arena);
-                    int32_t* run = reinterpret_cast<int32_t*>(innerMap.arena->resolve(
-                        innerMap.arena->alloc(
-                            pi.instrLen * static_cast<int32_t>(sizeof(int32_t)),
-                            static_cast<int32_t>(alignof(int32_t)))));
-                    for (int32_t k = 0; k < pi.instrLen; ++k)
-                        run[k] = amiInstrPool[static_cast<std::size_t>(pi.instrStart + k)];
-                    targetEntry = innerMap.findOrEmplaceFlattened(run, pi.instrLen);
-                }
-                for (int32_t j = 0; j < pi.appCount; ++j) {
-                    const StrSpan avSpan = amiStrings.keyAt(
-                        amiAppPool[static_cast<std::size_t>(pi.appStart + j)]);
-                    innerMap.insertValue(targetEntry,
-                        memoryBlock.valueInterner.encode(avSpan));
-                }
-                innerMap.writeToCold(
-                    memoryBlock.overallHashMemory.admissionMapIntegration, newPk);
-                memoryBlock.lbMemory.canonicalUses.integrationDemands.changed(newPk);
+                int64_t newPk = 0;
+                for (int32_t ii = groupStart; ii < groupEnd; ++ii) {
+                    const AmiInsertRec& pi = amiInserts[static_cast<std::size_t>(ii)];
+                    const StrSpan uSpan = amiStrings.keyAt(pi.uFormId);
+                    const StrSpan bareSpan = amiStrings.keyAt(pi.bareId);
+                    const StrSpan depSpan = amiStrings.keyAt(pi.depVldId);
+                    // The rewritten instruction stays FLAT in amiInstrPool (the
+                    // flattenWorkInstructionInto / Door-2 layout) — its run is copied
+                    // verbatim into a byte-bump run at the findOrEmplaceFlattened
+                    // boundary below; no heap IntInstruction is rebuilt.
 
-                // Populate the bare-form cache for K'.
-                StrSpan kbArgs[ExecutionParameters::MAX_ARITY];
-                const int32_t kbArgsN = getArgsSpans(bareSpan, kbArgs,
-                                                     ExecutionParameters::MAX_ARITY);
-                bool wildcardKey = false;
-                for (int32_t ai = 0; ai < kbArgsN; ++ai) {
-                    if (equalSpans(kbArgs[ai], StrSpan("pi_", 3))) wildcardKey = true;
-                    if (!equalSpans(kbArgs[ai], StrSpan("marker", 6))) {
-                        memoryBlock.overallHashMemory.varsInAdmissionMapIntegrationKeys.mint(memoryBlock.templateInterner.encode(kbArgs[ai]));
+                    // All three drained keys are span-fed from amiStrings (uSpan /
+                    // bareSpan / depSpan); no newKeyUForm / newKeyBare /
+                    // depositValidity std::string is materialized.
+                    {
+                        RT_SCOPE_HERE("AMI_DRAIN_WRITE");
+                        const int64_t insertPk = mintTemplateKey(memoryBlock.templateInterner,
+                            memoryBlock.nameMap, uSpan, depSpan);
+                        if (ii == groupStart) {
+                            newPk = insertPk;
+                            innerMap.buildFromCold(
+                                memoryBlock.overallHashMemory.admissionMapIntegration, newPk);
+                        }
+                        assert(insertPk == newPk
+                            && "applyEquivalenceClassToAdmissionMapIntegration: one key per insert group");
+                        // Stage the flattened run (amiInstrPool is a PagedVector — a page
+                        // straddle is possible) into a contiguous byte-bump run on
+                        // innerMap's own arena, then find-or-emplace it (mints NOTHING —
+                        // the ids were minted at flatten time in C2). appendEntryFlattened
+                        // copies the ids into innerMap's page-tier records, so the scope
+                        // rewinds with nothing dangling (byte-bump/page-tier coexistence).
+                        int32_t targetEntry = 0;
+                        {
+                            ScratchScope c3Scope(*innerMap.arena);
+                            int32_t* run = reinterpret_cast<int32_t*>(innerMap.arena->resolve(
+                                innerMap.arena->alloc(
+                                    pi.instrLen * static_cast<int32_t>(sizeof(int32_t)),
+                                    static_cast<int32_t>(alignof(int32_t)))));
+                            for (int32_t k = 0; k < pi.instrLen; ++k)
+                                run[k] = amiInstrPool[static_cast<std::size_t>(pi.instrStart + k)];
+                            targetEntry = innerMap.findOrEmplaceFlattened(run, pi.instrLen);
+                        }
+                        for (int32_t j = 0; j < pi.appCount; ++j) {
+                            const StrSpan avSpan = amiStrings.keyAt(
+                                amiAppPool[static_cast<std::size_t>(pi.appStart + j)]);
+                            innerMap.insertValue(targetEntry,
+                                memoryBlock.valueInterner.encode(avSpan));
+                        }
+                        if (ii + 1 == groupEnd) {
+                            innerMap.writeToCold(
+                                memoryBlock.overallHashMemory.admissionMapIntegration, newPk);
+                            memoryBlock.lbMemory.canonicalUses.integrationDemands.changed(newPk);
+                        }
+                    }
+
+                    // Populate the bare-form cache for K'.
+                    StrSpan kbArgs[ExecutionParameters::MAX_ARITY];
+                    const int32_t kbArgsN = getArgsSpans(bareSpan, kbArgs,
+                                                         ExecutionParameters::MAX_ARITY);
+                    bool wildcardKey = false;
+                    for (int32_t ai = 0; ai < kbArgsN; ++ai) {
+                        if (equalSpans(kbArgs[ai], StrSpan("pi_", 3))) wildcardKey = true;
+                        if (!equalSpans(kbArgs[ai], StrSpan("marker", 6))) {
+                            memoryBlock.overallHashMemory.varsInAdmissionMapIntegrationKeys.mint(memoryBlock.templateInterner.encode(kbArgs[ai]));
+                        }
+                    }
+
+                    // Fire revival on the bare K' (rejectedMapIntegration keys are
+                    // bare-marker form). Per I-22 the integration admission entry
+                    // persists for future revivals. A wildcard K' names no park
+                    // text, so its parks are woken by predicate
+                    // (D-586).
+                    {
+                        RT_SCOPE_HERE("AMI_DRAIN_WAKES");
+                        assert(equalSpans(depSpan, validityName) && "the drain files every key at the class scope");
+                        rejectedSourceReplay.revisitRejectedIntegration2(bareSpan, memoryBlock, depSpan);
+                        if (wildcardKey)
+                            rejectedSourceReplay.wakeWildcardIntegrationParks(memoryBlock, bareSpan, depSpan, visibleParks);
+                        // K' is visible below its scope too
+                        // (D-572): wake the parks there.
+                        rejectedSourceReplay.wakeDescendantIntegrationParks(memoryBlock, bareSpan, depSpan, servedParks);
                     }
                 }
-
-                // Fire revival on the bare K' (rejectedMapIntegration keys are
-                // bare-marker form). Per I-22 the integration admission entry
-                // persists for future revivals. A wildcard K' names no park
-                // text, so its parks are woken by predicate
-                // (D-586).
-                rejectedSourceReplay.revisitRejectedIntegration2(bareSpan, memoryBlock, depSpan);
-                if (wildcardKey)
-                    rejectedSourceReplay.wakeWildcardIntegrationParks(memoryBlock, bareSpan, depSpan);
-                // K' is visible below its scope too
-                // (D-572): wake the parks there.
-                rejectedSourceReplay.wakeDescendantIntegrationParks(memoryBlock, bareSpan, depSpan);
+                groupStart = groupEnd;
             }
         }
 
@@ -2050,7 +2187,9 @@ template <class ClassT, class MapT>
 
                 if (!isLocalEncodedStatement(memoryBlock.intLocalEncodedStatementsSet,
                         memoryBlock.nameMap, postSpan, validityName)) {
-                    resetKeys[resetN++] = resetResentRegistryKeys(memoryBlock, postSpan, validityName);
+                    resetKeys[resetN] = resetResentRegistryKeys(memoryBlock, postSpan, validityName,
+                                                                resetKeys, resetN);
+                    ++resetN;
                 }
                 // The mailed rewritten statement re-runs the full or
                 // consumption at the deposit scope: drop the parked (pre)

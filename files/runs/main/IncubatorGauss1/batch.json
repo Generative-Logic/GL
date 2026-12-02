@@ -1,0 +1,47 @@
+{
+  "batch": "IncubatorGauss1",
+  "built_at": "2026-12-02 08:00:50",
+  "generates": true,
+  "id": "a275fff8780c6d7d0316098c1a080607da211dd45a8239c27b5e12f2a6a98334",
+  "inputs": {
+    "config": "32e050ac3066ff239a026eb19e507306fb34ed670fd454a381718df4749e3339",
+    "conjectures": null,
+    "definitions": "fd14e057abb9ac0b6d3afdfe99ada88569bb2502ac152fbac7f3b3bf31c58978",
+    "visu": "5d39834a2aae1abc983e31713145c17a7df517269232be3974da55621c21265a"
+  },
+  "outputs": {
+    "GL_binaries/GL_binary_IncubatorGauss1.json": "02dfab455570f76a320363143657a75e49d347e223daf1ccc59b07e8b4ca5892",
+    "GL_binaries/GL_binary_shared.json": "6ba1333118ff759139af36f29b8a42804d4bfcec38b46386645e60fbb99ef8c0",
+    "GL_binaries/GL_compilation_state_IncubatorGauss1.json": "6ef4ba20443aae403855e5cc1600d068e88c433d5a8cdcdab0a49b8bcca4e929",
+    "GL_binaries/GL_compilation_state_shared.json": "6ef4ba20443aae403855e5cc1600d068e88c433d5a8cdcdab0a49b8bcca4e929",
+    "incubator/raw_proof_graph/global_theorem_list.txt": "cf5e407dc7673a0f7906168b958489b0c1b5d6000c65693ef17b5262e23bc71f",
+    "incubator/theorems/compiled_theorems.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "incubator/theorems/compressed_external_theorems.txt": "db756f75e6fbc6d783fd32807e5f916096bc939bc3ae867ec6afd0cab33317b0",
+    "incubator/theorems/conjectures.txt": "cb26b5ed597bfeeffb2234fc7dcc98d60c7138457c801f446278361146b53aba",
+    "incubator/theorems/conjectures_IncubatorGauss1.txt": "cb26b5ed597bfeeffb2234fc7dcc98d60c7138457c801f446278361146b53aba",
+    "incubator/theorems/externally_provided_theorems.txt": "b1f79faf4665fc94f7ec564dd5541ade60590bb6c91acedd0424021026b40591",
+    "incubator/theorems/mirror_pairs.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "incubator/theorems/precompiled_external_theorems.txt": "93c29f64f2e774a165cb3ece2fff2ac10711690b4858ec4a90f1e1b2f55a6105",
+    "incubator/theorems/reshuffled_conjectures.txt": "9110391a6478e4b417d451c2543c4f2be53c00e5c24785001f38baeedc927939",
+    "incubator/theorems/reshuffled_mirrored_conjectures.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "incubator/theorems/theorems.txt": "b538c448e4b0cd04de91b8df80f4df0e054ada71667ca2db21a18ff2864846f7"
+  },
+  "pool_mode": "append",
+  "precursors": [
+    {
+      "batch": "IncubatorPeano1",
+      "id": "39dcec9eff2f399ec96a553052ac61279439f603a71736e13385c6dab7f882b2"
+    },
+    {
+      "batch": "IncubatorPeano2",
+      "id": "6ce914d70a26076b5cc8e97e3463b05abd2056bc25d73c81a07ef8acbc35d985"
+    },
+    {
+      "batch": "Peano",
+      "id": "9bd915580301f6e856932e2563fdc204f5548c4ccbe345c6b9d470108061ef0c"
+    }
+  ],
+  "raw_folder": "incubator/raw_proof_graph",
+  "schema": 1,
+  "theorems_folder": "incubator/theorems"
+}

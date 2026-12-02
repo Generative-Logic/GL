@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "test_harness.hpp"
 #include "../infra/peak_snapshot.hpp"
@@ -286,17 +269,17 @@ TEST(peak_snapshot, explicit_page_census_covers_all_directory_depths) {
     }
 }
 
-TEST(peak_snapshot, gpu_host_capture_retains_recycled_committed_blocks) {
+TEST(peak_snapshot, run_pool_capture_retains_recycled_committed_blocks) {
     gl::GlobalMemoryManager manager;
-    manager.init({8 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
-    char* range = manager.acquireGpuHostRange(3);
-    manager.releaseGpuHostRange(range, 3);
+    manager.init({8 * 262144LL, 262144, 2048, gl::PoolKind::Run});
+    char* range = manager.acquireRun(3, gl::PoolPurpose::ScratchGen);
+    manager.releaseRun(range, 3, gl::PoolPurpose::ScratchGen);
     const auto live = manager.blocksInUse();
     Record record;
     { CaptureScope capture(record); manager.observeResidentRanges(); }
     uint64_t committed = 0;
     for (const auto& span : record.spans) if (span.kind == 4) committed += span.size;
-    ASSERT_EQ(committed, static_cast<uint64_t>(manager.gpuHostCommittedBytes()));
+    ASSERT_EQ(committed, static_cast<uint64_t>(manager.runCommittedBytes()));
     ASSERT_EQ(committed, 4 * 262144ull);
     ASSERT_EQ(manager.blocksInUse(), live);
     ASSERT_EQ(live, 1);

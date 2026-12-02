@@ -1,14 +1,14 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Frontier scheduler legality, exact objective gates and scope preservation."""
 import itertools,unittest
 from functools import cache
 from proof_layout import frontier_order,improve_frontier
-from proof_processing import order_scope_rows,order_main_scope_rows,citation_key
+from proof_processing import order_scope_rows,order_main_scope_rows,citation_key,theorem_givens
 from tests.test_proof_layout import metric
 
 class FrontierTests(unittest.TestCase):
@@ -47,8 +47,9 @@ class FrontierTests(unittest.TestCase):
               ["(B[x])","main","task formulation"],["(A[x])","main","task formulation"]]
         result=order_scope_rows(rows,set(),cache(citation_key),group_frontier=True)
         self.assertEqual(result[0],rows[0]);self.assertCountEqual(result,rows)
-        theorem="(>[N](AnchorPeano[N])(in[x,N]))"
-        self.assertEqual(order_main_scope_rows([[theorem]],{'a':rows},[['a']],set(),group_frontier=True)['a'],result)
+        theorem="(>[N,x](AnchorPeano[N])(>[](A[x])(>[](B[x])(in[x,N]))))"
+        pinned=order_scope_rows(rows,set(),cache(citation_key),group_frontier=True,givens=theorem_givens(theorem))
+        self.assertEqual(order_main_scope_rows([[theorem]],{'a':rows},[['a']],set(),group_frontier=True)['a'],pinned)
         other=theorem.replace('AnchorPeano','AnchorIncubator')
         self.assertEqual(order_main_scope_rows([[other]],{'a':rows},[['a']],set(),group_frontier=True)['a'],rows)
 

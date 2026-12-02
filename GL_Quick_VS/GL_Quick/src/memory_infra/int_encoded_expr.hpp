@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -35,7 +18,7 @@
 namespace gl {
 
     /// @brief Pre-encoded statement for the static request pipeline. No heap
-    /// allocation; fixed size (240 bytes, zero padding).
+    /// allocation; fixed size (308 bytes, no implicit padding).
     ///
     /// @details
     /// The static request pipeline operates entirely on 32-bit IDs minted from
@@ -53,23 +36,25 @@ namespace gl {
     /// narrow: `argUnchangeable` is a 0/1 flag (`int8_t`); `argIteration` (an
     /// `it_<i>_…` iteration or the `-1` sentinel) and `argLevPlus1` (level + 1,
     /// `0` when none) are `int16_t`, and the encoders assert every value fits.
-    /// The `-1` sentinels must never blur into the id role. Each array's size is
-    /// a multiple of four bytes, so the record has zero padding, which is
-    /// decisive because the POD is byte-hashed and pointer-keyed for dedupe — a
-    /// padding byte would be nondeterministic.
+    /// The `-1` sentinels must never blur into the id role. At 21 arguments (any
+    /// count of the form 4k + 1) the natural layout needs one byte after
+    /// `argUnchangeable` (the `int16_t`
+    /// arrays start at an even offset) and two bytes after `argLevPlus1`
+    /// (`argFullId` starts at a multiple of four); the two pad members make
+    /// those bytes explicit and the encoders zero them, so the record has no
+    /// implicit padding, which is decisive because the POD is byte-hashed and
+    /// pointer-keyed for dedupe — a padding byte would be nondeterministic.
     ///
     /// The size matters for storage: a paged statement column holds the largest
-    /// power of two of rows that fits one page, so at 2 KiB pages a 240-byte row
-    /// packs 8 per page (1920 bytes used) where a 352-byte row packed only 4
-    /// (1408 bytes used).
+    /// power of two of rows that fits one page, so at 2 KiB pages the 256-byte row
+    /// of 17 arguments packed 8 per page (2048 bytes used) while the 308-byte
+    /// row of 21 arguments packs 4 (1232 bytes used): the statement pages
+    /// double (D-860).
     ///
     /// The struct is purely arithmetic — no constructors, no operator overloads,
     /// no virtual table — so it can be `memcpy`'d directly into the typed arena
-    /// (`TypedArena<IntEncodedExpr>`). This is what lets the request emitter copy
-    /// expressions in O(1) and key on the resulting pointer for dedupe.
+    /// (`TypedArena<IntEncodedExpr>`), so a copy costs O(1).
     ///
-    /// @see `StaticRequestEmitter` (`memory.hpp`) — populates an arena of
-    ///      these and tracks dedupe.
     /// @see `encodeExpression` / `decodeExpression` — the canonical
     ///      EncodedExpression ↔ IntEncodedExpr converter pair, defined in
     ///      `memory.hpp`.
@@ -84,22 +69,29 @@ namespace gl {
         int32_t isAnchor;        // 1 if name starts with "Anchor", else 0
         NameId  argId[ExecutionParameters::MAX_ARITY];           // NameMap ID of arg name
         int8_t  argUnchangeable[ExecutionParameters::MAX_ARITY]; // 1=unchangeable, 0=changeable
+        int8_t  argPad0[1];                                      // explicit padding, always 0
         int16_t argIteration[ExecutionParameters::MAX_ARITY];    // iteration number per arg (-1 if none)
         int16_t argLevPlus1[ExecutionParameters::MAX_ARITY];     // level+1 per arg (0 if none)
+        int16_t argPad1[1];                                      // explicit padding, always 0
         NameId  argFullId[ExecutionParameters::MAX_ARITY];       // NameMap ID of full arg string (e.g. "it_0_lev_0_1")
     };
 
     // The POD is byte-hashed and pointer-keyed for dedupe, so it MUST be a flat
-    // trivially-copyable record with zero interior padding: 8 scalar 32-bit
+    // trivially-copyable record without implicit padding: 8 scalar 32-bit
     // fields, two NameId arrays, two int16_t arrays and one int8_t array of
-    // MAX_ARITY each. A padding byte would be nondeterministic in the byte
-    // hash; these asserts fail loudly if a future field-type edit reintroduces
-    // padding or changes a width.
+    // MAX_ARITY each, and the two explicit pad members the odd MAX_ARITY needs
+    // (zeroed by the encoders). A padding byte would be nondeterministic in the
+    // byte hash; these asserts fail loudly if a future field-type or MAX_ARITY
+    // edit reintroduces padding or changes a width.
+    static_assert(ExecutionParameters::MAX_ARITY % 4 == 1,
+                  "the pad members of IntEncodedExpr fit an argument count of the form 4k + 1");
     static_assert(sizeof(IntEncodedExpr)
                       == 8 * sizeof(int32_t)
                          + static_cast<std::size_t>(ExecutionParameters::MAX_ARITY)
-                           * (2 * sizeof(NameId) + 2 * sizeof(int16_t) + sizeof(int8_t)),
-                  "IntEncodedExpr must be its fields back to back, zero padding");
+                           * (2 * sizeof(NameId) + 2 * sizeof(int16_t) + sizeof(int8_t))
+                         + sizeof(int8_t) + sizeof(int16_t),
+                  "IntEncodedExpr must be its fields and pad members back to back");
+    static_assert(sizeof(IntEncodedExpr) == 308, "IntEncodedExpr is 308 bytes at 21 arguments");
     static_assert(std::has_unique_object_representations_v<IntEncodedExpr>,
                   "IntEncodedExpr must have no padding bits (it is byte-hashed)");
     static_assert(std::is_trivially_copyable_v<IntEncodedExpr>,
@@ -142,8 +134,8 @@ namespace gl {
     /// ROW PRESENCE is the membership: a row exists in `intKnownStatements`
     /// iff the statement is KNOWN here — it passed the one admission door
     /// (`addStatement` and the doors it dispatches to: `addEquality` /
-    /// `addNegatedEquality`, the equivalence-class commit, the status-4 fact
-    /// load, anchor handling, the compressor load) and therefore carries a
+    /// `addNegatedEquality`, the equivalence-class commit, anchor handling,
+    /// the compressor load) and therefore carries a
     /// NON-EMPTY `intStatementLevelsMap` row (the statement-levels contract).
     /// Site F's dedup ancestor scans, the contradiction negation scans, the
     /// burst dependency skip, and the ordisMerge probes all test bare

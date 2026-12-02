@@ -1,0 +1,59 @@
+(power[N,i0,s,+,*,i1,a,i0,i1])	main	contradiction	!(powSeq[N,s,+,i0,i1,a,i0,P])	main	(powSeq[N,s,+,i0,i1,a,i0,P])	main	!(power[N,i0,s,+,*,i1,a,i0,i1])	main
+!(powSeq[N,s,+,i0,i1,a,i0,P])	main	implication	(>[f̃](fold[N,s,+,*,f̃,i0,i0,i1])!(powSeq[N,s,+,i0,i1,a,i0,f̃]))	main	(fold[N,s,+,*,P,i0,i0,i1])	main
+(>[f̃](fold[N,s,+,*,f̃,i0,i0,i1])!(powSeq[N,s,+,i0,i1,a,i0,f̃]))	main	contraposition	(>[P̃](powSeq[N,s,+,i0,i1,a,i0,P̃])!(fold[N,s,+,*,P̃,i0,i0,i1]))	main
+(>[P̃](powSeq[N,s,+,i0,i1,a,i0,P̃])!(fold[N,s,+,*,P̃,i0,i0,i1]))	main	expansion	(implication8128[N,s,+,i0,i1,a,i0,*,i1])	main
+(implication8128[N,s,+,i0,i1,a,i0,*,i1])	main	expansion	!(power[N,i0,s,+,*,i1,a,i0,i1])	main
+(fold[N,s,+,*,P,i0,i0,i1])	main	equality1	(fold[N,s,+,*,P,i0,i0,i1_copy])	main	(=[i1_copy,i1])	main
+(fold[N,s,+,*,P,i0,i0,i1_copy])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b̃](in[b̃,N])(>[f̃](EnumerationRelationSet1[i0,b̃,f̃])(fold[N,s,+,*,f̃,i0,i0,b̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(EnumerationRelationSet1[i0,i1_copy,P])	main	(in[i1_copy,N])	main
+(EnumerationRelationSet1[i0,i1_copy,P])	main	equality1	(EnumerationRelationSet1[i0,i1,P])	main	(=[i1,i1_copy])	main
+(powSeq[N,s,+,i0,i1,a,i0,P])	main	implication	(>[](sequence[N,+,i0,i0,P])(>[](in[a,N])(>[](in2[i0,i1,P])(>[](implication8124[P,N,s,a])(powSeq[N,s,+,i0,i1,a,i0,P])))))	main	(implication8124[P,N,s,a])	main	(in2[i0,i1,P])	main	(in[a,N])	main	(sequence[N,+,i0,i0,P])	main
+(implication8124[P,N,s,a])	main	validity name	(=[x,a])	main_boundary_(implication8124[P,N,s,a])
+(=[x,a])	main_boundary_(implication8124[P,N,s,a])	vacuous truth	!(in2[y,i0,s])	main_boundary_(implication8124[P,N,s,a])	(in2[y,i0,s])	main_boundary_(implication8124[P,N,s,a])
+!(in2[y,i0,s])	main_boundary_(implication8124[P,N,s,a])	implication	(>[x̃](in[x̃,N])!(in2[x̃,i0,s]))	main	(in[y,N])	main_boundary_(implication8124[P,N,s,a])
+(in2[y,i0,s])	main_boundary_(implication8124[P,N,s,a])	equality1	(in2[y,z,s])	main_boundary_(implication8124[P,N,s,a])	(=[z,i0])	main_boundary_(implication8124[P,N,s,a])
+(in[y,N])	main_boundary_(implication8124[P,N,s,a])	disintegration	!(>[y](in[y,N])!(in2[y,z,s]))	main_boundary_(implication8124[P,N,s,a])
+(in2[y,z,s])	main_boundary_(implication8124[P,N,s,a])	disintegration	!(>[y](in[y,N])!(in2[y,z,s]))	main_boundary_(implication8124[P,N,s,a])
+!(>[y](in[y,N])!(in2[y,z,s]))	main_boundary_(implication8124[P,N,s,a])	expansion	(inSequence[N,z,s])	main_boundary_(implication8124[P,N,s,a])
+(inSequence[N,z,s])	main_boundary_(implication8124[P,N,s,a])	premise element	(>[z,x](in2[z,x,P])(>[](inSequence[N,z,s])(=[x,a])))_integration_goal	main
+(=[z,i0])	main_boundary_(implication8124[P,N,s,a])	implication	(>[x̃,ỹ](in2[x̃,ỹ,P])(=[x̃,i0]))	main	(in2[z,x,P])	main_boundary_(implication8124[P,N,s,a])
+(in2[z,x,P])	main_boundary_(implication8124[P,N,s,a])	premise element	(>[z,x](in2[z,x,P])(>[](inSequence[N,z,s])(=[x,a])))_integration_goal	main
+(>[z,x](in2[z,x,P])(>[](inSequence[N,z,s])(=[x,a])))_integration_goal	main	expansion for integration	(implication8124[P,N,s,a])_integration_goal	main
+(in2[i0,i1,P])	main	equality1	(in2[i0_copy,i1_copy,P])	main	(=[i0_copy,i0])	main	(=[i1_copy,i1])	main
+(in2[i0_copy,i1_copy,P])	main	implication	(>[x̃](=[x̃,i0])(>[ỹ](=[ỹ,i1])(in2[x̃,ỹ,P])))	main	(=[i0_copy,i0])	main	(=[i1_copy,i1])	main
+(>[](sequence[N,+,i0,i0,P])(>[](in[a,N])(>[](in2[i0,i1,P])(>[](implication8124[P,N,s,a])(powSeq[N,s,+,i0,i1,a,i0,P])))))	main	expansion	(implication8125[N,+,i0,i0,P,a,i1,s])	main
+(implication8125[N,+,i0,i0,P,a,i1,s])	main	reformulation for integration and	(&(&(&(sequence[N,+,i0,i0,P])(in[a,N]))(in2[i0,i1,P]))(implication8124[P,N,s,a]))_integration_goal	main
+(&(&(&(sequence[N,+,i0,i0,P])(in[a,N]))(in2[i0,i1,P]))(implication8124[P,N,s,a]))_integration_goal	main	expansion for integration	(powSeq[N,s,+,i0,i1,a,i0,P])_integration_goal	main
+(=[i0_copy,i0])	main	symmetry of equality	(=[i0,i0_copy])	main
+(=[i0,i0_copy])	main	variable copy
+(sequence[N,+,i0,i0,P])	main	disintegration	!(>[P](EnumerationRelationSet1[i0,i1,P])!(sequence[N,+,i0,i0,P]))	main
+(>[x̃](=[x̃,i0])(>[ỹ](=[ỹ,i1])(in2[x̃,ỹ,P])))	main	expansion	(implication6886[i0,i1,P])	main
+(implication6886[i0,i1,P])	main	disintegration	(&(&(implication6884[P,i0])(implication6885[P,i1]))(implication6886[i0,i1,P]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,P])(=[x̃,i0]))	main	expansion	(implication6884[P,i0])	main
+(implication6884[P,i0])	main	disintegration	(&(&(implication6884[P,i0])(implication6885[P,i1]))(implication6886[i0,i1,P]))	main
+(&(&(implication6884[P,i0])(implication6885[P,i1]))(implication6886[i0,i1,P]))	main	expansion	(EnumerationRelationSet1[i0,i1,P])	main
+(EnumerationRelationSet1[i0,i1,P])	main	disintegration	!(>[P](EnumerationRelationSet1[i0,i1,P])!(sequence[N,+,i0,i0,P]))	main
+!(>[P](EnumerationRelationSet1[i0,i1,P])!(sequence[N,+,i0,i0,P]))	main	expansion	(existence27[i0,i1,N,+])	main
+(existence27[i0,i1,N,+])	main	equality1	(existence27[i0,i1_copy,N,+])	main	(=[i1_copy,i1])	main
+(=[i1_copy,i1])	main	symmetry of equality	(=[i1,i1_copy])	main
+(existence27[i0,i1_copy,N,+])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b̃](in[b̃,N])(existence27[i0,b̃,N,+])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in[i1_copy,N])	main
+(in[i1_copy,N])	main	equality1	(in[i1,N])	main	(=[i1,i1_copy])	main
+(=[i1,i1_copy])	main	variable copy
+(in[i1,N])	main	disintegration	(&(in[i0,N])(in[i1,N]))	main
+(&(in[i0,N])(in[i1,N]))	main	expansion	(and20[i0,N,i1,N])	main
+(and20[i0,N,i1,N])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,s])(and20[x̃,N,ỹ,N]))	main	(in2[i0,i1,s])	main
+(>[x̃,ỹ](in2[x̃,ỹ,s])(and20[x̃,N,ỹ,N]))	main	implication grouping	(>[x̃,ỹ](in2[x̃,ỹ,s])(in[x̃,N]))	main	(>[x̃,ỹ](in2[x̃,ỹ,s])(in[ỹ,N]))	main
+!(power[N,i0,s,+,*,i1,a,i0,i1])	main	task formulation
+(in[a,N])	main	task formulation
+(>[x̃,ỹ](in2[x̃,ỹ,s])(in[x̃,N]))	main	expansion	(implication0[s,N])	main
+(implication0[s,N])	main	disintegration	(&(&(&(implication0[s,N])(implication1[s,N]))(implication6[N,N,s]))(implication7[N,s]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,s])(in[ỹ,N]))	main	expansion	(implication1[s,N])	main
+(implication1[s,N])	main	disintegration	(&(&(&(implication0[s,N])(implication1[s,N]))(implication6[N,N,s]))(implication7[N,s]))	main
+(&(&(&(implication0[s,N])(implication1[s,N]))(implication6[N,N,s]))(implication7[N,s]))	main	expansion	(fXY[s,N,N])	main
+(fXY[s,N,N])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main
+(>[x̃](in[x̃,N])!(in2[x̃,i0,s]))	main	expansion	(implication9[N,i0,s])	main
+(implication9[N,i0,s])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main	expansion	(NaturalNumbers[N,i0,s,+,*])	main
+(NaturalNumbers[N,i0,s,+,*])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(in2[i0,i1,s])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

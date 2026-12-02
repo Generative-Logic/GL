@@ -1,0 +1,6 @@
+(strictOrder[N,+,y,p])	main	vacuous truth	(=[m,i0])	main	!(=[m,i0])	main	(=[m,i0])	main
+!(=[m,i0])	main	symmetry of inequality	!(=[i0,m])	main
+!(=[i0,m])	main	disintegration	(&(preorder[N,+,i0,m])!(=[i0,m]))	main
+(&(preorder[N,+,i0,m])!(=[i0,m]))	main	expansion	(strictOrder[N,+,i0,m])	main
+(=[m,i0])	main	recursion
+(strictOrder[N,+,i0,m])	main	task formulation

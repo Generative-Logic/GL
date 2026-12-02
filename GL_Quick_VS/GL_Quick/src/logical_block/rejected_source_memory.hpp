@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "canonicalizer.hpp"
 #include "canonical_template_matcher.hpp"
@@ -123,11 +106,6 @@ inline void updateRejectedMapIntegration(StrSpan markedKey, StrSpan source,
                 iteration, flags, rewrites, rewriteCount, levels, levelCount,
                 mb.valueInterner, arena, integrationDepth);
             auto& lookup = mb.lbMemory.existenceLookups.integrationSources;
-            StrSpan args[ExecutionParameters::MAX_ARITY];
-            const int32_t count = getArgsSpans(markedKey, args, ExecutionParameters::MAX_ARITY);
-            for (int32_t i = 0; i < count; ++i)
-                if (!equalSpans(args[i], StrSpan("marker", 6)))
-                    hashMemory.varsInRejectedMapIntegrationKeys.mint(mb.templateInterner.encode(args[i]));
             if (&hashMemory == &mb.overallHashMemory && hashMemory.rejectedMapIntegration.runLen(hashMemory.rejectedMapIntegration.lookup(key)) != beforeCount) {
                 const NameId scope = Codec<StatementKey>::decode(key).validity;
                 auto& uses = mb.lbMemory.canonicalUses.integrationSources;
@@ -279,6 +257,49 @@ inline NameId canonicalExistenceId(Memory& mb, StrSpan source, NameId scope) {
                 mb, strings, levels, count, 256);
             const NameId result = mb.nameMap.encode(canonical.text);
             return result;
+        }
+
+public:
+/// @brief `canonicalExistenceId` of a parked source through the cache of the
+        ///        running algebra admission drain.
+        ///
+        /// @details One drain probes the same parked source for many demand
+        /// keys (`RejectedSourceReplay::queueParkedExistence`), and its
+        /// canonical identity at a scope stands while the class view stands.
+        /// The cache (`Memory::existenceIdCache`, set by
+        /// `AdmissionMemory::drainAdmissionKeysAlgebra`) holds one identity per
+        /// slot under the pair (source value id, scope); a class-view version
+        /// (`canonicalUses.version`) other than the one its entries were
+        /// resolved under empties it. Without a running drain the identity is
+        /// resolved directly. The identity is minted by the resolving call,
+        /// as before: a hit names an identifier that call minted.
+        /// @param mb Owning block with initialized canonical classes at @p scope.
+        /// @param sourceValueId The source's identifier in the value interner.
+        /// @param source The source's text, the decoding of @p sourceValueId.
+        /// @param scope Target validity identifier.
+        /// @return Canonical source identifier in the owning NameMap, equal to
+        ///         `canonicalExistenceId(mb, source, scope)`.
+        /// @invariant A cached identity is the direct resolution under the
+        ///            current class view.
+        /// @see canonicalExistenceId, WatchProcessor::canonicalFormCached (the
+        ///      same version rule).
+inline NameId canonicalExistenceIdOfParked(Memory& mb, int32_t sourceValueId, StrSpan source, NameId scope) {
+            Memory::CanonicalExistenceIdCache* const cache = mb.existenceIdCache;
+            if (cache == nullptr) return canonicalExistenceId(mb, source, scope);
+            assert(sourceValueId > 0 && scope > 0);
+            const int32_t version = mb.lbMemory.canonicalUses.version;
+            if (cache->version != version) {
+                std::memset(cache->keys, 0, sizeof(int64_t) * Memory::CanonicalExistenceIdCache::kSlots);
+                cache->version = version;
+            }
+            const int64_t key = packInt32Pair(sourceValueId, scope);
+            const uint32_t slot = static_cast<uint32_t>((static_cast<uint64_t>(key) * 0x9e3779b97f4a7c15ull) >> 40)
+                & (Memory::CanonicalExistenceIdCache::kSlots - 1);
+            if (cache->keys[slot] == key) return cache->ids[slot];
+            const NameId identity = canonicalExistenceId(mb, source, scope);
+            cache->keys[slot] = key;
+            cache->ids[slot] = identity;
+            return identity;
         }
 
 public:

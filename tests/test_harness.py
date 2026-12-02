@@ -1,26 +1,9 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
-#
-# ------------------------------------------------------------------------------
-#
-# This software is also available under a commercial license. For details,
-# see: https://generative-logic.com/license
-#
-# Contributions to this project must be made under the terms of the
-# Contributor License Agreement (CLA). See the project's CONTRIBUTING.md file.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 """Unit-test harness for ``verifier.py``.
 
@@ -78,6 +61,7 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.dirname(_TESTS_DIR)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+sys.path.insert(0, os.path.join(_REPO_ROOT, "python"))   # the modules under test
 
 # When invoked as ``python tests/test_harness.py`` this file loads as
 # ``__main__``. Sibling test files do ``from tests.test_harness import
@@ -149,9 +133,9 @@ def _build_state_prototype() -> VerifierState:
 
     All inputs come from the test-owned, frozen ``tests/fixtures/`` tree — a
     minimal independent copy of the binaries + config, NOT the live
-    ``files/GL_binaries`` / ``files/config`` data the pipeline regenerates.
+    ``files/runs/main/GL_binaries`` / ``files/runs/main/configs`` data the pipeline regenerates.
     This makes the suite standalone: it runs before any pipeline work and is
-    immune to a CLEAN_RUN wipe of ``files/GL_binaries/``. To add coverage for
+    immune to a CLEAN_RUN wipe of ``files/runs/main/GL_binaries/``. To add coverage for
     a new operator, extend the fixture under ``tests/fixtures/``."""
     proto = VerifierState()
     fixtures_dir = os.path.join(_TESTS_DIR, "fixtures")

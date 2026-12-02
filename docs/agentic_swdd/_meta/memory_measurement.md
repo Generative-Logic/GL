@@ -1,8 +1,8 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
 Contributions require CLA — see CONTRIBUTING.md.
 -->
 
@@ -17,8 +17,8 @@ Contributions require CLA — see CONTRIBUTING.md.
 The process census remains active in ordinary runs. `run_modes.cpp`, `fullRun`,
 writes it through `memory_census::writeReport` into the batch diagnostics and
 . It reports operating-system lifetime working-set
-and private-byte peaks, sampled phase maxima, pool purpose/phase high-waters,
-GPU host/device accounting and logic-block geometry. These denominators stay
+and private-byte peaks, sampled phase maxima, pool purpose/phase high-waters
+and logic-block geometry. These denominators stay
 separate: resident RAM, committed bytes, reserved address space and logical
 container bytes cannot be added indiscriminately.
 
@@ -54,7 +54,7 @@ allocation-site sampling. Keep it disabled for ordinary runtime comparisons.
 ## Structure ownership
 
 The detailed report uses one saved resident-page list. Named byte ranges cover
-Memory and LbMemory fields, owning containers, host GPU buffers, shared pools,
+Memory and LbMemory fields, owning containers, shared pools,
 retained capacity, allocator storage, modules and thread stacks. A borrowed
 pointer adds no second charge. Every parent equals its disjoint children and
 the root equals Y; unidentified ownership stays explicitly unresolved.
@@ -81,7 +81,7 @@ adds two instruments, both measurement-only:
  it also held mimalloc's never-released blocks above 64 MiB
  ([G-78](../50_gotchas.md#g-78));
  the heap-site profile cannot show those, because their frees are counted.
- `malloc` from C libraries and the CUDA runtime is outside the count.
+ `malloc` from C libraries is outside the count.
 - **Allocation sites (opt-in).** With `GL_HEAP_PROFILE_KIB=<interval>` in the
  batch's environment, `main` calls `heap_profile::enable` (not under
  `--unit-tests`, whose heap-profile test enables sampling itself). Call stacks
@@ -121,10 +121,8 @@ later lifetime peak is substituted for the snapshot total.
 `infra/peak_snapshot.hpp`, `Position`, keeps the execution position.
 `infra/peak_snapshot.cpp`, `checkpoint` and `capture`, call the existing
 steward quiescence door at the selected single-threaded seam.
-`gpu/phase2_cuda.cu`, `Phase2WindowUploader::quiesceForSnapshot`, waits for
-the current upload while retaining its window; no buffer is freed merely
-to make enumeration safe. The seam thread does not submit more work while
-the snapshot is collected. These opt-in measurement hooks never
+No buffer is freed merely to make enumeration safe. The seam thread does not
+submit more work while the snapshot is collected. These opt-in measurement hooks never
 control a proof decision.
 
 A separate Python process obtains the batch's working-set page list before
@@ -150,8 +148,7 @@ platforms retain the capacity and live-byte observations without those intervals
 heap enumeration and the main-thread mimalloc visitor provide physical backing
 ranges below semantic structure owners. Other mimalloc regions remain explicitly
 uninspected until decoded; their membership is not evidence of complete ownership.
-GPU projection snapshots include both host columns and retained construction
-scratch. A named child takes precedence over physical pool backing, so a deep
+A named child takes precedence over physical pool backing, so a deep
 allocator label cannot hide a shallower identified structure.
 
 
@@ -178,10 +175,9 @@ subtract both field offsets to recover the root address. Nested registry fields
 canonicalize to the same observed owner labels, and the registry wrapper maps to
 the common ancestor so its bytes cannot conflict with a field's attribution.
 
-GPU capture locals and the device pool belong to `Phase2Executor::execute` in
-`proof/phase2_executor.cpp`. Symbol extraction resolves that frame and its four
-capture anchors; the existing executable and symbol-file identity checks remain
-mandatory. This correction changes offline attribution only.
+The existing executable and symbol-file identity checks of symbol extraction
+remain mandatory. The GPU capture locals and the device pool it resolved in
+`Phase2Executor::execute` are removed with the GPU route.
 
 Offline heap refinement recognizes native-observed fields both directly under
 `Prover` and inside `CompiledDefinitionRegistry`. It leaves those complete native
@@ -198,4 +194,4 @@ reader from inspecting an inactive variant alternative.
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 
 #include "or_implication_postings.hpp"
@@ -171,6 +154,13 @@ namespace gl {
         TypedColdSet<OrViewIdentity> changedViews;
         TypedColdSet<int64_t> changedFacts;
         TypedColdSet<OrEvaluation> evaluations;
+        /// @brief Source/scope pairs whose leaf views were bound in a spelling
+        ///        the scope's classes give the source, awaiting the
+        ///        publication of the source's refutation compacts in that
+        ///        spelling (`OrImplicationProcessor::drainRespelledOrSources`,
+        ///        D-844). Derived work: empty
+        ///        after every drain, cleared with the index.
+        TypedColdSet<OrEvaluation> respelledSources;
         int32_t freeView = -1;
         int32_t liveViews = 0;
         int32_t deadIdentities = 0;
@@ -188,7 +178,7 @@ namespace gl {
               caches_(arena, &dirty), initializedCores(arena, &dirty),
               dirtyCaches(arena, &dirty), projections(arena, &dirty),
               changedViews(arena, &dirty), changedFacts(arena, &dirty),
-              evaluations(arena, &dirty) {}
+              evaluations(arena, &dirty), respelledSources(arena, &dirty) {}
 
         /// @brief Expose lookup postings without permitting partial mutations.
         /// @details Relationship writes belong to this index's lifecycle methods.
@@ -709,6 +699,7 @@ namespace gl {
             changedViews.resetToFresh();
             changedFacts.resetToFresh();
             evaluations.resetToFresh();
+            respelledSources.resetToFresh();
             freeView = -1;
             liveViews = 0;
             deadIdentities = 0;
@@ -725,7 +716,9 @@ namespace gl {
                 + peak_snapshot::measure("caches_", caches_, [&] { return caches_.liveBytes(); }) + peak_snapshot::measure("initializedCores", initializedCores, [&] { return initializedCores.liveBytes(); })
                 + peak_snapshot::measure("dirtyCaches", dirtyCaches, [&] { return dirtyCaches.liveBytes(); }) + peak_snapshot::measure("projections", projections, [&] { return projections.liveBytes(); })
                 + peak_snapshot::measure("changedViews", changedViews, [&] { return changedViews.liveBytes(); }) + peak_snapshot::measure("changedFacts", changedFacts, [&] { return changedFacts.liveBytes(); })
-                + peak_snapshot::measure("evaluations", evaluations, [&] { return evaluations.liveBytes(); });
+                + peak_snapshot::measure("evaluations", evaluations, [&] { return evaluations.liveBytes(); })
+                + peak_snapshot::measure("respelledSources", respelledSources,
+                    [&] { return respelledSources.liveBytes(); });
         }
     };
 }

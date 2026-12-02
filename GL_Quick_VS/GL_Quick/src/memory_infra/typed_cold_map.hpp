@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -647,8 +630,7 @@ namespace gl {
         /// @details
         /// Semantics-identical to `recordsAt(k)` + `push_back(record)` +
         /// `assignRun` (the new record lands at the run-end), but it never
-        /// decodes or re-encodes the existing run — the O(run^2)-per-key cost the
-        /// encodedMap RMW used to pay. An existing key splices the one new blob at
+        /// decodes or re-encodes the existing run (no O(run^2)-per-key cost). An existing key splices the one new blob at
         /// its run-end (`HashMap::appendBlobToRun`); a brand-new key opens a
         /// one-blob run (`HashMap::assignRun`). A member template, instantiated
         /// only when called.
@@ -1114,199 +1096,6 @@ namespace gl {
                 static_cast<int32_t>(static_cast<uint64_t>(s) >> 32),
                 static_cast<int32_t>(static_cast<uint32_t>(
                     static_cast<uint64_t>(s) & 0xFFFFFFFFu)) };
-        }
-    };
-
-    /// @brief The owning form of a normalized hash-engine key — the variable-length
-    ///        `int16_t` premise key that `encodedMap` and the two owner-set maps
-    ///        key on — backed by a `BytesKeyStore`.
-    ///
-    /// @details
-    /// The stored twin of the transient probe `IntNormalizedKey` (which carries a
-    /// non-owning `const int16_t* data` into a `KeyArena`/`g_reqKeyArena`). The cold
-    /// store owns the key bytes, so the persistent storage migrates from the
-    /// `KeyArena` onto this codec's `BytesKeyStore` — the typed key owns its `data`,
-    /// the hot path keeps probing through `IntNormalizedKey` via the raw-`StrSpan`
-    /// overloads. Identity matches `IntNormalizedKey::operator==`: equal
-    /// `numberExpressions` AND equal `data`.
-    ///
-    /// @see `Codec<NormKey>`, `IntNormalizedKey`.
-    struct NormKey {
-        /// @brief The leading expression-count field of the normalized key.
-        int32_t numberExpressions;
-        /// @brief The key's `NameId` payload; `data.size()` is the key length.
-        std::vector<NameId> data;
-
-        /// @brief Value equality (for tests + decoded-key comparisons).
-        ///
-        /// @param o The other key.
-        /// @return `true` when both fields match.
-        bool operator==(const NormKey& o) const {
-            return numberExpressions == o.numberExpressions && data == o.data;
-        }
-    };
-
-    /// @brief Hash for `NormKey` as a standard unordered-container key.
-    ///
-    /// @details
-    /// FNV-1a over `numberExpressions` then the `data` payload — consistent with
-    /// `NormKey::operator==`. Used by `remainingArgsNormalizedEncodedMap`'s inner
-    /// set once that migrated off the keyArena-backed `IntNormalizedKey` onto the
-    /// owning `NormKey` (the keyArena retirement). Independent of the cold map's
-    /// `PagedHashIndex` (which hashes the encoded key bytes directly).
-    struct NormKeyHash {
-        /// @brief Hash a `NormKey`.
-        /// @param k The key.
-        /// @return The hash.
-        std::size_t operator()(const NormKey& k) const {
-            std::size_t h = 1469598103934665603ULL;
-            const auto mix = [&h](NameId v) {
-                h ^= static_cast<std::size_t>(
-                    static_cast<std::uint32_t>(v));
-                h *= 1099511628211ULL;
-            };
-            mix(k.numberExpressions);
-            for (const NameId v : k.data) mix(v);
-            return h;
-        }
-    };
-
-    /// @brief Codec for `NormKey` — the byte layout `NameId numberExpressions ++
-    ///        NameId length ++ length×NameId data`, all fixed-width little-endian
-    ///        (the whole record is uniform `sizeof(NameId)`).
-    ///
-    /// @details
-    /// The `length` field is redundant with the byte count but kept so the decode
-    /// can assert the framing; the layout is injective (distinct
-    /// `(numberExpressions, data)` produce distinct bytes) and deterministic.
-    ///
-    /// @see `NormKey`, `BytesKeyCodecBase`.
-    template <>
-    struct Codec<NormKey> : BytesKeyCodecBase {
-        /// @brief Encode to the canonical byte key.
-        ///
-        /// @param k The key.
-        /// @return `sizeof(NameId)*(k.data.size()+2)` bytes: `numberExpressions`,
-        ///         `length`, data.
-        static std::string encode(const NormKey& k) {
-            const int32_t numExpr = k.numberExpressions;
-            const int32_t length = static_cast<int32_t>(k.data.size());
-            std::string key(sizeof(NameId) * (k.data.size() + 2), '\0');
-            std::memcpy(&key[0], &numExpr, sizeof(NameId));
-            std::memcpy(&key[sizeof(NameId)], &length, sizeof(NameId));
-            for (std::size_t i = 0; i < k.data.size(); ++i)
-                std::memcpy(&key[sizeof(NameId) * (i + 2)], &k.data[i],
-                            sizeof(NameId));
-            return key;
-        }
-
-        /// @brief Decode the byte key back to the typed form.
-        ///
-        /// @param s The stored bytes (a multiple of `sizeof(NameId)`, at least
-        ///          `2*sizeof(NameId)`).
-        /// @return The decoded key.
-        static NormKey decode(StrSpan s) {
-            assert(s.len >= 2 * static_cast<int32_t>(sizeof(NameId))
-                && (s.len % static_cast<int32_t>(sizeof(NameId))) == 0
-                && "Codec<NormKey>::decode: malformed key length");
-            NormKey k{};
-            std::memcpy(&k.numberExpressions, s.ptr, sizeof(NameId));
-            int32_t length = 0;
-            std::memcpy(&length, s.ptr + sizeof(NameId), sizeof(NameId));
-            const int32_t n =
-                s.len / static_cast<int32_t>(sizeof(NameId)) - 2;
-            assert(n == length && "Codec<NormKey>::decode: length field mismatch");
-            k.data.resize(static_cast<std::size_t>(n));
-            for (int32_t i = 0; i < n; ++i)
-                std::memcpy(&k.data[static_cast<std::size_t>(i)],
-                            s.ptr + sizeof(NameId) * (i + 2), sizeof(NameId));
-            return k;
-        }
-
-        /// @brief Serialize as a blob-map record — byte-identical to the key
-        ///        `encode`, so a NormKey value-blob equals the same NormKey's key
-        ///        bytes (the byte-peek membership lever relies on this identity).
-        ///
-        /// @param k The key.
-        /// @return The record bytes.
-        static std::vector<char> serialize(const NormKey& k) {
-            const std::string s = encode(k);
-            return std::vector<char>(s.begin(), s.end());
-        }
-
-        /// @brief Deserialize a blob-map record back to a NormKey.
-        ///
-        /// @param data Blob bytes.
-        /// @param n    Blob length.
-        /// @return The decoded key.
-        static NormKey deserialize(const char* data, int32_t n) {
-            return decode(StrSpan(data, n));
-        }
-    };
-
-    /// @brief An ascending set of `NameId` ids as one byte key — the
-    ///        `remainingArgsNormalizedEncodedMap` key (the former
-    ///        `std::set<NameId>`) — backed by a `BytesKeyStore`.
-    ///
-    /// @details
-    /// The caller passes `ids` in ascending order (the `std::set<NameId>`
-    /// iteration order), so the byte form is the canonical set representation.
-    /// The historical `Int16SetKey` name is kept even though the ids are now
-    /// `NameId` (32-bit), to bound the migration diff — the remaining-arg ids are
-    /// NameMap ids and can exceed the old 16-bit ceiling.
-    ///
-    /// @see `Codec<Int16SetKey>`.
-    struct Int16SetKey {
-        /// @brief The set's ids, ascending.
-        std::vector<NameId> ids;
-
-        /// @brief Value equality (for tests + decoded-key comparisons).
-        ///
-        /// @param o The other key.
-        /// @return `true` when the id vectors match.
-        bool operator==(const Int16SetKey& o) const { return ids == o.ids; }
-    };
-
-    /// @brief Codec for `Int16SetKey` — the byte layout `NameId count ++
-    ///        count×NameId` ascending, all fixed-width little-endian.
-    ///
-    /// @see `Int16SetKey`, `BytesKeyCodecBase`.
-    template <>
-    struct Codec<Int16SetKey> : BytesKeyCodecBase {
-        /// @brief Encode to the canonical byte key.
-        ///
-        /// @param k The key.
-        /// @return `sizeof(NameId)*(k.ids.size()+1)` bytes: `count` then each id.
-        static std::string encode(const Int16SetKey& k) {
-            const NameId count = static_cast<NameId>(k.ids.size());
-            std::string key(sizeof(NameId) * (k.ids.size() + 1), '\0');
-            std::memcpy(&key[0], &count, sizeof(NameId));
-            for (std::size_t i = 0; i < k.ids.size(); ++i)
-                std::memcpy(&key[sizeof(NameId) * (i + 1)], &k.ids[i],
-                            sizeof(NameId));
-            return key;
-        }
-
-        /// @brief Decode the byte key back to the typed form.
-        ///
-        /// @param s The stored bytes (a multiple of `sizeof(NameId)`, at least
-        ///          `sizeof(NameId)`).
-        /// @return The decoded key.
-        static Int16SetKey decode(StrSpan s) {
-            assert(s.len >= static_cast<int32_t>(sizeof(NameId))
-                && (s.len % static_cast<int32_t>(sizeof(NameId))) == 0
-                && "Codec<Int16SetKey>::decode: malformed key length");
-            Int16SetKey k{};
-            NameId count = 0;
-            std::memcpy(&count, s.ptr, sizeof(NameId));
-            const int32_t n =
-                s.len / static_cast<int32_t>(sizeof(NameId)) - 1;
-            assert(n == count && "Codec<Int16SetKey>::decode: count mismatch");
-            k.ids.resize(static_cast<std::size_t>(n));
-            for (int32_t i = 0; i < n; ++i)
-                std::memcpy(&k.ids[static_cast<std::size_t>(i)],
-                            s.ptr + sizeof(NameId) * (i + 1), sizeof(NameId));
-            return k;
         }
     };
 

@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x,y](in2[x,y,s])(>[M](interval[N,+,i0,x,M])(existence8[N,+,M,i2,i0,y]))))	main	reformulated from	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[M̃,L̃](limitSet[N,+,M̃,i2,L̃])(>[](interval[N,+,i0,x̃,M̃])!(interval[N,+,i0,ỹ,L̃])))))	main

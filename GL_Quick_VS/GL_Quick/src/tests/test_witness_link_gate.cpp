@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the witness-link admission gate
@@ -106,6 +89,7 @@ namespace {
         const int32_t arity = static_cast<int32_t>(std::count(key.begin(), key.end(), ',')) + 1;
         wi.commitEntity(sp("atomic"), gl::StrSpan(key), sp(""), arity, mark);
         wi.setMarkedGoal(sp("(goal72[1,2,3])"));
+        wi.setGoal(sp("(goal72[1,2,3])"));
         wi.setPathVariables(gl::StrSpan(list));
         const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, std::string("main"));
         gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
@@ -124,8 +108,8 @@ namespace {
         entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
         std::vector<std::vector<std::string>> out;
         for (int32_t i = 0; i < entries.entries.size(); ++i) {
-            int32_t ids[gl::ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES];
-            const int32_t n = entries.valuesAt(i, ids, gl::ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES);
+            int32_t n = 0;
+            const int32_t* ids = entries.sortedValueArray(i, n);
             std::vector<std::string> values;
             for (int32_t v = 0; v < n; ++v) values.push_back(m.valueInterner.decode(ids[v]));
             out.push_back(values);
@@ -175,6 +159,7 @@ TEST(witness_link_gate, instruction_copies_carry_the_path_list) {
         wi.commitEntity(sp("and"), sp("(and70[u_1,u_2,marker])"), sp(""), 3, mark);
     }
     wi.setMarkedGoal(sp("(goal71[u_1,u_2,marker])"));
+    wi.setGoal(sp("(goal71[u_1,u_2,marker])"));
     ASSERT_TRUE(wi.pathVariables().empty());
     const gl::IntInstruction unlisted = gl::encodeWorkInstruction(wi, memory.valueInterner);
     ASSERT_EQ(unlisted.pathVariables, 0);
@@ -231,6 +216,7 @@ TEST(witness_link_gate, integration_map_keeps_path_lists_apart) {
         const int32_t mark = wi.elemMark();
         wi.commitEntity(sp("atomic"), sp("(in2[u_1,marker,u_2])"), sp(""), 3, mark);
         wi.setMarkedGoal(sp("(goal73[u_1,u_2,marker])"));
+        wi.setGoal(sp("(goal73[u_1,u_2,marker])"));
         wi.setPathVariables(sp(list));
     };
     gl::WorkInstruction a(&arena), b(&arena), c(&arena);
@@ -298,6 +284,21 @@ TEST(witness_link_gate, same_definition_set_arguments_follow_the_typing) {
     ASSERT_EQ(analyzer.scopeTypes.sameDefinitionSetArguments(sp("(in[w,N])"), sp("w"), out, kArity), 0);
     ASSERT_EQ(analyzer.scopeTypes.sameDefinitionSetArguments(sp("(in3[a,b,c,+])"), sp("w"), out, kArity), 0);
     ASSERT_EQ(analyzer.scopeTypes.sameDefinitionSetArguments(sp("(in3[b,b,w,+])"), sp("w"), out, kArity), 1);
+}
+
+// The definition set of an argument follows the positional typing; negation
+// changes no type and an absent argument has none.
+TEST(witness_link_gate, definition_set_of_follows_the_typing) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const gl::StrSpan number = analyzer.scopeTypes.definitionSetOf(sp("(in3[w,b,c,+])"), sp("w"));
+    ASSERT_TRUE(number.len > 0);
+    ASSERT_EQ(str(analyzer.scopeTypes.definitionSetOf(sp("(in3[w,b,c,+])"), sp("b"))), str(number));
+    ASSERT_EQ(str(analyzer.scopeTypes.definitionSetOf(sp("!(in3[w,b,c,+])"), sp("c"))), str(number));
+    const gl::StrSpan function = analyzer.scopeTypes.definitionSetOf(sp("(in2[b,w,s])"), sp("s"));
+    ASSERT_TRUE(function.len > 0);
+    ASSERT_TRUE(str(function) != str(number));
+    ASSERT_EQ(str(analyzer.scopeTypes.definitionSetOf(sp("(in2[b,w,s])"), sp("w"))), str(number));
+    ASSERT_TRUE(analyzer.scopeTypes.definitionSetOf(sp("(in[w,N])"), sp("x")).empty());
 }
 
 // The linked arguments of a part skip the anchor constants and the

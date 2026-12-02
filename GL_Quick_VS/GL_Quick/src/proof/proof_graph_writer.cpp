@@ -1,26 +1,10 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
+#include "../infra/history_mode.hpp"
 #include "proof_graph_writer.hpp"
 #include "../project_paths.hpp"
 #include "../memory_infra/lb_deload.hpp"
@@ -77,8 +61,9 @@ bool ProofGraphWriter::hasVacuousTruthAtMain(const Memory& block, const std::str
 void gl::ProofGraphWriter::findEnds(const std::vector<std::string>& path, const std::filesystem::path& outDirParam) {
     namespace fs = std::filesystem;
 
-    // ---- prepare output dir: PROJECT_ROOT/files/raw_proof_graph ----
-    std::filesystem::path outDir = outDirParam.empty() ? (fs::path("files") / "raw_proof_graph") : outDirParam;
+    // ---- prepare output dir: the caller names it (the run's raw_proof_graph, gl::outputFolder) ----
+    assert(!outDirParam.empty() && "findEnds: the debug chapters' folder is named");
+    const std::filesystem::path& outDir = outDirParam;
 
     // MODIFIED: Do NOT remove existing files. Only ensure directory exists.
     std::error_code ec2;
@@ -254,6 +239,43 @@ void gl::ProofGraphWriter::findEnds(const std::vector<std::string>& path, const 
 /// @param theoremList Ordered theorem records to export.
 /// @param outDir Destination for chapter files and their mapping.
 /// @return No value.
+/// @brief Write the theorem list of a batch that proved without history.
+///
+/// @details
+/// The batch's proof chapters need the history, which a batch proving with
+/// `trackHistory` off does not keep; its theorem list does not. This writes
+/// what later pipeline steps read from the raw proof-graph folder without
+/// chapters: the GL binary export that `generateRawProofGraph` also performs,
+/// and one `global_theorem_list.txt` row `name<TAB>method<TAB>var` per theorem,
+/// in list order, exactly the row that `generateRawProofGraph` writes for it.
+/// No chapter file is written and no block is reloaded.
+///
+/// @param theoremList Ordered theorem records (name, method, var, counter).
+/// @param outDir Destination of the mapping file (created if absent).
+/// @return No value.
+/// @invariant Called only for a batch whose prover ran with `trackHistory`
+///            off (asserted).
+/// @see generateRawProofGraph.
+void ProofGraphWriter::writeTheoremListOnly(
+    const std::vector<std::tuple<std::string, std::string, std::string, std::string>>& theoremList,
+    const std::filesystem::path& outDir) {
+    namespace fs = std::filesystem;
+    assert(!gl::history_mode::enabled()
+        && "writeTheoremListOnly: a batch with history writes its chapters");
+    std::error_code ec;
+    fs::create_directories(outDir, ec);
+    assert(!ec && "writeTheoremListOnly: cannot create the proof-graph folder");
+    compilationPersistence.exportCompiledExpressionsJSON(gl::outputFolder("GL_binaries"));
+    std::ofstream mapping((outDir / "global_theorem_list.txt").c_str(),
+        std::ios::out | std::ios::app);
+    assert(mapping.is_open());
+    for (const auto& theorem : theoremList)
+        mapping << std::get<0>(theorem) << '\t' << std::get<1>(theorem) << '\t'
+                << std::get<2>(theorem) << '\n';
+    mapping.flush();
+    assert(mapping.good());
+}
+
 void ProofGraphWriter::generateRawProofGraph(
     const std::vector<std::tuple<std::string, std::string, std::string, std::string>>& theoremList,
     const std::filesystem::path& outDirParam) {
@@ -318,16 +340,19 @@ void ProofGraphWriter::generateRawProofGraph(
     int64_t serializedChapters = 0;
     int64_t releasedTheorems = 0;
 
-    // D-51 (option 1): reset thread_local path stack at run start. Each
-    // chapter emission pushes/pops independently — the clear here is a
-    // belt-and-suspenders against any leak across runs.
-    proofReconstructor.clearBuildStackPath();
+    // Forget the chapter goals at run start; each chapter enters and leaves
+    // its own.
+    proofReconstructor.clearChapterGoals();
 
     // Fresh cross-chapter usage graph per export run; the current-chapter
     // theorem is set per loop iteration below and empty outside the loop
     // (empty = buildStack's cross-chapter admissibility check disabled).
     exportTheoremUsage.clear();
     exportCurrentChapterTheorem.clear();
+    // A chapter cites only theorems published before its own: the sorted
+    // list has lost that order, the publisher kept it
+    // (D-769).
+    exportTheoremUsage.setPublicationOrder(theoremPublisher.publicationPositions());
 
     auto toLower = [](std::string s) {
         for (std::size_t i = 0; i < s.size(); ++i) {
@@ -373,22 +398,22 @@ void ProofGraphWriter::generateRawProofGraph(
     std::vector<Memory*> exportReloaded;
     g_exportReloadSink = &exportReloaded;
 
-    // ---------- out dir: "files/raw_proof_graph" by default ----------
-    fs::path outDir = outDirParam.empty() ? (fs::path("files") / "raw_proof_graph") : outDirParam;
+    // ---------- out dir: the caller names it (the run's raw_proof_graph, gl::outputFolder) ----------
+    assert(!outDirParam.empty() && "generateRawProofGraph: the chapters' folder is named");
+    const fs::path& outDir = outDirParam;
     std::error_code ec;
 
     // No remove_all: earlier batches' chapters must survive — the export
     // appends, with the start index scanned from existing files below.
     fs::create_directories(outDir, ec);
 
-    // Single canonical GL-binary folder regardless of per-batch outDir
-    // (mirrors prover.cpp::compileCoreExpressionMap reader path). Without
-    // this, configs that override raw_proof_graph_folder (incubator batches
-    // set it to files/incubator/raw_proof_graph) would land the export in
-    // files/incubator/GL_binaries/ — a directory the loader and the Python
+    // Single canonical GL-binary folder of the run regardless of per-batch
+    // outDir (mirrors prover.cpp::compileCoreExpressionMap reader path).
+    // Without this, configs that override raw_proof_graph_folder (incubator
+    // batches set it to incubator/raw_proof_graph) would land the export in
+    // incubator/GL_binaries/ — a directory the loader and the Python
     // _merge_into_shared step never read from. See D-54.
-    fs::path glBinDir = gl::projectRoot()
-                      / "files" / "GL_binaries";
+    fs::path glBinDir = gl::outputFolder("GL_binaries");
     const auto binaryExportStarted = FrameClock::now();
     compilationPersistence.exportCompiledExpressionsJSON(glBinDir);
     const double binaryExportSeconds = frameSecondsSince(binaryExportStarted);
@@ -512,14 +537,13 @@ void ProofGraphWriter::generateRawProofGraph(
 
         std::vector<std::vector<std::string> > stack;
         std::set<ExpressionWithValidity> covered;
-        // D-51: insert the chapter goal (the wrapped theorem expression) into
-        // the buildStack path. The existing path-cycle filter then rejects any
-        // origin whose deps include the chapter goal — this is exactly the
-        // self-reference shape (origin tag "implication" with the wrapped
-        // theorem as a dep, which would emit a chapter row that fails the
-        // verifier's self-reference check). Backtracking then falls through
-        // to the contradiction-LB fallback (where the actual contradiction
-        // recipe lives).
+        // D-51: mark the chapter goal (the wrapped theorem expression) for the
+        // walk. A chapter goal is never justified inside its own chapter, so
+        // no line citing it is chosen — exactly the self-reference shape
+        // (origin tag "implication" with the wrapped theorem as a dep, which
+        // would emit a chapter row that fails the verifier's self-reference
+        // check). A conclusion proved by its own reductio is then walked in
+        // its contradiction block, where that record lives.
         ExpressionWithValidity chapterGoalEv(theorem, "main");
         proofReconstructor.enterChapterGoal(chapterGoalEv);
         timedBuildStack(*mb, ExpressionWithValidity(head, "main"), stack, covered);
@@ -792,6 +816,12 @@ void ProofGraphWriter::generateRawProofGraph(
         // chapter of this theorem (induction triads included); inert for
         // the synthetic branches, which never call buildStack.
         exportCurrentChapterTheorem = name;
+        // A walked chapter's theorem was published: its position bounds
+        // the theorems the chapter may cite.
+        assert(((method != "single chapter proof" && method != "induction"
+                 && method != "strong induction" && method != "proved not broadcast")
+                || exportTheoremUsage.hasPublication(name))
+            && "generateRawProofGraph: a walked chapter's theorem was published");
 
         // Weak and strong induction share the triad's three chapters; only
         // the step chapter's hypothesis row differs (D-500).

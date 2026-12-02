@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../logical_block/statement_registry_operations.hpp"
 #include "../logical_block/equivalence_queries.hpp"
@@ -40,7 +23,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -159,7 +142,89 @@ private:
 bool orDisjunctTrueAt(StrSpan clean, NameId scopeId, Memory& mb,
                               int32_t depth = 0);
 
+/// @brief Whether one OR disjunct is refuted at a scope: it is false
+        ///        there, so a case that must prove it can close only by
+        ///        becoming contradictory (D-789).
+        ///
+        /// @details
+        /// True when the disjunct's negation is known at @p scopeId or an
+        /// ancestor — literally or up to the complete classes of
+        /// @p scopeId (`elementKnownAtOrAbove` on the negated text, built
+        /// by `DefinitionExpansion::negateScratch`: a leading `!` is
+        /// dropped, otherwise one is added) — or when the disjunct is a
+        /// positive conjunction (an `and`-category compact, named or
+        /// numbered) one of whose flattened elements is refuted by the same
+        /// test, e.g. `(and23[0,n,r,p])` = (0 = n ∧ r = p) under a known
+        /// `!(=[0,n])`. The mirror of `orDisjunctTrueAt`, which needs every
+        /// element; one refuted element refutes the conjunction. A negated
+        /// disjunct is refuted only through its own positive row.
+        ///
+        /// @param clean   Clean (u_-stripped) disjunct text on caller-owned
+        ///                storage.
+        /// @param scopeId Minted scope where the disjunct is tested.
+        /// @param mb      Owning block, its classes and known-statement store.
+        /// @param depth   Conjunction nesting depth of this call (0 at the
+        ///                top; bounded by `MAX_INSTRUCTION_ELEMENTS`).
+        /// @return True iff the disjunct is refuted at @p scopeId or an
+        ///         ancestor.
+        /// @invariant Creates no proof row and mints nothing in the NameMap;
+        ///            only `elementKnownAtOrAbove`'s arena-backed derived
+        ///            comparison indexes are synchronized.
+        /// @see orDisjunctTrueAt, elementKnownAtOrAbove,
+        ///      retireRefutedOrIntegrationCases.
+bool orDisjunctRefutedAt(StrSpan clean, NameId scopeId, Memory& mb,
+                              int32_t depth = 0);
+
 public:
+/// @brief Whether a positive OR or ground implication statement is implied
+///        by a disjunct that is already a known statement at its scope while
+///        no rule of the block reads its compact as a premise
+///        (D-771).
+///
+/// @details
+/// The statement is an instance of an `or`-category compact or of an
+/// `implication`-category compact. Its disjuncts are the OR's elements, or,
+/// for an implication `E1 => ... => En-1 => head`, the negations of its
+/// premises `E1 .. En-1` and its head. Each element is instantiated with the
+/// statement's arguments (`replaceKeysScratch`, the substitution
+/// `orDisjunctTrueAt` applies to conjunctions), a premise is negated
+/// (`DefinitionExpansion::negateScratch`), and the disjunct is looked up
+/// with `statementKnownAtOrAbove` at @p scopeId: a row at the scope or an
+/// ancestor, literally or up to the scope's complete classes. An
+/// implication whose elements carry a bound variable (an argument that is
+/// not one of its signature's) is not ground and never implied.
+///
+/// Such a statement follows from that row. An OR opens no case split
+/// (D-438). A rule that concludes the known disjunct (an OR's exclusion
+/// implication, an implication's head by modus ponens, a refuted premise
+/// by contraposition) writes a known statement again; one that concludes
+/// anything else needs the negation of the known disjunct, which then meets
+/// its row as a literal contradiction. When the block's rule premise index
+/// holds no positive premise of the compact (`usedAsPremiseCore`), no rule
+/// reads the statement either. The deposit door then does not admit it.
+///
+/// A disjunct that is true without being a row does not count: a positive
+/// conjunction whose elements are rows, or a reflexive equality. Its
+/// negation may already be known, and then the statement's own rule is the
+/// step that writes the disjunct down, so that the two meet as a
+/// contradiction (the reductio of `x, y in N, not x<y, not x=y => y<x`
+/// needs `(or17[m,n,N,+])` to write `n<m`, a strict order whose elements
+/// `n<=m` and `n!=m` are rows).
+///
+/// @param expr    Deposited expression text (clean, canonical MPL).
+/// @param scopeId Minted scope of the deposit.
+/// @param mb      Owning block: its classes, known statements and premise
+///                index.
+/// @return True iff @p expr is a positive OR compact instance or a positive
+///         ground implication compact instance with a disjunct that is a
+///         known statement at @p scopeId or an ancestor, and its compact is
+///         not a positive premise core of the block; false for every other
+///         expression.
+/// @invariant Creates no proof row and mints nothing in the NameMap.
+/// @see EquivalenceQueries::statementKnownAtOrAbove, orDisjunctTrueAt,
+///      usedAsPremiseCore, StatementMemory::addExprToMemoryBlock.
+bool compactStatementImplied(StrSpan expr, NameId scopeId, Memory& mb);
+
 /// @brief Return the refuted `_ordis_` branch scope at or above a
         ///        validity scope, staging it for retirement — or 0 when the
         ///        chain holds no refuted branch.
@@ -599,6 +664,56 @@ public:
 ///      implication-subproof twin.
 void retireDuplicateOrIntegrationFamilies(Memory& body);
 
+/// @brief Retire every open OR-integration case whose head is refuted at
+///        its parent scope (D-789).
+///
+/// @details
+/// An `_orint_` case of the OR `D_1 ∨ … ∨ D_K` assumes the other
+/// disjuncts false and has its own disjunct `D_k` (the wrapped payload
+/// `_((D_k))`) as its goal. When `D_k` is refuted at the case's parent
+/// scope or above (`orDisjunctRefutedAt`: its negation is known there, or
+/// one element of a positive conjunction `D_k` is refuted), the case can
+/// prove `D_k` only by deriving a contradiction from its assumptions and
+/// the parent's facts. That contradiction means the parent proves one of
+/// the other disjuncts, and the sibling case of that disjunct, whose extra
+/// assumption `!D_k` the parent already proves, reaches the same goal
+/// without the detour. The refuted case can only add scopes: under
+/// its false goal the integration of the goal's definition spawns subproofs
+/// and nested cases that cannot succeed (ENT2 row E4: two cases assuming
+/// 0 = n held 13,360 of 124,269 step-block statements at burst 12).
+///
+/// Candidates are the case scopes that hold a goal row in `intToBeProved`
+/// with a bare payload (`orint_` first, as in
+/// `retireDuplicateOrIntegrationFamilies`), neither wiped nor queued,
+/// itself or through an ancestor. The refutation is tested at the parent,
+/// never at the case itself: a refutation derived inside the case may
+/// depend on the case's own assumptions, and then the case is the
+/// reductio of the whole OR. A retired case is queued on
+/// `pendingWipeScopes`; the wipe drain removes it with its nested scopes
+/// and filters it, so it never receives a deposit again. The siblings stay
+/// open, the parent's prepared key stays, so the family never reopens, and
+/// nothing is proved or refuted: the wipe abandons search only, and
+/// history is kept (I-44). A later `cleanUpOrIntegrationBranches` of a
+/// winning sibling may queue the retired case again; the wipe drain takes
+/// repeated and already-filtered roots. A block primed for contradiction is
+/// skipped: there the parent is meant to be inconsistent.
+///
+/// Runs in `standardProcessing` immediately before
+/// `retireDuplicateOrIntegrationFamilies`, before the wipe drain. Heap-free
+/// (Rule 28): the negated texts ride the string scratch tier inside
+/// `orDisjunctRefutedAt`. Mints nothing into any interner, so the held
+/// `decodeView` payload spans stay valid (I-3).
+///
+/// @param body The LB whose open OR-integration cases are swept
+///             (containers resident — the sweep runs inside the LB's own
+///             burst).
+/// @return (void)
+/// @invariant The retired set is a pure function of container content
+///            (I-84); a scope already closed or queued is skipped.
+/// @see orDisjunctRefutedAt, retireDuplicateOrIntegrationFamilies,
+///      cleanUpOrIntegrationBranches, retireRefutedGoalSubproofs.
+void retireRefutedOrIntegrationCases(Memory& body);
+
 public:
 /// @brief Retire every open OR cohort one of whose still-open
 ///        disjuncts has come to hold at the cohort's parent scope
@@ -793,6 +908,63 @@ bool orSplitBlockedByInduction(const Memory& body, NameId parent) const;
 static bool inductionHypothesisDemanded(const Memory& mb, const PagedVector<int64_t>& keys,
     ScratchArena& arena);
 
+/// @brief Whether the block's induction hypothesis demands one ground
+///        disjunct text at one scope.
+///
+/// @details
+/// The exact demand key of the text at the scope is looked up without
+/// minting: a text or scope never interned, or a key without records in
+/// `admissionMapOrdis2`, has no demand, a defined answer. Otherwise the
+/// key's records are read as `inductionHypothesisDemanded` reads them. The
+/// case-demand build of a free disjunction and the wake of a parked one ask
+/// this, so that they agree with the route-(c) opening, which opens a free
+/// disjunction only for such a demand (D-727).
+///
+/// @param mb           The block owning the demand map.
+/// @param groundText   The demanded disjunct, ground text.
+/// @param validityName The demand's scope.
+/// @param arena        The per-slot page-tier scratch arena for the key list
+///                     and the record reads.
+/// @return `true` iff the key exists and one of its records has a hypothesis
+///         rule of the block as source.
+/// @invariant Pure read; mints nothing.
+/// @see inductionHypothesisDemanded,
+///      RejectedSourceReplay::buildDemandedOrCaseInstances,
+///      RejectedSourceReplay::revisitRejectedOrdis2.
+static bool inductionHypothesisDemandedAt(const Memory& mb, StrSpan groundText, StrSpan validityName,
+    ScratchArena& arena);
+
+/// @brief Whether a rule that concludes a goal of the block demands one
+///        ground disjunct text at one scope.
+///
+/// @details
+/// D-751. The exact demand key of the
+/// text at the scope is looked up without minting, as
+/// `inductionHypothesisDemandedAt` looks it up: a text or scope never
+/// interned, or a key without records in `admissionMapOrdis2`, has no
+/// demand, a defined answer. Otherwise each record's source rule is read
+/// from the rule interner; its head, with the `u_` prefixes of its fixed
+/// arguments removed, is the statement the rule concludes. The demand is a
+/// goal's demand when that statement is a goal of the block (`intToBeProved`)
+/// at the demand scope or one of its ancestors: the rule that would prove
+/// the goal waits for the disjunct. The gated OR rules' case builds take
+/// such a demand as they take the induction hypothesis's
+/// (`RejectedSourceReplay::buildGatedOrCaseInstances`).
+///
+/// @param mb           The block owning the demand map and the goals.
+/// @param groundText   The demanded disjunct, ground text.
+/// @param validityName The demand's scope.
+/// @param arena        The per-slot page-tier scratch arena for the record
+///                     reads and the head copies.
+/// @return `true` iff the key exists and one of its records has a source
+///         rule whose head is a goal of the block on the demand scope's
+///         chain.
+/// @invariant Pure read; mints nothing.
+/// @see inductionHypothesisDemandedAt,
+///      RejectedSourceReplay::buildGatedOrCaseInstances.
+static bool goalRuleDemandedAt(const Memory& mb, StrSpan groundText, StrSpan validityName,
+    ScratchArena& arena);
+
 /// @brief Find an existing execution of a case at exactly the requested scope.
 ///
 /// @details Compare assumptions using only the parent's visible equalities.
@@ -927,6 +1099,60 @@ public:
 void drainPendingOrReleases(Memory& memoryBlock);
 
 public:
+/// @brief Join the table facts of one scope that share a variable into
+///        one table, before any of them releases a case.
+///
+/// @details
+/// Runs at the head of `drainPendingOrReleases`, over the staged cohorts.
+/// A cohort is a candidate when its source is a finite table fact
+/// (`CompiledDefinitionRegistry::isFiniteTable`), every one of its cases is
+/// still pending, and its parent scope is neither filtered nor closing.
+/// Candidates of one parent scope belong to one group when they share an
+/// argument that is not an anchor argument of the block. For every group of
+/// two or more tables:
+///
+/// 1. **Key.** The group's tables in text order, their arguments numbered by
+///    first appearance, and the numbers of the anchor arguments
+///    (`CompiledDefinitionRegistry::tableJoin`).
+/// 2. **No entry.** The key is requested from the next barrier
+///    (`CompiledDefinitionRegistry::requestTableJoin`) and the group's
+///    cohorts are staged again without a release.
+/// 3. **Entry "no join".** Nothing happens: the cohorts release their cases
+///    in the drain as before.
+/// 4. **A needed inequality is unknown.** The entry's needed pairs are anchor
+///    arguments; while the inequality of one pair is not known at the parent
+///    scope or above, the group's cohorts are staged again without a release.
+/// 5. **Join.** The joined table (the entry's compact with the group's
+///    arguments for the placeholders) is deposited at the parent scope
+///    through `sameIterationInternalMail` with the unconditional case-split
+///    signal and the union of the levels of its dependencies; with history
+///    its `table join` row cites the group's tables and the needed
+///    inequalities, each at the scope closest to main that knows it. The
+///    group's cohorts lose their pending cases and level rows and keep
+///    their count rows, so a later deposit of a source table opens no new
+///    cohort and none of them ever releases a case.
+///
+/// A handled cohort's entry in @p cids is set to 0; the drain skips it
+/// (D-807).
+///
+/// @param body    The block whose release inbox is drained.
+/// @param cids    The staged cohort ids in drain order; handled entries
+///                become 0.
+/// @param stagedN Number of staged cohorts.
+/// @param sArena  The drain's string scratch arena.
+/// @return The number of joined tables deposited.
+/// @invariant Heap-free; at most `kMaxTableJoinCandidates` table cohorts are
+///            considered per drain, further ones release as before; a
+///            group's key fits `kMaxTableJoinKeyBytes` and its arguments
+///            `kMaxTableJoinArguments` (asserted).
+/// @see drainPendingOrReleases, StructuralCompiler::buildTableJoin.
+int32_t joinTableCohorts(Memory& body, int32_t* cids, int32_t stagedN, ScratchArena& sArena);
+
+/// @brief The most table cohorts one release drain considers for joins.
+static constexpr int32_t kMaxTableJoinCandidates = 32;
+/// @brief The most distinct arguments one group of tables may have.
+static constexpr int32_t kMaxTableJoinArguments = 64;
+
 // Turn optimizations OFF for just this section
 //#pragma optimize("", off)
 
@@ -1136,6 +1362,105 @@ inline bool CaseProcessor::orDisjunctTrueAt(StrSpan clean, NameId scopeId, Memor
                     return false;
             }
             return true;
+        }
+
+/// @brief Whether a positive OR or ground implication statement is implied
+///        by a disjunct that is already a known statement at its scope while
+///        no rule of the block reads its compact as a premise
+///        (D-771).
+///
+/// @details
+/// The statement is an instance of an `or`-category compact or of an
+/// `implication`-category compact. Its disjuncts are the OR's elements, or,
+/// for an implication `E1 => ... => En-1 => head`, the negations of its
+/// premises `E1 .. En-1` and its head. Each element is instantiated with the
+/// statement's arguments (`replaceKeysScratch`, the substitution
+/// `orDisjunctTrueAt` applies to conjunctions), a premise is negated
+/// (`DefinitionExpansion::negateScratch`), and the disjunct is looked up
+/// with `statementKnownAtOrAbove` at @p scopeId: a row at the scope or an
+/// ancestor, literally or up to the scope's complete classes. An
+/// implication whose elements carry a bound variable (an argument that is
+/// not one of its signature's) is not ground and never implied.
+///
+/// Such a statement follows from that row. An OR opens no case split
+/// (D-438). A rule that concludes the known disjunct (an OR's exclusion
+/// implication, an implication's head by modus ponens, a refuted premise
+/// by contraposition) writes a known statement again; one that concludes
+/// anything else needs the negation of the known disjunct, which then meets
+/// its row as a literal contradiction. When the block's rule premise index
+/// holds no positive premise of the compact (`usedAsPremiseCore`), no rule
+/// reads the statement either. The deposit door then does not admit it.
+///
+/// A disjunct that is true without being a row does not count: a positive
+/// conjunction whose elements are rows, or a reflexive equality. Its
+/// negation may already be known, and then the statement's own rule is the
+/// step that writes the disjunct down, so that the two meet as a
+/// contradiction (the reductio of `x, y in N, not x<y, not x=y => y<x`
+/// needs `(or17[m,n,N,+])` to write `n<m`, a strict order whose elements
+/// `n<=m` and `n!=m` are rows).
+///
+/// @param expr    Deposited expression text (clean, canonical MPL).
+/// @param scopeId Minted scope of the deposit.
+/// @param mb      Owning block: its classes, known statements and premise
+///                index.
+/// @return True iff @p expr is a positive OR compact instance or a positive
+///         ground implication compact instance with a disjunct that is a
+///         known statement at @p scopeId or an ancestor, and its compact is
+///         not a positive premise core of the block; false for every other
+///         expression.
+/// @invariant Creates no proof row and mints nothing in the NameMap.
+/// @see EquivalenceQueries::statementKnownAtOrAbove, orDisjunctTrueAt,
+///      usedAsPremiseCore, StatementMemory::addExprToMemoryBlock.
+inline bool CaseProcessor::compactStatementImplied(StrSpan expr, NameId scopeId, Memory& mb) {
+            if (expr.len == 0 || expr.ptr[0] != '(') return false;
+            const StrSpan core = extractExpressionUniversalSpan(expr);
+            const LogicalEntity* definition = this->definitions.compiledEntity(core);
+            if (definition == nullptr) return false;
+            const bool implication = definition->category == "implication";
+            if (!implication && definition->category != "or") return false;
+            const NameId coreId = mb.nameMap.lookup(core);
+            if (coreId != 0 && usedAsPremiseCore(mb, coreId, 0)) return false;
+            StrSpan formal[ExecutionParameters::MAX_ARITY];
+            StrSpan actual[ExecutionParameters::MAX_ARITY];
+            const int32_t count = getArgsSpans(StrSpan(definition->signature),
+                formal, ExecutionParameters::MAX_ARITY);
+            assert(count == getArgsSpans(expr, actual, ExecutionParameters::MAX_ARITY)
+                && "compactStatementImplied: arity differs from the compact's definition");
+            assert(definition->elements.size() >= 2
+                && "compactStatementImplied: definition with fewer than two elements");
+            if (implication) {
+                // A bound variable makes the implication a universal statement,
+                // not a disjunction of ground statements.
+                for (const auto& element : definition->elements) {
+                    StrSpan tokens[ExecutionParameters::MAX_ARITY];
+                    const int32_t tokenCount = getArgsSpans(StrSpan(element), tokens,
+                        ExecutionParameters::MAX_ARITY);
+                    for (int32_t t = 0; t < tokenCount; ++t) {
+                        bool signatureArgument = false;
+                        for (int32_t f = 0; f < count && !signatureArgument; ++f)
+                            signatureArgument = equalSpans(tokens[t], formal[f]);
+                        if (!signatureArgument) return false;
+                    }
+                }
+            }
+            StrReplacement substitution[ExecutionParameters::MAX_ARITY];
+            for (int32_t i = 0; i < count; ++i) substitution[i] = { formal[i], actual[i] };
+            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+                ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                : scratchArenas().slotCount() - 1;
+            ScratchArena& arena = scratchArenas().forSlot(slot);
+            ScratchScope scope(arena);
+            const std::size_t elementCount = definition->elements.size();
+            for (std::size_t i = 0; i < elementCount; ++i) {
+                const ScratchString element = replaceKeysScratch(arena,
+                    StrSpan(definition->elements[i]), substitution, count);
+                // An implication's premise enters the disjunction negated.
+                const StrSpan disjunct = (implication && i + 1 < elementCount)
+                    ? gl::DefinitionExpansion::negateScratch(arena, StrSpan(element))
+                    : StrSpan(element);
+                if (equivalenceQueries.statementKnownAtOrAbove(disjunct, scopeId, mb)) return true;
+            }
+            return false;
         }
 
 /// @brief Return the refuted `_ordis_` branch scope at or above a
@@ -1906,9 +2231,11 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                         const StatementKey fact = Codec<StatementKey>::decode(*support);
                         mergeDeps[mergeDepN++] = { memoryBlock.nameMap.decodeView(fact.orig),
                                                   memoryBlock.nameMap.decodeView(fact.validity) };
-                        const int32_t row = memoryBlock.lbMemory.orSupportEqualities.lookup(target);
-                        assert(row != 0);
-                        for (int32_t k = 0; k < memoryBlock.lbMemory.orSupportEqualities.runLen(row); ++k) {
+                        // The bridging equalities are booked only with history.
+                        const int32_t row = parameters.trackHistory
+                            ? memoryBlock.lbMemory.orSupportEqualities.lookup(target) : 0;
+                        assert((row != 0) == parameters.trackHistory);
+                        for (int32_t k = 0; row != 0 && k < memoryBlock.lbMemory.orSupportEqualities.runLen(row); ++k) {
                             const StatementKey equality = Codec<StatementKey>::decode(
                                 memoryBlock.lbMemory.orSupportEqualities.valueAt(row, k));
                             assert(mergeDepN < 64 && "or convergence origin chain exceeds 64");
@@ -2002,9 +2329,11 @@ inline void CaseProcessor::ordisMerge(StrSpan addExpression,
                     const StatementKey fact = Codec<StatementKey>::decode(*support);
                     proofHistory.copyOriginRowsToMailOut(memoryBlock, memoryBlock.nameMap.decodeView(fact.orig),
                         memoryBlock.nameMap.decodeView(fact.validity), mergeMaxOrigins);
-                    const int32_t row = memoryBlock.lbMemory.orSupportEqualities.lookup(target);
-                    assert(row != 0);
-                    for (int32_t k = 0; k < memoryBlock.lbMemory.orSupportEqualities.runLen(row); ++k) {
+                    // The bridging equalities are booked only with history.
+                    const int32_t row = parameters.trackHistory
+                        ? memoryBlock.lbMemory.orSupportEqualities.lookup(target) : 0;
+                    assert((row != 0) == parameters.trackHistory);
+                    for (int32_t k = 0; row != 0 && k < memoryBlock.lbMemory.orSupportEqualities.runLen(row); ++k) {
                         const StatementKey equality = Codec<StatementKey>::decode(
                             memoryBlock.lbMemory.orSupportEqualities.valueAt(row, k));
                         proofHistory.copyOriginRowsToMailOut(memoryBlock, memoryBlock.nameMap.decodeView(equality.orig),

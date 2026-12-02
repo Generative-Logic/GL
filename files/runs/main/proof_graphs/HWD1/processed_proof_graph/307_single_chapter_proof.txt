@@ -1,0 +1,27 @@
+(preorder[N,+,i2,a])	main	contradiction	!(preorder[N,+,a,b])	main	(preorder[N,+,a,b])	main	!(preorder[N,+,i2,a])	main
+!(preorder[N,+,a,b])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](strictOrder[N,+,ñ,m̃])!(preorder[N,+,m̃,ñ])))	main	(AnchorFTA[N,i0,s,+,*,i1,2_copy,id])	main	(strictOrder[N,+,b,a])	main
+(preorder[N,+,a,b])	main	equality1	(preorder[N,+,i1,b])	main	(=[i1,a])	main
+(preorder[N,+,i1,b])	main	implication	(>[]!(preorder[N,+,i2,a])(preorder[N,+,i1,b]))	main	!(preorder[N,+,i2,a])	main
+(>[]!(preorder[N,+,i2,a])(preorder[N,+,i1,b]))	main	expansion	(implication7328[N,+,i2,a,i1,b])	main
+(implication7328[N,+,i2,a,i1,b])	main	disintegration	!(&!(preorder[N,+,i2,a])!(preorder[N,+,i1,b]))	main
+!(&!(preorder[N,+,i2,a])!(preorder[N,+,i1,b]))	main	expansion	(or26[N,+,i2,a,i1,b])	main
+(or26[N,+,i2,a,i1,b])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(>[d̃,ẽ](in3[d̃,ẽ,c̃,+])(or26[N,+,d̃,b̃,i1,ã]))))	main	(AnchorFTA[N,i0,s,+,*,i1,2_copy,id])	main	(in3[b,a,c,+])	main	(in3[i2,d,c,+])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[d,e](in3[d,e,c,+])(or26[N,+,d,b,i1,a]))))	main	theorem
+(in3[b,a,c,+])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in3[b̃,ã,c̃,+])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,c,+])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,2_copy,id])	main
+(=[i1,a])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃](preorder[N,+,i1,m̃])(>[]!(preorder[N,+,i2,m̃])(=[i1,m̃]))))	main	!(preorder[N,+,i2,a])	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,i1,a])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i1,m])(>[]!(preorder[N,+,i2,m])(=[i1,m]))))	main	theorem
+(preorder[N,+,i1,a])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(>[]!(=[b̃,c̃])(preorder[N,+,i1,ã]))))	main	!(=[b,c])	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,b,c,+])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[]!(=[b,c])(preorder[N,+,i1,a]))))	main	theorem
+!(=[b,c])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(>[](strictOrder[N,+,b̃,ã])!(=[b̃,c̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,2_copy,id])	main	(in3[a,b,c,+])	main	(strictOrder[N,+,b,a])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[](strictOrder[N,+,b,a])!(=[b,c]))))	main	theorem
+(AnchorFTA[N,i0,s,+,*,i1,2_copy,id])	main	anchor handling	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(in3[i2,d,c,+])	main	disintegration	!(>[d](in[d,N])!(in3[i2,d,c,+]))	main
+!(>[d](in[d,N])!(in3[i2,d,c,+]))	main	expansion	(preorder[N,+,i2,c])	main
+(preorder[N,+,i2,c])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(>[](preorder[N,*,i2,c̃])(>[](strictOrder[N,+,b̃,ã])(preorder[N,+,i2,c̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,b,c,+])	main	(preorder[N,*,i2,c])	main	(strictOrder[N,+,b,a])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[](preorder[N,*,i2,c])(>[](strictOrder[N,+,b,a])(preorder[N,+,i2,c])))))	main	theorem
+!(preorder[N,+,i2,a])	main	task formulation
+(strictOrder[N,+,b,a])	main	task formulation
+(preorder[N,*,i2,c])	main	task formulation
+(in3[a,b,c,+])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

@@ -1,0 +1,19 @@
+(preorder[N,+,y,p])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(>[z̃,t̃](in2[z̃,t̃,f])(>[](preorder[N,+,x̃,z̃])(preorder[N,+,t̃,ỹ]))))	main	(in2[m,y,f])	main	(in2[x,p,f])	main	(preorder[N,+,x,m])	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(>[z̃,t̃](in2[z̃,t̃,f])(>[](preorder[N,+,x̃,z̃])(preorder[N,+,t̃,ỹ]))))	main	expansion	(ordered[N,+,f])	main
+(preorder[N,+,x,m])	main	implication	(>[ñ](in[ñ,X])(preorder[N,+,ñ,m]))	main	(in[x,X])	main
+(in[x,X])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,X]))	main	(in2[x,p,f])	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(in[x̃,X]))	main	expansion	(implication0[f,X])	main
+(implication0[f,X])	main	disintegration	(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main
+(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main	expansion	(fXY[f,X,N])	main
+(fXY[f,X,N])	main	disintegration	!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main
+(>[ñ](in[ñ,X])(preorder[N,+,ñ,m]))	main	expansion	(implication42[X,N,+,m])	main
+(implication42[X,N,+,m])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,m]))(implication43[N,+,i0,m,X]))(in[i0,N]))(in[m,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,m]))(implication43[N,+,i0,m,X]))(in[i0,N]))(in[m,N]))	main	expansion	(interval[N,+,i0,m,X])	main
+(interval[N,+,i0,m,X])	main	disintegration	!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main
+!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main	expansion	(sequence[N,+,i0,m,f])	main
+(in2[x,p,f])	main	disintegration	!(>[x](in[x,N])!(in2[x,p,f]))	main
+!(>[x](in[x,N])!(in2[x,p,f]))	main	expansion	(inSequence[N,p,f])	main
+(inSequence[N,p,f])	main	task formulation
+(ordered[N,+,f])	main	task formulation
+(in2[m,y,f])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation

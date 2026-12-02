@@ -1,53 +1,31 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the resumable request gates — `resetRequestGateState`,
-///        `foldExprIntoRequestGates`, `foldPrefixIntoRequestGates` and
-///        `requestGateStateAccepts`, the core the grow search folds one premise
-///        at a time instead of re-scanning every candidate.
+///        `foldExprIntoRequestGates` and `requestGateStateAccepts`, the core
+///        `requestGatesPass` folds one premise at a time.
 ///
 /// @details
 /// The oracle is `requestGatesPass` over the whole candidate. The verdict must
-/// match on every input: the gates decide whether a request is ever probed
-/// against an owner-set map, so a disagreement changes which rules fire.
+/// match on every input: the gates decide whether a binding of the join may
+/// fire, so a disagreement changes which rules fire.
 ///
-/// Four tests:
+/// Three tests of the gates, and one of the request generator's counters:
 ///
 /// 1. A deterministic corpus of premises covering hypotheses, anchors, several
 ///    validity scopes and iteration arguments; every candidate is folded as
 ///    prefix-plus-one and compared with the whole-candidate verdict. The test
 ///    also asserts both outcomes occur, so a gate that accepted everything
 ///    could not pass silently.
-/// 2. The production pattern — one conflict-free prefix folded once, then many
-///    different last premises with a summary rewind in between. A forgotten
-///    rollback shows here: the second position would inherit the first's
-///    secondary variables.
-/// 3. Named gate cases, one per branch: secondary cap, hypothesis-key length
-///    cap, hypothesis scope agreement, the main-scope anchor exemption, and the
-///    key-length cap.
-/// 4. The `_orint_` widening branch of the verdict, both the accepting shape
+/// 2. Named gate cases, one per branch: secondary cap, hypothesis-key length
+///    cap, hypothesis scope agreement and the main-scope anchor exemption; the
+///    key length does not gate.
+/// 3. The `_orint_` widening branch of the verdict, both the accepting shape
 ///    (one shared `_orint_` scope) and the two refusing ones (mixed scopes, and
 ///    a single scope that is not an `_orint_` branch).
 ///
@@ -137,7 +115,6 @@ TEST(request_gates, fold_split_matches_whole_candidate_verdict) {
     ea.parameters.maxNumberSecondaryVariablesOrint = 2;
 
     gl::Memory m;
-    ((((m).overallHashMemory)).maxKeyLength) = 6;
     const gl::NameId mainVid = gl::NameMap::MAIN_ID;
     const gl::NameId hypoA = ((m).nameMap).encodePush(mainVid, "hypo_a");
     const gl::NameId hypoB = ((m).nameMap).encodePush(mainVid, "hypo_b");
@@ -177,76 +154,6 @@ TEST(request_gates, fold_split_matches_whole_candidate_verdict) {
     ASSERT_TRUE(refused > 0);
 }
 
-// The production pattern: one prefix folded once, many last premises, a summary
-// rewind in between. This is the only place a forgotten rollback shows.
-TEST(request_gates, rewind_reuses_one_prefix_across_positions) {
-    gl::tests::ProverFixture ea("Peano");
-    ea.parameters.maxLenHypoKey = 3;
-    ea.parameters.maxNumberSecondaryVariables = 3;
-    ea.parameters.maxNumberSecondaryVariablesOrint = 3;
-
-    gl::Memory m;
-    ((((m).overallHashMemory)).maxKeyLength) = 6;
-    const gl::NameId mainVid = gl::NameMap::MAIN_ID;
-    const gl::NameId hypoA = ((m).nameMap).encodePush(mainVid, "hypo_a");
-    const gl::TypedColdSet<gl::NameId>& prodRecIds =
-        ((((m).overallHashMemory)).productsOfRecursionIds);
-
-    // A conflict-free prefix: no premise is a hypothesis, so folding it can
-    // never refuse and foldPrefixIntoRequestGates' assert holds.
-    uint32_t seed = 909090u;
-    gl::IntEncodedExpr prefixPool[4];
-    for (int p = 0; p < 4; ++p) {
-        gl::NameId args[2] = {
-            static_cast<gl::NameId>(400u + nextGateRandom(seed) % 3u),
-            static_cast<gl::NameId>(400u + nextGateRandom(seed) % 3u) };
-        prefixPool[p] = gateExpr(mainVid, 0, 0, 2, args);
-    }
-
-    gl::IntEncodedExpr lastPool[24];
-    for (int p = 0; p < 24; ++p) {
-        const int32_t arity = static_cast<int32_t>(nextGateRandom(seed) % 3u);
-        gl::NameId args[2];
-        for (int32_t a = 0; a < arity; ++a)
-            args[a] = static_cast<gl::NameId>(400u + nextGateRandom(seed) % 5u);
-        const gl::NameId vid = (nextGateRandom(seed) % 2u) ? mainVid : hypoA;
-        const int32_t isHypo = static_cast<int32_t>(nextGateRandom(seed) % 2u);
-        const int32_t isAnchor = static_cast<int32_t>(nextGateRandom(seed) % 2u);
-        lastPool[p] = gateExpr(vid, isHypo, isAnchor, arity, args);
-    }
-
-    for (gl::NameId prefixCount = 0; prefixCount <= 3; ++prefixCount) {
-        const gl::IntEncodedExpr* ptrs[gl::ExecutionParameters::MAX_EXPRESSIONS];
-        for (gl::NameId k = 0; k < prefixCount; ++k) ptrs[k] = &prefixPool[k];
-
-        gl::RequestGateState st;
-        gl::tests::HashRequestGeneratorFixture::foldPrefixIntoRequestGates(
-            ptrs, prefixCount, prodRecIds, mainVid, st);
-        const int32_t pHypoFound = st.hypoFound;
-        const gl::NameId pHypoVid = st.hypoValidityId;
-        const int32_t pScopes = st.nonExemptScopes;
-        const gl::NameId pScopeVid = st.nonExemptValidityId;
-        const int32_t pSecondary = st.secondaryCount;
-
-        for (int last = 0; last < 24; ++last) {
-            st.hypoFound = pHypoFound;
-            st.hypoValidityId = pHypoVid;
-            st.nonExemptScopes = pScopes;
-            st.nonExemptValidityId = pScopeVid;
-            st.secondaryCount = pSecondary;
-
-            const bool folded = gl::tests::HashRequestGeneratorFixture::foldExprIntoRequestGates(
-                lastPool[last], st, prodRecIds, mainVid);
-            ptrs[prefixCount] = &lastPool[last];
-            const gl::NameId count = static_cast<gl::NameId>(prefixCount + 1);
-            const bool split = folded
-                && gl::tests::HashRequestGeneratorFixture::requestGateStateAccepts(ea.requestGenerator, st, ptrs, count, m, mainVid);
-
-            ASSERT_EQ(split, gl::tests::HashRequestGeneratorFixture::requestGatesPass(ea.requestGenerator, ptrs, count, m, mainVid));
-        }
-    }
-}
-
 // One named case per gate branch, so a regression names itself.
 TEST(request_gates, named_gate_branches) {
     gl::tests::ProverFixture ea("Peano");
@@ -255,7 +162,6 @@ TEST(request_gates, named_gate_branches) {
     ea.parameters.maxNumberSecondaryVariablesOrint = 2;
 
     gl::Memory m;
-    ((((m).overallHashMemory)).maxKeyLength) = 3;
     const gl::NameId mainVid = gl::NameMap::MAIN_ID;
     const gl::NameId hypoA = ((m).nameMap).encodePush(mainVid, "hypo_a");
     const gl::NameId hypoB = ((m).nameMap).encodePush(mainVid, "hypo_b");
@@ -323,10 +229,10 @@ TEST(request_gates, named_gate_branches) {
     ASSERT_TRUE(gatesMatchOnSplit(ea, m, hypoTriple, 3, mainVid, verdict));
     ASSERT_FALSE(verdict);
 
-    // The key-length cap: maxKeyLength is 3, so four premises are refused.
+    // The premise count does not gate: four premises pass, as do three.
     const gl::IntEncodedExpr* four[4] = { &anchor, &anchor, &anchor, &anchor };
     ASSERT_TRUE(gatesMatchOnSplit(ea, m, four, 4, mainVid, verdict));
-    ASSERT_FALSE(verdict);
+    ASSERT_TRUE(verdict);
     const gl::IntEncodedExpr* three[3] = { &anchor, &anchor, &anchor };
     ASSERT_TRUE(gatesMatchOnSplit(ea, m, three, 3, mainVid, verdict));
     ASSERT_TRUE(verdict);
@@ -341,7 +247,6 @@ TEST(request_gates, orint_widening_branch) {
     ea.parameters.maxNumberSecondaryVariablesOrint = 4;
 
     gl::Memory m;
-    ((((m).overallHashMemory)).maxKeyLength) = 4;
     const gl::NameId mainVid = gl::NameMap::MAIN_ID;
     const gl::NameId orintVid = ((m).nameMap).encodePush(mainVid, "_orint_1");
     const gl::NameId plainVid = ((m).nameMap).encodePush(mainVid, "branch_1");
@@ -380,60 +285,21 @@ TEST(request_gates, component_counters_preserve_reset_and_thread_boundaries) {
     ASSERT_FALSE(identity.relaysAbsorbedHistory(analyzer.body));
     gl::HashRequestGenerator generator(analyzer.parameters);
     gl::HashRuleEvaluator evaluator(analyzer.parameters, analyzer.definitions,
-        analyzer.admissionPolicy, identity);
+        analyzer.admissionPolicy, identity, analyzer.ifScopeIdentity, analyzer.bracketOpeningProcessor);
     using Generator = gl::HashRequestGenerator;
     using Fixture = gl::tests::HashRequestGeneratorFixture;
     Fixture::setGrowthMatchCount(17);
     ASSERT_EQ(Generator::growthMatchCount(), 17);
     Generator::resetGrowthMatchCount();
     ASSERT_EQ(Generator::growthMatchCount(), 0);
-    Fixture::seedDepth(2, 9);
-    ASSERT_EQ(Generator::gpuGrowAttemptsByDepth(2), 9u);
-    ASSERT_EQ(Generator::gpuGrowFrontierByDepth(2), 9u);
-    ASSERT_EQ(Generator::gpuGrowSubkeysByDepth(2), 9u);
-    ASSERT_EQ(Generator::gpuGrowRequestsByDepth(2), 9u);
-    ASSERT_EQ(Generator::gpuProducerAttemptsByDepth(2), 9u);
-    ASSERT_EQ(Generator::gpuProducerSurvivorsByDepth(2), 9u);
-    Generator::resetDepthCounters(2);
-    ASSERT_EQ(Generator::gpuGrowAttemptsByDepth(2), 0u);
-    ASSERT_EQ(Generator::gpuGrowFrontierByDepth(2), 0u);
-    ASSERT_EQ(Generator::gpuGrowSubkeysByDepth(2), 0u);
-    ASSERT_EQ(Generator::gpuGrowRequestsByDepth(2), 0u);
-    ASSERT_EQ(Generator::gpuProducerAttemptsByDepth(2), 0u);
-    ASSERT_EQ(Generator::gpuProducerSurvivorsByDepth(2), 0u);
-    Fixture::seedFilters(generator, 11);
-    ASSERT_EQ(generator.gpuRequestFilterCallsValue(), 11u);
-    ASSERT_EQ(generator.gpuProducerFilterCallsValue(), 11u);
-    ASSERT_EQ(generator.gpuFilterInputStatementsValue(), 11u);
-    ASSERT_EQ(generator.gpuFilterOutputStatementsValue(), 11u);
-    ASSERT_EQ(generator.gpuFilterMaximumInputStatementsValue(), 11u);
-    ASSERT_EQ(generator.gpuFilterMaximumOutputStatementsValue(), 11u);
-    generator.resetFilterCounters();
-    ASSERT_EQ(generator.gpuRequestFilterCallsValue(), 0u);
-    ASSERT_EQ(generator.gpuProducerFilterCallsValue(), 0u);
-    ASSERT_EQ(generator.gpuFilterInputStatementsValue(), 0u);
-    ASSERT_EQ(generator.gpuFilterOutputStatementsValue(), 0u);
-    ASSERT_EQ(generator.gpuFilterMaximumInputStatementsValue(), 0u);
-    ASSERT_EQ(generator.gpuFilterMaximumOutputStatementsValue(), 0u);
-    gl::HashRuleEvaluator::resetEvaluationUsage();
-    gl::HashRuleEvaluator::noteRequest();
-    gl::HashRuleEvaluator::noteDependencyPassRequest();
-    ASSERT_EQ(gl::HashRuleEvaluator::evaluationUsage().requests, 1u);
-    ASSERT_EQ(gl::HashRuleEvaluator::evaluationUsage().dependencyPassRequests, 1u);
     Fixture::setGrowthMatchCount(23);
     bool workerFresh = false;
     std::thread worker([&]() {
-        workerFresh = Generator::growthMatchCount() == 0
-            && gl::HashRuleEvaluator::evaluationUsage().requests == 0;
+        workerFresh = Generator::growthMatchCount() == 0;
         Fixture::setGrowthMatchCount(41);
-        gl::HashRuleEvaluator::noteRequest();
     });
     worker.join();
     ASSERT_TRUE(workerFresh);
     ASSERT_EQ(Generator::growthMatchCount(), 23);
-    ASSERT_EQ(gl::HashRuleEvaluator::evaluationUsage().requests, 1u);
     Generator::resetGrowthMatchCount();
-    gl::HashRuleEvaluator::resetEvaluationUsage();
-    ASSERT_EQ(gl::HashRuleEvaluator::evaluationUsage().requests, 0u);
-    ASSERT_EQ(gl::HashRuleEvaluator::evaluationUsage().dependencyPassRequests, 0u);
 }

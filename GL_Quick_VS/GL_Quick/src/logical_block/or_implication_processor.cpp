@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../compiler/definition_expansion.hpp"
 #include "../compiler/compact_expression_syntax.hpp"
 #include "or_implication_processor.hpp"
@@ -29,7 +12,6 @@ namespace gl {
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param blockIdentity Borrowed LogicBlockIdentity interface or state; must outlive this component.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param hashRuleClassifier Borrowed HashRuleClassifier interface or state; must outlive this component.
 /// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
@@ -39,7 +21,7 @@ namespace gl {
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
 /// @param watchProcessor Borrowed WatchProcessor interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-OrImplicationProcessor::OrImplicationProcessor(LogicBlockIdentity& blockIdentity, Canonicalizer& canonicalizer, const bool& ceFilteringActive, const CompiledDefinitionRegistry& definitions, HashRuleClassifier& hashRuleClassifier, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, DisintegrationProcessor& disintegrationProcessor, ProofHistory& proofHistory, WatchProcessor& watchProcessor) : blockIdentity(blockIdentity), canonicalizer(canonicalizer), ceFilteringActive(ceFilteringActive), definitions(definitions), hashRuleClassifier(hashRuleClassifier), parameters(parameters), caseLedger(caseLedger), caseProcessor(caseProcessor), disintegrationProcessor(disintegrationProcessor), proofHistory(proofHistory), watchProcessor(watchProcessor) {}
+OrImplicationProcessor::OrImplicationProcessor(LogicBlockIdentity& blockIdentity, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, HashRuleClassifier& hashRuleClassifier, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, DisintegrationProcessor& disintegrationProcessor, ProofHistory& proofHistory, WatchProcessor& watchProcessor) : blockIdentity(blockIdentity), canonicalizer(canonicalizer), definitions(definitions), hashRuleClassifier(hashRuleClassifier), parameters(parameters), caseLedger(caseLedger), caseProcessor(caseProcessor), disintegrationProcessor(disintegrationProcessor), proofHistory(proofHistory), watchProcessor(watchProcessor) {}
 
 /// @brief Retire symmetric duplicate exclusion sources before matching.
 ///
@@ -112,6 +94,7 @@ void OrImplicationProcessor::retireDuplicateOrSources(Memory& body) {
 /// @details Only an admitted positive category-or row can be a source. Levels
 /// and locality come from the paired known registries after canonical admission.
 /// Existing sources keep their payload; a newly local owner queues a recheck.
+/// A case table's source is marked, so only its K-rules fire.
 /// @param mb Owning block and finalized known-statement registries.
 /// @param statement Admitted positive compiled OR with actual argument ids.
 /// @param publicationMail Current phase output, or same-iteration mail for ordinary callers.
@@ -162,6 +145,11 @@ void OrImplicationProcessor::registerOrImplicationSource(Memory& mb,
     const bool inserted = mb.orImplications.insert(key, statement.originalId,
         leaves, count, levels, levelCount, local);
     assert(inserted);
+    if (entity->caseTable) {
+        OrImplicationSource marked = *mb.orImplications.sources.find(key);
+        marked.flags |= OrImplications::CaseTable;
+        mb.orImplications.sources.upsert(key, marked);
+    }
     disintegrationProcessor.activateDirectOrRefutations(mb, statement,
         publicationMail ? *publicationMail : mb.sameIterationInternalMail);
 }
@@ -420,6 +408,12 @@ bool OrImplicationProcessor::activateOrImplicationContinuation(Memory& mb,
 /// @brief Select deterministic refuters and compatible scopes for one reduction.
 /// @details Canonical views may be prepared, but no known facts, proof history,
 /// mail or source retirement are produced. A negative match leaves no firing.
+/// A lookup scope at or below an OR branch refuted in this burst selects
+/// nothing: the dead-branch drain wipes its content, and the canonical refresh
+/// skips it (`EquivalenceProcessor::refreshCanonicalClasses`), so its OR
+/// canonical caches may predate its weak-variable updates
+/// (D-678). The probe stages such a
+/// branch for the drain, as the refresh's own probe does.
 /// @param mb Owning block with prepared canonical matching state.
 /// @param sourceKey Original OR and source scope.
 /// @param lookupScope Candidate effective scope.
@@ -429,6 +423,7 @@ bool OrImplicationProcessor::selectOrImplication(Memory& mb, int64_t sourceKey,
     NameId lookupScope, OrImplicationSelection& selection) {
     const OrImplicationSource* found = mb.orImplications.find(sourceKey);
     if (found == nullptr || mb.phase3IgnoresScope(lookupScope)) return false;
+    if (caseProcessor.refutedOrBranchAtOrAbove(lookupScope, mb) != 0) return false;
     const OrImplicationSource source = *found;
     const NameId sourceOriginal = static_cast<NameId>(uint64_t(sourceKey) >> 32);
     const NameId sourceScope = static_cast<NameId>(uint64_t(sourceKey));
@@ -500,19 +495,33 @@ bool OrImplicationProcessor::selectOrImplication(Memory& mb, int64_t sourceKey,
                             return compareSpans(mb.nameMap.decodeView(scopeOf(carriers[a])),
                                 mb.nameMap.decodeView(scopeOf(carriers[b]))) < 0;
                         };
-                        ChunkSortedOrdinals<decltype(carrierLess)> order(arena, carriers.size(), 0, carrierLess);
-                        for (int32_t c = 0; c < carriers.size(); ++c) {
-                            const int64_t owner = carriers[order.next()];
+                        // Visits one carrier; true ends the entry: later
+                        // carriers cannot beat its first local one.
+                        const auto visit = [&](int64_t owner) {
                             const StatementFlags* flags = mb.intKnownStatements.find(
                                 StatementKey{originalOf(owner), scopeOf(owner)});
                             assert(flags != nullptr);
-                            if (mb.phase3IgnoresScope(scopeOf(owner))) continue;
+                            if (mb.phase3IgnoresScope(scopeOf(owner))) return false;
                             const bool local = flags->local || (originalOf(owner) != entry->canonicalId
                                 && rewriteLocalAt(mb, originalOf(owner), scope, entry->canonicalId));
                             const OrImplicationRefuter candidate{owner, scope, entry->canonicalId, local};
                             if (better(candidate, choices[leaf])) choices[leaf] = candidate;
-                            // Later carriers of this entry cannot beat its first local one.
-                            if (local) break;
+                            return local;
+                        };
+                        // The visit usually ends at the first carrier of the
+                        // tie order: one pass finds it, and the whole order
+                        // is built only when the visit goes on. Distinct
+                        // owners differ in spelling or scope, so the order is
+                        // total and its head is that carrier.
+                        int32_t first = 0;
+                        for (int32_t c = 1; c < carriers.size(); ++c)
+                            if (carrierLess(c, first)) first = c;
+                        if (!visit(carriers[first])) {
+                            ChunkSortedOrdinals<decltype(carrierLess)> order(arena, carriers.size(), 0, carrierLess);
+                            const int32_t head = order.next();
+                            assert(head == first && "the tie order's head is its least carrier");
+                            for (int32_t c = 1; c < carriers.size(); ++c)
+                                if (visit(carriers[order.next()])) break;
                         }
                     });
             });
@@ -530,19 +539,22 @@ bool OrImplicationProcessor::selectOrImplication(Memory& mb, int64_t sourceKey,
             bool localPremise = false;
             for (int32_t i = 0; i < leafCount; ++i)
                 if (i != h && choices[i].local) localPremise = true;
-            if (ceFilteringActive || localRule || localPremise) { headLeaf = h; break; }
+            if (localRule || localPremise) { headLeaf = h; break; }
         }
         if (headLeaf < 0) return false;
         used[headLeaf] = false;
         --refuted;
     }
     const int32_t survivors = leafCount - refuted;
+    // A case table fires its K-rules alone: its pending cases cover the rows
+    // a reduced table would list (D-807).
+    if (survivors > 1 && (source.flags & OrImplications::CaseTable) != 0) return false;
     if (survivors == 1 && headLeaf < 0)
         for (int32_t i = 0; i < leafCount; ++i) if (!used[i]) headLeaf = i;
     bool localPremise = false;
     for (int32_t i = 0; i < leafCount; ++i)
         if (used[i] && choices[i].local) localPremise = true;
-    if (!ceFilteringActive && !localRule && !localPremise) return false;
+    if (!localRule && !localPremise) return false;
 
     NameId sourceProofScope = canonicalSource == sourceOriginal ? sourceScope : lookupScope;
     auto& factProofScopes = selection.factProofScopes;
@@ -635,7 +647,8 @@ bool OrImplicationProcessor::materializeOrImplication(Memory& mb,
 
     const LogicalEntity* orEntity = definitions.compiledEntity(extractExpressionUniversalSpan(StrSpan(sourceText)));
     assert(orEntity != nullptr && orEntity->category == "or");
-    assert(static_cast<int32_t>(orEntity->implications.size()) == gl::OrRuleCompiler::expectedOrImplicationCount(leafCount));
+    assert(static_cast<int32_t>(orEntity->implications.size()) == (orEntity->caseTable
+        ? leafCount : gl::OrRuleCompiler::expectedOrImplicationCount(leafCount)));
     int32_t ruleIndex = headLeaf;
     if (survivors > 1) {
         int32_t choose[cap + 1][cap + 1]{};
@@ -733,7 +746,7 @@ bool OrImplicationProcessor::materializeOrImplication(Memory& mb,
     if (parameters.incubator_mode && !parameters.ban_disintegration && !doNotDisintegrate)
         doNotDisintegrate = blockIdentity.isAnchorLb(mb) || !localPremise;
 
-    if (parameters.trackHistory && !ceFilteringActive) {
+    if (parameters.trackHistory) {
         const int historyCap = parameters.compressor_mode
             ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr;
         const auto makeVisible = [&](NameId original, NameId wanted) {
@@ -834,7 +847,10 @@ bool OrImplicationProcessor::evaluateOrImplication(Memory& mb, int64_t sourceKey
 /// recycling. Parent scopes are considered before their descendants; new
 /// canonical twins are reconciled in the next pass through the same drain.
 /// Each pass deduplicates its current events, but a later fact or class change
-/// can require evaluating the same source and scope again.
+/// can require evaluating the same source and scope again. After each
+/// preparation the sources that scopes respell publish their refutation
+/// compacts in that spelling (`drainRespelledOrSources`,
+/// D-844).
 /// @param mb Owning block and staged OR state.
 /// @param output Caller-selected live internal-mail output.
 /// @return Void.
@@ -848,6 +864,7 @@ void OrImplicationProcessor::drainOrImplications(Memory& mb, ColdMail& output) {
     PagedVector<OrEvaluation> work(&arena, &dirty);
     for (;;) {
         prepareOrImplicationMatches(mb);
+        drainRespelledOrSources(mb, output);
         auto& index = mb.orImplicationMatches;
         if (index.evaluations.empty()) break;
         work.clear();
@@ -873,6 +890,155 @@ void OrImplicationProcessor::drainOrImplications(Memory& mb, ColdMail& output) {
             evaluateOrImplication(mb, item.owner, item.scope, output);
         }
     }
+}
+
+/// @brief Publish the refutation compacts the staged respelled sources owe.
+///
+/// @details
+/// `bindOrSourceViews` stages a source and a strict-descendant scope whose
+/// classes give the source another spelling than its own whenever it binds
+/// the source's leaf views there anew or in a changed spelling. Each staged
+/// pair is served once, in the drain's order (source text, source scope,
+/// scope depth, scope text): an active source publishes, through
+/// `publishRespelledOrRefutations`, the compacts of the spelling its views
+/// at the scope hold now; a source retired since it was staged owes nothing,
+/// and neither does a scope whose spelling is the source's own again
+/// (D-844). The staging set
+/// is empty on return.
+///
+/// @param mb     Owning block and its derived OR state.
+/// @param output Caller-selected live internal-mail output.
+/// @return Void.
+/// @invariant An active staged source keeps live leaf views at its staged
+///            scope (asserted); heap-free.
+/// @see bindOrSourceViews, publishRespelledOrRefutations.
+void OrImplicationProcessor::drainRespelledOrSources(Memory& mb, ColdMail& output) {
+    auto& index = mb.orImplicationMatches;
+    if (index.respelledSources.empty()) return;
+    RT_SCOPE_HERE("OR_RESPELLED_REFUTATIONS");
+    const unsigned slot = gl::WorkerContext::coreId() >= 0
+        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+    ScratchArena& arena = genScratchArenas().forSlot(slot);
+    ScratchScope workScope(arena);
+    DirtyState dirty = DirtyState::Clean;
+    PagedVector<OrEvaluation> work(&arena, &dirty);
+    for (int32_t i = 1; i <= index.respelledSources.count(); ++i)
+        work.push_back(index.respelledSources.keyAt(i));
+    index.respelledSources.resetToFresh();
+    const auto less = [&](int32_t a, int32_t b) {
+        const OrEvaluation x = work[a], y = work[b];
+        const NameId xo = static_cast<NameId>(uint64_t(x.owner) >> 32);
+        const NameId yo = static_cast<NameId>(uint64_t(y.owner) >> 32);
+        if (xo != yo)
+            return compareSpans(mb.nameMap.decodeView(xo), mb.nameMap.decodeView(yo)) < 0;
+        if (x.owner != y.owner)
+            return compareSpans(mb.nameMap.decodeView(static_cast<NameId>(uint64_t(x.owner))),
+                mb.nameMap.decodeView(static_cast<NameId>(uint64_t(y.owner)))) < 0;
+        const int xd = mb.nameMap.ancLen(x.scope), yd = mb.nameMap.ancLen(y.scope);
+        return xd != yd ? xd < yd
+            : compareSpans(mb.nameMap.decodeView(x.scope), mb.nameMap.decodeView(y.scope)) < 0;
+    };
+    PagedSortedOrdinals<decltype(less)> order(arena, work.size(), less, 1024);
+    for (int32_t i = 0; i < work.size(); ++i) {
+        const OrEvaluation item = work[order.next()];
+        // A source retired since it was staged owes nothing.
+        if (mb.orImplications.find(item.owner) == nullptr) continue;
+        const int32_t* view = index.viewIds.find(OrViewIdentity::sourceLeaf(item.owner, item.scope, 0));
+        assert(view != nullptr && *view >= 0 && "an active staged source keeps its leaf views");
+        const OrCanonicalCache* cache = index.caches().find(index.views[*view].cacheKey);
+        assert(cache != nullptr && cache->templateId != 0 && cache->dirty == 0);
+        // A scope whose classes spell the source as it is owes nothing.
+        if (cache->canonicalId == static_cast<NameId>(uint64_t(item.owner) >> 32)) continue;
+        publishRespelledOrRefutations(mb, item.owner, item.scope, cache->canonicalId, output);
+    }
+}
+
+/// @brief Publish a visible OR source's refutation compacts in the spelling
+///        a descendant scope's classes give it.
+///
+/// @details
+/// The source's conjunct-refutation compacts exist at its own scope in its
+/// own spelling (`DisintegrationProcessor::activateDirectOrRefutations`). In
+/// a strict-descendant scope whose classes respell the source, a refuted
+/// conjunct is known only in the scope's spelling, so those compacts never
+/// fire there and the exclusion drain never sees the row refuted
+/// (D-844). This
+/// publishes, at @p scopeId, the compacts of @p canonical, the source's
+/// form at that scope, that the scope does not see yet
+/// (`DisintegrationProcessor::unknownOrRefutations`), into @p output: each
+/// with an `expansion` row citing @p canonical at @p scopeId, whose own
+/// `equality1` row derives it from the source at its scope and the
+/// equalities that rewrite it (`WatchProcessor::canonicalWatchFormAt`). The
+/// compacts carry the source's levels and the equalities' levels. Nothing is
+/// published when the scope already sees every compact, under
+/// `ban_disintegration`, or for a scope phase 3 ignores.
+///
+/// @param mb        Owning block.
+/// @param sourceKey Active source: original OR and source scope.
+/// @param scopeId   A strict descendant of the source scope.
+/// @param canonical The source's canonical form at @p scopeId, not its own
+///                  spelling.
+/// @param output    Caller-selected live internal-mail output.
+/// @return Void.
+/// @invariant @p canonical differs from the source's spelling and
+///            @p scopeId lies strictly below the source scope (asserted);
+///            heap-free.
+/// @see DisintegrationProcessor::publishOrRefutations,
+///      materializeOrImplication (the same `equality1` bridge).
+void OrImplicationProcessor::publishRespelledOrRefutations(Memory& mb, int64_t sourceKey,
+    NameId scopeId, NameId canonical, ColdMail& output) {
+    const NameId original = static_cast<NameId>(uint64_t(sourceKey) >> 32);
+    const NameId sourceScope = static_cast<NameId>(uint64_t(sourceKey));
+    assert(canonical != original && mb.nameMap.isStrictAncestor(sourceScope, scopeId)
+        && "publishRespelledOrRefutations: a strict-descendant scope that respells the source");
+    const OrImplicationSource* found = mb.orImplications.find(sourceKey);
+    assert(found != nullptr && "publishRespelledOrRefutations: an active source");
+    const OrImplicationSource source = *found;
+    if (parameters.ban_disintegration || mb.phase3IgnoresScope(scopeId)) return;
+    const unsigned slot = gl::WorkerContext::coreId() >= 0
+        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
+    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchScope stringScope(strings);
+    // Owned copies: the canonicalization and the publication mint (I-3).
+    const auto owned = [&](NameId id) {
+        const StrSpan view = mb.nameMap.decodeView(id);
+        return ScratchString::copyFrom(strings, view.ptr, view.len);
+    };
+    const ScratchString text = owned(canonical);
+    const int32_t unknown = disintegrationProcessor.unknownOrRefutations(mb, StrSpan(text), scopeId);
+    if (unknown == 0) return;
+    const ScratchString validity = owned(scopeId);
+    int levels[256];
+    int32_t levelCount = 0;
+    for (int32_t i = 0; i < source.levelCount; ++i)
+        levelCount = insertLevelSorted(levels, levelCount, mb.orImplications.levels[source.levelStart + i], 256);
+    WatchBridge bridge;
+    watchProcessor.canonicalWatchFormAt(mb, original, scopeId, strings, bridge, levels, levelCount, 256);
+    assert(bridge.changed && mb.nameMap.lookup(bridge.text) == canonical
+        && "publishRespelledOrRefutations: the bridge rewrites the source into the scope's form");
+    // The non-derived tier when neither the source nor the equalities carry
+    // a level (I-182).
+    if (levelCount == 0) levels[levelCount++] = -1;
+    const OriginDep dependency{StrSpan(text), StrSpan(validity)};
+    const int32_t published = disintegrationProcessor.publishOrRefutations(mb, StrSpan(text), scopeId,
+        dependency, levels, levelCount, true, output);
+    assert(published == unknown && "publishRespelledOrRefutations: every unseen compact is published");
+    (void)published;
+    if (!parameters.trackHistory) return;
+    const int historyCap = parameters.compressor_mode
+        ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr;
+    const ScratchString sourceText = owned(original);
+    const ScratchString sourceValidity = owned(sourceScope);
+    if (!proofHistory.originRowExists(mb, StrSpan(text), StrSpan(validity))) {
+        OriginDep dependencies[1 + WatchBridge::CAP];
+        dependencies[0] = {StrSpan(sourceText), StrSpan(sourceValidity)};
+        for (int32_t i = 0; i < bridge.eqN; ++i)
+            dependencies[i + 1] = {bridge.eqText[i], bridge.eqScope[i]};
+        addOriginEncoded(mb.exprOriginMap, mb.originInterner, StrSpan(text), StrSpan(validity),
+            OriginTag::equality1, dependencies, 1 + bridge.eqN, historyCap);
+    }
+    proofHistory.copyOriginRowsToMailOut(mb, StrSpan(sourceText), StrSpan(sourceValidity), historyCap);
+    proofHistory.copyOriginRowsToMailOut(mb, StrSpan(text), StrSpan(validity), historyCap);
 }
 
 /// @brief Seed class-scope token postings for canonical OR lookup.
@@ -1114,6 +1280,10 @@ void OrImplicationProcessor::postOrViewTokens(Memory& mb, OrImplicationMatchInde
 /// @details Canonicalizing the parent rewrites all argument occurrences,
 /// including equality leaves; refuter views use the same equality opt-in.
 /// The compiled registry supplies the existing ordered flattening operation.
+/// A binding at a strict-descendant scope, new or in a changed leaf
+/// spelling, whose canonical form is not the source's own spelling stages
+/// the pair for `drainRespelledOrSources`
+/// (D-844).
 /// @param mb Owning block and admitted source store.
 /// @param index Derived matching state.
 /// @param sourceKey Active original OR and source validity.
@@ -1149,19 +1319,26 @@ void OrImplicationProcessor::bindOrSourceViews(Memory& mb,
     const int32_t count = hashRuleClassifier.flattenRegistryOrLeavesScratch(*entity, StrSpan(text),
         leaves, ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, strings);
     assert(count == leafCount);
+    bool rebound = fresh;
     for (int32_t i = 0; i < count; ++i) {
         const OrViewIdentity identity = OrViewIdentity::sourceLeaf(sourceKey, scopeId, i);
         const int32_t* existing = index.viewIds.find(identity);
         assert(fresh == (existing == nullptr || *existing < 0)
             && "a source's leaf views at one scope exist together");
+        const NameId previousLeaf = fresh ? 0 : index.views[*existing].canonicalId;
         const StrSpan complement = gl::DefinitionExpansion::negateScratch(strings, leaves[i]);
         const NameId canonicalLeaf = mb.nameMap.encode(complement);
         const int32_t templateId = mb.templateInterner.encode(complement);
+        if (!fresh && previousLeaf != canonicalLeaf) rebound = true;
         const int32_t id = index.bindView(identity, cacheKey, original, canonicalLeaf, templateId);
         if (!fresh) continue;
         postOrViewTokens(mb, index, id, original, canonical);
         projectOrUser(mb, index, id);
     }
+    // A scope whose classes respell the source owes the source's refutation
+    // compacts in that spelling (D-844).
+    if (rebound && scopeId != sourceScope && canonical != original)
+        index.respelledSources.mint(OrEvaluation{sourceKey, scopeId});
 }
 
 /// @brief Stage the canonical work affected by one class member.
@@ -1212,7 +1389,7 @@ void OrImplicationProcessor::stageOrClassMember(Memory& mb,
 /// unchanged form settles in place; a moved form moves every user to the
 /// entry of the new form, merging with a live one, and its sources rebind
 /// their leaves. Decoded ordering makes canonical-name creation independent
-/// of posting order. No stored known fact or GPU premise registry is changed.
+/// of posting order. No stored known fact or premise registry is changed.
 /// @param mb Owning block, equivalence classes and interners.
 /// @param index Derived matching state and its deduplicated pending work.
 /// @return Number of dirty entries sent through the shared canonical chooser.

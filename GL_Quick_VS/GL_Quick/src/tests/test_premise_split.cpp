@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for splitting identical hypothesis integration goals by
@@ -42,7 +25,6 @@
 #include "../memory.hpp"
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
-#include "../logical_block/derivation_tree.hpp"
 #include "../prover.hpp"
 
 #include <cstring>
@@ -126,6 +108,7 @@ namespace {
         for (const char c : key) arity += c == ',' ? 1 : 0;
         wi.commitEntity(sp("atomic"), gl::StrSpan(key), sp(""), arity, mark);
         wi.setMarkedGoal(sp("(goal74[1,2,3])"));
+        wi.setGoal(sp("(goal74[1,2,3])"));
         const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, std::string("main"));
         gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
         entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
@@ -147,8 +130,8 @@ namespace {
         entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
         std::map<uint64_t, std::vector<std::string>> out;
         for (int32_t i = 0; i < entries.entries.size(); ++i) {
-            int32_t ids[gl::ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES];
-            const int32_t n = entries.valuesAt(i, ids, gl::ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES);
+            int32_t n = 0;
+            const int32_t* ids = entries.sortedValueArray(i, n);
             std::vector<std::string> values;
             for (int32_t v = 0; v < n; ++v) values.push_back(m.valueInterner.decode(ids[v]));
             out[entries.entries[i].forbidden.variables] = values;
@@ -156,12 +139,9 @@ namespace {
         return out;
     }
 
-    /// @brief An arriving-expression probe whose start is @p arriving.
-    gl::WitnessHistoryProbe arrival(const char* arriving) {
-        gl::WitnessHistoryProbe probe;
-        probe.start = sp(arriving);
-        probe.startScope = sp("main");
-        return probe;
+    /// @brief The arriving expression @p arriving as a span.
+    gl::StrSpan arrival(const char* arriving) {
+        return sp(arriving);
     }
 } // namespace
 
@@ -263,6 +243,7 @@ TEST(premise_split, instruction_forms_carry_the_sets) {
         wi.commitEntity(sp("and"), sp("(and75[u_1,u_2,marker])"), sp(""), 3, mark);
     }
     wi.setMarkedGoal(sp("(goal75[u_1,u_2,marker])"));
+    wi.setGoal(sp("(goal75[u_1,u_2,marker])"));
     wi.forbidden = kCopyP;
     const gl::IntInstruction stored = gl::encodeWorkInstruction(wi, memory.valueInterner);
     ASSERT_EQ(gl::compareForbiddenSets(stored.forbidden, kCopyP), 0);
@@ -306,6 +287,7 @@ TEST(premise_split, integration_map_keeps_split_copies_apart) {
         wi.commitEntity(sp("atomic"), sp("(in2[u_1,marker,u_2])"), sp(""), 3, mark);
     }
     wi.setMarkedGoal(sp("(goal76[u_1,u_2,marker])"));
+    wi.setGoal(sp("(goal76[u_1,u_2,marker])"));
     const int64_t pk = gl::mintTemplateKey(memory.templateInterner, memory.nameMap,
         std::string("(in2[u_1,marker,u_2])"), std::string("main"));
     gl::ArenaIntegrationMap map(&arena, &memory.valueInterner);
@@ -452,7 +434,7 @@ TEST(premise_split, route_probe_and_commit_refuse_cross_arrivals) {
     const gl::StrSpan witness = sp("w");
     const gl::StrSpan marked = sp("(in2[2,marker,3])");
 
-    const gl::WitnessHistoryProbe both = arrival("(existence12[1,4,rec,10,12])");
+    const gl::StrSpan both = arrival("(existence12[1,4,rec,10,12])");
     gl::InductionScopeSink opened;
     ASSERT_FALSE(gate.isAdmittedIntegration(f.memory, expression, witness, marked, sp("main"), false, 0,
         nullptr, 0, &both));
@@ -462,7 +444,7 @@ TEST(premise_split, route_probe_and_commit_refuse_cross_arrivals) {
     ASSERT_TRUE(valuesByCopy(f.memory, key)[kCopyQ.variables].empty());
     ASSERT_EQ(opened.count, 0);
 
-    const gl::WitnessHistoryProbe fromQ = arrival("(existence12[1,4,rec,12,2])");
+    const gl::StrSpan fromQ = arrival("(existence12[1,4,rec,12,2])");
     ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, expression, witness, marked, sp("main"), false, 0,
         nullptr, 0, &fromQ));
     ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, expression, witness, marked, sp("main"), true, 0,
@@ -474,7 +456,7 @@ TEST(premise_split, route_probe_and_commit_refuse_cross_arrivals) {
     ASSERT_EQ(f.memory.nameMap.decode(opened.scopes[0]),
         std::string("main_boundary_int_scope_(primeFactorSeq[1,3,4,5,2,6,7,9,12,11])_w"));
 
-    const gl::WitnessHistoryProbe forcedQ = arrival("(existence12[1,4,rec,force_lev_2_2,2])");
+    const gl::StrSpan forcedQ = arrival("(existence12[1,4,rec,force_lev_2_2,2])");
     gl::InductionScopeSink none;
     ASSERT_FALSE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,v,3])"), sp("v"), marked, sp("main"), false, 0,
         nullptr, 0, &forcedQ));
@@ -498,21 +480,21 @@ TEST(premise_split, park_marks_close_the_demand_of_refusing_copies_only) {
     const gl::StrSpan park = sp("(in3[2,3,marker,4])");
     fileCopies(f.memory, key, { kCopyP, kCopyQ });
     const gl::StrSpan fromQ = sp("(existence93[1,2,3,4,12])");
-    gate.markWitnessLinkRefusals(f.memory, park, sp("main"), nullptr, 0, fromQ, nullptr);
+    gate.markWitnessLinkRefusals(f.memory, park, sp("main"), nullptr, 0, fromQ);
     std::map<uint64_t, std::vector<std::string>> values = valuesByCopy(f.memory, key);
     ASSERT_TRUE(values[kCopyP.variables] == std::vector<std::string>{ "refused:(existence93[1,2,3,4,12])" });
     ASSERT_TRUE(values[kCopyQ.variables].empty());
     ASSERT_TRUE(gate.integrationDemandOpen(f.memory, park, sp("main"), fromQ));
 
     const gl::StrSpan fromBoth = sp("(existence93[1,2,3,10,12])");
-    gate.markWitnessLinkRefusals(f.memory, park, sp("main"), nullptr, 0, fromBoth, nullptr);
+    gate.markWitnessLinkRefusals(f.memory, park, sp("main"), nullptr, 0, fromBoth);
     ASSERT_FALSE(gate.integrationDemandOpen(f.memory, park, sp("main"), fromBoth));
     ASSERT_TRUE(gate.integrationDemandOpen(f.memory, park, sp("main"), fromQ));
 
     // A source with an argument that is not a number fails both root copies'
     // initiation gate at `main`.
     const gl::StrSpan witnessArgument = sp("(existence93[1,2,3,int_0_lev_3_0,4])");
-    gate.markWitnessLinkRefusals(f.memory, park, sp("main"), nullptr, 0, witnessArgument, nullptr);
+    gate.markWitnessLinkRefusals(f.memory, park, sp("main"), nullptr, 0, witnessArgument);
     ASSERT_FALSE(gate.integrationDemandOpen(f.memory, park, sp("main"), witnessArgument));
 }
 

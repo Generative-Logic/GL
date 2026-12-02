@@ -1,26 +1,9 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
-#
-# ------------------------------------------------------------------------------
-#
-# This software is also available under a commercial license. For details,
-# see: https://generative-logic.com/license
-#
-# Contributions to this project must be made under the terms of the
-# Contributor License Agreement (CLA). See the project's CONTRIBUTING.md file.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 """Chapter-level meta-check failure tests.
 
@@ -39,11 +22,13 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 from tests.test_harness import (  # noqa: E402
     register, make_state_with_binaries, make_proof_line,
     assert_chapter_meta_fail, assert_chapter_meta_pass, run_all_tests,
 )
+import verifier  # noqa: E402
 
 
 _GOAL_THM = ("(>[v1](AnchorPeano[N,s,p,zero,one,two])(in[v1,N]))",
@@ -1414,6 +1399,42 @@ def test_origin_accepts_a_fact_inherited_from_an_enclosing_scope():
         [_goal_passing_first_line(), outer, inner], "origin",
         chapter_thm=_GOAL_THM, chapter_type="single_chapter_proof",
     )
+
+
+@register
+def test_origin_accepts_a_cited_reflexive_equality():
+    """A positive equality of one name with itself needs no deriving row: it
+    holds by reflexivity (D-864)."""
+    outer = make_proof_line("(=[a,b])", "main", "task formulation")
+    inner = make_proof_line("(=[b,a])", _CHILD, "symmetry of equality",
+                            "(=[a,b])", _CHILD, "(=[c,c])", "main")
+    assert_chapter_meta_pass(
+        [_goal_passing_first_line(), outer, inner], "origin",
+        chapter_thm=_GOAL_THM, chapter_type="single_chapter_proof",
+    )
+
+
+@register
+def test_origin_rejects_a_cited_equality_of_two_names_and_a_negated_reflexive_one():
+    """Only `(=[a,a])` is the axiom: `(=[a,c])` and `!(=[c,c])` still need rows."""
+    outer = make_proof_line("(=[a,b])", "main", "task formulation")
+    inner = make_proof_line("(=[b,a])", _CHILD, "symmetry of equality",
+                            "(=[a,b])", _CHILD, "(=[a,c])", "main", "!(=[c,c])", "main")
+    assert_chapter_meta_fail(
+        [_goal_passing_first_line(), outer, inner], "origin",
+        chapter_thm=_GOAL_THM, chapter_type="single_chapter_proof",
+        expected_failures=2,
+    )
+
+
+@register
+def test_is_reflexive_equality_reads_top_level_arguments():
+    """The helper accepts exactly a positive equality of one argument with itself."""
+    assert verifier._is_reflexive_equality("(=[a,a])")
+    assert verifier._is_reflexive_equality("(=[it_0_lev_1_2,it_0_lev_1_2])")
+    assert not verifier._is_reflexive_equality("(=[a,b])")
+    assert not verifier._is_reflexive_equality("!(=[a,a])")
+    assert not verifier._is_reflexive_equality("(in[a,a])")
 
 
 

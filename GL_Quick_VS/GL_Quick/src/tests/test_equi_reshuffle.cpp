@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the equivalence-class application reshuffle.
@@ -48,6 +31,7 @@
 #include "equality_propagation_fixture.hpp"
 #include "equivalence_processor_fixture.hpp"
 #include "hash_rule_installer_fixture.hpp"
+#include "premise_pattern_fixture.hpp"
 #include "rejected_source_replay_fixture.hpp"
 #include "watch_processor_fixture.hpp"
 
@@ -61,20 +45,33 @@
 #include "../prover.hpp"
 
 namespace {
+// Whether a pool of the block's join rule store holds a record whose
+// original implication is ruleId.
+bool poolHoldsRuleOf(const gl::JoinRuleStore& store, int32_t pool, int32_t ruleId) {
+    for (int32_t i = 0; i < store.rules.size(); ++i) {
+        const gl::JoinRuleRecord r = store.rules[i];
+        if (!store.inPool(r, pool)) continue;
+        std::vector<char> bytes(static_cast<std::size_t>(r.dataLength));
+        store.copyData(r, bytes.data());
+        if (gl::LmvBlobView(bytes.data(), r.dataLength).originalImplicationId() == ruleId) return true;
+    }
+    return false;
+}
 // Multiplication tests model cores that participate in rule premises.
 void enableFixtureCoreVariants(gl::Memory& mb, const char* core) {
     const gl::NameId id = ((mb).nameMap).encode(core);
-    const gl::NameId key[] = {id, 0};
-    gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(((((mb).overallHashMemory)).normalizedEncodedSubkeys), 1, key, 2);
+    gl::tests::HashRuleInstallerFixture::plantPremiseCore(mb.overallHashMemory, id, 0, 0);
     gl::refreshUsedAsPremise(mb);
+    gl::tests::admitEverySpellingOfCore(mb, core, 0);
 }
 // Signed twin: make `(core, polarity)` a premise core (polarity 1 = the
 // negated rows of that core are multiplied).
 void enableFixtureCoreVariantsSigned(gl::Memory& mb, const char* core, gl::NameId polarity) {
     const gl::NameId id = ((mb).nameMap).encode(core);
-    const gl::NameId key[] = {id, polarity};
-    gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(((((mb).overallHashMemory)).normalizedEncodedSubkeys), 1, key, 2);
+    gl::tests::HashRuleInstallerFixture::plantPremiseCore(mb.overallHashMemory, id,
+        static_cast<int32_t>(polarity), 0);
     gl::refreshUsedAsPremise(mb);
+    gl::tests::admitEverySpellingOfCore(mb, core, static_cast<int32_t>(polarity));
 }
 }
 
@@ -273,62 +270,20 @@ TEST(equi_reshuffle, ship_expr_history_transitively_symbol_signature) {
     ASSERT_TRUE(fn != nullptr);
 }
 
-TEST(equi_reshuffle, buildstack_path_refcount_doubleentry) {
-    // Behavioral test for the per-frame `insertedHere` ownership fix in
-    // `visualizer.cpp::gl::tests::ProverFixture::buildStack`. Pre-fix:
-    // `g_buildStackPath` is a flat `std::set<ExpressionWithValidity>` whose
-    // `erase` has no refcount. When a node X appears on the recursion stack
-    // twice (outer frame walking X; inner frame re-entering X because X is
-    // a dep of a candidate currently being explored), the inner frame's
-    // exit `erase(X)` removed the outer frame's entry and broke the cycle
-    // filter for the outer frame's remaining candidates. Post-fix every
-    // exit erases only if the current frame was the inserter (`.second`
-    // of the entry-time `insert`).
+TEST(equi_reshuffle, buildstack_never_cites_a_cycle_through_repeated_lines) {
+    // A statement whose lines cite a statement derived only from it never
+    // gets a cyclic chapter row, however many of its lines do so.
     //
-    // Test shape — minimal originMap synthesis. The real-world bug shape
-    // requires AT LEAST TWO of A's candidates to cite B so that after the
-    // first candidate's recursion into B corrupts the path (inner re-entry
-    // on A erases A from the path), the SECOND candidate's recursion into
-    // B finds the path's cycle filter falsely passing — and the fallback
-    // emits the cyclic chapter row. With only one A-candidate citing B,
-    // the path is already corrupted by then but no further candidate cites
-    // B to exhibit the symptom.
-    //
-    //   A has three implication candidates (D-49 sort puts all three
-    //                                       non-equality candidates first
-    //                                       in insertion order):
+    //   A has three implication lines:
     //     C1: deps = {B}            — cycle via B's back-edge to A
-    //     C2: deps = {B}            — same shape; the SECOND attempt that
-    //                                  pre-fix falsely succeeds because
-    //                                  the path was corrupted by C1's
-    //                                  inner-A erase
-    //     C3: deps = {F}            — acyclic foundation (only candidate
-    //                                  that should ever succeed)
-    //   B has one equality1 candidate:
+    //     C2: deps = {B}            — the same shape again
+    //     C3: deps = {F}            — acyclic foundation
+    //   B has one equality1 line:
     //     E1: deps = {A}            — back-edge to A
-    //   F is a broadcast foundation — buildStack returns true without
-    //   emitting a row for it.
+    //   F is a broadcast foundation — justified without a row.
     //
-    // Pre-fix trace:
-    //   - C1: recurse into B → equality1 cyclic → fallback emits B's
-    //     cyclic row → fallback recurses into A → inner A picks C3 (the
-    //     acyclic one) → returns true → erase wipes outer A from path.
-    //   - C1 subtreeOk=false (B's fallback returned false). resize, restore.
-    //   - C2: recurse into B → but A is NOT on path anymore (was wiped)
-    //     → equality1 cycle filter falsely passes → emit row for B →
-    //     recurse into A (now inserted fresh) → A's inner attempt
-    //     succeeds via C3 → erase A → return true → B's subtreeOk=true →
-    //     return true → C2 subtreeOk=true → CHAPTER EMITS CYCLIC ROW FOR B.
-    //
-    // Post-fix trace:
-    //   - C1: same as above except inner A's erase is GUARDED by
-    //     `insertedHere == false` → path stays {A, B} → B's fallback
-    //     ends with erase B (insertedHere=true) → path={A}.
-    //   - C1 subtreeOk=false. resize, restore. Path is still {A}.
-    //   - C2: recurse into B → B inserts → path={A, B} → equality1's
-    //     A-in-path check FIRES → cyclic → no other candidate → fallback
-    //     returns false → C2 subtreeOk=false.
-    //   - C3: F is broadcast foundation → succeeds → no cyclic row for B.
+    // F settles first, A with C3 one round later, B only after A; C1 and C2
+    // never complete before A settles, so no row cites B.
     gl::tests::ProverFixture ana(std::string("Peano"));
     gl::Memory& mb = ana.body;
     enableFixtureCoreVariants(mb, "in");
@@ -420,95 +375,23 @@ TEST(equi_reshuffle, discharge_contradiction_symbol_signature) {
     ASSERT_TRUE(fn != nullptr);
 }
 
-TEST(equi_reshuffle, discharge_contradiction_refutes_ce_lb) {
-    // CE-filter contradiction detection now lives in dischargeContradiction
-    // (moved off the addExprToMemoryBlock gate): a CE LB's fired heads enter
-    // the statement registry, so this post-burst sweep sees a contradicting
-    // pair and refutes the conjecture. This pins that a CE LB
-    // (contradictionIndex >= 0) whose statement and negation are both known at
-    // main gets its contradictionTable row marked and is
-    // deactivated.
-    gl::tests::ProverFixture ana(std::string("Peano"));
-    gl::Memory& mb = ana.body;
-    enableFixtureCoreVariants(mb, "in");
-    enableFixtureCoreVariants(mb, "in2");
-    ((mb).isActive) = true;
-    ((mb).primedForContradiction) = false;
-    ((mb).isPartOfRecursion) = false;
-    ana.contradictionTable.push_back(gl::ContradictionItem(std::string("(in[7,N])"), false));
-    ((mb).contradictionIndex) = 0;
-
-    const std::string P = "(in[7,N])";
-    const std::string V = "main";
-    const gl::EncodedExpression encP(P, V);
-    ((mb).intEncodedStatements).push_back(gl::encodeExpression(encP, ((mb).nameMap)));
-    const int16_t negId = ((mb).nameMap).encode(gl::DefinitionExpansion::negate(P));
-    const int16_t vId = ((mb).nameMap).encode(V);
-    ((mb).intKnownStatements).insert(gl::StatementKey{ negId, vId }, gl::StatementFlags{ true, false });
-
-    ana.goalProcessor.dischargeContradiction(mb, /*coreId=*/0);
-
-    // dischargeContradiction now handles CE: the table row is marked and the LB
-    // is deactivated.
-    ASSERT_TRUE(ana.contradictionTable[0].successful);
-    ASSERT_FALSE(((mb).isActive));
-}
-
 TEST(equi_reshuffle, discharge_contradiction_no_contradiction_noop) {
-    // Negative: active CE-filter LB whose statement has NO negation in scope.
-    // No contradiction -> no reaction; LB stays active, table row unmarked.
+    // Negative: an active premise block whose statement has NO negation in
+    // scope. No contradiction -> no reaction; the block stays active and
+    // unmarked.
     gl::tests::ProverFixture ana(std::string("Peano"));
     gl::Memory& mb = ana.body;
     enableFixtureCoreVariants(mb, "in");
     enableFixtureCoreVariants(mb, "in2");
     ((mb).isActive) = true;
-    ana.contradictionTable.push_back(gl::ContradictionItem(std::string("(in[7,N])"), false));
-    ((mb).contradictionIndex) = 0;
+    mb.setExprKey("premise_block");
     const gl::EncodedExpression encP(std::string("(in[7,N])"), std::string("main"));
     ((mb).intEncodedStatements).push_back(gl::encodeExpression(encP, ((mb).nameMap)));
 
     ana.goalProcessor.dischargeContradiction(mb, /*coreId=*/0);
 
     ASSERT_TRUE(((mb).isActive));
-    ASSERT_FALSE(ana.contradictionTable[0].successful);
-}
-
-TEST(equi_reshuffle, discharge_contradiction_requires_both_sides_at_main) {
-    // A branch-local positive opposed by a main-scope negation rejects no LB:
-    // branch rejection / OR-disintegration rewriting is a separate known gap.
-    // When the same positive also exists at main, the main row is sufficient
-    // and the CE contradiction discharges even though the deeper copy remains.
-    gl::tests::ProverFixture ana(std::string("Peano"));
-    gl::Memory& mb = ana.body;
-    enableFixtureCoreVariants(mb, "in");
-    enableFixtureCoreVariants(mb, "in2");
-    ((mb).isActive) = true;
-    ana.contradictionTable.push_back(
-        gl::ContradictionItem(std::string("(in[7,N])"), false));
-    ((mb).contradictionIndex) = 0;
-
-    const std::string P = "(in[7,N])";
-    const gl::NameId branchId = ((mb).nameMap).encodePush(
-        gl::NameMap::MAIN_ID,
-        "ordis_(or0[7,N])_((in[7,N]))");
-    const std::string branch = ((mb).nameMap).decode(branchId);
-    ((mb).intEncodedStatements).push_back(
-        gl::encodeExpression(gl::EncodedExpression(P, branch), ((mb).nameMap)));
-    const gl::NameId negId = ((mb).nameMap).encode(gl::DefinitionExpansion::negate(P));
-    ((mb).intKnownStatements).insert(
-        gl::StatementKey{ negId, gl::NameMap::MAIN_ID },
-        gl::StatementFlags{ true, false });
-
-    ana.goalProcessor.dischargeContradiction(mb, /*coreId=*/0);
-    ASSERT_TRUE(((mb).isActive));
-    ASSERT_FALSE(ana.contradictionTable[0].successful);
-
-    ((mb).intEncodedStatements).push_back(
-        gl::encodeExpression(
-            gl::EncodedExpression(P, std::string("main")), ((mb).nameMap)));
-    ana.goalProcessor.dischargeContradiction(mb, /*coreId=*/0);
-    ASSERT_FALSE(((mb).isActive));
-    ASSERT_TRUE(ana.contradictionTable[0].successful);
+    ASSERT_FALSE(mb.mainContradiction);
 }
 
 TEST(equi_reshuffle, discharge_contradiction_inactive_noop) {
@@ -521,8 +404,7 @@ TEST(equi_reshuffle, discharge_contradiction_inactive_noop) {
     enableFixtureCoreVariants(mb, "in");
     enableFixtureCoreVariants(mb, "in2");
     ((mb).isActive) = false;
-    ana.contradictionTable.push_back(gl::ContradictionItem(std::string("(in[7,N])"), false));
-    ((mb).contradictionIndex) = 0;
+    mb.setExprKey("premise_block");
     const std::string P = "(in[7,N])";
     const gl::EncodedExpression encP(P, std::string("main"));
     ((mb).intEncodedStatements).push_back(gl::encodeExpression(encP, ((mb).nameMap)));
@@ -532,7 +414,7 @@ TEST(equi_reshuffle, discharge_contradiction_inactive_noop) {
 
     ana.goalProcessor.dischargeContradiction(mb, /*coreId=*/0);
 
-    ASSERT_FALSE(ana.contradictionTable[0].successful);
+    ASSERT_FALSE(mb.mainContradiction);
 }
 
 TEST(equi_reshuffle, negated_equality_arrival_expands_via_descendant_class) {
@@ -838,6 +720,130 @@ TEST(equi_reshuffle, apply_equi_classes_descendant_rewrite_still_deposits) {
 
     ASSERT_TRUE(gl::lookupStatementLevels(((mb).intStatementLevelsMap), ((mb).nameMap),
         gl::StrSpan(std::string("(in[a,N])")), gl::StrSpan(branch)) != 0);
+}
+
+TEST(equi_reshuffle, fixed_element_indices_are_the_fixed_element_parameters) {
+    // A definition's fixed element parameters are its (1)-typed slots whose
+    // combinable flag is off: nontrivialFactor's lower bound (slot 4) only;
+    // in3's operator slot is not element-typed, and its three element slots
+    // are combinable (D-774).
+    gl::tests::ProverFixture ana(std::string("FTA"));
+    const ce::CoreExpressionConfig* factor =
+        ana.definitions.coreConfig(gl::StrSpan("nontrivialFactor", 16));
+    const ce::CoreExpressionConfig* product =
+        ana.definitions.coreConfig(gl::StrSpan("in3", 3));
+    ASSERT_TRUE(factor != nullptr);
+    ASSERT_TRUE(product != nullptr);
+    ASSERT_EQ(factor->fixedElementIndices.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(factor->fixedElementIndices[0], 3);
+    ASSERT_TRUE(product->fixedElementIndices.empty());
+}
+
+TEST(equi_reshuffle, apply_equi_classes_freezes_an_anchor_constant_in_a_fixed_slot) {
+    // nontrivialFactor's slot 4 is a fixed element parameter. Holding the
+    // anchor's own 7 (the FTA anchor's numeral 2) it is never rewritten,
+    // while the combinable slot 5 is; holding a theorem variable f, it takes
+    // the members of f's class, the anchor's 7 included
+    // (D-774). Outside compressor mode the class application builds the
+    // canonical forms and the spellings a premise reads
+    // (D-837): f's statement reaches its
+    // canonical form, the anchor's 7 in slot 4 (it represents its class),
+    // and no premise here reads the spelling with c. The full closure of
+    // compressor mode builds that spelling too.
+    for (const bool compressor : { false, true }) {
+        gl::tests::ProverFixture ana(std::string("FTA"));
+        ana.parameters.compressor_mode = compressor;
+        gl::Memory& mb = ana.body;
+        enableFixtureCoreVariants(mb, "nontrivialFactor");
+        ((mb).isActive) = true;
+        ((mb).level) = 0;  // the commit's max-level gate compares against this
+        const std::string mainNs = "main";
+
+        gl::DirtyState outDirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> out(
+            &gl::genScratchArenas().forSlot(0), &outDirty);
+        const int lv[1] = { 0 };
+        const gl::TransientOrigin noOrigin{};
+        const gl::TransientOrigin eqOrigin{ true, gl::OriginTag::broadcast,
+                                            nullptr, 0 };
+
+        ana.statementMemory.addStatement(gl::StrSpan(std::string("(nontrivialFactor[1,4,5,7,d,9])")),
+                         mb, true, lv, 1, noOrigin, gl::StrSpan(mainNs), out);
+        out.clear();
+        ana.statementMemory.addStatement(gl::StrSpan(std::string("(nontrivialFactor[1,4,5,f,e,9])")),
+                         mb, true, lv, 1, noOrigin, gl::StrSpan(mainNs), out);
+        out.clear();
+        ana.statementMemory.addStatement(gl::StrSpan(std::string("(=[c,7])")), mb, true, lv, 1,
+                         eqOrigin, gl::StrSpan(mainNs), out);
+        out.clear();
+        ana.statementMemory.addStatement(gl::StrSpan(std::string("(=[f,7])")), mb, true, lv, 1,
+                         eqOrigin, gl::StrSpan(mainNs), out);
+        out.clear();
+        ana.statementMemory.addStatement(gl::StrSpan(std::string("(=[b,d])")), mb, true, lv, 1,
+                         eqOrigin, gl::StrSpan(mainNs), out);
+
+        ana.equivalenceProcessor.applyEquiClasses(mb);
+
+        const auto knownAtMain = [&](const char* expr) {
+            return gl::lookupStatementLevels(((mb).intStatementLevelsMap), ((mb).nameMap),
+                gl::StrSpan(std::string(expr)), gl::StrSpan(mainNs)) != 0;
+        };
+        ASSERT_TRUE(knownAtMain("(nontrivialFactor[1,4,5,7,b,9])"));
+        ASSERT_FALSE(knownAtMain("(nontrivialFactor[1,4,5,c,d,9])"));
+        ASSERT_FALSE(knownAtMain("(nontrivialFactor[1,4,5,f,d,9])"));
+        ASSERT_TRUE(knownAtMain("(nontrivialFactor[1,4,5,7,e,9])"));
+        ASSERT_EQ(knownAtMain("(nontrivialFactor[1,4,5,c,e,9])"), compressor);
+    }
+}
+
+TEST(equi_reshuffle, cross_pair_rows_ship_in_outgoing_mail) {
+    // A branch merge records the bridged pair d = a as equality2 rows. The
+    // pair is no delta statement, so fillMailOut would not ship them, while
+    // the rows of statements that cite the pair do ship; the merge therefore
+    // writes both orientations to the outgoing mail too, with the same
+    // bridges at the same scopes
+    // (D-720).
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreVariants(mb, "in");
+    ((mb).isActive) = true;
+    ((mb).level) = 0;
+    const gl::NameId branchId = ((mb).nameMap).encodePush(
+        gl::NameMap::MAIN_ID, "ordis_(or9[1,7,3,2])_((=[6,x]))");
+    const std::string branch = ((mb).nameMap).decode(branchId);
+    const std::string mainNs = "main";
+
+    gl::DirtyState outDirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(
+        &gl::genScratchArenas().forSlot(0), &outDirty);
+    const int lv[1] = { 0 };
+    const gl::TransientOrigin eqOrigin{ true, gl::OriginTag::broadcast,
+                                        nullptr, 0 };
+    ana.statementMemory.addStatement(gl::StrSpan(std::string("(=[a,c])")), mb, true, lv, 1,
+                     eqOrigin, gl::StrSpan(mainNs), out);
+    ana.equivalenceProcessor.applyEquiClasses(mb);
+    out.clear();
+    ana.statementMemory.addStatement(gl::StrSpan(std::string("(=[c,d])")), mb, true, lv, 1,
+                     eqOrigin, gl::StrSpan(branch), out);
+
+    // The pair's equality2 line in the outgoing mail, with its two bridges at
+    // the scopes where their rows live.
+    const auto shippedLine = [&](const std::string& expr,
+                                 const std::string& bridge0, const std::string& scope0,
+                                 const std::string& bridge1, const std::string& scope1) {
+        for (const auto& row : gl::decodeMailOutOrigins(((mb).mailOut), ((mb).mailOutInterner))) {
+            if (row.first.original != expr || row.first.validityName != branch) continue;
+            for (const auto& line : row.second) {
+                if (line.first != "equality2" || line.second.size() != 2) continue;
+                if (line.second[0].original == bridge0 && line.second[0].validityName == scope0
+                    && line.second[1].original == bridge1 && line.second[1].validityName == scope1)
+                    return true;
+            }
+        }
+        return false;
+    };
+    ASSERT_TRUE(shippedLine("(=[d,a])", "(=[d,c])", branch, "(=[c,a])", mainNs));
+    ASSERT_TRUE(shippedLine("(=[a,d])", "(=[a,c])", mainNs, "(=[c,d])", branch));
 }
 
 TEST(equi_reshuffle, positive_rewrite_cites_inherited_equality_at_origin_scope) {
@@ -1494,6 +1500,102 @@ TEST(equi_batch, closure_two_classes_reach_the_cartesian_orbit) {
     ASSERT_EQ(f.staged.count(), 4);
 }
 
+TEST(equi_batch, closure_repeated_member_orbit_comes_from_the_source) {
+    // A class member at two argument positions: the source's enumeration
+    // reaches all 3 x 3 assignments, so no product needs re-expansion under
+    // the class that produced it (D-840).
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreVariants(mb, "in");
+    enableFixtureCoreVariants(mb, "in2");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    putClassesAt(mb, mainId, { { "a", "b", "c" } });
+    pushDelta(mb, mainId, { "a", "b", "c" });
+    registerRow(mb, "(in2[a,a,x])", mainId, 1);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    gl::tests::EquivalenceProcessorFixture::collectEquiAffectedRows(ana.equivalenceProcessor, mb, f.table, f.rows, f.negeq, f.negeqKeys);
+    ASSERT_EQ(f.rows.size(), 1);
+    ana.equalityPropagation.stageEquiClosure(mb, f.table, f.rows[0], f.staged, f.classStamp, f.stamp, f.cand);
+
+    // The eight products besides the known identity, each staged once, each
+    // rewritten from the seed itself under the one class.
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 8);
+    ASSERT_EQ(f.staged.count(), 9);
+    const char* const products[] = { "(in2[a,b,x])", "(in2[a,c,x])", "(in2[b,a,x])", "(in2[b,b,x])",
+                                     "(in2[b,c,x])", "(in2[c,a,x])", "(in2[c,b,x])", "(in2[c,c,x])" };
+    for (const char* product : products) {
+        const int32_t r = findStaged(f.staged, mainId, product);
+        ASSERT_TRUE(r >= 0);
+        ASSERT_EQ(f.staged.recordAt(r).sourceRec, 0);
+        ASSERT_EQ(f.staged.recordAt(r).classIdx, f.staged.recordAt(1).classIdx);
+    }
+}
+
+TEST(equi_batch, rewrite_accept_filter_skips_only_the_rejected_texts) {
+    // The filtered enumeration hands the sink exactly the accepted rewrites
+    // of the unfiltered one, field by field and in order
+    // (D-841).
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreVariants(mb, "in");
+    enableFixtureCoreVariants(mb, "in2");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    putClassesAt(mb, mainId, { { "a", "b", "c" } });
+    pushDelta(mb, mainId, { "a", "b", "c" });
+    registerRow(mb, "(in2[a,a,x])", mainId, 1);
+    BatchFixture f;
+    f.build(ana, mb);
+    ASSERT_EQ(f.table.classCount(), 1);
+    const gl::EquiClassTable::ClassRow& cr = f.table.rowAt(0);
+
+    const gl::StrSpan text("(in2[a,a,x])", 12);
+    gl::StrSpan args[gl::ExecutionParameters::MAX_ARITY];
+    const int32_t argCount = gl::getArgsSpans(text, args, gl::ExecutionParameters::MAX_ARITY);
+    const gl::StrSpan base = gl::extractExpressionSpan(text);
+    const gl::StrSpan left("(", 1);
+    const gl::StrSpan right(")", 1);
+
+    struct Seen { std::string text; std::vector<int> levels; std::vector<std::string> pairs; };
+    auto record = [](std::vector<Seen>& out) {
+        return [&out](const gl::EqClassRewrite& r) {
+            Seen s;
+            s.text.assign(r.rewrittenExpr.ptr, static_cast<size_t>(r.rewrittenExpr.len));
+            s.levels.assign(r.extraLevels, r.extraLevels + r.extraLevelCount);
+            for (int32_t k = 0; k < r.setEqualityCount; ++k) {
+                s.pairs.emplace_back(std::string(r.setEqualities[k].from.ptr, static_cast<size_t>(r.setEqualities[k].from.len))
+                    + ">" + std::string(r.setEqualities[k].to.ptr, static_cast<size_t>(r.setEqualities[k].to.len)));
+            }
+            out.push_back(s);
+        };
+    };
+    std::vector<Seen> all;
+    gl::tests::EqualityPropagationFixture::enumerateEqClassRewrites(ana.equalityPropagation, f.table.viewAt(0),
+        args, argCount, 0u, cr.strong, cr.strongCount, base, left, right, mb.nameMap, record(all));
+    ASSERT_EQ(all.size(), 9u);   // 3 x 3 assignments, the identity included
+
+    // Reject every rewrite whose first argument is b.
+    auto rejected = [](const gl::StrSpan& t) { return t.len > 5 && t[5] == 'b'; };
+    std::vector<Seen> kept;
+    int offered = 0;
+    gl::tests::EqualityPropagationFixture::enumerateEqClassRewrites(ana.equalityPropagation, f.table.viewAt(0),
+        args, argCount, 0u, cr.strong, cr.strongCount, base, left, right, mb.nameMap,
+        [&](const gl::StrSpan& t) { ++offered; return !rejected(t); }, record(kept));
+    ASSERT_EQ(offered, 9);
+    std::vector<Seen> expected;
+    for (const Seen& s : all) {
+        if (!rejected(gl::StrSpan(s.text.data(), static_cast<int32_t>(s.text.size())))) expected.push_back(s);
+    }
+    ASSERT_EQ(kept.size(), 6u);
+    ASSERT_EQ(kept.size(), expected.size());
+    for (size_t i = 0; i < kept.size(); ++i) {
+        ASSERT_EQ(kept[i].text, expected[i].text);
+        ASSERT_EQ(kept[i].levels, expected[i].levels);
+        ASSERT_EQ(kept[i].pairs, expected[i].pairs);
+    }
+}
+
 TEST(equi_batch, closure_descendant_class_deposits_below_and_refuses_ancestor_known) {
     gl::tests::ProverFixture ana(std::string("Peano"));
     gl::Memory& mb = ana.body;
@@ -1668,6 +1770,711 @@ TEST(equi_batch, drain_commits_products_with_levels_bits_and_history) {
 }
 
 // ---------------------------------------------------------------------------
+// The closure registers only what a rule premise reads, and canonical forms
+// (D-837).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Make `(core, positive)` a premise core without any premise pattern.
+void enableFixtureCoreWithoutPatterns(gl::Memory& mb, const char* core) {
+    const gl::NameId id = ((mb).nameMap).encode(core);
+    gl::tests::HashRuleInstallerFixture::plantPremiseCore(mb.overallHashMemory, id, 0, 0);
+    gl::refreshUsedAsPremise(mb);
+}
+
+}  // namespace
+
+TEST(equi_batch, premise_pattern_stamps_follow_the_pattern_set) {
+    ASSERT_EQ(gl::mixPremisePatternBits(0), 0ull);
+    ASSERT_NE(gl::mixPremisePatternBits(1), gl::mixPremisePatternBits(2));
+
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(0);
+    const auto stampsOf = [&](const gl::Memory& m, gl::NameId core, int32_t polarity) {
+        gl::ColdHashSet<gl::PodKeyStore<int64_t>> cores(&arena, &dirty);
+        gl::PagedVector<int64_t> sums(&arena, &dirty);
+        int64_t all = 0;
+        gl::premisePatternStampsInto(m, cores, sums, all);
+        ASSERT_EQ(sums.size(), cores.count());
+        return gl::premisePatternStampOf(gl::packInt32Pair(core, polarity), cores, sums, all);
+    };
+    const auto build = [](gl::Memory& m, bool reversed) {
+        const gl::NameId mainId = m.nameMap.encode("main");
+        m.nameMap.encode("p");
+        m.nameMap.encode("q");
+        const auto first = gl::tests::premiseRowAt(m.nameMap, "(p[x,y])", mainId);
+        const auto second = gl::tests::premiseRowAt(m.nameMap, "(q[x])", mainId);
+        if (reversed) {
+            gl::tests::registerPremisePattern(m.overallHashMemory, second, mainId, 2);
+            gl::tests::registerPremisePattern(m.overallHashMemory, first, mainId, 1);
+        } else {
+            gl::tests::registerPremisePattern(m.overallHashMemory, first, mainId, 1);
+            gl::tests::registerPremisePattern(m.overallHashMemory, second, mainId, 2);
+        }
+    };
+    gl::Memory one;
+    gl::Memory two;
+    build(one, false);
+    build(two, true);
+    const gl::NameId p = one.nameMap.lookup(gl::StrSpan("p", 1));
+    const gl::NameId q = one.nameMap.lookup(gl::StrSpan("q", 1));
+    const gl::NameId r = one.nameMap.encode("r");
+    ASSERT_EQ(p, two.nameMap.lookup(gl::StrSpan("p", 1)));
+    // The same pattern set gives the same stamps in any registration order.
+    const int64_t pStamp = stampsOf(one, p, 0);
+    const int64_t qStamp = stampsOf(one, q, 0);
+    const int64_t rStamp = stampsOf(one, r, 0);
+    ASSERT_EQ(pStamp, stampsOf(two, p, 0));
+    ASSERT_EQ(qStamp, stampsOf(two, q, 0));
+    // The stamp carries its core and polarity.
+    ASSERT_TRUE(static_cast<int32_t>(static_cast<uint64_t>(pStamp) >> 32) == p);
+    ASSERT_TRUE((pStamp & 1) == 0);
+    ASSERT_TRUE((stampsOf(one, p, 1) & 1) == 1);
+
+    // A new owner changes its core's stamp only.
+    const gl::NameId mainId = one.nameMap.encode("main");
+    const gl::NameId scope = one.nameMap.encodePush(mainId, gl::StrSpan("hypo_(h[1])", 11));
+    gl::tests::registerPremisePattern(one.overallHashMemory,
+        gl::tests::premiseRowAt(one.nameMap, "(p[x,y])", mainId), scope, 3);
+    const int64_t pLater = stampsOf(one, p, 0);
+    ASSERT_NE(pLater, pStamp);
+    ASSERT_EQ(stampsOf(one, q, 0), qStamp);
+    ASSERT_EQ(stampsOf(one, r, 0), rStamp);
+
+    // A closed scope changes every core's stamp, a core without a pattern too.
+    gl::HashRuleIndex::recordClosedPremiseScope(one.overallHashMemory.premisePatterns, scope, arena);
+    ASSERT_NE(stampsOf(one, p, 0), pLater);
+    ASSERT_NE(stampsOf(one, q, 0), qStamp);
+    ASSERT_NE(stampsOf(one, r, 0), rStamp);
+}
+
+// ---------------------------------------------------------------------------
+// The generator of read spellings (stageReadSpellings) — the class
+// application outside compressor mode.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Run the generator over every affected row of a built batch fixture.
+void stageSpellings(gl::tests::ProverFixture& ana, gl::Memory& mb, BatchFixture& f) {
+    gl::PagedVector<gl::NameId> scopes(&f.gArena, &f.dirty);
+    ana.equivalenceProcessor.collectEquiClassScopes(mb, f.table, scopes);
+    gl::tests::EquivalenceProcessorFixture::collectEquiAffectedRows(ana.equivalenceProcessor, mb, f.table, f.rows, f.negeq, f.negeqKeys);
+    gl::PagedVector<uint32_t> anchorMasks(&f.gArena, &f.dirty);
+    gl::fillBlockAnchorSlotMasks(mb, anchorMasks);
+    for (int32_t i = 0; i < f.rows.size(); ++i)
+        ana.equalityPropagation.stageReadSpellings(mb, f.table, f.rows[i], f.staged, scopes,
+            gl::blockAnchorNamesOf(anchorMasks));
+}
+
+// The `Full` records of a staged list as "scope text" strings, sorted.
+std::set<std::string> fullRecords(const gl::Memory& mb, const gl::StagedEquiProducts& s) {
+    std::set<std::string> out;
+    for (int32_t i = 0; i < s.count(); ++i) {
+        if (s.recordAt(i).kind != gl::StagedEquiProducts::Full) continue;
+        const gl::StrSpan t = s.textAt(i);
+        out.insert(mb.nameMap.decode(s.recordAt(i).targetVid) + " "
+            + std::string(t.ptr, static_cast<std::size_t>(t.len)));
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST(equi_batch, read_spellings_of_one_class_come_from_the_seed) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreWithoutPatterns(mb, "in2");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    gl::tests::registerPremisePattern(mb.overallHashMemory,
+        gl::tests::premiseRowAt(mb.nameMap, "(in2[p,q,r])", mainId), mainId, 1);
+    putClassesAt(mb, mainId, { { "a", "b", "c" } });
+    pushDelta(mb, mainId, { "a", "b", "c" });
+    registerRow(mb, "(in2[a,a,x])", mainId, 1);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+
+    // Exactly the six spellings with two distinct names.
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Seed), 1);
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 6);
+    for (const char* read : { "(in2[a,b,x])", "(in2[a,c,x])", "(in2[b,a,x])",
+                              "(in2[b,c,x])", "(in2[c,a,x])", "(in2[c,b,x])" }) {
+        const int32_t r = findStaged(f.staged, mainId, read);
+        ASSERT_TRUE(r >= 0);
+        ASSERT_EQ(f.staged.recordAt(r).sourceRec, 0);
+        ASSERT_EQ(f.staged.recordAt(r).classIdx, -1);
+    }
+    // Two changed slots give two justifiers in name order; levels the seed's.
+    const int32_t bc = findStaged(f.staged, mainId, "(in2[b,c,x])");
+    ASSERT_EQ(f.staged.recordAt(bc).pairCount, 2);
+    ASSERT_EQ(f.staged.pairFromAt(bc, 0), ((mb).nameMap).lookup(gl::StrSpan("a", 1)));
+    ASSERT_EQ(f.staged.pairToAt(bc, 0), ((mb).nameMap).lookup(gl::StrSpan("b", 1)));
+    ASSERT_EQ(f.staged.pairToAt(bc, 1), ((mb).nameMap).lookup(gl::StrSpan("c", 1)));
+    int lv[4];
+    ASSERT_EQ(f.staged.copyLevels(bc, lv, 4), 1);
+    ASSERT_EQ(lv[0], 1);
+    // One changed slot gives one justifier.
+    const int32_t ab = findStaged(f.staged, mainId, "(in2[a,b,x])");
+    ASSERT_EQ(f.staged.recordAt(ab).pairCount, 1);
+}
+
+TEST(equi_batch, read_spellings_register_the_canonical_form_without_a_reader) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreWithoutPatterns(mb, "in");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    putClassesAt(mb, mainId, { { "a", "b", "c" } });
+    pushDelta(mb, mainId, { "a", "b", "c" });
+    registerRow(mb, "(in[c,x])", mainId, 1);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 1);
+    ASSERT_EQ(f.staged.count(), 2);
+    ASSERT_TRUE(findStaged(f.staged, mainId, "(in[a,x])") >= 0);
+}
+
+// Canonicalizer::representativeAt: the representative the door writes for a
+// name at a scope, 0 for a name in no class there.
+TEST(equi_batch, representative_at_is_the_doors_representative) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    putClassesAt(mb, mainId, { { "a", "b", "c" } });
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(0);
+    const gl::NameId a = ((mb).nameMap).lookup(gl::StrSpan("a", 1));
+    const gl::NameId c = ((mb).nameMap).lookup(gl::StrSpan("c", 1));
+    const gl::NameId x = ((mb).nameMap).encode("x");
+    ASSERT_TRUE(a != 0 && c != 0);
+    const gl::ArenaOffset mark = arena.cursor();
+    ASSERT_EQ(ana.canonicalizer.representativeAt(mb, a, mainId, arena), a);
+    ASSERT_EQ(ana.canonicalizer.representativeAt(mb, c, mainId, arena), a);
+    ASSERT_EQ(ana.canonicalizer.representativeAt(mb, x, mainId, arena), static_cast<gl::NameId>(0));
+    // The class peek is rewound before the return.
+    ASSERT_TRUE(arena.cursor() == mark);
+    // The door substitutes the same representative.
+    auto& strings = gl::scratchArenas().forSlot(0);
+    gl::ScratchScope frame(strings);
+    int32_t noLevels = 0;
+    const gl::CanonicalForm form = ana.canonicalizer.canonicalFormAtScope(
+        gl::StrSpan("(in[c,x])", 9), gl::StrSpan("main", 4), mb, strings, nullptr, noLevels, 0,
+        false, false, false);
+    ASSERT_TRUE(form.changed);
+    ASSERT_TRUE(std::string(form.text.ptr, static_cast<std::size_t>(form.text.len)) == "(in[a,x])");
+}
+
+// In a join batch the class application stages the canonical form alone: the
+// spellings a premise reads are left out; a hash batch stages them beside it
+// (D-863).
+TEST(equi_batch, a_join_batch_stages_no_read_spelling) {
+    for (const bool joinBatch : { false, true }) {
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        ana.parameters.inference_engine = joinBatch ? gl::InferenceEngine::join : gl::InferenceEngine::hash;
+        gl::Memory& mb = ana.body;
+        enableFixtureCoreWithoutPatterns(mb, "in2");
+        const gl::NameId mainId = ((mb).nameMap).encode("main");
+        gl::tests::registerPremisePattern(mb.overallHashMemory,
+            gl::tests::premiseRowAt(mb.nameMap, "(in2[p,q,r])", mainId), mainId, 1);
+        putClassesAt(mb, mainId, { { "a", "b", "c" } });
+        pushDelta(mb, mainId, { "a", "b", "c" });
+        registerRow(mb, "(in2[c,c,x])", mainId, 1);
+
+        BatchFixture f;
+        f.build(ana, mb);
+        stageSpellings(ana, mb, f);
+
+        ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Seed), 1);
+        ASSERT_TRUE(findStaged(f.staged, mainId, "(in2[a,a,x])") >= 0);
+        if (joinBatch) {
+            ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 1);
+        } else {
+            ASSERT_TRUE(countKind(f.staged, gl::StagedEquiProducts::Full) > 1);
+            ASSERT_TRUE(findStaged(f.staged, mainId, "(in2[a,b,x])") >= 0);
+        }
+    }
+}
+
+TEST(equi_batch, read_spellings_of_two_classes_cite_the_seed_directly) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreWithoutPatterns(mb, "in");
+    ASSERT_TRUE(ana.parameters.trackHistory);
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    const std::string mainNs = "main";
+    gl::tests::registerPremisePattern(mb.overallHashMemory,
+        gl::tests::premiseRowAt(mb.nameMap, "(in[u_b,u_y])", mainId), mainId, 1);
+    putClassesAt(mb, mainId, { { "a", "b" }, { "x", "y" } });
+    pushDelta(mb, mainId, { "a", "b" });
+    pushDelta(mb, mainId, { "x", "y" });
+    registerRow(mb, "(in[a,x])", mainId, 3);
+    for (const char* eq : { "(=[a,b])", "(=[x,y])" })
+        gl::addOriginEncoded(((mb).exprOriginMap), ((mb).originInterner), gl::StrSpan(eq, 8),
+            gl::StrSpan(mainNs), gl::OriginTag::broadcast, nullptr, 0,
+            ana.parameters.max_origin_per_expr);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+
+    // The premise reads (in[b,y]) only; it comes from the seed in one step.
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 1);
+    ASSERT_EQ(f.staged.count(), 2);
+    const int32_t read = findStaged(f.staged, mainId, "(in[b,y])");
+    ASSERT_TRUE(read >= 0);
+    ASSERT_EQ(f.staged.recordAt(read).sourceRec, 0);
+
+    ana.equalityPropagation.drainStagedEquiProducts(mb, f.staged, f.table, f.committed, f.gArena);
+    ASSERT_EQ(f.committed.size(), 1);
+    int64_t opk = 0;
+    ASSERT_TRUE(gl::lookupOriginKey(((mb).originInterner), std::string("(in[b,y])"), mainNs, opk));
+    const std::vector<gl::IdOrigin> rows = ((mb).exprOriginMap).recordsAt(((mb).exprOriginMap).lookup(opk));
+    ASSERT_EQ(rows.size(), static_cast<std::size_t>(1));
+    const auto line = gl::decodeOrigin(rows[0], ((mb).originInterner));
+    ASSERT_TRUE(line.first == "equality1");
+    ASSERT_EQ(line.second.size(), static_cast<std::size_t>(3));
+    ASSERT_TRUE(line.second[0].original == "(in[a,x])");
+    ASSERT_TRUE(line.second[1].original == "(=[a,b])");
+    ASSERT_TRUE(line.second[2].original == "(=[x,y])");
+}
+
+TEST(equi_batch, read_spellings_deposit_below_and_refuse_ancestor_known) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreVariants(mb, "in");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    const gl::NameId subId = ((mb).nameMap).encodePush(mainId, "sub_(in[9,1])");
+    putClassesAt(mb, subId, { { "a", "b" } });
+    pushDelta(mb, subId, { "a", "b" });
+    registerRow(mb, "(in[a,x])", mainId, 1);
+    registerRow(mb, "(in[b,x])", mainId, 1);
+    registerRow(mb, "(in[a,z])", mainId, 1);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+
+    // (in[b,x]) and (in[a,x]) are known at main: their copies at the sub
+    // scope are refused; (in[b,z]) at the sub scope is the one product.
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 1);
+    const int32_t r = findStaged(f.staged, subId, "(in[b,z])");
+    ASSERT_TRUE(r >= 0);
+    ASSERT_EQ(f.staged.recordAt(r).targetVid, subId);
+}
+
+TEST(equi_batch, read_spellings_keep_the_names_of_a_class_past_the_mapping_bounds) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreVariants(mb, "in2");
+    ana.parameters.maxSizeDefSetMapping = 2;   // one slot per class at most
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    putClassesAt(mb, mainId, { { "a", "b" }, { "x", "y" } });
+    pushDelta(mb, mainId, { "a", "b" });
+    pushDelta(mb, mainId, { "x", "y" });
+    registerRow(mb, "(in2[b,b,x])", mainId, 1);   // not canonical; two slots in {a,b}
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+
+    // The class {a,b} holds two slots, at the bound: only the canonical form
+    // rewrites them; the spellings change the third slot alone.
+    const std::set<std::string> expected = { "main (in2[a,a,x])", "main (in2[b,b,y])" };
+    ASSERT_TRUE(fullRecords(mb, f.staged) == expected);
+}
+
+TEST(equi_batch, read_spellings_equal_the_closure_filtered_by_readers) {
+    // The generator registers what the closure registers once the closure's
+    // products are filtered here: a spelling stays when a premise pattern
+    // reads it or it is the canonical form at its scope.
+    const auto setUp = [](gl::tests::ProverFixture& ana, gl::Memory& mb) {
+        enableFixtureCoreWithoutPatterns(mb, "in");
+        enableFixtureCoreWithoutPatterns(mb, "in2");
+        const gl::NameId mainId = ((mb).nameMap).encode("main");
+        const gl::NameId subId = ((mb).nameMap).encodePush(mainId, "sub_(in[9,1])");
+        for (const char* premise : { "(in2[p,q,r])", "(in2[p,p,r])", "(in[u_b,q])", "(in[p,u_y])" })
+            gl::tests::registerPremisePattern(mb.overallHashMemory,
+                gl::tests::premiseRowAt(mb.nameMap, premise, mainId), mainId, 1);
+        putClassesAt(mb, mainId, { { "a", "b", "c" }, { "x", "y" } });
+        putClassesAt(mb, subId, { { "c", "d" } });
+        pushDelta(mb, mainId, { "a", "b", "c" });
+        pushDelta(mb, mainId, { "x", "y" });
+        pushDelta(mb, subId, { "c", "d" });
+        registerRow(mb, "(in2[a,a,x])", mainId, 1);
+        registerRow(mb, "(in[c,y])", mainId, 2);
+        registerRow(mb, "(in2[b,x,x])", subId, 3);
+        (void)ana;
+    };
+    gl::tests::ProverFixture closureAna(std::string("Peano"));
+    setUp(closureAna, closureAna.body);
+    BatchFixture closure;
+    closure.build(closureAna, closureAna.body);
+    gl::tests::EquivalenceProcessorFixture::collectEquiAffectedRows(closureAna.equivalenceProcessor,
+        closureAna.body, closure.table, closure.rows, closure.negeq, closure.negeqKeys);
+    for (int32_t i = 0; i < closure.rows.size(); ++i)
+        closureAna.equalityPropagation.stageEquiClosure(closureAna.body, closure.table, closure.rows[i],
+            closure.staged, closure.classStamp, closure.stamp, closure.cand);
+
+    gl::tests::ProverFixture generatorAna(std::string("Peano"));
+    setUp(generatorAna, generatorAna.body);
+    BatchFixture generator;
+    generator.build(generatorAna, generatorAna.body);
+    stageSpellings(generatorAna, generatorAna.body, generator);
+
+    std::set<std::string> fromClosure;
+    auto& strings = gl::scratchArenas().forSlot(0);
+    for (int32_t i = 0; i < closure.staged.count(); ++i) {
+        if (closure.staged.recordAt(i).kind != gl::StagedEquiProducts::Full) continue;
+        const gl::StrSpan spelling = closure.staged.textAt(i);
+        const std::string text(spelling.ptr, static_cast<std::size_t>(spelling.len));
+        const gl::NameId scope = closure.staged.recordAt(i).targetVid;
+        const std::string scopeName = closureAna.body.nameMap.decode(scope);
+        bool kept = gl::tests::premisePatternAdmitsRow(closureAna.body,
+            gl::tests::premiseRowAt(closureAna.body.nameMap, text.c_str(), scope));
+        if (!kept) {
+            gl::ScratchScope frame(strings);
+            int levels[256];
+            int32_t count = 0;
+            kept = !closureAna.canonicalizer.canonicalFormAtScope(gl::StrSpan(text),
+                gl::StrSpan(scopeName), closureAna.body, strings, levels, count, 256).changed;
+        }
+        if (kept) fromClosure.insert(scopeName + " " + text);
+    }
+    const std::set<std::string> fromGenerator = fullRecords(generatorAna.body, generator.staged);
+    ASSERT_TRUE(!fromClosure.empty());
+    ASSERT_TRUE(fromClosure == fromGenerator);
+}
+
+TEST(equi_batch, choose_spelling_seed_prefers_the_registered_canonical_row) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    const gl::NameId subId = ((mb).nameMap).encodePush(mainId, "sub_(in[9,1])");
+    putClassesAt(mb, mainId, { { "a", "b" } });
+    const gl::IntEncodedExpr canonical = registerRow(mb, "(in[a,x])", mainId, 1);
+    const gl::IntEncodedExpr spelling = registerRow(mb, "(in[b,x])", subId, 1);
+    const gl::IntEncodedExpr alone = registerRow(mb, "(in[b,z])", subId, 1);
+    gl::NameId seedVid = 0;
+    gl::NameId seedId = 0;
+    // The canonical form is registered at the ancestor: that row is the seed.
+    ana.equalityPropagation.chooseSpellingSeed(mb, spelling, seedVid, seedId);
+    ASSERT_EQ(seedVid, mainId);
+    ASSERT_EQ(seedId, canonical.originalId);
+    // No registered canonical form: the row is its own seed.
+    ana.equalityPropagation.chooseSpellingSeed(mb, alone, seedVid, seedId);
+    ASSERT_EQ(seedVid, subId);
+    ASSERT_EQ(seedId, alone.originalId);
+    // A canonical row is its own seed.
+    ana.equalityPropagation.chooseSpellingSeed(mb, canonical, seedVid, seedId);
+    ASSERT_EQ(seedVid, mainId);
+    ASSERT_EQ(seedId, canonical.originalId);
+    // The compressor keeps every row as its own seed.
+    ana.parameters.compressor_mode = true;
+    ana.equalityPropagation.chooseSpellingSeed(mb, spelling, seedVid, seedId);
+    ASSERT_EQ(seedVid, subId);
+    ASSERT_EQ(seedId, spelling.originalId);
+}
+
+TEST(equi_batch, class_scopes_come_shallower_first) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    const gl::NameId deep = ((mb).nameMap).encodePush(
+        ((mb).nameMap).encodePush(mainId, "sub_(in[9,1])"), "sub_(in[9,2])");
+    const gl::NameId early = ((mb).nameMap).encodePush(mainId, "sub_(in[8,1])");
+    putClassesAt(mb, deep, { { "p", "q" } });
+    putClassesAt(mb, mainId, { { "a", "b" }, { "x", "y" } });
+    putClassesAt(mb, early, { { "c", "d" } });
+    BatchFixture f;
+    f.build(ana, mb);
+    gl::PagedVector<gl::NameId> scopes(&f.gArena, &f.dirty);
+    ana.equivalenceProcessor.collectEquiClassScopes(mb, f.table, scopes);
+    ASSERT_EQ(scopes.size(), 3);
+    ASSERT_EQ(scopes[0], mainId);
+    ASSERT_EQ(scopes[1], early);
+    ASSERT_EQ(scopes[2], deep);
+}
+
+TEST(equi_batch, premise_shape_entries_list_masks_and_colour_words) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    const auto shape = [&](const char* text) {
+        return gl::tests::premiseRowAt(nm, text, mainId);
+    };
+    gl::PremiseShapeEntry entries[8];
+    int32_t n = -1;
+    ASSERT_TRUE(gl::collectPremiseShapeEntries(m, shape("(p[a,b])"), entries, 8, n));
+    ASSERT_EQ(n, 0);
+    gl::tests::registerPremisePattern(m.lbMemory.localPremisePatterns, shape("(p[u_k,x])"), mainId, 1);
+    // Any two distinct names have the premise's shape; the names do not
+    // matter. A record without a colour word is one unranked entry.
+    ASSERT_TRUE(gl::collectPremiseShapeEntries(m, shape("(p[a,b])"), entries, 8, n));
+    ASSERT_EQ(n, 1);
+    ASSERT_EQ(gl::premiseRecordUMask(entries[0].masks), int64_t{0b01});
+    ASSERT_EQ(gl::premiseRecordTieMask(entries[0].masks), int64_t{0});
+    ASSERT_EQ(entries[0].colours, gl::kUnrankedPremiseColours);
+    for (const char* other : { "(p[a,a])", "!(p[a,b])", "(q[a,b])" }) {
+        ASSERT_TRUE(gl::collectPremiseShapeEntries(m, shape(other), entries, 8, n));
+        ASSERT_EQ(n, 0);
+    }
+    n = 0;
+    ASSERT_TRUE(gl::collectPremiseShapeEntriesIn(m.overallHashMemory.premisePatterns, shape("(p[a,b])"),
+                                                 entries, 8, n));
+    ASSERT_EQ(n, 0);
+
+    // Coloured premises of one shape and one tie mask in two memories: one
+    // entry per colour word and foreign pair, listed once.
+    const auto anchor = shape("(AnchorT[i,j])");
+    int32_t slot[gl::ExecutionParameters::MAX_ARITY];
+    const auto premise = shape("(g[i,x,y])");
+    const int64_t tie = gl::premiseAnchorTies(premise, anchor, slot);
+    ASSERT_EQ(tie, int64_t{0b001});
+    const int64_t firstWord = 0x2210;    // x 1, y 2, two colours
+    const int64_t secondWord = 0x2120;   // x 2, y 1, two colours
+    gl::LbArena arena(&gl::staticMemory());
+    gl::RuleIndexStaging overall(&arena);
+    overall.boundTo = &m.overallHashMemory;
+    gl::HashRuleIndex::stagePremisePattern(overall.premisePatterns, premise, tie, slot, mainId, 7);
+    gl::HashRuleIndex::stagePremiseColours(overall.premisePatterns, premise, tie, firstWord, 0);
+    gl::HashRuleIndex::flushRuleIndexStaging(m.overallHashMemory, overall);
+    gl::RuleIndexStaging local(&arena);
+    local.boundTo = &m.lbMemory.localPremisePatterns;
+    gl::HashRuleIndex::stagePremisePattern(local.premisePatterns, premise, tie, slot, mainId, 8);
+    const int64_t foreignPair = gl::packPremiseForeignNames(5, 9);
+    gl::HashRuleIndex::stagePremiseColours(local.premisePatterns, premise, tie, firstWord, 0);
+    gl::HashRuleIndex::stagePremiseColours(local.premisePatterns, premise, tie, secondWord, 0);
+    gl::HashRuleIndex::stagePremiseColours(local.premisePatterns, premise, tie, firstWord, foreignPair);
+    gl::HashRuleIndex::flushRuleIndexStaging(m.lbMemory.localPremisePatterns, local);
+    ASSERT_TRUE(gl::collectPremiseShapeEntries(m, shape("(g[a,b,c])"), entries, 8, n));
+    // Sorted by the foreign pair, then the word.
+    ASSERT_EQ(n, 3);
+    ASSERT_EQ(entries[0].colours, secondWord);
+    ASSERT_EQ(entries[0].foreign, int64_t{0});
+    ASSERT_EQ(entries[1].colours, firstWord);
+    ASSERT_EQ(entries[1].foreign, int64_t{0});
+    ASSERT_EQ(entries[2].colours, firstWord);
+    ASSERT_EQ(entries[2].foreign, foreignPair);
+    ASSERT_EQ(gl::premiseForeignName(foreignPair, 0), 5);
+    ASSERT_EQ(gl::premiseForeignName(foreignPair, 1), 9);
+    for (int32_t e = 0; e < 3; ++e) {
+        ASSERT_EQ(gl::premiseRecordTieMask(entries[e].masks), tie);
+        ASSERT_EQ(gl::premiseRecordUMask(entries[e].masks), int64_t{0});
+    }
+    n = 0;
+    ASSERT_TRUE(gl::collectPremiseShapeEntriesIn(m.overallHashMemory.premisePatterns, shape("(g[a,b,c])"),
+                                                 entries, 8, n));
+    ASSERT_EQ(n, 1);
+    ASSERT_EQ(entries[0].colours, firstWord);
+    // A list that is too short reports the entry it left out.
+    ASSERT_FALSE(gl::collectPremiseShapeEntries(m, shape("(g[a,b,c])"), entries, 1, n));
+    ASSERT_EQ(n, 1);
+}
+
+// One mask record's premises accept a row: premiseRecordAdmits asks the
+// three memories for the record alone.
+TEST(equi_batch, premise_record_admits_asks_one_mask_record) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    const auto row = [&](const char* text) {
+        return gl::tests::premiseRowAt(nm, text, mainId);
+    };
+    gl::tests::registerPremisePattern(m.lbMemory.localPremisePatterns, row("(p[u_k,x])"), mainId, 1);
+    gl::tests::registerPremisePattern(m.overallHashMemory, row("(p[x,y])"), mainId, 2);
+    const int64_t literalRecord = gl::packPremiseMaskRecord(0b01, 0);
+    const int64_t freeRecord = gl::packPremiseMaskRecord(0, 0);
+    const gl::BlockAnchorNames none{};
+    // The literal record reads only a row with k at the first slot.
+    ASSERT_TRUE(gl::premiseRecordAdmits(m, row("(p[k,a])"), literalRecord, none));
+    ASSERT_FALSE(gl::premiseRecordAdmits(m, row("(p[b,a])"), literalRecord, none));
+    ASSERT_TRUE(gl::premiseRecordAdmits(m, row("(p[b,a])"), freeRecord, none));
+    ASSERT_TRUE(gl::premiseRecordAdmitsIn(m.lbMemory.localPremisePatterns, nm, row("(p[k,a])"),
+                                          literalRecord, none));
+    ASSERT_FALSE(gl::premiseRecordAdmitsIn(m.overallHashMemory.premisePatterns, nm, row("(p[k,a])"),
+                                           literalRecord, none));
+    // A record no premise has reads nothing.
+    ASSERT_FALSE(gl::premiseRecordAdmits(m, row("(p[k,a])"), gl::packPremiseMaskRecord(0b10, 0), none));
+}
+
+// A coloured premise gets one spelling of a fact: each free block takes the
+// name of its colour's rank in its class.
+TEST(equi_batch, read_spellings_give_a_coloured_premise_one_spelling) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreWithoutPatterns(mb, "in2");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    const auto premise = gl::tests::premiseRowAt(mb.nameMap, "(in2[p,q,r])", mainId);
+    gl::tests::registerPremisePattern(mb.overallHashMemory, premise, mainId, 1);
+    gl::tests::registerPremiseColours(mb.overallHashMemory, premise, 0x3312);   // p 2, q 1, r 3
+    putClassesAt(mb, mainId, { { "a", "b", "c", "d" } });
+    pushDelta(mb, mainId, { "a", "b", "c", "d" });
+    registerRow(mb, "(in2[a,a,x])", mainId, 1);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+    // p takes the second name of {a,b,c,d}, q the first; x is in no class.
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 1);
+    ASSERT_TRUE(findStaged(f.staged, mainId, "(in2[b,a,x])") >= 0);
+}
+
+// A class with fewer names than the copy has colours gives its blocks every
+// name: the ranks are not all there.
+TEST(equi_batch, read_spellings_enumerate_a_class_smaller_than_the_colours) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreWithoutPatterns(mb, "in2");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    const auto premise = gl::tests::premiseRowAt(mb.nameMap, "(in2[p,q,r])", mainId);
+    gl::tests::registerPremisePattern(mb.overallHashMemory, premise, mainId, 1);
+    gl::tests::registerPremiseColours(mb.overallHashMemory, premise, 0x3312);
+    putClassesAt(mb, mainId, { { "a", "b" } });
+    pushDelta(mb, mainId, { "a", "b" });
+    registerRow(mb, "(in2[a,a,x])", mainId, 1);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 2);
+    ASSERT_TRUE(findStaged(f.staged, mainId, "(in2[a,b,x])") >= 0);
+    ASSERT_TRUE(findStaged(f.staged, mainId, "(in2[b,a,x])") >= 0);
+}
+
+// A foreign name of the word is a literal of another premise of its copy:
+// the ranks skip it.
+TEST(equi_batch, read_spellings_rank_past_the_foreign_names_of_the_word) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreWithoutPatterns(mb, "in2");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    putClassesAt(mb, mainId, { { "a", "b", "c", "d" } });
+    pushDelta(mb, mainId, { "a", "b", "c", "d" });
+    const auto premise = gl::tests::premiseRowAt(mb.nameMap, "(in2[p,q,r])", mainId);
+    gl::tests::registerPremisePattern(mb.overallHashMemory, premise, mainId, 1);
+    gl::tests::registerPremiseColours(mb.overallHashMemory, premise, 0x3321,   // p 1, q 2, r 3
+        gl::packPremiseForeignNames(((mb).nameMap).lookup(gl::StrSpan("b", 1)), 0));
+    registerRow(mb, "(in2[a,a,x])", mainId, 1);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+    // Without b the names of the class are a, c, d: p takes a, q takes c.
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 1);
+    ASSERT_TRUE(findStaged(f.staged, mainId, "(in2[a,c,x])") >= 0);
+}
+
+// A block an equality premise pins takes every name of a class that holds a
+// name of the pin's anchor slot, and no name of another class; the ranks of
+// the free blocks skip the pinned name.
+TEST(equi_batch, read_spellings_give_a_pinned_block_the_names_of_an_allowed_class) {
+    const auto spellings = [](bool withAnchorStatement) {
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        gl::Memory& mb = ana.body;
+        enableFixtureCoreWithoutPatterns(mb, "in2");
+        const gl::NameId mainId = ((mb).nameMap).encode("main");
+        const auto premise = gl::tests::premiseRowAt(mb.nameMap, "(in2[p,q,r])", mainId);
+        gl::tests::registerPremisePattern(mb.overallHashMemory, premise, mainId, 1);
+        // p pinned to anchor slot 1, q 1, r 2, two colours.
+        gl::tests::registerPremiseColours(mb.overallHashMemory, premise, 0x2221F);
+        putClassesAt(mb, mainId, { { "a", "b", "c", "d", "e" } });
+        pushDelta(mb, mainId, { "a", "b", "c", "d", "e" });
+        if (withAnchorStatement) registerRow(mb, "(AnchorT[k,e])", mainId, 1);
+        registerRow(mb, "(in2[a,a,x])", mainId, 1);
+        BatchFixture f;
+        f.build(ana, mb);
+        stageSpellings(ana, mb, f);
+        return fullRecords(mb, f.staged);
+    };
+    ASSERT_TRUE(spellings(false).empty());
+    const std::set<std::string> expected = { "main (in2[a,b,x])", "main (in2[b,a,x])",
+        "main (in2[c,a,x])", "main (in2[d,a,x])", "main (in2[e,a,x])" };
+    ASSERT_TRUE(spellings(true) == expected);
+}
+
+// The two sides of an equality premise lie in one class: a fact whose two
+// pinned slots lie in different classes gets no spelling from that word.
+TEST(equi_batch, read_spellings_need_both_sides_of_an_equality_in_one_class) {
+    const auto spellings = [](const char* fact) {
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        gl::Memory& mb = ana.body;
+        enableFixtureCoreWithoutPatterns(mb, "in2");
+        const gl::NameId mainId = ((mb).nameMap).encode("main");
+        const auto premise = gl::tests::premiseRowAt(mb.nameMap, "(in2[p,q,r])", mainId);
+        gl::tests::registerPremisePattern(mb.overallHashMemory, premise, mainId, 1);
+        // p and q are the two sides of an equality premise, r has colour 1.
+        gl::tests::registerPremiseColours(mb.overallHashMemory, premise, 0xF11EF);
+        putClassesAt(mb, mainId, { { "a", "b" }, { "x", "y" } });
+        pushDelta(mb, mainId, { "a", "b" });
+        pushDelta(mb, mainId, { "x", "y" });
+        registerRow(mb, fact, mainId, 1);
+        BatchFixture f;
+        f.build(ana, mb);
+        stageSpellings(ana, mb, f);
+        return fullRecords(mb, f.staged);
+    };
+    // Both pinned slots in {a,b}: both orders; r takes the first name of {x,y}.
+    const std::set<std::string> oneClass = { "main (in2[a,b,x])", "main (in2[b,a,x])" };
+    ASSERT_TRUE(spellings("(in2[a,a,x])") == oneClass);
+    // The pinned slots in two classes: the word reads nothing.
+    ASSERT_TRUE(spellings("(in2[a,x,x])").empty());
+}
+
+// A literal slot keeps the premise's literal; the free block's rank skips it.
+TEST(equi_batch, read_spellings_rank_past_the_literal_of_the_premise) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreWithoutPatterns(mb, "in2");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    const auto premise = gl::tests::premiseRowAt(mb.nameMap, "(in2[u_a,q,r])", mainId);
+    gl::tests::registerPremisePattern(mb.overallHashMemory, premise, mainId, 1);
+    gl::tests::registerPremiseColours(mb.overallHashMemory, premise, 0x2210);   // q 1, r 2
+    putClassesAt(mb, mainId, { { "a", "b", "c", "d" } });
+    pushDelta(mb, mainId, { "a", "b", "c", "d" });
+    registerRow(mb, "(in2[c,c,x])", mainId, 1);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+    // The canonical form (in2[a,a,x]) and the one spelling the premise
+    // reads: the literal a, then the first name of the class other than a.
+    const std::set<std::string> expected = { "main (in2[a,a,x])", "main (in2[a,b,x])" };
+    ASSERT_TRUE(fullRecords(mb, f.staged) == expected);
+}
+
+// A slot a premise ties to its anchor premise takes anchor names only.
+TEST(equi_batch, read_spellings_give_a_tied_slot_anchor_names_only) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    gl::Memory& mb = ana.body;
+    enableFixtureCoreWithoutPatterns(mb, "in");
+    const gl::NameId mainId = ((mb).nameMap).encode("main");
+    const auto anchor = gl::tests::premiseRowAt(mb.nameMap, "(AnchorT[i,j])", mainId);
+    const auto premise = gl::tests::premiseRowAt(mb.nameMap, "(in[i,q])", mainId);
+    int32_t slot[gl::ExecutionParameters::MAX_ARITY];
+    const int64_t tie = gl::premiseAnchorTies(premise, anchor, slot);
+    ASSERT_EQ(tie, int64_t{0b01});
+    gl::LbArena arena(&gl::staticMemory());
+    gl::RuleIndexStaging st(&arena);
+    st.boundTo = &mb.overallHashMemory;
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, tie, slot, mainId, 4);
+    gl::HashRuleIndex::flushRuleIndexStaging(mb.overallHashMemory, st);
+    putClassesAt(mb, mainId, { { "a", "b", "c" } });
+    pushDelta(mb, mainId, { "a", "b", "c" });
+    registerRow(mb, "(AnchorT[b,k])", mainId, 1);
+    registerRow(mb, "(in[a,x])", mainId, 1);
+
+    BatchFixture f;
+    f.build(ana, mb);
+    stageSpellings(ana, mb, f);
+    ASSERT_EQ(countKind(f.staged, gl::StagedEquiProducts::Full), 1);
+    ASSERT_TRUE(findStaged(f.staged, mainId, "(in[b,x])") >= 0);
+}
+
+// ---------------------------------------------------------------------------
 // The pairwise oracle (the retired production driver, D-193 survivorship).
 // ---------------------------------------------------------------------------
 
@@ -1839,7 +2646,7 @@ namespace gl {
             // downstream emission block (intEncodedStatements push, origin
             // record) below consumes those.
             gl::tests::EqualityPropagationFixture::enumerateEqClassRewrites(ana.equalityPropagation, clss,
-                argSpans, argCount, eqListBuf, eqListCount, baseExpr, wrapLeft, wrapRight,
+                argSpans, argCount, 0u, eqListBuf, eqListCount, baseExpr, wrapLeft, wrapRight,
                 ((memoryBlock).nameMap),
                 [&](const gl::EqClassRewrite& r) {
                     const int32_t exprId = exprKeys.mint(r.rewrittenExpr);
@@ -2252,9 +3059,9 @@ void pairwiseApply(gl::tests::ProverFixture& ana) {
     }
 }
 
-// Order-free snapshot of the registry: (scope, text) -> levels + decoded
-// origin rows.
-std::map<std::string, std::string> registrySnapshot(gl::Memory& mb) {
+// Order-free snapshot of the registry: (scope, text) -> levels, flags and,
+// with `withOrigins`, the decoded origin rows.
+std::map<std::string, std::string> registrySnapshot(gl::Memory& mb, bool withOrigins = true) {
     std::map<std::string, std::string> out;
     for (int32_t s = 0; s < ((mb).intEncodedStatements).size(); ++s) {
         const gl::IntEncodedExpr& row = ((mb).intEncodedStatements)[s];
@@ -2271,7 +3078,7 @@ std::map<std::string, std::string> registrySnapshot(gl::Memory& mb) {
         v += ((mb).intLocalEncodedStatementsSet).lookup(gl::packStatementKey(row.originalId, row.validityId)) ? " local" : " nonlocal";
         int64_t opk = 0;
         std::set<std::string> origins;
-        if (gl::lookupOriginKey(((mb).originInterner), text, scope, opk)) {
+        if (withOrigins && gl::lookupOriginKey(((mb).originInterner), text, scope, opk)) {
             const int32_t oid = ((mb).exprOriginMap).lookup(opk);
             if (oid != 0) {
                 for (const gl::IdOrigin& o : ((mb).exprOriginMap).recordsAt(oid)) {
@@ -2288,6 +3095,64 @@ std::map<std::string, std::string> registrySnapshot(gl::Memory& mb) {
     return out;
 }
 
+// The contract of every `equality1` line of the registry (the verifier's
+// check of the tag): the source is a registered row at the product's scope or
+// an ancestor, with the product's operator and arity; every argument position
+// that differs cites the direct pair `(=[source argument,product argument])`;
+// every cited equality has a history line at its cite scope.
+void assertEquality1LinesValid(gl::Memory& mb) {
+    for (int32_t s = 0; s < ((mb).intEncodedStatements).size(); ++s) {
+        const gl::IntEncodedExpr row = ((mb).intEncodedStatements)[s];
+        const std::string text = ((mb).nameMap).decode(row.originalId);
+        const std::string scope = ((mb).nameMap).decode(row.validityId);
+        int64_t opk = 0;
+        if (!gl::lookupOriginKey(((mb).originInterner), text, scope, opk)) continue;
+        const int32_t oid = ((mb).exprOriginMap).lookup(opk);
+        if (oid == 0) continue;
+        for (const gl::IdOrigin& o : ((mb).exprOriginMap).recordsAt(oid)) {
+            const auto line = gl::decodeOrigin(o, ((mb).originInterner));
+            if (line.first != "equality1") continue;
+            ASSERT_TRUE(line.second.size() >= 2);
+            const std::string source = line.second[0].original;
+            const std::string sourceScope = line.second[0].validityName;
+            const gl::NameId sourceId = ((mb).nameMap).lookup(gl::StrSpan(source));
+            const gl::NameId sourceScopeId = ((mb).nameMap).lookup(gl::StrSpan(sourceScope));
+            ASSERT_TRUE(sourceId != 0 && sourceScopeId != 0);
+            ASSERT_TRUE(((mb).intStatementLevelsMap).lookup(
+                gl::packStatementKey(sourceId, sourceScopeId)) != 0);
+            ASSERT_TRUE(sourceScopeId == row.validityId
+                || ((mb).nameMap).isStrictAncestor(sourceScopeId, row.validityId));
+            gl::StrSpan productArgs[gl::ExecutionParameters::MAX_ARITY];
+            gl::StrSpan sourceArgs[gl::ExecutionParameters::MAX_ARITY];
+            const int32_t productN = gl::getArgsSpans(gl::StrSpan(text), productArgs,
+                gl::ExecutionParameters::MAX_ARITY);
+            const int32_t sourceN = gl::getArgsSpans(gl::StrSpan(source), sourceArgs,
+                gl::ExecutionParameters::MAX_ARITY);
+            ASSERT_EQ(productN, sourceN);
+            ASSERT_TRUE(text.substr(0, text.find('[')) == source.substr(0, source.find('[')));
+            int32_t differing = 0;
+            for (int32_t j = 0; j < productN; ++j) {
+                const std::string from(sourceArgs[j].ptr, static_cast<std::size_t>(sourceArgs[j].len));
+                const std::string to(productArgs[j].ptr, static_cast<std::size_t>(productArgs[j].len));
+                if (from == to) continue;
+                ++differing;
+                const std::string pair = "(=[" + from + "," + to + "])";
+                bool cited = false;
+                for (std::size_t d = 1; d < line.second.size(); ++d)
+                    cited = cited || line.second[d].original == pair;
+                ASSERT_TRUE(cited);
+            }
+            ASSERT_TRUE(differing > 0);
+            for (std::size_t d = 1; d < line.second.size(); ++d) {
+                int64_t equalityKey = 0;
+                ASSERT_TRUE(gl::lookupOriginKey(((mb).originInterner), line.second[d].original,
+                    line.second[d].validityName, equalityKey));
+                ASSERT_TRUE(((mb).exprOriginMap).lookup(equalityKey) != 0);
+            }
+        }
+    }
+}
+
 void assertTwinsAgree(const TwinSetup& su, std::size_t expectedRows) {
     gl::tests::ProverFixture batch(std::string("Peano"));
     gl::tests::ProverFixture pairwise(std::string("Peano"));
@@ -2295,10 +3160,15 @@ void assertTwinsAgree(const TwinSetup& su, std::size_t expectedRows) {
     applySetup(pairwise, su);
     batch.equivalenceProcessor.applyEquiClasses(batch.body);
     pairwiseApply(pairwise);
+    // The two reach the same rows with the same levels and flags. Their
+    // history lines differ by design: the pairwise oracle rewrites one class
+    // at a time, the batch derives a spelling from its seed with the pairs of
+    // every changed position; the batch's lines are held to the tag's
+    // contract instead.
     const auto a = registrySnapshot(batch.body);
-    const auto b = registrySnapshot(pairwise.body);
     ASSERT_EQ(a.size(), expectedRows);
-    ASSERT_TRUE(a == b);
+    ASSERT_TRUE(registrySnapshot(batch.body, false) == registrySnapshot(pairwise.body, false));
+    assertEquality1LinesValid(batch.body);
     // Every class's persistent waterline records the final registry size —
     // written through the table's blob views at the end of the apply, so a
     // stale view (a wrong key) leaves the old value behind here.
@@ -2386,8 +3256,8 @@ TEST(canonical_unused, signed_premises_only_and_shape_exclusions) {
     ASSERT_FALSE(gl::usedAsPremise(mb, negative));
     ASSERT_TRUE(gl::usedAsPremise(mb, equality));
     ASSERT_TRUE(gl::usedAsPremise(mb, anchor));
-    const gl::NameId key[4] = {positive.nameId, 1, 1, 0};
-    gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(((((mb).localHashMemory)).normalizedEncodedSubkeys), 1, key, 4);
+    gl::tests::HashRuleInstallerFixture::plantPremiseCore(mb.joinRules, gl::JoinRuleStore::kPoolLocal,
+        positive.nameId, 1, 1);
     gl::refreshUsedAsPremise(mb);
     ASSERT_FALSE(gl::usedAsPremise(mb, positive));
     ASSERT_TRUE(gl::usedAsPremise(mb, negative));
@@ -2405,6 +3275,35 @@ TEST(canonical_unused, signed_premises_only_and_shape_exclusions) {
     const auto otherRow = gl::encodeExpression(gl::StrSpan("!(p[a])", 7), gl::StrSpan("main", 4), ((other).nameMap));
     gl::refreshUsedAsPremise(other);
     ASSERT_FALSE(gl::usedAsPremise(other, otherRow));
+}
+
+// The form that takes the id of `=` answers as the form that looks it up by
+// text: an anchor row, an equality, a negated equality and a premise core are
+// used, a row that is none of these is not; a block without `=` passes 0.
+TEST(canonical_unused, used_as_premise_with_the_equality_id_agrees_with_the_text_form) {
+    gl::Memory mb;
+    const auto anchor = gl::encodeExpression(gl::StrSpan("(AnchorX[a])", 12), gl::StrSpan("main", 4), mb.nameMap);
+    const auto equality = gl::encodeExpression(gl::StrSpan("(=[a,b])", 8), gl::StrSpan("main", 4), mb.nameMap);
+    const auto negatedEquality = gl::encodeExpression(gl::StrSpan("!(=[a,b])", 9), gl::StrSpan("main", 4), mb.nameMap);
+    const auto core = gl::encodeExpression(gl::StrSpan("!(p[a])", 7), gl::StrSpan("main", 4), mb.nameMap);
+    const auto plain = gl::encodeExpression(gl::StrSpan("(p[a])", 6), gl::StrSpan("main", 4), mb.nameMap);
+    gl::tests::HashRuleInstallerFixture::plantPremiseCore(mb.joinRules, gl::JoinRuleStore::kPoolLocal,
+        core.nameId, 1, 1);
+    gl::refreshUsedAsPremise(mb);
+    const gl::NameId equalityName = mb.nameMap.lookup(gl::StrSpan("=", 1));
+    ASSERT_TRUE(equalityName != 0);
+    const gl::IntEncodedExpr* rows[5] = { &anchor, &equality, &negatedEquality, &core, &plain };
+    const bool used[5] = { true, true, true, true, false };
+    for (int32_t r = 0; r < 5; ++r) {
+        ASSERT_EQ(gl::usedAsPremise(mb, *rows[r]), used[r]);
+        ASSERT_EQ(gl::usedAsPremise(mb, *rows[r], equalityName), used[r]);
+    }
+    gl::Memory other;
+    const auto otherRow = gl::encodeExpression(gl::StrSpan("(q[a])", 6), gl::StrSpan("main", 4), other.nameMap);
+    gl::refreshUsedAsPremise(other);
+    ASSERT_EQ(other.nameMap.lookup(gl::StrSpan("=", 1)), 0);
+    ASSERT_FALSE(gl::usedAsPremise(other, otherRow));
+    ASSERT_FALSE(gl::usedAsPremise(other, otherRow, 0));
 }
 
 TEST(canonical_unused, dormant_rows_stay_stored_and_new_arrivals_canonicalize) {
@@ -2441,6 +3340,42 @@ TEST(canonical_unused, dormant_rows_stay_stored_and_new_arrivals_canonicalize) {
     ASSERT_TRUE(gl::lookupStatementFlags(((mb).intKnownStatements),((mb).nameMap),
         gl::StrSpan("(p[a,c])",8),gl::StrSpan("main",4)) != nullptr);
     ASSERT_TRUE(((mb).intLocalEncodedStatementsSet).lookup(gl::packStatementKey(original.originalId,main)) != 0);
+}
+
+// In a join batch a used row takes its canonical shape and the old spelling
+// leaves the registries, ordinary names included; it stays known (I-58). In a
+// hash batch the special-member rule keeps the old spelling, whose names are
+// no witnesses (D-863).
+TEST(canonical_unused, in_a_join_batch_the_old_spelling_of_a_used_row_leaves) {
+    for (const bool joinBatch : { false, true }) {
+        gl::tests::ProverFixture ana("Peano");
+        ana.parameters.trackHistory = false;
+        ana.parameters.inference_engine = joinBatch ? gl::InferenceEngine::join : gl::InferenceEngine::hash;
+        gl::Memory& mb = ana.body;
+        const gl::NameId main = ((mb).nameMap).encode("main");
+        enableFixtureCoreVariants(mb, "p");
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+        const int levels[] = {0};
+        ana.statementMemory.addStatement(gl::StrSpan("(p[b,d])",8), mb, true, levels, 1,
+            gl::TransientOrigin{}, gl::StrSpan("main",4), out);
+        const auto original = ((mb).intEncodedStatements)[0];
+        ASSERT_TRUE(gl::usedAsPremise(mb, original));
+        putClassesAt(mb, main, {{"a","b"},{"c","d"}});
+        ana.equivalenceProcessor.applyEquiClasses(mb);
+        cleanUpScopes(ana, mb, { main });
+        bool oldSpelling = false;
+        bool canonical = false;
+        for (int32_t i = 0; i < ((mb).intEncodedStatements).size(); ++i) {
+            const std::string text = ((mb).nameMap).decode(((mb).intEncodedStatements)[i].originalId);
+            oldSpelling = oldSpelling || text == "(p[b,d])";
+            canonical = canonical || text == "(p[a,c])";
+        }
+        ASSERT_TRUE(canonical);
+        ASSERT_EQ(oldSpelling, !joinBatch);
+        if (joinBatch) ASSERT_EQ(((mb).intEncodedStatements).size(), 1);
+        ASSERT_TRUE(((mb).intKnownStatements).find(gl::StatementKey{original.originalId, main}) != nullptr);
+    }
 }
 
 TEST(canonical_unused, dormant_external_rows_keep_identity_levels_and_scope) {
@@ -2484,12 +3419,15 @@ TEST(canonical_unused, later_premise_revisits_existing_class_waterline) {
     ana.equivalenceProcessor.applyEquiClasses(mb);
     ASSERT_EQ(((mb).intEncodedStatements).size(), 1);
     const gl::NameId core = ((mb).intEncodedStatements)[0].nameId;
-    const gl::NameId key[] = {core, 0, 1, 0};
-    gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(((((mb).overallHashMemory)).normalizedEncodedSubkeys),1,key,4);
+    gl::tests::HashRuleInstallerFixture::plantPremiseCore(mb.overallHashMemory, core, 0, 1);
+    // The later premise reads every spelling of its one argument.
+    gl::tests::registerPremisePattern(mb.overallHashMemory,
+        gl::tests::premiseRowAt(mb.nameMap, "(p[premise_variable])", main), main, 1);
     ana.equivalenceProcessor.applyEquiClasses(mb);
     ASSERT_EQ(((mb).intEncodedStatements).size(), 2);
     ASSERT_TRUE(((mb).nameMap).lookup(gl::StrSpan("(p[b])",6)) != 0);
-    ((((mb).overallHashMemory)).normalizedEncodedSubkeys).resetToFresh();
+    // The planted rule leaves: the block holds no rule reading the core.
+    mb.joinRules.clear();
     ana.equivalenceProcessor.applyEquiClasses(mb);
     ASSERT_EQ(((mb).intEncodedStatements).size(), 2);
     const auto goal = gl::encodeExpression(gl::StrSpan("(p[z])",6),gl::StrSpan("main",4),((mb).nameMap));
@@ -2529,22 +3467,116 @@ TEST(canonical_unused, ordis_deposit_order_selects_the_capped_contradiction_orig
     ASSERT_EQ(witness(true), std::string("(q[1])"));
 }
 
-TEST(canonical_unused, counterexample_facts_need_no_history_bridge) {
-    gl::tests::ProverFixture ana("Peano");
-    ana.ceFilteringActive = true;
-    ana.parameters.trackHistory = true;
-    gl::Memory& mb = ana.body;
-    const gl::NameId main = ((mb).nameMap).encode("main");
-    const int levels[] = {0};
-    ana.statementMemory.addExprToMemoryBlock(gl::StrSpan("(p[b])",6), mb, 0, 4,
-        levels, 1, gl::TransientOrigin{}, -1, -1, gl::StrSpan("main",4), false);
-    ASSERT_TRUE(((mb).exprOriginMap).empty());
-    putClassesAt(mb, main, {{"a","b"}});
-    gl::refreshUsedAsPremise(mb);
-    ana.equivalenceProcessor.applyEquiClasses(mb);
-    ASSERT_EQ(((mb).intEncodedStatements).size(), 1);
-    ASSERT_EQ(((mb).nameMap).decode(((mb).intEncodedStatements)[0].originalId), std::string("(p[b])"));
-    ASSERT_TRUE(((mb).exprOriginMap).empty());
+// The deposit door of a join batch stores no `x = x`: a derived reflexive
+// equality leaves no row and no history line, while an equality of two names
+// is stored. A hash batch stores both (D-864).
+TEST(canonical_unused, a_join_batch_stores_no_reflexive_equality) {
+    for (const bool joinBatch : { false, true }) {
+        gl::tests::ProverFixture ana("Peano");
+        ana.parameters.trackHistory = true;
+        ana.parameters.inference_engine = joinBatch ? gl::InferenceEngine::join : gl::InferenceEngine::hash;
+        gl::Memory& mb = ana.body;
+        const gl::NameId main = gl::NameMap::MAIN_ID;
+        const int levels[] = {0};
+        const gl::TransientOrigin origin{true, gl::OriginTag::taskFormulation, nullptr, 0};
+        const std::string reflexive = "(=[a,a])";
+        ana.statementMemory.addExprToMemoryBlock(gl::StrSpan(reflexive), mb, 0, 0,
+            levels, 1, origin, -1, -1, gl::StrSpan("main", 4), false);
+        const bool stored = mb.intKnownStatements.find(
+            gl::StatementKey{ mb.nameMap.lookup(reflexive), main }) != nullptr;
+        ASSERT_EQ(stored, !joinBatch);
+        if (joinBatch) {
+            ASSERT_EQ(mb.intEncodedStatements.size(), 0);
+            ASSERT_TRUE(mb.exprOriginMap.empty());
+        }
+        const std::string twoNames = "(=[a,b])";
+        ana.statementMemory.addExprToMemoryBlock(gl::StrSpan(twoNames), mb, 0, 0,
+            levels, 1, origin, -1, -1, gl::StrSpan("main", 4), false);
+        ASSERT_TRUE(mb.intKnownStatements.find(
+            gl::StatementKey{ mb.nameMap.lookup(twoNames), main }) != nullptr);
+    }
+}
+
+// In a join batch `!(=[x,x])` is false by reflexivity: its registration
+// writes the row `(=[x,x])` it contradicts, at `main`, not local and without
+// a history line, also when the negated equality stands in a deeper scope;
+// an inequality of two names writes none. A hash batch writes no witness
+// (D-866).
+TEST(canonical_unused, a_negated_reflexive_equality_of_a_join_batch_writes_its_witness_at_main) {
+    for (const bool joinBatch : { false, true }) {
+        for (const bool deeper : { false, true }) {
+            gl::tests::ProverFixture ana("Peano");
+            ana.parameters.trackHistory = true;
+            ana.parameters.inference_engine = joinBatch ? gl::InferenceEngine::join : gl::InferenceEngine::hash;
+            gl::Memory& mb = ana.body;
+            const gl::NameId main = gl::NameMap::MAIN_ID;
+            const gl::NameId scope = deeper
+                ? mb.nameMap.encodePush(main, std::string("ordis_(or9[a,6,9])_((=[a,9]))")) : main;
+            const std::string scopeName = mb.nameMap.decode(scope);
+            const int levels[] = {0};
+            const gl::TransientOrigin origin{true, gl::OriginTag::taskFormulation, nullptr, 0};
+
+            const std::string twoNames = "!(=[a,b])";
+            ana.equivalenceProcessor.addNegatedEquality(gl::StrSpan(twoNames), mb, true, levels, 1,
+                origin, gl::StrSpan(scopeName));
+            ASSERT_TRUE(mb.intKnownStatements.find(
+                gl::StatementKey{ mb.nameMap.lookup(twoNames), scope }) != nullptr);
+            for (const char* text : { "(=[a,a])", "(=[b,b])" }) {
+                const gl::NameId id = mb.nameMap.lookup(std::string(text));
+                ASSERT_TRUE(id == 0
+                    || mb.intKnownStatements.find(gl::StatementKey{ id, main }) == nullptr);
+            }
+
+            const std::string negated = "!(=[a,a])";
+            ana.equivalenceProcessor.addNegatedEquality(gl::StrSpan(negated), mb, true, levels, 1,
+                origin, gl::StrSpan(scopeName));
+            ASSERT_TRUE(mb.intKnownStatements.find(
+                gl::StatementKey{ mb.nameMap.lookup(negated), scope }) != nullptr);
+            const gl::NameId witnessId = mb.nameMap.lookup(std::string("(=[a,a])"));
+            if (!joinBatch) {
+                ASSERT_TRUE(witnessId == 0
+                    || mb.intKnownStatements.find(gl::StatementKey{ witnessId, main }) == nullptr);
+                continue;
+            }
+            ASSERT_NE(witnessId, gl::NameId{0});
+            ASSERT_TRUE(mb.intKnownStatements.find(gl::StatementKey{ witnessId, main }) != nullptr);
+            ASSERT_EQ(mb.intLocalEncodedStatementsSet.lookup(gl::packStatementKey(witnessId, main)), 0);
+            bool listed = false;
+            for (int32_t i = 0; i < mb.intEncodedStatements.size(); ++i)
+                listed = listed || (mb.intEncodedStatements[i].originalId == witnessId
+                    && mb.intEncodedStatements[i].validityId == main);
+            ASSERT_TRUE(listed);
+            for (const auto& entry : gl::decodeOriginMapSorted(mb.exprOriginMap, mb.originInterner))
+                ASSERT_TRUE(entry.first.first != "(=[a,a])");
+
+            // A second registration leaves the one row.
+            ana.equivalenceProcessor.registerReflexiveWitness(mb, gl::StrSpan("a", 1));
+            int32_t rows = 0;
+            for (int32_t i = 0; i < mb.intEncodedStatements.size(); ++i)
+                if (mb.intEncodedStatements[i].originalId == witnessId) ++rows;
+            ASSERT_EQ(rows, 1);
+        }
+    }
+}
+
+// In a join batch a goal `x = x` holds by reflexivity: the goal door
+// registers the goal and writes the row `(=[x,x])` at `main` that closes it.
+// A hash batch registers the goal alone (D-866).
+TEST(canonical_unused, a_reflexive_goal_of_a_join_batch_gets_its_witness_row) {
+    for (const bool joinBatch : { false, true }) {
+        gl::tests::ProverFixture ana("Peano");
+        ana.parameters.trackHistory = true;
+        ana.parameters.inference_engine = joinBatch ? gl::InferenceEngine::join : gl::InferenceEngine::hash;
+        gl::Memory& mb = ana.body;
+        const gl::NameId main = gl::NameMap::MAIN_ID;
+        const std::string goal = "(=[a,a])";
+        ana.statementMemory.addExprToMemoryBlock(gl::StrSpan(goal), mb, 0, /*status=*/2,
+            nullptr, 0, gl::TransientOrigin{}, -1, -1, gl::StrSpan("main", 4), false);
+        const gl::NameId goalId = mb.nameMap.lookup(goal);
+        ASSERT_NE(goalId, gl::NameId{0});
+        ASSERT_NE(mb.intToBeProved.lookup(gl::packStatementKey(goalId, main)), 0);
+        ASSERT_EQ(mb.intKnownStatements.find(gl::StatementKey{ goalId, main }) != nullptr, joinBatch);
+    }
 }
 
 TEST(or_equality_support, books_actual_fact_without_a_literal_statement_and_survives_freeze) {
@@ -2597,12 +3629,7 @@ TEST(or_equality_support, books_actual_fact_without_a_literal_statement_and_surv
             }
         }
         ASSERT_TRUE(found);
-        gl::LbStore store{&gl::lbMemory(), sizeof(gl::Memory), alignof(gl::Memory)};
-        gl::Memory* clone = memory.cloneFactsTemplate(store);
-        ASSERT_EQ(((*(clone)).lbMemory).orSupportFacts.count(), 0);
-        ASSERT_EQ(((*(clone)).lbMemory).orSupportEqualities.count(), 0);
         ASSERT_EQ(((memory).lbMemory).orSupportFacts.count(), 1);
-        store.destroy(clone);
         memory.wipeSubtree(parent);
         ASSERT_EQ(((memory).lbMemory).orSupportFacts.count(), 0);
         ASSERT_EQ(((memory).lbMemory).orSupportEqualities.count(), 0);
@@ -2670,7 +3697,8 @@ TEST(ordis_merge_order, production_consumers_keep_first_emitted_witness) {
             // The second usage configuration: both polarities of `p` and
             // `q` are premise cores (a negated core used as a premise plus
             // the positive one) — the only way a row is multiplied now.
-            ((((mb).overallHashMemory)).normalizedEncodedSubkeys).resetToFresh();
+            // The setup's planted rules leave first.
+            mb.joinRules.clear();
             enableFixtureCoreVariantsSigned(mb, "p", 0);
             enableFixtureCoreVariantsSigned(mb, "p", 1);
             enableFixtureCoreVariantsSigned(mb, "q", 0);
@@ -2832,8 +3860,7 @@ TEST(dormant_usage, both_fact_arrival_orders_and_later_equality_find_contradicti
         ana.parameters.trackHistory=false;
         gl::Memory& mb=ana.body;
         const auto main=((mb).nameMap).encode("main");
-        ana.contradictionTable.push_back(gl::ContradictionItem(std::string("(p[a])"),false));
-        ((mb).contradictionIndex)=0;
+        mb.setExprKey("premise_block");   // a contradiction at main marks a premise block
         gl::DirtyState dirty=gl::DirtyState::Clean;
         gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0),&dirty);
         const int levels[]={0};
@@ -2847,7 +3874,7 @@ TEST(dormant_usage, both_fact_arrival_orders_and_later_equality_find_contradicti
         ana.equivalenceProcessor.applyEquiClasses(mb);
         ana.watchProcessor.materializeWatchHits(mb,0);   // the production order: drain, then sweep
         ana.goalProcessor.dischargeContradiction(mb,0);
-        ASSERT_TRUE(ana.contradictionTable[0].successful);
+        ASSERT_TRUE(mb.mainContradiction);
         ASSERT_FALSE(((mb).isActive));
     }
 }
@@ -3127,6 +4154,37 @@ TEST(watch_ledger, registration_doors_and_unknow_mirror_known_negated_rows) {
     ana.equivalenceAdmissionRewriter.resetResentExpressionRegistries(mb,gl::StrSpan("!(p[z])",7),gl::StrSpan("main",4));
 }
 
+TEST(watch_ledger, a_key_reset_twice_in_one_run_is_gone_the_second_time) {
+    // The batched reset (D-843): the first reset of a
+    // known negated row clears its watch and leaves its rows to the sweep; a
+    // second reset of the same key in the run counts it as gone, as the
+    // per-key erase did, so its watch is not cleared twice.
+    gl::tests::ProverFixture ana("Peano");
+    ana.parameters.trackHistory=false;
+    gl::Memory& mb=ana.body;
+    const auto main=((mb).nameMap).encode("main");
+    gl::DirtyState dirty=gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0),&dirty);
+    const int levels[]={0};
+    ana.statementMemory.addStatement(gl::StrSpan("!(p[b])",7),mb,true,levels,1,gl::TransientOrigin{},gl::StrSpan("main",4),out);
+    const auto p=((mb).nameMap).lookup("p");
+    const auto neg=((mb).nameMap).lookup("!(p[b])");
+    ASSERT_TRUE(p!=0 && neg!=0);
+    gl::NameId orig=0;
+    ASSERT_TRUE(gl::tests::WatchProcessorFixture::watchRunHasCanonical(((mb).negationLedger),main,p,neg,&orig));
+
+    auto& rewriter=ana.equivalenceAdmissionRewriter;
+    int64_t run[2];
+    run[0]=rewriter.resetResentRegistryKeys(mb,gl::StrSpan("!(p[b])",7),gl::StrSpan("main",4),run,0);
+    ASSERT_FALSE(gl::tests::WatchProcessorFixture::watchRunHasCanonical(((mb).negationLedger),main,p,neg,&orig));
+    ASSERT_TRUE(gl::lookupStatementFlags(mb.intKnownStatements,mb.nameMap,"!(p[b])","main")!=nullptr);
+    run[1]=rewriter.resetResentRegistryKeys(mb,gl::StrSpan("!(p[b])",7),gl::StrSpan("main",4),run,1);
+    ASSERT_EQ(run[1],run[0]);
+    rewriter.eraseResentRows(mb,run,2);
+    ASSERT_TRUE(gl::lookupStatementFlags(mb.intKnownStatements,mb.nameMap,"!(p[b])","main")==nullptr);
+    ASSERT_EQ(mb.intStatementLevelsMap.lookup(run[0]),0);
+}
+
 TEST(watch_ledger, goal_ledger_is_derived_from_the_goal_registry) {
     gl::tests::ProverFixture ana("Peano");
     ana.parameters.trackHistory=false;
@@ -3202,8 +4260,7 @@ TEST(watch_ledger, positive_arrival_finds_a_negated_entry_through_the_ledger) {
     ana.parameters.trackHistory=false;
     gl::Memory& mb=ana.body;
     const auto main=((mb).nameMap).encode("main");
-    ana.contradictionTable.push_back(gl::ContradictionItem(std::string("(p[a])"),false));
-    ((mb).contradictionIndex)=0;
+    mb.setExprKey("premise_block");   // a contradiction at main marks a premise block
     gl::DirtyState dirty=gl::DirtyState::Clean;
     gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0),&dirty);
     const int levels[]={0};
@@ -3218,7 +4275,7 @@ TEST(watch_ledger, positive_arrival_finds_a_negated_entry_through_the_ledger) {
     ana.watchProcessor.materializeWatchHits(mb,0);
     ASSERT_TRUE(knownAt(mb,"!(p[a])",main));    // the twin
     ana.goalProcessor.dischargeContradiction(mb,0);
-    ASSERT_TRUE(ana.contradictionTable[0].successful);
+    ASSERT_TRUE(mb.mainContradiction);
     ASSERT_FALSE(((mb).isActive));
 }
 
@@ -3227,8 +4284,7 @@ TEST(watch_ledger, negated_arrival_finds_an_unused_positive_through_the_batch_sw
     ana.parameters.trackHistory=false;
     gl::Memory& mb=ana.body;
     const auto main=((mb).nameMap).encode("main");
-    ana.contradictionTable.push_back(gl::ContradictionItem(std::string("(p[a])"),false));
-    ((mb).contradictionIndex)=0;
+    mb.setExprKey("premise_block");   // a contradiction at main marks a premise block
     gl::DirtyState dirty=gl::DirtyState::Clean;
     gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0),&dirty);
     const int levels[]={0};
@@ -3242,7 +4298,7 @@ TEST(watch_ledger, negated_arrival_finds_an_unused_positive_through_the_batch_sw
     ana.watchProcessor.materializeWatchHits(mb,0);
     ASSERT_TRUE(knownAt(mb,"(p[a])",main));     // the positive twin from (p[b])
     ana.goalProcessor.dischargeContradiction(mb,0);
-    ASSERT_TRUE(ana.contradictionTable[0].successful);
+    ASSERT_TRUE(mb.mainContradiction);
 }
 
 TEST(watch_ledger, merge_created_contradiction_is_found_by_the_recheck) {
@@ -3250,8 +4306,7 @@ TEST(watch_ledger, merge_created_contradiction_is_found_by_the_recheck) {
     ana.parameters.trackHistory=false;
     gl::Memory& mb=ana.body;
     const auto main=((mb).nameMap).encode("main");
-    ana.contradictionTable.push_back(gl::ContradictionItem(std::string("(p[a])"),false));
-    ((mb).contradictionIndex)=0;
+    mb.setExprKey("premise_block");   // a contradiction at main marks a premise block
     gl::DirtyState dirty=gl::DirtyState::Clean;
     gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0),&dirty);
     const int levels[]={0};
@@ -3259,7 +4314,7 @@ TEST(watch_ledger, merge_created_contradiction_is_found_by_the_recheck) {
     ana.statementMemory.addStatement(gl::StrSpan("(p[a])",6),mb,true,levels,1,gl::TransientOrigin{},gl::StrSpan("main",4),out);
     ana.watchProcessor.materializeWatchHits(mb,0);
     ana.goalProcessor.dischargeContradiction(mb,0);
-    ASSERT_FALSE(ana.contradictionTable[0].successful);   // nothing equal yet
+    ASSERT_FALSE(mb.mainContradiction);   // nothing equal yet
     // The equality door merges the class: the re-key seam stages the moved
     // negation entry, the drain pairs it with the stored positive.
     ana.statementMemory.addStatement(gl::StrSpan("(=[a,b])",8),mb,true,levels,1,gl::TransientOrigin{},gl::StrSpan("main",4),out);
@@ -3267,7 +4322,7 @@ TEST(watch_ledger, merge_created_contradiction_is_found_by_the_recheck) {
     ana.watchProcessor.materializeWatchHits(mb,0);
     ASSERT_TRUE(knownAt(mb,"!(p[a])",main));
     ana.goalProcessor.dischargeContradiction(mb,0);
-    ASSERT_TRUE(ana.contradictionTable[0].successful);
+    ASSERT_TRUE(mb.mainContradiction);
 }
 
 TEST(watch_ledger, goal_reached_through_the_ledger_gets_its_literal_twin) {
@@ -3350,23 +4405,6 @@ TEST(watch_ledger, live_branch_assumption_refuted_through_the_ledger) {
     ASSERT_TRUE(((mb).pendingDeadOrBranches).lookup(branch)!=0);
 }
 
-TEST(watch_ledger, clone_copies_and_discharge_reclaims) {
-    gl::tests::ProverFixture ana("Peano");
-    ana.parameters.trackHistory=false;
-    gl::Memory facts;
-    const auto main=((facts).nameMap).encode("main");
-    const auto row=gl::encodeExpression(gl::StrSpan("!(q[a])",7),gl::StrSpan("main",4),((facts).nameMap));
-    gl::tests::WatchProcessorFixture::recordWatch(ana.watchProcessor, ((facts).negationLedger),facts,row.originalId,main,row.nameId);
-    gl::LbStore store{&gl::lbMemory(),sizeof(gl::Memory),alignof(gl::Memory)};
-    gl::Memory* copy=facts.cloneFactsTemplate(store);
-    gl::NameId orig=0;
-    ASSERT_TRUE(gl::tests::WatchProcessorFixture::watchRunHasCanonical(((*(copy)).negationLedger),main,row.nameId,row.originalId,&orig));
-    ASSERT_EQ(orig,row.originalId);
-    ((facts).negationLedger).resetToFresh();
-    ASSERT_TRUE(gl::tests::WatchProcessorFixture::watchRunHasCanonical(((*(copy)).negationLedger),main,row.nameId,row.originalId,&orig));
-    store.destroy(copy);
-}
-
 TEST(dormant_usage, child_delta_does_not_hide_reactivated_ancestor_cleanup) {
     gl::tests::ProverFixture ana("Peano");
     ana.parameters.trackHistory = false;
@@ -3393,57 +4431,6 @@ TEST(dormant_usage, child_delta_does_not_hide_reactivated_ancestor_cleanup) {
         gl::StrSpan("(p[int_0_lev_1_0])", 18),gl::StrSpan("main",4)) != nullptr);
 }
 
-
-TEST(equi_reshuffle, standard_processing_ce_mode_only_checks_contradictions) {
-    // Positive mail and registry witnesses, missing opposition, and both
-    // directions of the main-scope boundary exercise the dedicated CE gate.
-    for (int scenario = 0; scenario < 5; ++scenario) {
-        gl::tests::ProverFixture analyzer("Peano");
-        analyzer.ceFilteringActive = true;
-        gl::Memory& memory = analyzer.body;
-        enableFixtureCoreVariants(memory, "in");
-        enableFixtureCoreVariants(memory, "in2");
-        ((memory).isActive) = true;
-        ((memory).contradictionIndex) = 0;
-        analyzer.contradictionTable.emplace_back("(in[7,N])", false);
-        const gl::NameId main = gl::NameMap::MAIN_ID;
-        const gl::NameId branch = ((memory).nameMap).encodePush(main, "ce_gate_branch");
-        const std::string head = "(in[7,N])";
-        const gl::NameId positive = ((memory).nameMap).encode(head);
-        const gl::NameId negative = ((memory).nameMap).encode(gl::DefinitionExpansion::negate(head));
-        if (scenario != 1) {
-            ((memory).intKnownStatements).insert(
-                gl::StatementKey{negative, scenario == 2 ? branch : main},
-                gl::StatementFlags{true, false});
-        }
-        const int levels[] = {0};
-        gl::insertInternalStatement(((memory).sameIterationInternalMail), ((memory).nameMap),
-            gl::StrSpan(head), gl::StrSpan(((memory).nameMap).decode(scenario == 3 ? branch : main)),
-            levels, 1);
-        if (scenario == 4) {
-            ((memory).intEncodedStatements).push_back(gl::encodeExpression(
-                gl::EncodedExpression(head, "main"), ((memory).nameMap)));
-        }
-        ((memory).intToBeProved).assignSet(gl::packStatementKey(positive, main), nullptr, 0);
-        putClassesAt(memory, main, {{"a", "b"}});
-        pushDelta(memory, main, {"a", "b"});
-        const auto statements = ((memory).intEncodedStatements).size();
-        const auto changed = ((memory).changedClassesThisStep).size();
-        const auto mail = ((memory).sameIterationInternalMail).statements_.count();
-        for (int call = 0; call < 2; ++call) {
-            analyzer.logicBlockOperations.standardProcessing(memory, &((memory).mailIn),
-                ((memory).sameIterationInternalMail), ((memory).nextIterationInternalMail), 0);
-            ASSERT_EQ(analyzer.contradictionTable[0].successful, scenario == 0 || scenario == 4);
-            ASSERT_EQ(((memory).isActive), scenario != 0 && scenario != 4);
-            ASSERT_EQ(((memory).intEncodedStatements).size(), statements);
-            ASSERT_EQ(((memory).changedClassesThisStep).size(), changed);
-            ASSERT_EQ(((memory).sameIterationInternalMail).statements_.count(), mail);
-            ASSERT_EQ(((memory).nextIterationInternalMail).statements_.count(), 0);
-            ASSERT_EQ(((memory).intToBeProved).count(), 1);
-            ASSERT_EQ(((memory).ruleStagingArmDepth), 0);
-        }
-    }
-}
 
 TEST(equi_reshuffle, standard_processing_hypothesis_copy_is_applied_and_published) {
     for (bool postBurst : {false, true}) {
@@ -3594,7 +4581,7 @@ TEST(canonical_classes, run_overlay_holds_and_finds_runs) {
 // pass equal the runs written scope by scope in the same order.
 TEST(canonical_classes, refresh_one_pass_write_matches_scope_by_scope_writes) {
     const auto build = [](gl::tests::ProverFixture& ana) {
-        gl::Canonicalizer scopes(ana.parameters);
+        gl::Canonicalizer scopes(ana.parameters, ana.anchorInfo);
         gl::Memory& mb = ana.body;
         const auto root = gl::NameMap::MAIN_ID;
         putClassesAt(mb, root, {{"a", "z"}, {"m", "n"}});
@@ -3697,28 +4684,6 @@ TEST(canonical_classes, explicit_rebuild_preserves_local_pair_levels_and_ancesto
     const auto parent = ((mb).canonicalEquivalenceClassesMap).recordAt(
         ((mb).canonicalEquivalenceClassesMap).lookup(root), 0);
     ASSERT_TRUE(parent.intEqualityLevelsMap.at(pair) == std::set<int>({2}));
-}
-
-TEST(canonical_classes, facts_clone_and_cleanup_keep_both_sets_independent) {
-    gl::tests::ProverFixture ana(std::string("Peano"));
-    gl::Memory source;
-    const auto root = gl::NameMap::MAIN_ID;
-    const auto child = ((source).nameMap).encodePush(root, "canonical_child");
-    const auto sibling = ((source).nameMap).encodePush(root, "canonical_sibling");
-    putClassesAt(source, root, {{"a", "z"}});
-    putClassesAt(source, child, {{"b", "c"}});
-    ana.canonicalizer.initializeCanonicalScope(source, child);
-    ana.canonicalizer.initializeCanonicalScope(source, sibling);
-    gl::LbStore store{&gl::lbMemory(), sizeof(gl::Memory), alignof(gl::Memory)};
-    gl::Memory* clone = source.cloneFactsTemplate(store);
-    ASSERT_TRUE(canonicalClassNames(*clone, child) == canonicalClassNames(source, child));
-    ASSERT_EQ(((*(clone)).equivalenceClassesMap).runLen(((*(clone)).equivalenceClassesMap).lookup(child)), 1);
-    clone->wipeSubtree(child);
-    ASSERT_EQ(((*(clone)).canonicalEquivalenceClassesMap).lookup(child), 0);
-    ASSERT_EQ(((*(clone)).equivalenceClassesMap).lookup(child), 0);
-    ASSERT_TRUE(((*(clone)).canonicalEquivalenceClassesMap).lookup(sibling) != 0);
-    ASSERT_TRUE(((source).canonicalEquivalenceClassesMap).lookup(child) != 0);
-    store.destroy(clone);
 }
 
 TEST(canonical_classes, full_scope_chain_preserves_independent_components) {
@@ -4362,6 +5327,7 @@ TEST(canonical_classes, integration_replay_keeps_distinct_original_argument_grou
     const std::string signature = "(in3[u_6,u_9,pi_lev_1_0,u_5])";
     const std::string goal = "(existence90[u_9])";
     instruction.setMarkedGoal(gl::StrSpan(goal));
+    instruction.setGoal(gl::StrSpan(goal));
     instruction.commitEntity(gl::StrSpan("atomic",6),gl::StrSpan(signature),gl::StrSpan(),4,instruction.elemMark());
     ana.integrationProcessor.prepareIntegrationCore2(instruction,nullptr,0,mb,gl::StrSpan("main",4),gl::StrSpan());
     const auto key = gl::mintTemplateKey(((mb).templateInterner),((mb).nameMap),"(in3[u_6,u_10,marker,u_5])","main");
@@ -4863,17 +5829,17 @@ TEST(canonical_classes, late_parent_bridge_removes_rules_owned_by_the_old_child_
             gl::RejectedValidityBuckets buckets(&arena,&dirty);
             gl::PagedVector<int64_t> compactKeys(&arena,&dirty);
             gl::ColdHashSet<gl::BytesKeyStore> visited(&arena,&dirty);
-            gl::ColdHashSet<gl::PodKeyStore<int64_t>> drops(&arena,&dirty),removed(&arena,&dirty);
+            gl::ColdHashSet<gl::PodKeyStore<int64_t>> removed(&arena,&dirty);
             gl::TypedColdSet<int64_t> selected(&arena,&dirty),pending(&arena,&dirty);
-            gl::TypedColdMap<int64_t, uint8_t> pendingIntegration(&arena,&dirty);
+            gl::TypedColdMap<int64_t, int64_t> pendingIntegration(&arena,&dirty);
             selected.mint(oldKey);
             const auto cls=((mb).canonicalEquivalenceClassesMap).recordAt(((mb).canonicalEquivalenceClassesMap).lookup(child),0);
             ASSERT_TRUE(ana.compactRuleProcessor.applyEquivalenceClassToCompactImplications(cls,mb,gl::StrSpan(validity),buckets,
-                compactKeys,visited,drops,removed,pending,pendingIntegration,&selected)>0);
+                compactKeys,visited,removed,pending,pendingIntegration,&selected)>0);
             ASSERT_TRUE(pending.contains(oldKey));
             ASSERT_TRUE(pendingIntegration.empty());
             ASSERT_FALSE(gl::tests::CompactRuleProcessorFixture::compactExpandedHere(mb,gl::StrSpan(replacement),gl::StrSpan(validity)));
-            ana.compactRuleProcessor.finishCompactRemovals(mb,drops,removed,arena);
+            ana.compactRuleProcessor.finishCompactRemovals(mb,removed,arena);
             ASSERT_EQ(((mb).compactExpansions).lookup(oldKey),0);
             ana.compactRuleProcessor.installCanonicalCompacts(mb,pending,pendingIntegration);
             ASSERT_TRUE(pending.empty());
@@ -4882,12 +5848,13 @@ TEST(canonical_classes, late_parent_bridge_removes_rules_owned_by_the_old_child_
         ana.equivalenceProcessor.applyEquiClasses(mb);
         ASSERT_EQ(((mb).compactExpansions).lookup(oldKey),0);
         ASSERT_TRUE(gl::tests::CompactRuleProcessorFixture::compactExpandedHere(mb,gl::StrSpan(replacement),gl::StrSpan(validity)));
-        for (const auto* memory : {&((mb).overallHashMemory),&((mb).localHashMemory),&((mb).localHashMemoryDelta),&((mb).workingMemory)}) {
-            for(int32_t i=1;i<=((*(memory)).encodedMap).count();++i)
-                for(int32_t j=0;j<((*(memory)).encodedMap).runLen(i);++j)
-                    ASSERT_TRUE(((*(memory)).encodedMap).recordAt(i,j).originalImplicationId!=ruleId);
-            ASSERT_FALSE(((*(memory)).ownerlessPending));
+        for (const int32_t pool : {gl::JoinRuleStore::kPoolAll,gl::JoinRuleStore::kPoolLocal,
+                gl::JoinRuleStore::kPoolNewLocal,gl::JoinRuleStore::kPoolMailed}) {
+            ASSERT_FALSE(poolHoldsRuleOf(((mb).joinRules),pool,ruleId));
         }
+        ASSERT_FALSE(((mb).overallHashMemory).ownerlessPending);
+        ASSERT_FALSE(((mb).lbMemory).localPremisePatternsOwnerlessPending);
+        ASSERT_FALSE(((mb).lbMemory).localDeltaPremisePatternsOwnerlessPending);
     }
 }
 
@@ -4895,6 +5862,8 @@ TEST(canonical_classes, late_parent_bridge_removes_rules_owned_by_the_old_child_
 // arguments (D-503): the old rule and carrier
 // leave through the integration route, the canonical compact K* is installed
 // with `K* <- equality1 <- K + (=[from,to])`, and it is never a statement.
+// K*'s rule serves the goal the old rule served, whose own entry leaves with
+// it (D-777).
 TEST(canonical_classes, integration_carrier_reformed_after_a_merge) {
     gl::tests::ProverFixture ana(std::string("Peano"));
     ana.parameters.trackHistory = true;
@@ -4921,18 +5890,20 @@ TEST(canonical_classes, integration_carrier_reformed_after_a_merge) {
     const gl::ScratchString compact = ana.integrationBuilder.fillIntegrationCompactScratch(arena,
         gl::StrSpan(entity->integrationImplications[0].compact), owners.data(), static_cast<int32_t>(owners.size()));
     const std::string carrier = gl::DefinitionExpansion::removeUPrefixFromArguments(gl::StrSpan(compact).toStdString());
+    const std::string originalGoal = "(served[x])";
     {
         gl::StrSpan premises[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
         int32_t premiseN = 0;
         gl::StrSpan head;
         ASSERT_TRUE(ana.compactRuleProcessor.installIntegrationCompact(mb, gl::StrSpan(compact), gl::StrSpan(validity),
-            gl::OriginTag::reformulationForIntegrationBound, nullptr, 0, arena, premises,
+            gl::StrSpan(originalGoal), gl::OriginTag::reformulationForIntegrationBound, nullptr, 0, arena, premises,
             gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head));
     }
     const int64_t oldKey = gl::packStatementKey(((mb).nameMap).lookup(carrier), root);
     const auto oldRecord = ((mb).compactExpansions).recordAt(((mb).compactExpansions).lookup(oldKey), 0);
     const int32_t oldRule = ((mb).ruleInterner).lookup(((mb).lbStateInterner).decodeView(oldRecord.implTextId));
     ASSERT_TRUE(oldRule != 0);
+    ASSERT_TRUE(((mb).lbMemory).integrationRuleGoals.contains(gl::packRuleOwner(oldRule, root)));
 
     // Merge the compact's first two distinct arguments.
     const std::vector<std::string> args = ce::getArgs(carrier);
@@ -4980,12 +5951,19 @@ TEST(canonical_classes, integration_carrier_reformed_after_a_merge) {
         for (const auto& dep : line.second) citesCarrier = citesCarrier || dep.original == carrier;
     }
     ASSERT_TRUE(citesCarrier);
-    for (const auto* memory : {&((mb).overallHashMemory),&((mb).localHashMemory),&((mb).localHashMemoryDelta)}) {
-        for (int32_t i = 1; i <= ((*(memory)).encodedMap).count(); ++i)
-            for (int32_t j = 0; j < ((*(memory)).encodedMap).runLen(i); ++j)
-                ASSERT_TRUE(((*(memory)).encodedMap).recordAt(i, j).originalImplicationId != oldRule);
-        ASSERT_FALSE(((*(memory)).ownerlessPending));
+    for (const int32_t pool : {gl::JoinRuleStore::kPoolAll, gl::JoinRuleStore::kPoolLocal,
+            gl::JoinRuleStore::kPoolNewLocal}) {
+        ASSERT_FALSE(poolHoldsRuleOf(((mb).joinRules), pool, oldRule));
     }
+    ASSERT_FALSE(((mb).overallHashMemory).ownerlessPending);
+    ASSERT_FALSE(((mb).lbMemory).localPremisePatternsOwnerlessPending);
+    ASSERT_FALSE(((mb).lbMemory).localDeltaPremisePatternsOwnerlessPending);
+    // K*'s rule serves the old rule's goal; the old rule's entry left with it.
+    const int64_t newKey = gl::packStatementKey(((mb).nameMap).lookup(kstar), root);
+    const int32_t servedId = gl::CompactRuleProcessor::integrationCarrierGoal(mb, newKey);
+    ASSERT_EQ(((mb).valueInterner).decodeView(servedId).toStdString(), originalGoal);
+    ASSERT_FALSE(((mb).lbMemory).integrationRuleGoals.contains(gl::packRuleOwner(oldRule, root)));
+    ASSERT_EQ(((mb).lbMemory).integrationRuleGoals.count(), 1);
 }
 
 TEST(canonical_classes, inherited_watch_selection_uses_complete_members_and_stays_indexed) {
@@ -5230,6 +6208,206 @@ TEST(canonical_classes, known_version_settles_a_uniquely_definable_missing_premi
     ASSERT_FALSE(settles("(unconfigured[a,d,marker])", {"a", "d"}, "main"));
     putClassesAt(mb, root, {{"d", "z"}});
     ASSERT_TRUE(settles("(in3[a,z,marker,op])", {"a", "op", "z"}, "main"));
+}
+
+// A known statement names an existence witness's value when it fills a
+// position the element's other arguments determine — a result position the
+// configuration lists as uniquely definable (in3's third argument in Peano)
+// or an input of an operator the batch declares cancellative (+, anchor
+// position 4) — and every element holds for that value at the scope or an
+// ancestor, arguments compared by class; an undeclared operator's input, a
+// missing element, a version only at a child, an anchor fact (every argument
+// an anchor argument), a negated element, a repeated token and a nested
+// element do not (D-680).
+TEST(canonical_classes, known_statement_names_an_existence_witness_value) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = false;
+    auto& mb = ana.body;
+    mb.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+    const auto root = gl::NameMap::MAIN_ID;
+    const auto child = mb.nameMap.encodePush(root, "known_child");
+    const auto know = [&](const std::string& statement, gl::NameId scope) {
+        gl::upsertStatementKey(mb.intKnownStatements,
+            gl::packStatementKey(mb.nameMap.encode(statement), scope), true, false);
+    };
+    const auto named = [&](const std::vector<std::string>& elements, gl::NameId scope) {
+        std::vector<gl::StrSpan> spans;
+        for (const std::string& element : elements) spans.emplace_back(element);
+        return ana.admissionMemory.witnessValueKnownAtScope(mb, gl::StrSpan("tok"), spans.data(),
+            static_cast<int32_t>(spans.size()), scope);
+    };
+    const std::vector<std::string> sum = { "(in[tok,1])", "(in3[7,8,tok,4])" };
+    // The result 7 + 8 = 9: its statement alone is not enough, every element
+    // must hold for 9; a version known only at a child serves the child.
+    ASSERT_FALSE(named(sum, root));
+    know("(in3[7,8,9,4])", child);
+    know("(in[9,1])", child);
+    ASSERT_FALSE(named(sum, root));
+    ASSERT_TRUE(named(sum, child));
+    know("(in3[7,8,9,4])", root);
+    ASSERT_FALSE(named(sum, root));
+    know("(in[9,1])", root);
+    ASSERT_TRUE(named(sum, root));
+    // Arguments are compared by class: 7 + 12 = ? finds 7 + 10 = 11 once
+    // 10 and 12 are one class.
+    know("(in3[7,10,11,4])", root);
+    know("(in[11,1])", root);
+    const std::vector<std::string> classSum = { "(in[tok,1])", "(in3[7,12,tok,4])" };
+    ASSERT_FALSE(named(classSum, root));
+    putClassesAt(mb, root, {{"10", "12"}});
+    ASSERT_TRUE(named(classSum, root));
+    // The summand of 7 + ? = 9 is named by 7 + 8 = 9 only when + is declared
+    // cancellative; a product's input never is here.
+    know("(in[8,1])", root);
+    const std::vector<std::string> summand = { "(in[tok,1])", "(in3[7,tok,9,4])" };
+    ASSERT_FALSE(named(summand, root));
+    ana.parameters.cancellativeAnchorPositions[0] = 4;
+    ana.parameters.cancellativeAnchorPositionCount = 1;
+    ASSERT_TRUE(named(summand, root));
+    know("(in3[7,8,9,5])", root);
+    ASSERT_FALSE(named({ "(in[tok,1])", "(in3[7,tok,9,5])" }, root));
+    // An anchor fact names no value: s(0) = 1 (in2[2,6,3], every argument an
+    // anchor argument) leaves "s(0) exists" to its witness; a version with a
+    // name outside the anchor's names it.
+    know("(in2[2,6,3])", root);
+    know("(in[6,1])", root);
+    const std::vector<std::string> successor = { "(in[tok,1])", "(in2[2,tok,3])" };
+    ASSERT_FALSE(named(successor, root));
+    know("(in2[2,11,3])", root);
+    ASSERT_TRUE(named(successor, root));
+    // Shapes that decide nothing: a negated element, a repeated token, a
+    // nested element, no determined position.
+    ASSERT_FALSE(named({ "(in[tok,1])", "!(in3[7,8,tok,4])" }, root));
+    ASSERT_FALSE(named({ "(in[tok,1])", "(in3[tok,tok,9,4])" }, root));
+    ASSERT_FALSE(named({ "(in3[7,8,tok,4])", "(>[x](in[x,1])(in3[tok,x,9,4]))" }, root));
+    ASSERT_FALSE(named({ "(in[tok,1])" }, root));
+}
+
+// A known statement that holds an element with the two inputs of a
+// commutative operator exchanged names a witness's value only while the
+// operator's law is in force (`ProverParameters::commutativeLawPositions`):
+// the result of 8 + 7 from 7 + 8 = 9 and of 8 * 7 from 7 * 8 = 9, an element
+// confirmed in the other order, the summand of ? + 7 = 9 with + also
+// cancellative, arguments compared by class. An empty law list, an operator
+// not in the list, a product's input, an anchor fact in the other order and
+// a statement known only at a child do not
+// (D-804).
+TEST(canonical_classes, known_statement_with_exchanged_inputs_names_a_witness_value) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = false;
+    auto& mb = ana.body;
+    mb.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+    const auto root = gl::NameMap::MAIN_ID;
+    const auto child = mb.nameMap.encodePush(root, "known_child");
+    const auto know = [&](const std::string& statement, gl::NameId scope) {
+        gl::upsertStatementKey(mb.intKnownStatements,
+            gl::packStatementKey(mb.nameMap.encode(statement), scope), true, false);
+    };
+    const auto named = [&](const std::vector<std::string>& elements, gl::NameId scope) {
+        std::vector<gl::StrSpan> spans;
+        for (const std::string& element : elements) spans.emplace_back(element);
+        return ana.admissionMemory.witnessValueKnownAtScope(mb, gl::StrSpan("tok"), spans.data(),
+            static_cast<int32_t>(spans.size()), scope);
+    };
+    // + and * are declared commutative, + cancellative; the laws in force
+    // are set per case.
+    ana.parameters.commutativeAnchorPositions[0] = 4;
+    ana.parameters.commutativeAnchorPositions[1] = 5;
+    ana.parameters.commutativeAnchorPositionCount = 2;
+    ana.parameters.cancellativeAnchorPositions[0] = 4;
+    ana.parameters.cancellativeAnchorPositionCount = 1;
+    const auto lawsInForce = [&](const std::vector<int16_t>& positions) {
+        for (std::size_t i = 0; i < positions.size(); ++i)
+            ana.parameters.commutativeLawPositions[i] = positions[i];
+        ana.parameters.commutativeLawPositionCount = static_cast<int32_t>(positions.size());
+    };
+    know("(in3[7,8,9,4])", root);
+    know("(in3[7,8,9,5])", root);
+    know("(in[9,1])", root);
+    know("(in[8,1])", root);
+    const std::vector<std::string> sum = { "(in[tok,1])", "(in3[8,7,tok,4])" };
+    const std::vector<std::string> product = { "(in[tok,1])", "(in3[8,7,tok,5])" };
+    const std::vector<std::string> confirmed = { "(in3[7,8,tok,4])", "(in3[8,7,tok,4])" };
+    const std::vector<std::string> summand = { "(in[tok,1])", "(in3[tok,7,9,4])" };
+    // No law in force: only the order as written counts.
+    lawsInForce({});
+    ASSERT_FALSE(named(sum, root));
+    ASSERT_FALSE(named(product, root));
+    ASSERT_FALSE(named(confirmed, root));
+    ASSERT_FALSE(named(summand, root));
+    // Only the product's law in force.
+    lawsInForce({5});
+    ASSERT_FALSE(named(sum, root));
+    ASSERT_TRUE(named(product, root));
+    // Both laws: the result of 8 + 7, the element 8 + 7 = 9 confirmed by
+    // 7 + 8 = 9 (step 4), the summand 8 of ? + 7 = 9 read from 7 + 8 = 9.
+    lawsInForce({4, 5});
+    ASSERT_TRUE(named(sum, root));
+    ASSERT_TRUE(named(confirmed, root));
+    ASSERT_TRUE(named(summand, root));
+    // A product's input determines nothing, whatever the law.
+    ASSERT_FALSE(named({ "(in[tok,1])", "(in3[tok,7,9,5])" }, root));
+    // An anchor fact names no value in the other order either: 0 + 1 = 1
+    // (in3[2,6,6,4], every argument an anchor argument) leaves 1 + 0 to its
+    // witness; a version with a name outside the anchor's names it.
+    know("(in3[2,6,6,4])", root);
+    know("(in[6,1])", root);
+    const std::vector<std::string> anchorSum = { "(in[tok,1])", "(in3[6,2,tok,4])" };
+    ASSERT_FALSE(named(anchorSum, root));
+    know("(in3[2,6,13,4])", root);
+    know("(in[13,1])", root);
+    ASSERT_TRUE(named(anchorSum, root));
+    // A statement known only at a child serves the child.
+    know("(in3[14,15,16,4])", child);
+    know("(in[16,1])", child);
+    const std::vector<std::string> childSum = { "(in[tok,1])", "(in3[15,14,tok,4])" };
+    ASSERT_FALSE(named(childSum, root));
+    ASSERT_TRUE(named(childSum, child));
+    // Arguments are compared by class: 12 + 7 = ? finds 7 + 10 = 11 once 10
+    // and 12 are one class.
+    know("(in3[7,10,11,4])", root);
+    know("(in[11,1])", root);
+    const std::vector<std::string> classSum = { "(in[tok,1])", "(in3[12,7,tok,4])" };
+    ASSERT_FALSE(named(classSum, root));
+    putClassesAt(mb, root, {{"10", "12"}});
+    ASSERT_TRUE(named(classSum, root));
+}
+
+// Only atoms of the core the commutative law states (in3,
+// `ce::kCommutativeLawCore`) are read with exchanged inputs. residual[n,m,p,+]
+// has the same shape (two inputs, the operation + in its last slot, a
+// uniquely definable result) but no law, so the known residual[12,11,13,4]
+// does not name the value of residual[11,12,?,4]; read as written it names
+// the value of residual[12,11,?,4], and the in3 twin is read exchanged
+// (D-804).
+TEST(canonical_classes, exchanged_inputs_are_read_for_the_law_core_only) {
+    gl::tests::ProverFixture ana(std::string("FTA"));
+    ana.parameters.trackHistory = false;
+    auto& mb = ana.body;
+    mb.setExprKey("(" + ana.anchorInfo.name + "[1,2,3,4,5,6,7,8])");
+    const auto root = gl::NameMap::MAIN_ID;
+    const auto know = [&](const std::string& statement) {
+        gl::upsertStatementKey(mb.intKnownStatements,
+            gl::packStatementKey(mb.nameMap.encode(statement), root), true, false);
+    };
+    const auto named = [&](const std::vector<std::string>& elements) {
+        std::vector<gl::StrSpan> spans;
+        for (const std::string& element : elements) spans.emplace_back(element);
+        return ana.admissionMemory.witnessValueKnownAtScope(mb, gl::StrSpan("tok"), spans.data(),
+            static_cast<int32_t>(spans.size()), root);
+    };
+    ASSERT_TRUE(ana.definitions.coreConfig(gl::StrSpan("residual")) != nullptr);
+    ana.parameters.commutativeAnchorPositions[0] = 4;
+    ana.parameters.commutativeAnchorPositions[1] = 5;
+    ana.parameters.commutativeAnchorPositionCount = 2;
+    ana.parameters.commutativeLawPositions[0] = 4;
+    ana.parameters.commutativeLawPositions[1] = 5;
+    ana.parameters.commutativeLawPositionCount = 2;
+    know("(residual[12,11,13,4])");
+    know("(in3[12,11,14,4])");
+    ASSERT_FALSE(named({ "(residual[11,12,tok,4])" }));
+    ASSERT_TRUE(named({ "(residual[12,11,tok,4])" }));
+    ASSERT_TRUE(named({ "(in3[11,12,tok,4])" }));
 }
 
 // The vacuous-truth branch of an induction block closes the first main goal
@@ -6049,6 +7227,70 @@ TEST(watch_ledger, indexed_selection_preserves_run_and_lexical_mint_order) {
     ASSERT_TRUE(((memory).lbMemory).canonicalUses.watches.contains(gl::packStatementKey(original, root)));
 }
 
+// canonicalFormAtScope with the door's known-form refusal: a canonical text
+// known at a strict ancestor returns its id before any equality evidence is
+// built, the caller's level run untouched; an unknown canonical text, one never
+// interned, one known only at a sibling scope, and a caller that does not ask
+// for the refusal collect the complete evidence.
+TEST(canonical_classes, a_known_deposit_skips_only_its_unused_equality_evidence) {
+    gl::tests::ProverFixture analyzer("Peano");
+    auto& memory = analyzer.body;
+    const auto root = gl::NameMap::MAIN_ID;
+    const auto child = memory.nameMap.encodePush(root, "case");
+    addCanonicalFixtureEquality(analyzer, memory, root, "(=[a,c])", 7);
+    analyzer.canonicalizer.initializeCanonicalScope(memory, child);
+    const auto canonicalId = memory.nameMap.encode("(p[a])");
+    auto& strings = gl::scratchArenas().forSlot(0);
+    gl::ScratchScope frame(strings);
+    int levels[16] = {2};
+    int32_t count = 1;
+    const std::string scope = memory.nameMap.decode(child);
+    const auto rewrite = [&](const char* statement, bool rejectKnown) {
+        return analyzer.canonicalizer.canonicalFormAtScope(gl::StrSpan(statement), gl::StrSpan(scope),
+            memory, strings, levels, count, 16, false, true, true, rejectKnown);
+    };
+
+    const auto fresh = rewrite("(p[c])", true);
+    ASSERT_TRUE(fresh.changed);
+    ASSERT_EQ(fresh.knownDeposit, 0);
+    ASSERT_EQ(fresh.eqN, 1);
+    ASSERT_TRUE(std::find(levels, levels + count, 7) != levels + count);
+
+    count = 1;
+    levels[0] = 2;
+    const auto neverInterned = rewrite("(q[c])", true);
+    ASSERT_TRUE(neverInterned.changed);
+    ASSERT_EQ(memory.nameMap.lookup("(q[a])"), 0);
+    ASSERT_EQ(neverInterned.knownDeposit, 0);
+    ASSERT_EQ(neverInterned.eqN, 1);
+
+    const auto sibling = memory.nameMap.encodePush(root, "other_case");
+    memory.intKnownStatements.upsert(gl::StatementKey{canonicalId, sibling}, gl::StatementFlags{true, false});
+    count = 1;
+    levels[0] = 2;
+    const auto siblingKnown = rewrite("(p[c])", true);
+    ASSERT_TRUE(siblingKnown.changed);
+    ASSERT_EQ(siblingKnown.knownDeposit, 0);
+    ASSERT_EQ(siblingKnown.eqN, 1);
+    ASSERT_TRUE(std::find(levels, levels + count, 7) != levels + count);
+
+    memory.intKnownStatements.upsert(gl::StatementKey{canonicalId, root}, gl::StatementFlags{true, false});
+    count = 1;
+    levels[0] = 2;
+    const auto duplicate = rewrite("(p[c])", true);
+    ASSERT_TRUE(duplicate.changed);
+    ASSERT_TRUE(gl::equalSpans(duplicate.text, gl::StrSpan("(p[a])")));
+    ASSERT_EQ(duplicate.knownDeposit, canonicalId);
+    ASSERT_EQ(duplicate.eqN, 0);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(levels[0], 2);
+
+    const auto required = rewrite("(p[c])", false);
+    ASSERT_EQ(required.knownDeposit, 0);
+    ASSERT_EQ(required.eqN, 1);
+    ASSERT_TRUE(std::find(levels, levels + count, 7) != levels + count);
+}
+
 TEST(canonical_classes, stable_representative_growth_updates_new_alias_without_invalidating_old_goal) {
     gl::tests::ProverFixture analyzer("Peano");
     analyzer.parameters.trackHistory = false;
@@ -6816,6 +8058,38 @@ TEST(canonical_classes, reflexive_equality_joins_an_existing_class) {
     ASSERT_TRUE(applicationClassNames(mb, child, 0) == pair);
 }
 
+// registerReflexiveWitness — the one row `x = x` a join batch's block may hold
+// (beside a `!(=[x,x])` or a goal `x = x`, D-866) keeps
+// its level row, has no history line and takes no part in the classes: a name
+// no class holds founds none, and a class that holds the name is unchanged.
+TEST(canonical_classes, reflexive_witness_keeps_its_row_and_leaves_the_classes) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.inference_engine = gl::InferenceEngine::join;
+    gl::Memory& mb = ana.body;
+    const auto root = gl::NameMap::MAIN_ID;
+    const auto deltas = mb.changedClassesThisStep.size();
+    ana.equivalenceProcessor.registerReflexiveWitness(mb, gl::StrSpan("a", 1));
+    ASSERT_EQ(mb.equivalenceClassesMap.lookup(root), 0);
+    ASSERT_EQ(mb.changedClassesThisStep.size(), deltas);
+    ASSERT_TRUE(gl::lookupStatementLevels(mb.intStatementLevelsMap, mb.nameMap,
+        std::string("(=[a,a])"), std::string("main")) != 0);
+    int64_t key = 0;
+    ASSERT_FALSE(gl::lookupOriginKey(mb.originInterner, std::string("(=[a,a])"), std::string("main"), key));
+
+    addCanonicalFixtureEquality(ana, mb, root, "(=[a,b])", 1);
+    ASSERT_EQ(mb.equivalenceClassesMap.runLen(mb.equivalenceClassesMap.lookup(root)), 1);
+    const std::set<std::string> pair{"a", "b"};
+    ASSERT_TRUE(applicationClassNames(mb, root, 0) == pair);
+    const auto afterPair = mb.changedClassesThisStep.size();
+    ana.equivalenceProcessor.registerReflexiveWitness(mb, gl::StrSpan("b", 1));
+    ASSERT_EQ(mb.equivalenceClassesMap.runLen(mb.equivalenceClassesMap.lookup(root)), 1);
+    ASSERT_TRUE(applicationClassNames(mb, root, 0) == pair);
+    ASSERT_EQ(mb.changedClassesThisStep.size(), afterPair);
+    ASSERT_TRUE(gl::lookupStatementLevels(mb.intStatementLevelsMap, mb.nameMap,
+        std::string("(=[b,b])"), std::string("main")) != 0);
+}
+
 // Every class write-back asserts two or more members. Run manually with
 // GL_TEST_ONE_MEMBER_CLASS set: storing a one-member class must abort.
 TEST(canonical_classes, one_member_class_write_back_assertion_probe) {
@@ -6878,8 +8152,17 @@ TEST(equi_reshuffle, subtree_wipe_keeps_late_repeated_argument_facts_due) {
     }
     // Establish the old processed prefix and an already eligible premise core.
     ana.equivalenceProcessor.applyEquiClasses(mb);
-    ASSERT_TRUE(mb.lbMemory.appliedPremiseCorePairs.lookup(
-        gl::packInt32Pair(mb.nameMap.lookup("in2"), 0)) != 0);
+    {
+        // Coverage is recorded under the core's premise-pattern stamp.
+        gl::DirtyState stampDirty = gl::DirtyState::Clean;
+        gl::ScratchArena& stampArena = gl::genScratchArenas().forSlot(0);
+        gl::ColdHashSet<gl::PodKeyStore<int64_t>> cores(&stampArena, &stampDirty);
+        gl::PagedVector<int64_t> sums(&stampArena, &stampDirty);
+        int64_t all = 0;
+        gl::premisePatternStampsInto(mb, cores, sums, all);
+        ASSERT_TRUE(mb.lbMemory.appliedPremiseCorePairs.lookup(gl::premisePatternStampOf(
+            gl::packInt32Pair(mb.nameMap.lookup("in2"), 0), cores, sums, all)) != 0);
+    }
     mb.wipeSubtree(child);
     ASSERT_EQ(mb.intEncodedStatements.size(), 0);
     const int levels[] = {0};
@@ -6888,4 +8171,158 @@ TEST(equi_reshuffle, subtree_wipe_keeps_late_repeated_argument_facts_due) {
     ASSERT_TRUE(knownAt(mb, "(in2[x,P,G])", main));
     ASSERT_TRUE(knownAt(mb, "(in2[x,G,P])", main));
     ASSERT_TRUE(knownAt(mb, "(in2[x,P,P])", main));
+}
+
+TEST(equi_reshuffle, apply_equi_classes_goal_in_a_fence_scope_leaves_to_its_root) {
+    // An equality rewrite whose product inside an `_if_` scope or an
+    // induction scope is an open goal of `main` registers the goal at `main`
+    // as well, with the raw-only `induction scope` row citing the product, as
+    // the statement door does (D-519, D-723); without the goal
+    // the product stays in the fence scope.
+    for (const char* payload : { "if_(in2[b,c,s])", "is_(in3[2,3,marker,4])_it_0_lev_2_7" })
+    for (const bool goal : { true, false }) {
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        gl::Memory& mb = ana.body;
+        enableFixtureCoreVariants(mb, "in");
+        enableFixtureCoreVariants(mb, "in2");
+        ((mb).isActive) = true;
+        ((mb).level) = 0;  // the commit's max-level gate compares against this
+        ana.parameters.trackHistory = true;
+        const gl::NameId firedId = ((mb).nameMap).encodePush(gl::NameMap::MAIN_ID, payload);
+        const std::string fired = ((mb).nameMap).decode(firedId);
+        const std::string mainNs = "main";
+        const std::string product = "(in[a,N])";
+        if (goal) {
+            const gl::NameId goalId = ((mb).nameMap).encode(product);
+            ((mb).intToBeProved).assignSet(gl::packStatementKey(goalId, gl::NameMap::MAIN_ID), nullptr, 0);
+        }
+
+        gl::DirtyState outDirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> out(
+            &gl::genScratchArenas().forSlot(0), &outDirty);
+        const int lv[1] = { 0 };
+        const gl::TransientOrigin noOrigin{};
+        const gl::TransientOrigin eqOrigin{ true, gl::OriginTag::broadcast,
+                                            nullptr, 0 };
+        ana.statementMemory.addStatement(gl::StrSpan(std::string("(in[c,N])")), mb, true, lv, 1,
+                         noOrigin, gl::StrSpan(fired), out);
+        out.clear();
+        ana.statementMemory.addStatement(gl::StrSpan(std::string("(=[a,c])")), mb, true, lv, 1,
+                         eqOrigin, gl::StrSpan(mainNs), out);
+
+        ana.equivalenceProcessor.applyEquiClasses(mb);
+
+        ASSERT_TRUE(gl::lookupStatementLevels(((mb).intStatementLevelsMap), ((mb).nameMap),
+            gl::StrSpan(product), gl::StrSpan(fired)) != 0);
+        const bool atMain = gl::lookupStatementLevels(((mb).intStatementLevelsMap), ((mb).nameMap),
+            gl::StrSpan(product), gl::StrSpan(mainNs)) != 0;
+        ASSERT_TRUE(atMain == goal);
+        if (!goal) continue;
+        int64_t pk = 0;
+        ASSERT_TRUE(gl::lookupOriginKey(((mb).originInterner), product, mainNs, pk));
+        bool exitRow = false;
+        for (const gl::IdOrigin& o : ((mb).exprOriginMap).recordsAt(((mb).exprOriginMap).lookup(pk))) {
+            const auto line = gl::decodeOrigin(o, ((mb).originInterner));
+            if (line.first != "induction scope") continue;
+            ASSERT_TRUE(line.second.size() == 1);
+            ASSERT_TRUE(line.second[0].original == product);
+            ASSERT_TRUE(line.second[0].validityName == fired);
+            exitRow = true;
+        }
+        ASSERT_TRUE(exitRow);
+    }
+}
+
+// insertFresh on a live record whose pair is absent leaves the store exactly
+// as insert does: the same lists in both directions and the same revisions.
+TEST(equi_reshuffle, canonical_dependency_edges_insert_fresh_matches_insert) {
+    gl::Memory memory;
+    gl::DirtyState dirtyA = gl::DirtyState::Clean, dirtyB = gl::DirtyState::Clean;
+    gl::CanonicalDependencyEdges a(&((memory).lbMemory).manager, &dirtyA);
+    gl::CanonicalDependencyEdges b(&((memory).lbMemory).manager, &dirtyB);
+    int32_t revisionA = 0, revisionB = 0;
+    const int64_t tokens[] = { 11, 12, 11, 13, 12, 11, 14 };
+    for (int64_t record = 1; record <= 3; ++record) {
+        const int32_t id = b.markRecord(record);
+        ASSERT_TRUE(b.recordHasNoEdges(id));
+        std::set<int64_t> seen;
+        for (const int64_t t : tokens) {
+            const int64_t token = t + 100 * record % 7;
+            a.insert(token, record, revisionA);
+            if (seen.insert(token).second) b.insertFresh(token, id, revisionB);
+        }
+        ASSERT_FALSE(b.recordHasNoEdges(id));
+    }
+    ASSERT_EQ(revisionA, revisionB);
+    ASSERT_EQ(a.size(), b.size());
+    for (int64_t record = 1; record <= 3; ++record) {
+        std::vector<std::pair<int64_t, int32_t>> left, right;
+        a.forEachWhile<false>(record, [&](int64_t token, int32_t r) { left.push_back({ token, r }); return true; });
+        b.forEachWhile<false>(record, [&](int64_t token, int32_t r) { right.push_back({ token, r }); return true; });
+        ASSERT_TRUE(left == right);
+    }
+    for (int64_t token = 0; token < 120; ++token) {
+        std::vector<std::pair<int64_t, int32_t>> left, right;
+        a.forEachWhile<true>(token, [&](int64_t record, int32_t r) { left.push_back({ record, r }); return true; });
+        b.forEachWhile<true>(token, [&](int64_t record, int32_t r) { right.push_back({ record, r }); return true; });
+        ASSERT_TRUE(left == right);
+    }
+}
+
+// A synchronize visit that adds repeated tokens (the fresh-record path)
+// indexes exactly what remember plus add index, for new and for changed
+// records.
+TEST(equi_reshuffle, canonical_use_index_fresh_visit_matches_add) {
+    gl::Memory memory;
+    gl::CanonicalUseIndex index(&((memory).lbMemory).manager);
+    gl::CanonicalUseIndex reference(&((memory).lbMemory).manager);
+    gl::LbArena scratch(&gl::staticMemory());
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::ColdHashSet<gl::PodKeyStore<int64_t>> source(&((memory).lbMemory).manager, &dirty);
+    const std::string names[] = { "a", "b", "u_a", "c" };
+    int round = 0;
+    const auto tokensOf = [&](int64_t record) {
+        std::vector<std::string> out;
+        for (int i = 0; i < 9; ++i) out.push_back(names[(record * 3 + i * (round + 1)) % 4]);
+        return out;
+    };
+    const auto visit = [&](int64_t key) {
+        const gl::NameId scope = static_cast<gl::NameId>(static_cast<uint64_t>(key));
+        index.remember(key);
+        for (const auto& name : tokensOf(key)) index.add(key, scope, gl::StrSpan(name.data(), static_cast<int32_t>(name.size())));
+    };
+    const auto mirror = [&](int64_t key) {
+        const gl::NameId scope = static_cast<gl::NameId>(static_cast<uint64_t>(key));
+        reference.remember(key);
+        for (const auto& name : tokensOf(key)) reference.add(key, scope, gl::StrSpan(name.data(), static_cast<int32_t>(name.size())));
+    };
+    const auto compare = [&]() {
+        for (gl::NameId scope = 1; scope <= 2; ++scope)
+            for (const auto& name : names) {
+                const gl::StrSpan key(name.data(), static_cast<int32_t>(name.size()));
+                std::vector<int64_t> left, right;
+                index.forEach(scope, key, [&](int64_t r) { left.push_back(r); });
+                reference.forEach(scope, key, [&](int64_t r) { right.push_back(r); });
+                ASSERT_TRUE(left == right);
+                left.clear(); right.clear();
+                index.select(scope, key, round, [&](int64_t r) { left.push_back(r); });
+                reference.select(scope, key, round, [&](int64_t r) { right.push_back(r); });
+                ASSERT_TRUE(left == right);
+            }
+    };
+    for (int32_t r = 1; r <= 4; ++r) {
+        const int64_t key = gl::packInt32Pair(r, 1 + r % 2);
+        source.mint(key);
+        mirror(key);
+    }
+    index.synchronize(source, scratch, visit);
+    compare();
+    round = 1;
+    const int64_t changedKey = gl::packInt32Pair(2, 1);
+    index.changed(changedKey);
+    reference.erase(changedKey, scratch);
+    mirror(changedKey);
+    index.synchronize(source, scratch, visit);
+    for (int32_t r = 1; r <= 4; ++r) ASSERT_EQ(index.contains(gl::packInt32Pair(r, 1 + r % 2)), true);
+    compare();
 }

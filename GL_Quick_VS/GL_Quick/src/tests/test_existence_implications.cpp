@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @brief Unit tests for the existence-implication compacts
 ///        (D-310): the two rules a negated
@@ -41,6 +24,7 @@
 #include "compiled_definition_fixture.hpp"
 
 #include "../prover.hpp"
+#include "../inference/join_firing.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -71,6 +55,41 @@ TEST(contraposition, all_covering_combinations_preserve_defining_elements) {
     const auto count = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).size();
     ea.supportingRuleCompiler.compileContrapositionFamilies();
     ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).size(), count);
+}
+
+TEST(contraposition, supporting_families_prepare_what_a_compile_minted) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string conjunction = ea.structuralCompiler.compileExpression(
+        "(&(>[x,y](in2[x,y,f])(in[x,A]))(&(>[x,y](in2[x,y,f])(in[y,B]))(>[x,y](in2[x,y,f])(in2[x,y,g]))))");
+    const std::string existence = ea.structuralCompiler.compileExpression("!(>[x](in[x,a])!(in2[b,x,c]))");
+    const std::string owner = gl::extractExpressionUniversalSpan(gl::StrSpan(conjunction)).toStdString();
+    const std::string package = gl::extractExpressionUniversalSpan(gl::StrSpan(existence)).toStdString();
+    auto& entries = gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions);
+    // The conjunction is new: the compile mints it without preparing it.
+    ASSERT_FALSE(entries.at(owner).contrapositionPrepared);
+    // The existence is an entry the fixture's registry already prepared; its
+    // package is reset to the state a fresh mint leaves.
+    ASSERT_EQ(entries.at(package).category, std::string("existence"));
+    ASSERT_TRUE(entries.at(package).shotsPrepared);
+    const std::size_t shots = entries.at(package).shots.size();
+    entries.at(package).shotsPrepared = false;
+    entries.at(package).shotBinders.clear();
+    entries.at(package).shotPlaceholders.clear();
+    entries.at(package).shots.clear();
+    ea.structuralCompiler.compileSupportingFamilies();
+    ASSERT_TRUE(entries.at(owner).contrapositionPrepared);
+    ASSERT_EQ(entries.at(owner).contrapositives.size(), std::size_t(5));
+    ASSERT_TRUE(entries.at(package).shotsPrepared);
+    ASSERT_EQ(entries.at(package).shots.size(), shots);
+    for (const auto& [name, entity] : entries) {
+        if (!entity.contrapositionAuxiliary && (entity.category == "and" || entity.category == "implication"))
+            ASSERT_TRUE(entity.contrapositionPrepared);
+        if (entity.category == "existence") ASSERT_TRUE(entity.shotsPrepared);
+    }
+    // Everything is prepared: a second call mints nothing.
+    const auto count = entries.size();
+    ea.structuralCompiler.compileSupportingFamilies();
+    ASSERT_EQ(entries.size(), count);
 }
 
 TEST(contraposition, excludes_negative_typing_body_rule_only) {
@@ -407,7 +426,7 @@ TEST(existence_implications, constructor_loads_only_the_binary_it_is_given) {
 
     // Given the file: both existences are part of the registry before the
     // core map is compiled, the inner with its implication list.
-    gl::tests::ProverFixture seeded(std::string("Peano"), std::nullopt, binPath);
+    gl::tests::ProverFixture seeded(std::string("Peano"), binPath);
     ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(seeded.definitions).count(inner), std::size_t(1));
     ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(seeded.definitions).count(outer), std::size_t(1));
     ASSERT_TRUE(seeded.definitions.compiledEntity(gl::StrSpan(inner))->implications == expectedList);
@@ -777,10 +796,10 @@ TEST(conjunction_refutation, ordinary_signed_firing_accepts_both_fact_arrival_or
         gl::SealedPageSet pages;
         pages.bind(&gl::staticMemory());
         std::atomic<int64_t> doomLine{gl::kNoDoomLine};
-        gl::BurstSink sink{&analyzer.ruleEvaluator, &mb, 0u, &pages, &doomLine, 0,
-            gl::SealedRecordCursor<gl::FiringRecord>(pages)};
-        analyzer.requestGenerator.generateEncodedRequestsStatic(mb, ((mb).overallHashMemory), nullptr, 0,
-            gl::SplitStumpRef{}, 0u, sink);
+        gl::JoinFiring join(analyzer.parameters, analyzer.ruleEvaluator, analyzer.canonicalizer,
+            analyzer.requestGenerator);
+        join.fireBlock(mb, 0u, pages, doomLine);
+        gl::genScratchArenas().forSlot(0).releaseAll();
         pages.seal();
         bool fired = false, correctScope = false, correctOrigin = false;
         pages.forEachRecord<gl::FiringRecord>([&](const gl::FiringRecord& record) {
@@ -880,10 +899,10 @@ TEST(supporting_implications, composed_fxy_rules_require_guards_and_retain_indep
         ASSERT_TRUE(((mb).intKnownStatements).find({((mb).nameMap).lookup(fixture.reverse), gl::NameMap::MAIN_ID}) != nullptr);
         gl::SealedPageSet pages; pages.bind(&gl::staticMemory());
         std::atomic<int64_t> doomLine{gl::kNoDoomLine};
-        gl::BurstSink sink{&analyzer.ruleEvaluator, &mb, 0u, &pages, &doomLine, 0,
-            gl::SealedRecordCursor<gl::FiringRecord>(pages)};
-        analyzer.requestGenerator.generateEncodedRequestsStatic(mb, ((mb).overallHashMemory), nullptr, 0,
-            gl::SplitStumpRef{}, 0u, sink);
+        gl::JoinFiring join(analyzer.parameters, analyzer.ruleEvaluator, analyzer.canonicalizer,
+            analyzer.requestGenerator);
+        join.fireBlock(mb, 0u, pages, doomLine);
+        gl::genScratchArenas().forSlot(0).releaseAll();
         pages.seal();
         bool fired = false, producedIntermediate = false;
         pages.forEachRecord<gl::FiringRecord>([&](const gl::FiringRecord& record) {
@@ -895,16 +914,19 @@ TEST(supporting_implications, composed_fxy_rules_require_guards_and_retain_indep
         pages.freePages();
         ASSERT_EQ(fired, includePositive || independentConjunction);
         ASSERT_FALSE(producedIntermediate);
-        bool helperProof = false, compositionProof = false;
+        bool helperProof = false, ownerExpansion = false, compositionProof = false;
         const auto history = gl::decodeOriginMapSorted(((mb).exprOriginMap), ((mb).originInterner));
-        for (const auto& [expression, origins] : history) for (const auto& row : origins)
+        for (const auto& [expression, origins] : history) for (const auto& row : origins) {
+            if (expression.first.find("!(" + conjunctionCore + "[") == std::string::npos) continue;
+            if (row.first == "helper formulation" && row.second.empty()) helperProof = true;
             if (row.first == "expansion" && row.second.size() == 1
-                && row.second.front().original.rfind("(>[", 0) == 0
-                && expression.first.find("!(" + conjunctionCore + "[") != std::string::npos) helperProof = true;
+                && row.second.front().original.rfind("(>[", 0) == 0) ownerExpansion = true;
+        }
         for (const auto& [expression, origins] : history) for (const auto& row : origins)
             if (row.first == "implication composition" && row.second.size() == 2
                 && expression.first.find("!(in2[") != std::string::npos) compositionProof = true;
         ASSERT_TRUE(helperProof && compositionProof);
+        ASSERT_FALSE(ownerExpansion);
     }
 }
 
@@ -935,5 +957,65 @@ TEST(supporting_implications, nonunary_owner_preserves_its_guarded_helpers) {
     ASSERT_EQ(owner.elements.size(), std::size_t(3));
     ASSERT_EQ(owner.supportingImplications.size(), std::size_t(2));
     ASSERT_TRUE(owner.composedSupportingImplications.empty());
+}
+
+// Every guarded helper is recorded as a dependency-free `helper formulation`,
+// never as an expansion of its owner; a unary owner's composed rule keeps its
+// implication-composition row over the helper and the owner
+// (D-648).
+TEST(supporting_implications, guarded_helpers_are_recorded_as_helper_formulations) {
+    for (const bool unary : {false, true}) {
+        gl::tests::ProverFixture analyzer(std::string("Peano"));
+        analyzer.parameters.trackHistory = true;
+        const auto conjunction = analyzer.structuralCompiler.compileExpression(
+            "(&(in[x,u_N])(in[y,u_N]))");
+        const auto source = analyzer.structuralCompiler.compileImplicationToCompact(unary
+            ? "(>[x,y]!" + conjunction + "!(in2[x,y,u_f]))"
+            : "(>[x,y](in[x,u_A])(>[]!" + conjunction + "!(in2[x,y,u_f])))");
+        analyzer.supportingRuleCompiler.compileContrapositionFamilies();
+        const auto& owner = gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions).at(coreOf(source));
+        ASSERT_EQ(owner.supportingImplications.size(), std::size_t(2));
+        ASSERT_EQ(owner.composedSupportingImplications.size(), unary ? std::size_t(2) : std::size_t(0));
+        const std::string ownerRule = expandCompact(analyzer, owner.signature);
+        ASSERT_FALSE(ownerRule.empty());
+        const auto slot = gl::genScratchArenas().slotCount() - 1;
+        gl::CollectedArena collected(&gl::genScratchArenas().forSlot(slot));
+        gl::tests::DisintegrationProcessorFixture::collectContrapositionProducts(analyzer.disintegrationProcessor,
+            gl::StrSpan(owner.signature), gl::StrSpan(source), analyzer.body, collected, gl::StrSpan("main", 4), true);
+        const auto originsOf = [&](const std::string& expression) {
+            int64_t key = 0;
+            ASSERT_TRUE(gl::lookupOriginKey(analyzer.body.originInterner, expression, "main", key));
+            const int32_t id = analyzer.body.exprOriginMap.lookup(key);
+            ASSERT_NE(id, 0);
+            std::vector<std::pair<std::string, std::vector<std::string>>> lines;
+            for (const auto& row : analyzer.body.exprOriginMap.recordsAt(id)) {
+                const auto line = gl::decodeOrigin(row, analyzer.body.originInterner);
+                std::vector<std::string> dependencies;
+                for (const auto& dependency : line.second) dependencies.push_back(dependency.original);
+                lines.emplace_back(line.first, dependencies);
+            }
+            return lines;
+        };
+        for (std::size_t i = 0; i < owner.supportingImplications.size(); ++i) {
+            const std::string helper = expandCompact(analyzer, owner.supportingImplications[i]);
+            ASSERT_FALSE(helper.empty());
+            int formulations = 0;
+            for (const auto& line : originsOf(helper)) {
+                ASSERT_FALSE(line.first == "expansion" && line.second == std::vector<std::string>{ownerRule});
+                if (line.first != "helper formulation") continue;
+                ASSERT_TRUE(line.second.empty());
+                ++formulations;
+            }
+            ASSERT_EQ(formulations, 1);
+            if (!unary) continue;
+            int compositions = 0;
+            for (const auto& line : originsOf(expandCompact(analyzer, owner.composedSupportingImplications[i]))) {
+                if (line.first != "implication composition") continue;
+                ASSERT_TRUE(line.second == (std::vector<std::string>{helper, ownerRule}));
+                ++compositions;
+            }
+            ASSERT_EQ(compositions, 1);
+        }
+    }
 }
 

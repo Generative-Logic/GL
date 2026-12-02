@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "infra/hashburst_dump.hpp"
 #include <cstdlib>
@@ -105,6 +88,9 @@ struct AggRow {
     int64_t     self_ns;
     int64_t     hits;
     int64_t     iterations;
+    /// The part of `self_ns` folded from trackers outside a finalize pool
+    /// (finalize rows only): no wall covers it.
+    int64_t     outside_ns;
 };
 
 struct AggState {
@@ -122,11 +108,24 @@ struct AggState {
     double              phase1_wall_s   = 0.0;
     double              phase3_wall_s   = 0.0;
     double              phase2_wall_s   = 0.0;
+    /// Single-timeline elapsed time of the finalize pools
+    /// (addRtFinalizeWallSeconds).
+    double              finalize_wall_s = 0.0;
 };
 
-/// Which phase tree a full aggregate path belongs to, by its ROOT label:
-/// 1 = the phase-1 sweep's trackers, 3 = phase 3's, 2 = everything else
-/// (the performElem2 hashburst tracker's REQGEN rows on the CPU route).
+/// Root section of every finalize tracker (performElemPhase2).
+constexpr const char* kFinalizeRoot = "PH2_FINALIZE";
+/// Tree index of the finalize in the aggregate's per-tree subtotals.
+constexpr int kFinalizeTree = 4;
+
+/// Set while the calling thread is a finalize-pool worker
+/// (setRtFinalizePoolThread).
+thread_local bool t_finalizePoolThread = false;
+
+/// Which tree a full aggregate path belongs to, by its ROOT label:
+/// 1 = the phase-1 sweep's trackers, 3 = phase 3's, 4 (kFinalizeTree) = the
+/// finalize trackers (root exactly PH2_FINALIZE), 2 = everything else (the
+/// performElem2 tracker's join rows).
 int phaseOfAggPath(const std::string& path) {
     if (path.rfind("PRE_FIXPOINT_MAIL_ABSORB", 0) == 0
         || path.rfind("PH1_", 0) == 0)
@@ -136,6 +135,10 @@ int phaseOfAggPath(const std::string& path) {
         || path.rfind("END_OF_BURST_SANITIZE", 0) == 0
         || path.rfind("PH3_", 0) == 0)
         return 3;
+    const std::size_t rootLength = std::strlen(kFinalizeRoot);
+    if (path.compare(0, rootLength, kFinalizeRoot) == 0
+        && (path.size() == rootLength || path.compare(rootLength, 3, " > ") == 0))
+        return kFinalizeTree;
     return 2;
 }
 
@@ -176,6 +179,51 @@ RTScopeHere::RTScopeHere(const char* label)
 RTScopeHere::~RTScopeHere() {
     if (tracker_) {
         tracker_->closeSection_(section_index_);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RTRecordKinds
+// ---------------------------------------------------------------------------
+
+/// @brief Bind the thread's tracker; no kind is open yet.
+///
+/// @details
+/// Reads `g_currentThreadTracker` once and reads no clock; the first `next`
+/// opens the first kind. With no tracker on the thread the accumulator stays
+/// inert.
+///
+/// @return The accumulator, before its first record.
+RTRecordKinds::RTRecordKinds()
+    : tracker_(g_currentThreadTracker),
+      open_(-2) {
+}
+
+/// @brief Close the open kind section, if any.
+///
+/// @details
+/// One clock read when a kind is open: the last record's time goes to its
+/// kind, then the section pops (a virtual one unwinds the virtual depth).
+///
+/// @return Nothing.
+RTRecordKinds::~RTRecordKinds() {
+    if (tracker_ && open_ != -2) {
+        tracker_->closeSection_(open_);
+    }
+}
+
+/// @brief Record boundary: close the open kind (if any) and open @p label,
+///        with one clock read.
+///
+/// @details
+/// Delegates to `RTTracker::switchSection_` and remembers the opened index
+/// for the next boundary.
+///
+/// @param label String literal naming the record's kind.
+/// @return Nothing.
+void RTRecordKinds::next(const char* label) {
+    if (tracker_) {
+        open_ = tracker_->switchSection_(open_, label);
     }
 }
 
@@ -235,7 +283,10 @@ RTTracker::RTTracker(const Memory& body, int triggerSeconds, int minPercentage)
     chain_audit_ = auditChainSelects(chain_human_, selectedAuditChain);
     for (int i = 0; i < kRowCacheSize; ++i) row_cache_[i] = -1;
     // Publish ourselves as this thread's active tracker so RT_SCOPE_HERE
-    // and RT_REFRESH_HERE in inner functions can reach us.
+    // and RT_REFRESH_HERE in inner functions can reach us. One live tracker
+    // per thread: a home never runs inside another home.
+    assert(g_currentThreadTracker == nullptr
+           && "rt_tracker: a second tracker on a thread whose tracker is still live");
     g_currentThreadTracker = this;
 }
 
@@ -257,7 +308,7 @@ RTTracker::~RTTracker() {
     // for EVERY tracker, trigger-independent, so the aggregate covers
     // all bursts. Charge the tail first so the last open window (a
     // tracker that never dumped has never charged) is attributed.
-    chargeElapsedToTop_();
+    chargeElapsedToTop_(Clock::now());
     if (audit_target_) {
         static std::mutex auditMutex;
         std::lock_guard<std::mutex> lock(auditMutex);
@@ -306,9 +357,9 @@ RTTracker::~RTTracker() {
     // Drop the thread-local pointer so subsequent RT_SCOPE_HERE /
     // RT_REFRESH_HERE calls on this thread are no-ops until the next
     // RTTracker is constructed.
-    if (g_currentThreadTracker == this) {
-        g_currentThreadTracker = nullptr;
-    }
+    assert(g_currentThreadTracker == this
+           && "rt_tracker: the thread's live tracker is not the one being destroyed");
+    g_currentThreadTracker = nullptr;
 }
 
 int RTTracker::openSection_(const char* label) {
@@ -316,8 +367,24 @@ int RTTracker::openSection_(const char* label) {
     // scope is currently on top (if any) before pushing the new
     // section. This keeps exclusive self-time correct across nested
     // open/close transitions.
-    chargeElapsedToTop_();
+    chargeElapsedToTop_(Clock::now());
+    return pushSection_(label);
+}
 
+/// @brief Find or create the row (@p label, innermost open section) and push
+///        it, without reading the clock.
+///
+/// @details
+/// The push half of `openSection_` and `switchSection_`. Beyond
+/// `RT_MAX_OPEN_DEPTH` the scope is virtual (not pushed, its time folds into
+/// the innermost tracked section); a label already open on the stack re-uses
+/// its live section (recursion collapsing); otherwise the row cache, then the
+/// row scan, finds the (label, parent) row, or a new row is allocated
+/// (asserting on `RT_MAX_SECTIONS`). The pushed row gains one hit.
+///
+/// @param label String literal of the section.
+/// @return The pushed section's index, -1 for a virtual scope.
+int RTTracker::pushSection_(const char* label) {
     // Depth saturation: a re-entrant production chain (the deposit door
     // through class-update products) can nest deeper than the stack cap.
     // Instrumentation must never crash a run the production build
@@ -407,14 +474,57 @@ void RTTracker::closeSection_(int sectionIndex) {
            && "rt_tracker: scope close order mismatch (RTScope objects "
               "destroyed out of construction order)");
 
-    chargeElapsedToTop_();
+    // One clock read: the close's timestamp also feeds the trigger check.
+    const auto now = Clock::now();
+    chargeElapsedToTop_(now);
     --open_depth_;
 
-    refreshIfTriggered();
+    refreshIfTriggered(now);
 }
 
-void RTTracker::chargeElapsedToTop_() {
+/// @brief Close the open section @p openIndex and open @p label in its place,
+///        sharing one clock read.
+///
+/// @details
+/// The record boundary of `RTRecordKinds`: the time since the last event goes
+/// to the innermost open section (the closing kind, or the enclosing section
+/// before the first record), the closing section pops (a virtual one unwinds
+/// the virtual depth), the trigger is checked with the same timestamp, and
+/// `pushSection_` opens @p label under the enclosing section.
+///
+/// @param openIndex The innermost open section (asserted), -1 for a virtual
+///        one, or -2 when nothing is open yet.
+/// @param label String literal of the section to open.
+/// @return The opened section's index, -1 for a virtual scope.
+int RTTracker::switchSection_(int openIndex, const char* label) {
     const auto now = Clock::now();
+    chargeElapsedToTop_(now);
+    if (openIndex >= 0) {
+        assert(open_depth_ > 0 && open_stack_[open_depth_ - 1] == openIndex
+               && "rt_tracker: switchSection_ of a section that is not innermost");
+        --open_depth_;
+    } else if (openIndex == -1) {
+        assert(virtual_depth_ > 0
+               && "rt_tracker: switchSection_ of a virtual scope without one open");
+        --virtual_depth_;
+    } else {
+        assert(openIndex == -2 && "rt_tracker: switchSection_ index out of range");
+    }
+    refreshIfTriggered(now);
+    return pushSection_(label);
+}
+
+/// @brief Charge the time from the last event to @p now to the innermost open
+///        section and start the next window at @p now.
+///
+/// @details
+/// The exclusive-time step of every boundary (open, close, switch, snapshot,
+/// destruction); the caller supplies the boundary's single clock read. With
+/// no section open the time is dropped (it belongs to no scope).
+///
+/// @param now The boundary's timestamp, not earlier than the last event.
+/// @return Nothing.
+void RTTracker::chargeElapsedToTop_(Clock::time_point now) {
     if (open_depth_ > 0) {
         const auto dt = std::chrono::duration_cast<std::chrono::nanoseconds>(
                             now - t_last_event_)
@@ -430,8 +540,16 @@ void RTTracker::noteIterations(int64_t n) {
     sections_[open_stack_[open_depth_ - 1]].iterations += n;
 }
 
-void RTTracker::refreshIfTriggered() {
-    const auto now = Clock::now();
+/// @brief Refresh the on-disk table if the trigger has fired at @p now.
+///
+/// @details
+/// Writes the snapshot (`writeSnapshot_`) once `now - t_start_` reaches the
+/// trigger, the first time always and afterwards at most once per second.
+/// A scope close passes its own timestamp, so the check reads no clock.
+///
+/// @param now The time to test against the trigger.
+/// @return Nothing.
+void RTTracker::refreshIfTriggered(Clock::time_point now) {
     const auto elapsed_s = std::chrono::duration_cast<std::chrono::seconds>(
                                now - t_start_)
                                .count();
@@ -463,9 +581,8 @@ void RTTracker::writeSnapshot_(bool finished) {
     // Charge the time since the last event so the snapshot reflects
     // the latest state of the currently-open scope, not the state at
     // the previous scope boundary.
-    chargeElapsedToTop_();
-
     const auto now = Clock::now();
+    chargeElapsedToTop_(now);
     const double elapsed_seconds =
         std::chrono::duration<double>(now - t_start_).count();
 
@@ -674,12 +791,14 @@ void RTTracker::accumulateAggregate_() {
         }
         if (row == nullptr) {
             st.index.emplace(path, static_cast<int>(st.rows.size()));
-            st.rows.push_back(AggRow{ path, 0, 0, 0 });
+            st.rows.push_back(AggRow{ path, 0, 0, 0, 0 });
             row = &st.rows.back();
         }
         row->self_ns += s.self_ns;
         row->hits += s.hits;
         row->iterations += s.iterations;
+        if (!t_finalizePoolThread && phaseOfAggPath(path) == kFinalizeTree)
+            row->outside_ns += s.self_ns;
     }
 }
 
@@ -694,6 +813,7 @@ void resetRtAggregate() {
     st.phase1_wall_s = 0.0;
     st.phase2_wall_s = 0.0;
     st.phase3_wall_s = 0.0;
+    st.finalize_wall_s = 0.0;
 }
 
 void addRtPhaseWallSeconds(int phase, double seconds) {
@@ -703,6 +823,41 @@ void addRtPhaseWallSeconds(int phase, double seconds) {
     else if (phase == 2) st.phase2_wall_s += seconds;
     else if (phase == 3) st.phase3_wall_s += seconds;
     else assert(false && "addRtPhaseWallSeconds: phase must be 1, 2 or 3");
+}
+
+/// @brief Accumulate one finalize pool's elapsed time into the aggregate.
+///
+/// @details
+/// Adds @p seconds to the finalize wall under the aggregate mutex. The sum is
+/// the denominator of the finalize line's parallelism ratio and of the
+/// finalize rows' `wall~s` column in `dumpRtAggregate`.
+///
+/// @param seconds Elapsed seconds of one finalize pool, from starting its
+///        threads to joining them (>= 0).
+/// @return Nothing.
+/// @see setRtFinalizePoolThread, dumpRtAggregate.
+void addRtFinalizeWallSeconds(double seconds) {
+    assert(seconds >= 0.0 && "addRtFinalizeWallSeconds: elapsed time is never negative");
+    AggState& st = aggState();
+    std::lock_guard<std::mutex> lock(st.mtx);
+    st.finalize_wall_s += seconds;
+}
+
+/// @brief Mark whether the calling thread is a finalize-pool worker.
+///
+/// @details
+/// Sets the thread-local mark `accumulateAggregate_` reads: a finalize
+/// tracker folded on an unmarked thread adds its finalize-tree time to the
+/// time reported outside the pools as well.
+///
+/// @param inPool True on entry to a finalize-pool worker, false on its exit.
+/// @return Nothing.
+/// @invariant Each call changes the mark (asserted).
+/// @see addRtFinalizeWallSeconds.
+void setRtFinalizePoolThread(bool inPool) {
+    assert(t_finalizePoolThread != inPool
+           && "setRtFinalizePoolThread: the call must change the thread's mark");
+    t_finalizePoolThread = inPool;
 }
 
 void dumpRtAggregate(const std::string& path) {
@@ -719,11 +874,18 @@ void dumpRtAggregate(const std::string& path) {
     });
 
     int64_t total_ns = 0;
-    int64_t phase_ns[4] = { 0, 0, 0, 0 };
+    int64_t phase_ns[kFinalizeTree + 1] = { 0, 0, 0, 0, 0 };
+    int64_t finalize_outside_ns = 0;   // only finalize rows carry outside time
     for (const AggRow& r : st.rows) {
         total_ns += r.self_ns;
         phase_ns[phaseOfAggPath(r.path)] += r.self_ns;
+        finalize_outside_ns += r.outside_ns;
     }
+    // Finalize time folded on a pool thread exists only after its pool ran,
+    // and every pool registers its wall after joining.
+    const int64_t finalize_pool_ns = phase_ns[kFinalizeTree] - finalize_outside_ns;
+    assert((finalize_pool_ns == 0 || st.finalize_wall_s > 0.0)
+           && "dumpRtAggregate: finalize time in a pool without a registered pool wall");
 
     std::ostringstream ss;
     ss << "RT aggregate (cross-burst, all trackers, trigger-independent)\n";
@@ -735,15 +897,19 @@ void dumpRtAggregate(const std::string& path) {
     ss << "row's time is excluded from its parent's row).\n";
     ss << "100% ('%attr' denominator) = 'Total attributed' below, in worker-seconds.\n";
     ss << "'%ph' = the row's share of ITS OWN phase tree (same-unit denominator:\n";
-    ss << "the phase-1 / phase-3 / other attributed subtotal on its line below).\n";
+    ss << "the phase-1 / phase-3 / phase-2 / finalize attributed subtotal on its\n";
+    ss << "line below).\n";
     ss << "'wall~s' = the row's ESTIMATED single-timeline wall contribution:\n";
     ss << "its phase share times the phase's measured wall (assumes uniform\n";
     ss << "parallelism within the phase; '-' where no wall is registered).\n";
     ss << "'Wall' lines are single-timeline seconds registered by proveKernel's\n";
     ss << "phase barriers; attributed / wall = the sweep's effective parallelism.\n";
-    ss << "The phase-2 wall is registered on both routes; a CUDA batch attributes\n";
-    ss << "0 s to its phase-2 tree (the device runs outside every scope), so its\n";
-    ss << "line then reads as the device wall alone.\n";
+    ss << "The finalize tree holds every finalize call (performElemPhase2, root\n";
+    ss << "PH2_FINALIZE). Its wall is the summed elapsed time of the finalize\n";
+    ss << "pools (inside the phase-2 wall). A join batch finalizes each block\n";
+    ss << "beside its firing, without a pool and a wall: that time is named\n";
+    ss << "apart and left out of the ratio, and a finalize row's wall~s counts\n";
+    ss << "only its time in the pools.\n";
     ss << "\n";
     {
         char hdr[1024];
@@ -769,7 +935,7 @@ void dumpRtAggregate(const std::string& path) {
                       "Peak scope depth           : %d%s\n"
                       "Phase-1 tree               : %.2f s attributed / %.2f s wall%s\n"
                       "Phase-3 tree               : %.2f s attributed / %.2f s wall%s\n"
-                      "Phase-2 tree (CPU route)   : %.2f s attributed / %.2f s wall%s\n\n",
+                      "Phase-2 tree               : %.2f s attributed / %.2f s wall%s\n",
                       static_cast<long long>(st.tracker_calls),
                       static_cast<double>(st.tracker_life_ns) / 1e9,
                       static_cast<double>(total_ns) / 1e9,
@@ -782,6 +948,28 @@ void dumpRtAggregate(const std::string& path) {
                       p3a, p3w, p3par,
                       p2a, p2w, p2par);
         ss << hdr;
+        // The finalize line: the ratio divides the finalize calls run in the
+        // pools by the pools' wall; calls outside a pool have no wall and are
+        // named apart.
+        const double fa = static_cast<double>(phase_ns[kFinalizeTree]) / 1e9;
+        const double fo = static_cast<double>(finalize_outside_ns) / 1e9;
+        const double fw = st.finalize_wall_s;
+        char fwall[48] = "-";
+        char fpar[48] = "";
+        char fout[160] = "";
+        if (fw > 0.0) {
+            std::snprintf(fwall, sizeof(fwall), "%.2f s", fw);
+            std::snprintf(fpar, sizeof(fpar), " = %.2fx parallel", (fa - fo) / fw);
+        }
+        if (finalize_outside_ns > 0)
+            std::snprintf(fout, sizeof(fout),
+                          " (%.2f s ran outside a finalize pool, without a wall%s)",
+                          fo, fw > 0.0 ? "; the ratio counts the pool calls only" : "");
+        char fin[320];
+        std::snprintf(fin, sizeof(fin),
+                      "Finalize tree              : %.2f s attributed / %s wall%s%s\n\n",
+                      fa, fwall, fpar, fout);
+        ss << fin;
     }
     ss << "Parent > Section                                                     | seconds  | %attr  | %ph    | wall~s   | hits     | iter\n";
     ss << "---------------------------------------------------------------------+----------+--------+--------+----------+----------+----------\n";
@@ -804,8 +992,18 @@ void dumpRtAggregate(const std::string& path) {
                                : (phase == 3) ? st.phase3_wall_s
                                : (phase == 2) ? st.phase2_wall_s
                                               : 0.0;
+        // A finalize row's wall share counts its time in the pools only: the
+        // pool wall covers no time folded outside a pool.
+        const int64_t poolRow_ns = r.self_ns - r.outside_ns;
         char wallCol[16];
-        if (phaseWall > 0.0 && phaseTotal > 0) {
+        if (phase == kFinalizeTree) {
+            if (st.finalize_wall_s > 0.0 && finalize_pool_ns > 0 && poolRow_ns > 0)
+                std::snprintf(wallCol, sizeof(wallCol), "%8.2f",
+                              st.finalize_wall_s * static_cast<double>(poolRow_ns)
+                                  / static_cast<double>(finalize_pool_ns));
+            else
+                std::snprintf(wallCol, sizeof(wallCol), "%8s", "-");
+        } else if (phaseWall > 0.0 && phaseTotal > 0) {
             std::snprintf(wallCol, sizeof(wallCol), "%8.2f",
                           phaseWall * static_cast<double>(r.self_ns)
                               / static_cast<double>(phaseTotal));

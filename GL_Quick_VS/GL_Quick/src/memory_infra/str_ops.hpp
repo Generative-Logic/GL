@@ -1,29 +1,13 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
+#include "cold_map_format.hpp"
 #include "scratch_arena.hpp"
 #include "scratch_string.hpp"
 #include "sealed_pages.hpp"
@@ -163,12 +147,7 @@ namespace gl {
     /// @return 64-bit FNV-1a digest; equal spans hash equal across runs,
     ///         hosts, and compilers.
     inline uint64_t hashSpan(const StrSpan& s) {
-        uint64_t h = 14695981039346656037ULL;
-        for (int32_t i = 0; i < s.len; ++i) {
-            h ^= static_cast<unsigned char>(s.ptr[i]);
-            h *= 1099511628211ULL;
-        }
-        return h;
+        return fnvHashBytes(s.ptr, s.len);
     }
 
     /// @brief Word-at-a-time 64-bit hash of a byte string — the placement and
@@ -184,31 +163,13 @@ namespace gl {
     /// ids in a derived, never-persisted index, so it never reaches an
     /// observable; fixed-size keys keep `hashSpan`, whose structure-following
     /// placement probes packed integer pairs more tightly.
+    /// The body is `coldKeyHashBytes` of `cold_map_format.hpp` (D-635).
     ///
     /// @param s Span to hash.
     /// @return 64-bit digest; equal spans hash equal across runs.
     /// @see hashSpan, BytesKeyStore.
     inline uint64_t coldKeyHash(const StrSpan& s) {
-        constexpr uint64_t m = 0xc6a4a7935bd1e995ULL;
-        constexpr int r = 47;
-        const unsigned char* p = reinterpret_cast<const unsigned char*>(s.ptr);
-        int32_t n = s.len;
-        uint64_t h = 0x8445d61a4e774912ULL
-            ^ (static_cast<uint64_t>(static_cast<uint32_t>(n)) * m);
-        while (n >= 8) {
-            uint64_t k;
-            std::memcpy(&k, p, 8);
-            k *= m; k ^= k >> r; k *= m;
-            h ^= k; h *= m;
-            p += 8; n -= 8;
-        }
-        if (n > 0) {
-            uint64_t tail = 0;
-            std::memcpy(&tail, p, static_cast<std::size_t>(n));
-            h ^= tail; h *= m;
-        }
-        h ^= h >> r; h *= m; h ^= h >> r;
-        return h;
+        return coldKeyHashBytes(s.ptr, s.len);
     }
 
     /// @brief Substring containment over spans — the zero-allocation twin
@@ -224,6 +185,38 @@ namespace gl {
         const int32_t last = haystack.len - needle.len;
         for (int32_t i = 0; i <= last; ++i) {
             if (haystack.ptr[i] == needle.ptr[0]
+                && std::memcmp(haystack.ptr + i, needle.ptr,
+                               static_cast<size_t>(needle.len)) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// @brief Whether a span occurs in another span other than right after
+    ///        a `!`.
+    ///
+    /// @details
+    /// The cleanup of a disproved goal (`GoalProcessor::drainDisprovedGoals`)
+    /// erases the history of the MAIN rows that state the goal. A row in which
+    /// the goal occurs only negated, as `!goal`, states the goal's negation,
+    /// which the disproof establishes; a definition expansion such as
+    /// `(&(p)!(goal))` is such a row, and its history stays. This scan tells
+    /// the two apart: it reports whether some occurrence of the needle's bytes
+    /// is not directly preceded by `!`. Like `containsSpan`, it allocates
+    /// nothing.
+    ///
+    /// @param haystack Span searched in.
+    /// @param needle   Span searched for; never empty.
+    /// @return `true` iff `needle`'s bytes occur in `haystack` at the start or
+    ///         after a byte other than `!`.
+    inline bool containsUnnegatedSpan(const StrSpan& haystack, const StrSpan& needle) {
+        assert(needle.len > 0 && "containsUnnegatedSpan: the needle is never empty");
+        if (haystack.len < needle.len) return false;
+        const int32_t last = haystack.len - needle.len;
+        for (int32_t i = 0; i <= last; ++i) {
+            if (haystack.ptr[i] == needle.ptr[0]
+                && (i == 0 || haystack.ptr[i - 1] != '!')
                 && std::memcmp(haystack.ptr + i, needle.ptr,
                                static_cast<size_t>(needle.len)) == 0) {
                 return true;
@@ -414,6 +407,30 @@ namespace gl {
             pos = comma + 1;
         }
         return count;
+    }
+
+    /// @brief Whether an MPL text is a positive equality of one name with
+    ///        itself, `(=[x,x])`.
+    ///
+    /// @details
+    /// Reflexivity makes such an equality true at every scope. In a batch
+    /// that runs the join engine no statement states it: the deposit door
+    /// refuses it, the join reads such a premise without a row, and the
+    /// demand builder treats it as known
+    /// (D-864). A negated equality `!(=[x,x])` is not
+    /// reflexive. A positive equality has exactly two arguments.
+    ///
+    /// @param text Flat MPL expression text.
+    /// @return `true` iff @p text opens with `(=[` and its two arguments
+    ///         are the same name.
+    /// @invariant Pure; allocates and mints nothing.
+    /// @see getArgsSpans.
+    inline bool isReflexiveEquality(const StrSpan& text) {
+        if (!startsWithSpan(text, "(=[", 3)) return false;
+        StrSpan sides[2];
+        const int32_t n = getArgsSpans(text, sides, 2);
+        assert(n == 2 && "isReflexiveEquality: a positive equality has two arguments");
+        return equalSpans(sides[0], sides[1]);
     }
 
     /// @brief Visit every substitution token of an MPL text — the maximal
@@ -1037,52 +1054,6 @@ namespace gl {
         }
     }
 
-    /// @brief Visit every flat leaf `(core[args])` of an MPL expression
-    ///        (D-522).
-    ///
-    /// @details
-    /// Every argument list `[...]` of a canonical MPL text belongs either to a
-    /// leaf — an application `(core[args])`, possibly negated or nested in an
-    /// implication, an existence or an and — or to a binder `>[vars]`. The
-    /// scan visits each leaf once, left to right, as the span from its opening
-    /// parenthesis through the closing `)` after its argument list (a leading
-    /// `!` is not part of the span), and skips binder lists. Text after a
-    /// leaf (the `_integration_goal` suffix of a goal key) is ignored. A `[`
-    /// that is neither a binder nor preceded by `(core` is not MPL and asserts.
-    ///
-    /// @tparam Sink A callable `bool(StrSpan leaf)`; returning true stops the
-    ///         scan.
-    /// @param expr The MPL text.
-    /// @param sink Per-leaf callback; the span points into @p expr.
-    /// @return True iff @p sink stopped the scan.
-    /// @invariant Allocates nothing.
-    /// @see collectExprTokens, getArgsSpans.
-    template <typename Sink>
-    inline bool forEachLeafSpan(const StrSpan& expr, Sink sink) {
-        int32_t i = 0;
-        while (i < expr.len) {
-            if (expr.ptr[i] != '[') { ++i; continue; }
-            int32_t close = i + 1;
-            while (close < expr.len && expr.ptr[close] != ']') ++close;
-            assert(close < expr.len && i > 0 && "forEachLeafSpan: an argument list follows a core or a binder");
-            if (expr.ptr[i - 1] != '>') {
-                int32_t open = i - 1;
-                while (open >= 0 && expr.ptr[open] != '(') {
-                    const char c = expr.ptr[open];
-                    assert(c != ')' && c != '[' && c != ']' && c != '!' && c != '>'
-                        && "forEachLeafSpan: a leaf is (core[args])");
-                    (void)c;
-                    --open;
-                }
-                assert(open >= 0 && open < i - 1 && close + 1 < expr.len && expr.ptr[close + 1] == ')'
-                    && "forEachLeafSpan: a leaf is (core[args])");
-                if (sink(StrSpan(expr.ptr + open, close + 2 - open))) return true;
-            }
-            i = close + 1;
-        }
-        return false;
-    }
-
     /// @brief View twin of `ce::extractExpression` — the core expression
     ///        name of a canonical MPL form, as a slice of the input.
     ///
@@ -1270,6 +1241,58 @@ namespace gl {
         }
         assert(at == outLen);
         return ScratchString::wrap(arena, buf, outLen);
+    }
+
+    /// @brief Whether `replaceKeysScratch` would change a text, without
+    ///        building the result.
+    ///
+    /// @details
+    /// Walks @p source exactly as `replaceKeysScratch` does — a key only where
+    /// the previous byte is `[` or `,` (never at position 0), the greedy
+    /// longest match without a shorter retry, and a `]` or `,` after it — and
+    /// compares every piece the substitution would emit with the source at
+    /// the same output position. The first difference answers true; an
+    /// output equal to the source answers false. So the answer equals
+    /// `!equalSpans(source, replaceKeysScratch(arena, source, pairs, count))`
+    /// for every input, with no allocation and an early exit.
+    ///
+    /// @param source Source span.
+    /// @param pairs  Substitution pairs (keys non-empty; order irrelevant).
+    /// @param count  Number of pairs; 0 answers false.
+    /// @return True exactly when the substitution changes @p source.
+    /// @invariant Never allocates; reads only @p source and @p pairs.
+    /// @see replaceKeysScratch — the substitution it mirrors.
+    inline bool replaceKeysChanges(const StrSpan& source, const StrReplacement* pairs,
+                                   int32_t count) {
+        assert(count >= 0);
+        int32_t out = 0;
+        for (int32_t i = 0; i < source.len; ) {
+            const char prev = (i == 0) ? '\0' : source.ptr[i - 1];
+            if (prev == '[' || prev == ',') {
+                const int32_t k = matchLongestKeyAt(source, i, pairs, count);
+                if (k >= 0) {
+                    const int32_t nextPos = i + pairs[k].key.len;
+                    if (nextPos < source.len
+                        && (source.ptr[nextPos] == ']'
+                            || source.ptr[nextPos] == ',')) {
+                        const StrSpan& value = pairs[k].value;
+                        if (value.len > 0) {
+                            if (out + value.len > source.len
+                                || std::memcmp(source.ptr + out, value.ptr,
+                                               static_cast<size_t>(value.len)) != 0)
+                                return true;
+                            out += value.len;
+                        }
+                        i = nextPos;
+                        continue;
+                    }
+                }
+            }
+            if (out >= source.len || source.ptr[out] != source.ptr[i]) return true;
+            ++out;
+            ++i;
+        }
+        return out != source.len;
     }
 
     /// @brief `std::string`-returning twin of `replaceKeysScratch` — token-boundary

@@ -1,45 +1,30 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschr�nkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
 // ---------------------------------------------------------------------------
-// RT measurement compile-time gate (permanent instrumentation; off by default)
+// RT measurement compile-time gate (permanent instrumentation; releases set 0)
 // ---------------------------------------------------------------------------
-// When 1, the hashburst executor `performElem2` opens an RAII timing tracker
-// for the duration of one call (homed there since the LB split removed the
-// single-LB orchestrator — see `_meta/rt_measurement.md`). It records only with
-// `disable_lb_split` set (one part per LB), so each call measures the LB's whole
-// hashburst on one thread. If the call exceeds `RT_TIME_TRIGGER_SECONDS`, a
-// per-LB textual table is rewritten under `.rt/<sanitized-LB-chain>.log`
-// online (atomic write-tmp + rename) until the call returns. Only sections
-// whose self-time share is at least `RT_MIN_PERCENTAGE` of total elapsed
-// appear in the table. Measurements are scoped to **one** call — never
-// accumulated across calls or outer iterations. When 0, every call site
-// compiles to nothing and the tracker class itself is untouched (it still
-// compiles unconditionally so unit tests can exercise it). See
-// `docs/_meta/rt_measurement.md` for the full design.
+// When 1, every tracker home opens an RAII timing tracker for the duration of
+// one call: the phase helpers `performElemPhase1` and `performElemPhase3` and
+// the finalize `performElemPhase2` (one logical block each) and the processor
+// executor `performElem2` (one executor part). If a call exceeds
+// `RT_TIME_TRIGGER_SECONDS`, a per-LB textual table is rewritten under
+// `.rt/<sanitized-LB-chain>.log` online (atomic write-tmp + rename) until the
+// call returns. Only sections whose self-time share is at least
+// `RT_MIN_PERCENTAGE` of total elapsed appear in the table. Each tracker
+// measures **one** call; across calls only the documented aggregate
+// (`.rt/_aggregate_<tag>.log`) sums. The tracker allocates on the heap per
+// call; it is debug infrastructure, exempt from Rule 28 (maintainer,
+// 2026-11-21). When 0, every call site compiles to nothing and the tracker
+// class itself is untouched (it still compiles unconditionally so unit tests
+// can exercise it). See `docs/agentic_swdd/_meta/rt_measurement.md` for the
+// full design.
 //
 // Mirrors the `GL_DISINT_PROFILE` convention used in `compiler.hpp`.
 #define RT_MEASUREMENT 0
@@ -59,10 +44,13 @@
 
 
 
+#include <cassert>
 #include <cstdint>
+#include <cstring>
+#include <string>
 
 // Subset of parameters needed for quick mode scaffold.
-// Values mirror GL/parameters.py (quick defaults).
+// Values mirror GL/python/parameters.py (quick defaults).
 namespace gl {
 
     /// @brief The prover's per-LB `NameMap` id type — a signed 32-bit integer.
@@ -70,8 +58,7 @@ namespace gl {
     /// @details
     /// Every NameMap id (statement originals, validity-scope names, argument
     /// names, the packed-key halves, the validity-forest parent/own-sub ids, the
-    /// `IntEncodedExpr` / `IntNormalizedKey` / `NormKey` / `EqClassKey` id fields,
-    /// the owner-set partition/signature ids) is a `NameId`. It was `int16_t`
+    /// `IntEncodedExpr` / `EqClassKey` id fields) is a `NameId`. It was `int16_t`
     /// until the id space outgrew the ~32k int16 ceiling (FTA rung-2 mints
     /// >32679 ids); widening to a signed 32-bit alias raises the wall to ~2.1e9
     /// while keeping the ids signed (a `-1` never reaches a NameMap id — the
@@ -87,11 +74,22 @@ namespace gl {
     /// @see `ExecutionParameters::MAX_NAME_IDS`, `NameMap`, `IntEncodedExpr`.
     using NameId = std::int32_t;
 
+    /// @brief The inference engine a batch's phase 2 runs.
+    ///
+    /// @details
+    /// `hash` keeps the hash engine's forms in phases 1 and 3; its phase 2
+    /// matches by the join in the restricted setting. `join` is the join
+    /// engine: every rule's premises are joined over the block's sorted
+    /// canonical rows. No config key selects it: an
+    /// incubator batch (`incubator_mode`) runs the join, every other batch
+    /// the hash engine (D-862).
+    /// @see ProverParameters::inference_engine, gl::join_mode.
+    enum class InferenceEngine : std::int32_t { hash = 0, join = 1 };
+
     struct ProverParameters {
         // Defaults from parameters.py / old parameters.hpp
         int sizeAllBinariesAna = 10;
         int maxIterationNumberProof = 30;
-        int numberIterationsConjectureFiltering = 1;
         int maxSizeDefSetMapping = 5;
         int maxSizeTargetSetMapping = 12;
         int maxNumberSecondaryVariables = 2;
@@ -104,36 +102,13 @@ namespace gl {
         int maxNumberSecondaryVariablesOrint = 2;
         int sizeAllPermutationsAna = 7;
         int minNumOperatorsKey = 2;
-        int minNumOperatorsKeyCE = 4;
         int maxIterationNumberVariable = 1;
         int maxIntegrationDepth = 1;
         int standardMaxSecondaryNumber = 1;
 
         // Eligible statements retained per request-filter call, before sorting.
-        // Shared by CPU generation, stump production and CUDA filtering.
         // The positive limit must fit the uint16_t position-code representation.
         int maxNumberFilteredStatements = 16384;
-
-        // --- Submatch cap (LB split) ---
-        // Maximum number of SUBMATCHES a single LB part may make in one hashburst.
-        // The burst stops (BurstSink::canAccept, which the request generator's
-        // grow-DFS also consults) once a part reaches this, and
-        // the busiest part's submatch count vs this cap drives the split policy.
-        // Lowering it is only sound together with LB splitting (each part stays
-        // under the cap). See D-109.
-        int maxNumberHashRequests = 40000;
-
-        // --- Second-split submatch cap (stump split) ---
-        // The submatch ceiling of a part of an ALREADY rule-split LB
-        // (numberOfParts > 1). maxNumberHashRequests above stays the ceiling of
-        // an UNSPLIT LB's single part, whose cap-hit escalates it to the rule
-        // split; a rule-part that reaches THIS lower cap escalates one level
-        // further, returning its growing candidates as stumps so the LB splits
-        // again on expressions (one sub-part per stump). A stump sub-part that
-        // reaches it stops, exactly as a rule-part stops today -- there is no
-        // third split. Config key: second_split_submatch_cap. See
-        // D-203.
-        int second_split_submatch_cap = 10000;
 
         // --- LB-split disable (diagnostic / RT measurement) ---
         // When true, proveKernel forces one phase-2 part per LB (N = 1) instead
@@ -141,12 +116,8 @@ namespace gl {
         // fall-back entirely. With one part per LB, the per-call RTTracker homed
         // in performElem2 measures the LB's whole hashburst -- the only mode in
         // which RT measurement records anything (the split parallel path declares
-        // no tracker, so RT is otherwise inert). Byte-identical to the adaptive
-        // path for every LB that stays under the cap, but a runaway LB whose
-        // single unsplit part exceeds maxNumberHashRequests truncates at the cap
-        // with NO re-split, so a disable run is a profiling run, not
-        // proof-complete. Default false leaves the production parallel path
-        // untouched. See D-110,
+        // no tracker, so RT is otherwise inert). Default false leaves the
+        // production parallel path untouched. See D-110,
         // D-111.
         bool disable_lb_split = false;
 
@@ -163,89 +134,15 @@ namespace gl {
         // RT-profiling switch. Config key: lb_split.
         bool lb_split = true;
 
-        // --- LB-split growth factor (UNUSED) ---
-        // Multiplier of the retired graduated split policy (the `>= 50% fill ->
-        // x growthFactor` band of the removed computeNextNumberOfParts). The
-        // adaptive policy is now bang-bang 1 <-> fixed_number_splits
-        // (adaptiveSplitDecision), so this knob no longer affects the part count.
-        // Kept as a no-op for config-file compatibility. See
-        // D-111.
-        int split_growth_factor = 2;
-
-        // --- LB-split max parts (UNUSED) ---
-        // Upper bound of the retired graduated split policy (the cap of the
-        // removed computeNextNumberOfParts). The adaptive policy is now bang-bang
-        // 1 <-> fixed_number_splits (adaptiveSplitDecision), which never exceeds
-        // fixed_number_splits, so this separate bound no longer applies. Kept as
-        // a no-op for config-file compatibility. See
-        // D-111.
-        int max_number_splits = 32;
-
-        // --- LB-split ESCALATION TARGET (config-tunable) ---
-        // The part count an LB jumps to when its unsplit (numberOfParts == 1)
-        // burst HITS the submatch cap: proveKernel discards that truncated burst
-        // and re-runs the LB from scratch at this many parts in the SAME
-        // iteration, and the LB stays here on later iterations until it falls
-        // back (split_fallback_ratio). Every main-path / compressor LB starts
-        // unsplit (numberOfParts default 1) and escalates only on demand. A
-        // batch whose config sets lb_split false runs UNSPLIT (the incubator
-        // configs with thousands of small LBs, whose per-part request-gen setup
-        // is redundant). The CE filter is unaffected (its
-        // own un-split loop, splitCount=1, never reaches proveKernel).
-        // Raise/lower to trade split overhead against per-part submatch load. See
-        // D-111.
-        //
-        // It is ALSO the stump-count floor produceExpressionStumps grows a short
-        // filter list toward. A rule-part that reaches second_split_submatch_cap
-        // returns one stump per expression surviving its request filter, and one
-        // sub-part runs per stump, so the two dimensions multiply. At 100 rule-
-        // parts a single Peano induction LB drew 13,188 sub-parts and its hash
-        // burst took 108 s, dominated by the fixed per-part cost (the statement
-        // filter and the obligatory-stump builders, five batches over, rebuilt by
-        // every part). 20 keeps the product in a range where the mechanism can be
-        // exercised end to end; a filter list above 20 expressions never grows,
-        // so a stump stays one expression.
-        int fixed_number_splits = 20;
-
-        // --- LB-split FALL-BACK ratio (config-tunable) ---
-        // A split LB (numberOfParts > 1) coarsens back to unsplit (numberOfParts
-        // = 1) for its NEXT burst when its BUSIEST part's submatch count this
-        // burst is below this fraction of maxNumberHashRequests -- i.e. every
-        // part ran well under the cap, so the split is buying nothing. The
-        // escalation direction is NOT ratio-gated: an unsplit LB jumps straight
-        // to fixed_number_splits the moment its single part hits the cap (see
-        // adaptiveSplitDecision). Default 0.10. Tuning note: a value above
-        // 1/fixed_number_splits lets a medium-sized LB (total work between 1x and
-        // ~1/ratio x the cap) oscillate 1 <-> fixed_number_splits each iteration
-        // -- a capped unsplit pass wasted per oscillation, but the proof output
-        // is unchanged (every APPLIED burst is complete). Config key:
-        // split_fallback_ratio. See D-111.
-        double split_fallback_ratio = 0.10;
-
         // --- LB-split setup break-even floor (config-tunable) ---
-        // The straggler trigger's floor (isStraggler): an LB splits into
-        // logicalCores expression buckets next iteration only if its total submatch
-        // work this iteration exceeds BOTH the idle-core fair-share (T / logicalCores)
-        // AND this floor. It is the per-bucket setup break-even -- each of the
-        // logicalCores buckets re-pays the fixed setup (filterIntEncodedStatements +
-        // the obligatory-stump builder over the whole statement universe), so below
-        // the point where a bucket's share of the work exceeds that setup, splitting
-        // cannot pay off. This is the ONLY tunable knob of the split trigger (the
-        // fan-out is logicalCores, not a config number).
-        //
-        // The submatch tally it is compared against counts grow-search nodes only:
-        // the pairing merge that used to add one count per (base candidate, stump)
-        // attempt is gone with the mandatory-containment control, so the same
-        // proof reaches a far smaller total than it did under the merge.
-        // Config key: min_split_work.
+        // The straggler trigger's floor (isStraggler): an LB splits into parts
+        // next iteration only if its total work this iteration exceeds BOTH the
+        // idle-core fair-share (T / logicalCores) AND this floor (raised to
+        // JoinFiring::kSplitMinimumWork for the join's work figure, the rows it
+        // tried). It is the per-part setup break-even: below the point where a
+        // part's share of the work exceeds its fixed setup, splitting cannot pay
+        // off. Config key: min_split_work.
         int min_split_work = 5000;
-
-        // NOTE: maxNumberHashRequests / second_split_submatch_cap /
-        // fixed_number_splits / split_fallback_ratio above are UNUSED on the main
-        // path since the split trigger became statistics-driven and preemptive: a
-        // straggler is split into logicalCores expression buckets next iteration
-        // (isStraggler), bursts run to completion (no cap, no escalation). Kept as
-        // no-op fields only to keep config-file parsing stable.
 
         // --- Quiescent-burst skip (D-194) ---
         // When true, proveKernel's single-threaded active-build excludes from the
@@ -268,21 +165,127 @@ namespace gl {
         // Config key: enable_extent_deload.
         bool enable_extent_deload = true;
 
-        // Per-batch Phase 2 execution policy. The processor route is the
-        // default for every run (a customer PC needs no GPU); `main.py --GPU`
-        // passes `--phase2-backend cuda` to every batch, and a config may pin
-        // one batch to CUDA by setting this true. A selected CUDA route that
-        // finds its device, driver or runtime missing asserts — no fallback.
-        bool use_gpu = false;
+        // Inference engine of phase 2 (InferenceEngine), derived at the
+        // parameter load and never read from a config: an incubator batch
+        // runs the join, its only engine; every other batch the hash engine.
+        // A join batch writes join rule records at the install doors
+        // (gl::join_mode), and its phases 1 and 3 keep canonical forms
+        // only, copy no variable, anchor or rule and read x = x by
+        // reflexivity (D-863).
+        InferenceEngine inference_engine = InferenceEngine::hash;
+
+        // Derived at the parameter load, never read from the configuration:
+        // an incubator batch that bans disintegration keeps the facts of its
+        // anchor block in one shared store. The anchor block does not mail
+        // them; a block below it takes a fact in only when its own rows need
+        // it (SharedFactStore, SharedFactIntake;
+        // D-868). An incubator batch that
+        // disintegrates keeps the anchor's mail as it is.
+        bool shared_anchor_facts = false;
+
+        // Derived at the parameter load, never read from the configuration:
+        // a batch that runs the join engine does not record a binding whose
+        // head the block already knows at `main`. Such a binding is one more
+        // derivation of a known fact: it adds no statement and no
+        // disintegration signal, only one more history line of the fact
+        // (D-872). The hash engine records it.
+        bool join_skip_known_heads = false;
+
+        // The setting of the join (JoinFiring), derived at the parameter
+        // load, never read from the configuration. The defaults are the
+        // incubators' join. A batch whose phases 1 and 3 stay a hash batch's
+        // runs the restricted join: distinct binding and request limits on,
+        // reflexivity and canonical rows off.
+        // Distinct binding: every variable of a rule takes a value no other
+        // variable of the rule holds and that is no fixed name of the rule's
+        // premises, and no row fills two premises (JoinDistinct). These are
+        // the bindings the hash engine's request keys meet; rule copies,
+        // variable copies and anchor copies supply the rest.
+        bool join_distinct_binding = false;
+        // Reflexivity: a positive equality premise whose two sides take one
+        // name holds without a row, and a row `(=[x,x])` is not read. Off:
+        // the premise needs a row like any other.
+        bool join_reflexivity = true;
+        // Canonical rows: every row the join reads other than an equality, a
+        // negated equality or an anchor is its canonical form at its scope
+        // (asserted). Off: the join reads every stored row, spellings and
+        // copies included.
+        bool join_canonical_rows = true;
+        // Request limits: the hash engine's request gates apply to every
+        // complete binding (one hypothesis scope, the cap on distinct
+        // secondary variables), and a block's rows end at
+        // `maxNumberFilteredStatements`.
+        bool join_request_limits = false;
+        // Block split: a block the work statistic of the last burst flags
+        // (Phase2Executor::isStraggler) is fired by one part per core. The
+        // parts pull numbered chunks of seed rows from one shared counter,
+        // every record carries its chunk number, and the finalize takes the
+        // records up to the stop line's chunk, so the merged records equal
+        // the unsplit block's. Off: every block fires as one part.
+        bool join_block_split = false;
+        // Known heads: a binding whose head the block knows at the head's
+        // scope or an ancestor is not recorded (D-796), apart from the kept
+        // heads (HashRuleEvaluator::knownHeadKept). Off: such a binding leaves one
+        // more history line of the known fact. Never on in a compressor
+        // batch, which keeps every derivation.
+        bool join_drop_known_heads = false;
 
         // Per-batch permission for the working-set steward to write LB images
-        // to SSD. Both Phase 2 backends page with it (the CUDA route claims
-        // each logic block it reads inside a steward window). A config may set
+        // to SSD. A config may set
         // false to pin a batch resident; counterexample-filter clones always
         // run resident-only. Config key: allow_ssd_deload.
         bool allow_ssd_deload = true;
 
         bool trackHistory = true;
+
+        // Anchor positions (1-based, ascending) of the operators the batch
+        // declares commutative (config `parameters.commutative_operators`,
+        // resolved against the anchor's `short_mpl` at prover initialization
+        // by `ce::resolveOperatorAnchorPositions`, the conjecturer's
+        // resolution). The algebra demand drain files a demand for a missing
+        // input of an atom over one of them in both input orders
+        // (`gl::commutedDemandAtomScratch`, D-681).
+        // Count 0: every demand files once. A fixed array keeps the struct
+        // free of heap members.
+        static constexpr int32_t kMaxCommutativeAnchorPositions = 21;
+        int16_t commutativeAnchorPositions[kMaxCommutativeAnchorPositions] = {};
+        int32_t commutativeAnchorPositionCount = 0;
+
+        // Anchor positions (1-based, ascending) of the operators the batch
+        // declares cancellative (config `parameters.cancellative_operators`,
+        // resolved like the commutative ones): the output and one input of
+        // such an operator determine the other input. An existence's witness
+        // in an input slot of an atom over one of them is looked up among
+        // the known statements before it is minted
+        // (`AdmissionMemory::witnessValueKnownAtScope`,
+        // D-680). Count 0: only result slots
+        // (`uniquely_definable`) are looked up.
+        int16_t cancellativeAnchorPositions[kMaxCommutativeAnchorPositions] = {};
+        int32_t cancellativeAnchorPositionCount = 0;
+
+        // Anchor positions (1-based, ascending) of the declared commutative
+        // operators whose law is in force in every block: the batch was not
+        // supplied the law (`ce::commutativeLawText`), so an earlier batch
+        // proved it (I-369). The law is then a line of `theorems.txt`, which
+        // the broadcast installs in every block, or the compressor removed it
+        // as derivable from the kept theorems the broadcast installs (when a
+        // compressing batch removed the AnchorFTA laws, Peano's kept laws hold,
+        // since AnchorFTA contains AnchorPeano's conjuncts with + and * at
+        // positions 4 and 5). The list rests on exact text equality with the law rows
+        // the run compile supplied (D-735); the `[INIT] commutative laws in
+        // force` line is the only sign of a drift.
+        // `Prover::analyzeExpressions` clears them at its start and
+        // fills them once, single-threaded, right after the broadcast
+        // (`ce::commutativePositionsWithoutSuppliedLaw`), so they are empty
+        // during grid seeding, the counterexample filter and the warm-up, in
+        // the batch supplied the laws and in a batch that declares no
+        // commutative operator. The known witness value check also accepts a
+        // known statement that holds the value with the two inputs of such an
+        // operator exchanged (`AdmissionMemory::witnessValueKnownAtScope`,
+        // D-804). Every listed position is a
+        // declared commutative position (asserted at the fill).
+        int16_t commutativeLawPositions[kMaxCommutativeAnchorPositions] = {};
+        int32_t commutativeLawPositionCount = 0;
 
         // Induction kinds scheduled per digit argument of a conjecture
         // (D-500). Weak: the step hypothesis is the
@@ -296,7 +299,6 @@ namespace gl {
 
         int inductionMaxAdmissionDepth = 1;
         int inductionMaxSecondaryNumber = 2;
-        int counterExampleBoundary = 6;
         int minLenLongKey = 5;
         int maxLenHypoKey = 2;
         bool debug = false;
@@ -307,6 +309,14 @@ namespace gl {
         int max_origin_per_expr = 1;                 // cap used during normal prover runs
         int compressor_max_origins_per_expr = 30;    // cap used during compressor Phase 1 hash bursts
         int compressor_hash_bursts = 15;
+        int compression_min_threshold = 50;
+        // Hash bursts of the conjecture filter's check blocks
+        // (D-757): after the counterexample filter,
+        // check blocks with the earlier batches' theorems as rules drop every
+        // survivor with a premise its other premises derive and every
+        // survivor whose premises make two variables equal. 0: no conjecture
+        // filter.
+        int redundancy_filter_hash_bursts = 0;
 
         // --- Incubator Parameters ---
         bool try_contradiction = false;
@@ -320,6 +330,60 @@ namespace gl {
         // via mirror_pairs.txt. Gates ONLY the CE-filter flip pass — never a
         // proof step (I-81 / D-112 untouched).
         bool mirror_refutation = true;
+
+        // Never-fired filter (D-714): the definition
+        // sets (configuration labels such as "(1)") the counterexample facts
+        // cover. A filter survivor whose variables other than the anchor's
+        // arguments all lie in one of them, and whose rule fired no
+        // conclusion in any pass of the filter, is dropped
+        // (`neverFiredJudgeable`, `Prover::runCeFilterOnly`). Count 0: no
+        // survivor is judged. Config key: never_fired_definition_sets. Fixed
+        // arrays keep the struct free of heap members.
+        static constexpr int32_t kMaxNeverFiredDefinitionSets = 8;
+        static constexpr int32_t kMaxDefinitionSetLabelBytes = 32;
+        char neverFiredDefinitionSets[kMaxNeverFiredDefinitionSets][kMaxDefinitionSetLabelBytes] = {};
+        int32_t neverFiredDefinitionSetCount = 0;
+
+        /// @brief Add one definition set to the never-fired filter's list.
+        ///
+        /// @details
+        /// The run configurator writes the batch's chosen definition sets as
+        /// `prover_parameters.never_fired_definition_sets`; prover
+        /// initialization adds each label here in the configured order. The
+        /// list lives in a fixed array so the parameters stay a plain value
+        /// type copied into every logic block.
+        ///
+        /// @param label A definition-set label of the configuration, such as "(1)".
+        /// @return None.
+        /// @invariant An empty label, a label of `kMaxDefinitionSetLabelBytes`
+        ///            bytes or more, a repeated label, or more than
+        ///            `kMaxNeverFiredDefinitionSets` labels assert.
+        void addNeverFiredDefinitionSet(const std::string& label) {
+            assert(!label.empty() && "a never-fired definition set has a label");
+            assert(static_cast<int32_t>(label.size()) < kMaxDefinitionSetLabelBytes
+                && "a never-fired definition-set label exceeds kMaxDefinitionSetLabelBytes");
+            assert(neverFiredDefinitionSetCount < kMaxNeverFiredDefinitionSets
+                && "more never-fired definition sets than kMaxNeverFiredDefinitionSets");
+            assert(!judgesNeverFired(label) && "a never-fired definition set is listed twice");
+            std::memcpy(neverFiredDefinitionSets[neverFiredDefinitionSetCount], label.data(), label.size());
+            neverFiredDefinitionSets[neverFiredDefinitionSetCount][label.size()] = '\0';
+            ++neverFiredDefinitionSetCount;
+        }
+
+        /// @brief Whether the never-fired filter covers variables of a definition set.
+        ///
+        /// @details
+        /// A linear scan of the configured labels; the list holds at most
+        /// `kMaxNeverFiredDefinitionSets` entries.
+        ///
+        /// @param label A definition-set label, such as "(1)".
+        /// @return True when the batch lists the label.
+        bool judgesNeverFired(const std::string& label) const {
+            for (int32_t i = 0; i < neverFiredDefinitionSetCount; ++i)
+                if (label == neverFiredDefinitionSets[i]) return true;
+            return false;
+        }
+
         bool skip_eq_classes = false;
         bool incubator_mode = false;
 
@@ -335,9 +399,10 @@ namespace gl {
         bool axed_anchor_exception = false;
 
         // --- multiplyImplication gate (decoupled from incubator_mode) ---
-        // allow_multiplication gates multiplyImplication at prover.cpp:827.
+        // allow_multiplication gates ImplicationMultiplier::multiplyImplication.
         // Default false = main-path behavior (multiplication off in plain
-        // prove pass; CE-filter still multiplies regardless of this flag).
+        // prove pass). An incubator batch requires it off: it runs the join
+        // engine, which reads every rule as written.
         // Pass B gating is on ban_disintegration above (negative-sense, !ban
         // = Pass B fires); the short-lived allow_disintegration flag was
         // collapsed into ban_disintegration on 2026-04-29 — see D-28.
@@ -349,80 +414,45 @@ namespace gl {
         // --- OR expression handling ---
         int max_or_depth = 1;   // max nesting depth of OR scopes (1 = no nested ORs)
 
-        // --- Statification: static per-LB memory sizing ---
-        // The static-memory machinery makes ONE reservation of
-        // static_pool_bytes at program start (never freed, never grown) and
-        // carves it into equal blocks of static_block_bytes — the grant unit
-        // dispensed to each LB's manager — which carves each granted block
-        // into equal pages of static_page_bytes, the fixed unit the paged
-        // containers allocate and return. These three sizes — and the
-        // persistent-pool and hot-arena sizes below — are the SOLE source of
-        // truth: fixed here, identical for every batch, never read from any
-        // config (D-139). The sizing must satisfy
-        // isValidStaticMemoryConfig (pool a whole multiple of block, block a
-        // power of two for the arena's offset shift/mask) and
+        // --- Statification: static memory geometry ---
+        // Five static pools (main, persistent, mail, LB-body, contiguous-run) share
+        // ONE RAM budget, the run setting "RAM limit" (GL_RAM_LIMIT_BYTES,
+        // default 16 GiB, RamBudget): every grant is charged to it, the
+        // working-set pager deloads logic blocks when it runs short, and a
+        // grant that still finds no room is the "RAM exhausted" failure. Each
+        // pool's reservation is address space sized from the limit (the RAM
+        // limit, the contiguous-run pool twice it), committed block by block, so no
+        // single pool fills before the shared budget (initBudgetedPools).
+        // Only the geometry below is compile-time, identical for every batch
+        // and never read from a config (D-139): each pool carves its
+        // reservation into blocks (the grant unit), each LB arena carves its
+        // blocks into pages (the unit the paged containers allocate). The
+        // geometry must satisfy isValidStaticMemoryConfig (the RAM limit a
+        // whole multiple of every block, each block a power of two) and
         // isValidStaticPageConfig (block a whole multiple of page, page a
-        // power of two); the Prover constructor asserts both.
-        int64_t static_gpu_host_pool_bytes = 4294967296LL; // Independent GPU-host ceiling.
-        int64_t static_pool_bytes = 6442450944LL;  // 6 GiB (D-410)
-        int32_t static_block_bytes = 262144;      // 256 KiB
+        // power of two); initBudgetedPools asserts both.
+        int32_t static_block_bytes = 262144;      // 256 KiB, main pool
         int32_t static_page_bytes = 2048;         // 2 KiB (D-411)
 
-        // --- Statification: persistent (second) pool ---
-        // A SECOND program-start reservation, separate from static_pool_bytes
-        // and NEVER deloaded. It backs Memory::intToBeProved so the deactivation
-        // survey can read the goal registry regardless of the main arena's
-        // deload state (the determinism fix). Smaller blocks than the main pool
-        // (the per-LB persistent content is tiny); shares static_page_bytes.
-        // Each active LB pins >=1 persistent block for its whole active life
-        // (reclaimed only at discharge), so size by peak active-LB count, not
-        // content. Must satisfy isValidStaticMemoryConfig (pool/block, block a
-        // power of two) and isValidStaticPageConfig (block/page); the
-        // Prover constructor asserts both. Exhaustion asserts naming
-        // static_persistent_pool_bytes.
-        int64_t static_persistent_pool_bytes = 1073741824LL; // 1 GiB
-        int32_t static_persistent_block_bytes = 32768;       // 32 KiB (4 pages)
+        // Persistent pool: never deloaded; backs Memory::intToBeProved so the
+        // deactivation survey reads the goal registry regardless of the main
+        // arena's deload state. Small blocks: each active LB pins at least one
+        // for its whole active life (reclaimed at discharge).
+        int32_t static_persistent_block_bytes = 32768;       // 32 KiB (16 pages)
 
-        // --- Statification: mail (third) pool ---
-        // A THIRD program-start reservation, separate from both pools above and
-        // NEVER deloaded. It backs the cross-LB pull-model mail system: the
-        // Prover MailLog plus per-LB incoming routing mailboxes and
-        // the global mail interner. MailLog keeps full history for a grid with an
-        // initially dormant LB and rolling delivered windows otherwise (I-161).
-        // A stand-alone pool by design — nothing reads its grant ledger,
-        // so it plays no role in any deload/throttle/steward decision and the
-        // mail content never competes with the deloadable main pool. Shares
-        // static_page_bytes; blocks match the main pool's (mail content is
-        // bulky, so large blocks keep grant traffic low). Size by peak total
-        // mail-system content across a batch (tune by `[pool-memory]`); exhaustion
-        // asserts naming static_mail_pool_bytes. Must satisfy
-        // isValidStaticMemoryConfig (pool/block) and isValidStaticPageConfig
-        // (block/page); the Prover constructor asserts both.
-        int64_t static_mail_pool_bytes = 2147483648LL;       // 2 GiB
+        // Mail pool: never deloaded; backs the pull-model mail log, the global
+        // mail interner and the per-LB incoming mailboxes. Large blocks keep
+        // grant traffic low for the bulky mail content.
         int32_t static_mail_block_bytes = 262144;            // 256 KiB
 
-        // --- Statification: LB-body (fourth) pool ---
-        // A FOURTH program-start reservation, separate from all three pools above
-        // and NEVER deloaded. It backs the LB object store (LbStore on
-        // Prover): the Memory node objects themselves are placement-
-        // new'd into fixed-size slots carved from this pool's blocks instead of
-        // the malloc heap. A stand-alone pool by design — nothing reads its grant
-        // ledger, so it plays no role in any deload/throttle/steward decision, and
-        // the shells never compete with the deloadable main pool. Shares
-        // static_page_bytes (the store carves blocks into Memory-sized slots, not
-        // pages, but the config must still satisfy the page contract); blocks must
-        // exceed sizeof(Memory) (one slot never straddles a block — asserted at
-        // first allocation). Size by peak simultaneously-live LB count x
-        // sizeof(Memory) (tune by the pool telemetry); exhaustion asserts naming
-        // static_lb_pool_bytes. Must satisfy isValidStaticMemoryConfig (pool/block,
-        // block a power of two) and isValidStaticPageConfig (block/page); the
-        // Prover constructor asserts both.
-        int64_t static_lb_pool_bytes = 2147483648LL;         // 2 GiB
-        int32_t static_lb_block_bytes = 262144;              // 256 KiB
+        // LB-body pool: never deloaded; backs the LbStore slots that hold the
+        // Memory shells. A block holds three shells (a slot never straddles a
+        // block; LbMemory::kPageTableDirectEntries sizes the shell for it).
+        int32_t static_lb_block_bytes = 524288;              // 512 KiB
     };
 
-    /// @brief Pure validity predicate for the statification memory-sizing
-    ///        pair (`static_pool_bytes`, `static_block_bytes`).
+    /// @brief Pure validity predicate for a pool's reservation and block
+    ///        size (the RAM limit and one pool's block bytes).
     ///
     /// @details
     /// The static-memory machinery carves one program-start reservation of
@@ -445,8 +475,8 @@ namespace gl {
     ///         into whole blocks, and the block size is a power of two;
     ///         `false` otherwise.
     /// @invariant Pure function of its arguments — no state, no side effects.
-    /// @see `ProverParameters::static_pool_bytes` and sibling for the config
-    ///      fields this validates.
+    /// @see `ProverParameters::static_block_bytes` and its sibling block
+    ///      sizes, `initBudgetedPools`.
     [[nodiscard]] constexpr bool isValidStaticMemoryConfig(
         int64_t poolBytes, int32_t blockBytes) noexcept
     {
@@ -495,10 +525,10 @@ namespace gl {
         static constexpr uint32_t MAX_FILTERED_POSITION_CODE = UINT16_MAX;
 
         static constexpr int16_t MAX_KEY_SLOTS   = 256;    // max NameId values in a normalized key
-        static constexpr NameId  MAX_NAME_IDS    = 1000000; // max NameMap IDs (raised from 32000 now that NameId is 32-bit; mint-time tripwire at every mint site)
+        static constexpr NameId  MAX_NAME_IDS    = (1 << 30) - 1; // NameMap id ceiling: bit 30 stays free for canonical-member record packing (kCanonicalRecordLocalBit); mint-time tripwire at every mint site
         static constexpr int32_t KEY_ARENA_CHUNK = 16384;  // NameId slots per arena chunk (unused knob)
         static constexpr int16_t MAX_EXPRESSIONS = 8;      // max expressions in a single key
-        static constexpr int16_t MAX_ARITY       = 16;     // max arguments per expression
+        static constexpr int16_t MAX_ARITY       = 21;     // max arguments per expression (AnchorIncubator15 has 21)
         static constexpr int32_t MAX_SCOPE_DEPTH = 64;     // max validity ancestor-chain length incl. self; assert tripwire, see strictAncestorSpans
 
         // Max bytes of an eqClassSttmntIndexMapMap packed key: a NameId LE
@@ -511,28 +541,19 @@ namespace gl {
             * (static_cast<int32_t>(MAX_ARITY)
                  * static_cast<int32_t>(MAX_KEY_SLOTS) + 1);
 
-        // Max bytes of a Codec<NormKey> key/record: NameId-width numberExpressions
-        // + NameId-width length + up to MAX_KEY_SLOTS NameId data (the record is
-        // uniform 4-byte). Sizes the stack key buffer in encodeNormKeyInto (loud
-        // widen-on-STOP assert = Rule-19).
-        static constexpr int32_t kMaxNormKeyBytes =
-            static_cast<int32_t>(sizeof(NameId))
-            * (static_cast<int32_t>(MAX_KEY_SLOTS) + 2);
-
 
         /// @brief Chunk size of `applyFiringRecords`' pointer-index sort — the
-        ///        longest contiguous `int32_t` index one arena block holds.
+        ///        `int32_t` index one arena block holds.
         ///
         /// @details
-        /// The sort index rides the byte-bump tier, where a single allocation
-        /// must fit ONE pool block (`ProverParameters::static_block_bytes`,
-        /// default 256 KiB): this constant is that default divided by
-        /// `sizeof(int32_t)`, 65,536 slots. A burst producing more firings than
-        /// that cannot be sorted in one contiguous run, so the index is cut into
-        /// chunks of this size, each `std::sort`ed on its own, and the chunks are
-        /// consumed merged. At or below this many records there is exactly ONE
-        /// chunk, which is a single `std::sort` over one contiguous index — the
-        /// form this path had before the chunking, at the same cost.
+        /// One pool block (`ProverParameters::static_block_bytes`, default
+        /// 256 KiB) divided by `sizeof(int32_t)`: 65,536 slots. The index is cut
+        /// into chunks of this size, each `std::sort`ed on its own, and the
+        /// chunks are consumed merged; at or below this many records there is
+        /// exactly ONE chunk, a single `std::sort` over one contiguous index. A
+        /// byte-bump allocation larger than a block is legal on a transient
+        /// arena (one contiguous run, `LbArena::allocLarge`), so the chunk size
+        /// keeps each sort inside one block; it is not a capacity.
         ///
         /// It was formerly a hard ceiling (`kMaxFiringRecordsPerLbBurst`) with an
         /// assert. The stump split pushed a Peano induction LB past it: its
@@ -547,41 +568,18 @@ namespace gl {
         ///      default chunk size of the mail-absorb row indexes).
         static constexpr int32_t kFiringRecordSortChunk = 262144 / 4;
 
-        /// @brief Ceiling on the number of sort chunks one LB burst may need.
+        /// @brief Size of one pool block's worth of run bytes: up to it a
+        ///        merged run fits one contiguous concatenation.
         ///
         /// @details
-        /// Sizes `applyFiringRecords`' stack arrays of per-chunk cursors, so it
-        /// bounds a burst at `kFiringRecordSortChunk * this` = 4,194,304 firing
-        /// records. Two orders of magnitude above the largest burst observed
-        /// (80,147). Overrun is a loud assert (Rule 19), never a truncated sort.
+        /// The run-write tests cross this size: a run of at most this many
+        /// bytes fits one byte-bump allocation, a larger one straddles a
+        /// block. The blob-sorted splices (`assignSplicedBlobRun`) always use
+        /// the generated write (D-208) and need no threshold. One pool block
+        /// (`ProverParameters::static_block_bytes`, default 256 KiB) is the
+        /// value; it is not a capacity.
         ///
-        /// @see `applyFiringRecords` — the guarded consumer.
-        static constexpr int32_t kMaxFiringRecordSortChunks = 64;
-
-        /// @brief Ceiling on one admission / rejected key's serialized RUN
-        ///        byte size — sizes the whole-run concatenation buffer in
-        ///        `insertAdmissionBlobSorted` / `insertRejectedBlobSorted`.
-        ///
-        /// @details
-        /// The D-172 RMW splice concatenates a key's whole canonical run
-        /// (survivor blobs + the new blob) into ONE contiguous byte-bump
-        /// allocation before the raw `assignRun` write-back; a single
-        /// byte-bump allocation must fit one pool block
-        /// (`ProverParameters::static_block_bytes`, default 256 KiB), and
-        /// this constant is that default. The retired heap path (a
-        /// `std::vector<char>` assembled by the typed `assignRun`) had no
-        /// such ceiling; current corpora sit far below it (admission /
-        /// rejected runs are tens of records of tens of bytes). The named
-        /// assert at the two splice sites makes a scale overrun read as the
-        /// designed capacity bound — never as corruption via the arena's
-        /// generic assert, and never a silent clamp (Rule 19). If it ever
-        /// fires, the documented widening path is chunked assembly through
-        /// the engine's `appendBlobToRun` (per-blob appends instead of one
-        /// contiguous concat). Anyone retuning `static_block_bytes` must
-        /// retune this constant in step.
-        ///
-        /// @see `insertAdmissionBlobSorted`, `insertRejectedBlobSorted` —
-        ///      the guarded concatenation sites.
+        /// @see `assignSplicedBlobRun`.
         static constexpr int32_t kMaxAdmissionRunBytes = 262144;
 
         /// @brief Ceiling on one origin history line's dependency count —
@@ -678,13 +676,13 @@ namespace gl {
         /// One inference covers the flat leaves of a theorem (premise chain
         /// plus head), of an LB's key chain, or of one compiled entity's
         /// elements. The distinct-variable ceiling of a normalized key is
-        /// `MAX_EXPRESSIONS * MAX_ARITY` (128); a theorem stays far below it.
+        /// `MAX_EXPRESSIONS * MAX_ARITY` (168); a theorem stays far below it.
         /// The table is a fixed stack array, so its add path asserts at this
         /// ceiling (a Rule-19 tripwire: widen with evidence, never truncate).
         ///
         /// @see `Prover::VarTypeTable`,
         ///      `ScopeTypeResolver::typeLeafInto`.
-        static constexpr int32_t MAX_TYPED_VARIABLES = 128;
+        static constexpr int32_t MAX_TYPED_VARIABLES = MAX_EXPRESSIONS * MAX_ARITY;
 
         /// @brief Minimum operator-expression count (head included, anchors
         ///        excluded) for the ordis-only admission qualification route.
@@ -746,8 +744,7 @@ namespace gl {
         /// compound premise `s(r)<d` — and the maintainer-set value
         /// (2026-08-24): the shorter per-level chain rules (2–3 premises)
         /// and the narrow flat variants mint no demand variants, which
-        /// keeps the demand-LMV population and the shared-subkey owner
-        /// sets bounded. General rules keep `kOrdis2DemandMinPremises`.
+        /// keeps the demand-variant record population bounded. General rules keep `kOrdis2DemandMinPremises`.
         /// The compound-only key language (`ordis2KeyEligible`) and the
         /// non-anchor subset test still gate every slot, so equality /
         /// typing conjuncts mint nothing at any floor.
@@ -872,80 +869,6 @@ namespace gl {
         /// @see `HashRuleClassifier::isSubsetExclusionInstall` — the consumer.
         static constexpr int32_t kSubsetExclusionEmbedCap = 4096;
 
-        /// @brief Ceiling on the ENTRY count of one admission-integration key's
-        ///        nested instruction map — sizes the caller-owned `int32_t[]`
-        ///        run that `ArenaIntegrationMap::sortedIndices(out, cap)` fills.
-        ///
-        /// @details
-        /// One admission-integration key (`packStatementKey(templateId,
-        /// validityId)`) maps to a nested `ArenaIntegrationMap` whose ENTRIES are
-        /// the distinct instruction templates admitted under it. At current
-        /// corpus scale an entry run is tens of records (the cold blob run is
-        /// "tens of records of tens of bytes"); this constant sits two orders of
-        /// magnitude above it so the caller-fill snapshot never clamps a
-        /// legitimate key. The retired heap `sortedIndices()` `std::vector<
-        /// int32_t>` had no such ceiling. The named asserts at each fill /
-        /// consume site (`ArenaIntegrationMap::sortedIndices`, and the four
-        /// external snapshot sites `isAdmittedIntegration` /
-        /// `updateAdmissionMapIntegration` /
-        /// `applyEquivalenceClassToAdmissionMapIntegration` / `writeToCold`) make
-        /// a scale overrun read as the designed capacity bound it is (Rule 19),
-        /// never a silent clamp or truncated sort. If it ever fires, the
-        /// documented widening path is a page-tier `PagedVector<int32_t>` index
-        /// sorted through paged storage instead of one contiguous stack run.
-        ///
-        /// @see `ArenaIntegrationMap::sortedIndices`, `isAdmittedIntegration`,
-        ///      `updateAdmissionMapIntegration`,
-        ///      `applyEquivalenceClassToAdmissionMapIntegration`.
-        static constexpr int32_t MAX_INTEGRATION_ENTRIES = 4096;
-
-        /// @brief Ceiling on the VALUE count of one admission-integration entry's
-        ///        value set — sizes the caller-owned `int32_t[]` run that
-        ///        `ArenaIntegrationMap::valuesAt(ei, out, cap)` fills.
-        ///
-        /// @details
-        /// Each `ArenaIntegrationMap` entry carries a `DecodedIdLess`-sorted set
-        /// of value ids (the arguments recorded against the instruction). Like
-        /// the entry count it is tens of ids in practice; this constant sits far
-        /// above it so the caller-fill value run never clamps. The retired heap
-        /// `valuesAt()` `std::vector<int32_t>` had no ceiling. The named assert at
-        /// the fill site and the consume site
-        /// (`applyEquivalenceClassToAdmissionMapIntegration`) is a Rule-19
-        /// tripwire; the widening path is a page-tier `PagedVector<int32_t>` run
-        /// in place of the contiguous stack array. Widen only with evidence.
-        ///
-        /// @see `ArenaIntegrationMap::valuesAt`,
-        ///      `applyEquivalenceClassToAdmissionMapIntegration`.
-        static constexpr int32_t MAX_INTEGRATION_ENTRY_VALUES = 4096;
-
-        /// @brief Ceiling on one admission-integration key's serialized RUN
-        ///        byte size — sizes the whole-run concatenation buffer in
-        ///        `ArenaIntegrationMap::writeToCold`.
-        ///
-        /// @details
-        /// `writeToCold` concatenates a key's whole `Codec<IntegrationEntry>`
-        /// run (every entry's canonical bytes, in `DecodedInstructionLess`
-        /// order) into ONE contiguous byte-bump allocation on the map's own
-        /// arena before the raw `assignRun` write-back; a single byte-bump
-        /// allocation must fit one pool block
-        /// (`ProverParameters::static_block_bytes`, default 256 KiB), and this
-        /// constant is that default. The retired heap path (a `std::vector<
-        /// char>` grown by the typed `assignRun`) had no such ceiling; current
-        /// corpora sit far below it (an integration run is tens of records of
-        /// tens of bytes). The named assert at the concatenation site makes a
-        /// scale overrun read as the designed capacity bound — never as
-        /// corruption via the arena's generic fits-one-block assert, and never
-        /// a silent clamp (Rule 19). If it ever fires, the documented widening
-        /// path is chunked assembly through the engine's `appendBlobToRun`
-        /// (per-record appends instead of one contiguous concat). Anyone
-        /// retuning `static_block_bytes` must retune this constant in step.
-        /// Sibling of `kMaxAdmissionRunBytes` (the admission / rejected RMW
-        /// splice's identical whole-run ceiling).
-        ///
-        /// @see `ArenaIntegrationMap::writeToCold` — the guarded concatenation
-        ///      site; `kMaxAdmissionRunBytes` — the sibling precedent.
-        static constexpr int32_t kMaxIntegrationRunBytes = 262144;
-
         /// @brief Ceiling on the ELEMENT count of one integration-template
         ///        logical entity — sizes the fixed `ScratchString[]` /
         ///        `StrSpan[]` element runs the integration cores carry a
@@ -965,6 +888,24 @@ namespace gl {
         ///
         /// @see `prepareIntegrationCore`, `prepareIntegrationCore2`.
         static constexpr int32_t MAX_INSTRUCTION_ELEMENTS = 64;
+
+        /// @brief Ceiling on the ENTITY count of one integration instruction —
+        ///        sizes the stack tables indexed by entity: the OR-root marks and
+        ///        the held-consumer flags of `prepareIntegrationCore2`, the walk
+        ///        tables of `IntegrationProcessor::holdConsumersOfUnprovedOutputs`
+        ///        and those of `AdmissionMemory::integrationTrialGates` /
+        ///        `integrationEnclosingFill`.
+        ///
+        /// @details
+        /// An instruction holds the whole definition tree of its goal: every
+        /// configured definition inside it is unfolded, while implications stay
+        /// single entities. A goal over several deep definitions has many
+        /// entities: HWD row 1.6's `adderSpec` (three `placeVal` subtrees of 29
+        /// entities each and its `adderEq` chain) has 104. The bound is separate
+        /// from `MAX_INSTRUCTION_ELEMENTS`, which bounds one entity's elements
+        /// (D-812). Every table it sizes is a `bool`
+        /// or `int32_t` run, at most 1 KiB on the stack.
+        static constexpr int32_t MAX_INSTRUCTION_ENTITIES = 256;
 
         /// @brief Ceiling on the names in one integration instruction's path
         ///        list (D-529).
@@ -998,12 +939,17 @@ namespace gl {
         static constexpr int32_t MAX_EXPR_TOKENS = 512;
     };
 
+    // A commutative operator is an anchor argument, so the anchor arity
+    // bounds the declared positions.
+    static_assert(ProverParameters::kMaxCommutativeAnchorPositions == ExecutionParameters::MAX_ARITY,
+                  "commutative anchor positions are bounded by the anchor arity");
+
     // RT measurement tunables — only consulted when RT_MEASUREMENT == 1.
     // See `docs/_meta/rt_measurement.md` and the `#define RT_MEASUREMENT`
     // block at the top of this file.
     struct RTMeasurementParameters {
-        // Online dump fires once a single elementary step has been running
-        // this many wall-clock seconds without returning.
+        // Online dump fires once a single call of a tracker home has been
+        // running this many wall-clock seconds without returning.
         static constexpr int RT_TIME_TRIGGER_SECONDS = 360000;
 
         // Section rows below this share of the call's total elapsed
@@ -1015,19 +961,20 @@ namespace gl {
         // top-N view.
         static constexpr int RT_MIN_PERCENTAGE = 0;
 
-        // Maximum number of distinct (label, parent) section rows per call.
-        // Stack-only storage; no `new` / `malloc` (the no-heap convention
-        // carried by I-95, successor of I-13's removed `ChunkPool`). Sized
+        // Maximum number of distinct (label, parent) section rows per call of
+        // any tracker home (phase 1, the executor, the finalize, phase 3).
+        // The rows are one heap block per tracker: the tracker is debug
+        // infrastructure, exempt from Rule 28 (maintainer, 2026-11-21). Sized
         // for the phase-1/3 atomic split: the standardProcessing absorb and
         // the deposit-door tree open one row per (label, parent) pair, and
         // the external/internal absorb parents double the door rows; the
         // hash-memory install scopes (HM_*) open under every install caller
-        // (four door targets, the integration prepare, the compact re-expands),
+        // (the door's pools, the integration prepare, the compact re-expands),
         // which is what pushed the row count past 192; the atomic install
-        // dissection (per-permutation key build / per-subkey write / the
-        // cold-writer interiors / the CSR store) multiplies those rows by
-        // the four hash-memory targets and the admission passes, hence
-        // 4096. Heap-backed per tracker since then (`rt_tracker.hpp`).
+        // dissection (per-permutation key build / the cold-writer
+        // interiors / the CSR store) multiplies those rows by
+        // the install's pools and the admission passes, hence
+        // 4096.
         static constexpr int RT_MAX_SECTIONS = 4096;
 
         // Capacity of the open-scope stack — the DYNAMIC nesting depth,

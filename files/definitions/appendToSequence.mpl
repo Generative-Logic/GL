@@ -1,3 +1,4 @@
+(appendToSequence[n,a,f,g]) :=
 (&
 	(>[i,p]
 		(in2[i,p,g])

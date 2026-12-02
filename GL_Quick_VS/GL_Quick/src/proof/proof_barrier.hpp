@@ -1,28 +1,12 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../proof/cached_proof_stack.hpp"
+#include "../infra/kernel_timing.hpp"
 #include "../proof/theorem_usage_graph.hpp"
 #include "../proof/proof_reconstructor.hpp"
 #include "../proof/proof_graph_writer.hpp"
@@ -39,6 +23,7 @@
 #include "../inference/hash_rule_installer.hpp"
 #include "../logical_block/compact_rule_processor.hpp"
 #include "../logical_block/statement_memory.hpp"
+#include "../logical_block/theorem_store.hpp"
 #include "../logical_block/equivalence_processor.hpp"
 #include "../logical_block/equality_propagation.hpp"
 #include "../logical_block/equivalence_admission_rewriter.hpp"
@@ -74,7 +59,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -112,7 +97,6 @@
 #include "../compiler/compilation_reuse.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
-#include "../proof/or_candidate.hpp"
 #include "../proof/variable_copy_detector.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -150,7 +134,6 @@ public:
 /// @param body Borrowed Memory interface or state; must outlive this component.
 /// @param updateGlobalTuples Borrowed std::vector interface or state; must outlive this component.
 /// @param inductionMemoryBlocks Borrowed std::vector interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param mailLog Borrowed MailLog interface or state; must outlive this component.
 /// @param rollingMailHistoryEnabled Borrowed bool interface or state; must outlive this component.
@@ -171,8 +154,9 @@ public:
 /// @param theoremPublisher Borrowed TheoremPublisher interface or state; must outlive this component.
 /// @param orTheoremBuilder Borrowed OrTheoremBuilder interface or state; must outlive this component.
 /// @param orEliminationBuilder Borrowed OrEliminationBuilder interface or state; must outlive this component.
+/// @param theoremStore The theorem store the compaction drain installs each compact into; must outlive this component.
 /// @return None; construction binds the supplied references.
-ProofBarrier(const ProverParameters& parameters, Memory& body, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, std::vector<Memory*>& inductionMemoryBlocks, bool& ceFilteringActive, const CompiledDefinitionRegistry& definitions, MailLog& mailLog, bool& rollingMailHistoryEnabled, int64_t& peakDeloadableMailOutBytes, SimpleMapStore& simpleMapStore, LbArena& dischargeScratch, std::vector<std::tuple<std::string, int, int>>& pendingCompactionQueue, std::vector<Memory*>& pendingDischarge, std::unique_ptr<MemorySteward>& steward, StructuralCompiler& structuralCompiler, OrRuleCompiler& orRuleCompiler, bool& deactivationSweepOwed, AdmissionMemory& admissionMemory, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, BlockMailProcessor& blockMailProcessor, AnchorScopeQueries& anchorScopeQueries, TheoremPublisher& theoremPublisher, OrTheoremBuilder& orTheoremBuilder, OrEliminationBuilder& orEliminationBuilder);
+ProofBarrier(const ProverParameters& parameters, Memory& body, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, std::vector<Memory*>& inductionMemoryBlocks, const CompiledDefinitionRegistry& definitions, MailLog& mailLog, bool& rollingMailHistoryEnabled, int64_t& peakDeloadableMailOutBytes, SimpleMapStore& simpleMapStore, LbArena& dischargeScratch, std::vector<std::tuple<std::string, int, int>>& pendingCompactionQueue, std::vector<Memory*>& pendingDischarge, std::unique_ptr<MemorySteward>& steward, StructuralCompiler& structuralCompiler, OrRuleCompiler& orRuleCompiler, bool& deactivationSweepOwed, AdmissionMemory& admissionMemory, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, BlockMailProcessor& blockMailProcessor, AnchorScopeQueries& anchorScopeQueries, TheoremPublisher& theoremPublisher, OrTheoremBuilder& orTheoremBuilder, OrEliminationBuilder& orEliminationBuilder, TheoremStore& theoremStore);
 
 public:
 // … earlier declarations …
@@ -226,9 +210,10 @@ public:
 /// @param active Logical blocks selected at the burst boundary.
 /// @param workers Existing worker count used by the steward windows.
 /// @param seamScratchSlot Reserved single-threaded scratch slot selected at burst entry.
-/// @return No value.
+/// @return Wall seconds of the barrier and its sequential steps
+///         (observation only; no caller decision reads them).
 /// @invariant Called only after every phase-three worker has joined.
-void finish(const std::vector<Memory*>& bodies, const std::vector<Memory*>& active, unsigned workers, unsigned seamScratchSlot);
+BarrierTiming finish(const std::vector<Memory*>& bodies, const std::vector<Memory*>& active, unsigned workers, unsigned seamScratchSlot);
 
 private:
 
@@ -236,7 +221,6 @@ const ProverParameters& parameters;
 Memory& body;
 std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples;
 std::vector<Memory*>& inductionMemoryBlocks;
-bool& ceFilteringActive;
 const CompiledDefinitionRegistry& definitions;
 MailLog& mailLog;
 bool& rollingMailHistoryEnabled;
@@ -257,6 +241,7 @@ AnchorScopeQueries& anchorScopeQueries;
 TheoremPublisher& theoremPublisher;
 OrTheoremBuilder& orTheoremBuilder;
 OrEliminationBuilder& orEliminationBuilder;
+TheoremStore& theoremStore;
 };
 }
 namespace gl {

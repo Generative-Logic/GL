@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -84,13 +67,12 @@ namespace gl {
     /// invariant binds element payloads only.
     ///
     /// **Thread-safety.** The main grid is built single-threaded (no LB is born
-    /// during the parallel proving phase), but the CE-filter clone path
-    /// (`Memory::cloneFactsTemplate`) allocates one LB per conjecture on worker
-    /// threads. So `allocateSlot` / `freeSlot` are guarded by an internal mutex;
-    /// the underlying `acquireBlock` is itself mutex-guarded by the manager.
+    /// during the parallel proving phase); `allocateSlot` / `freeSlot` are
+    /// guarded by an internal mutex all the same, and the underlying
+    /// `acquireBlock` is itself mutex-guarded by the manager.
     ///
-    /// **Failure is an assert (Rule 19).** Pool exhaustion asserts inside the
-    /// manager naming `static_lb_pool_bytes`; a slot larger than a block, a
+    /// **Failure is an assert (Rule 19).** RAM exhaustion asserts inside the
+    /// manager ("RAM exhausted"); a slot larger than a block, a
     /// double-free underflow, and a null `destroy` argument each assert here —
     /// never a silent fallback.
     ///

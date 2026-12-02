@@ -1,26 +1,10 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
+#include "../logical_block/theorem_store.hpp"
 #include "prover_initialization.hpp"
 #include "../project_paths.hpp"
 #include "../infra/peak_heap.hpp"
@@ -31,15 +15,13 @@
 #include "../infra/hashburst_dump.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/memory_census.hpp"
+#include "../infra/history_mode.hpp"
+#include "../infra/join_mode.hpp"
 #include "../memory_infra/global_memory_manager.hpp"
 #include "../memory_infra/scratch_arena.hpp"
 #include "../memory_infra/lb_deload.hpp"
 #include "../memory_infra/deload_stats.hpp"
-#include "../gpu/phase2_projection.hpp"
-#ifdef GL_CUDA
-#include "../gpu/phase2_cuda.hpp"
-#include "../gpu/phase2_sealing.hpp"
-#endif
+#include "parked_worker_pool.hpp"
 #include <iostream>
 #include <fstream>
 #include <array>
@@ -66,10 +48,8 @@ namespace gl {
 /// @brief Bind the inputs used to initialize one prover batch.
 /// @details Stores explicit references to the owners; construction does not run initialization.
 /// @param parameters Existing batch state or operation used during initialization.
-/// @param phase2Backend Existing batch state or operation used during initialization.
 /// @param body Existing batch state or operation used during initialization.
 /// @param allMappingsAna Existing batch state or operation used during initialization.
-/// @param allPermutationsAna Existing batch state or operation used during initialization.
 /// @param globalDependencies Existing batch state or operation used during initialization.
 /// @param definitions Existing batch state or operation used during initialization.
 /// @param anchorInfo Existing batch state or operation used during initialization.
@@ -82,13 +62,11 @@ namespace gl {
 /// @param compilationReuse Reuse component whose state a precompiled configuration replaces.
 /// @return Constructed initialization interface.
 /// @brief Release the initialization interface.
-/// @details On the CUDA route the owned `gpu::CudaContextWarmup` joins its
-/// thread here; this is the translation unit where that type is complete.
 /// @return No value.
 ProverInitialization::~ProverInitialization() = default;
-ProverInitialization::ProverInitialization(ProverParameters& parameters, Phase2Backend& phase2Backend, Memory& body, std::map<int64_t, std::vector<std::vector<int> > >& allMappingsAna, std::map<int, std::vector<std::vector<int> > >& allPermutationsAna, Dependencies& globalDependencies, CompiledDefinitionRegistry& definitions, ce::AnchorInfo& anchorInfo, std::string& anchorID_, std::vector<Memory*>& permanentBodies, unsigned& logicalCores, StructuralCompiler& structuralCompiler, SupportingRuleCompiler& supportingRuleCompiler, CompilationPersistence& compilationPersistence, CompilationReuse& compilationReuse) : parameters(parameters), phase2Backend(phase2Backend), body(body), allMappingsAna(allMappingsAna), allPermutationsAna(allPermutationsAna), globalDependencies(globalDependencies), definitions(definitions), anchorInfo(anchorInfo), anchorID_(anchorID_), permanentBodies(permanentBodies), logicalCores(logicalCores), structuralCompiler(structuralCompiler), supportingRuleCompiler(supportingRuleCompiler), compilationPersistence(compilationPersistence), compilationReuse(compilationReuse) {}
+ProverInitialization::ProverInitialization(ProverParameters& parameters, Memory& body, std::map<int64_t, std::vector<std::vector<int> > >& allMappingsAna, Dependencies& globalDependencies, CompiledDefinitionRegistry& definitions, ce::AnchorInfo& anchorInfo, std::string& anchorID_, std::vector<Memory*>& permanentBodies, unsigned& logicalCores, StructuralCompiler& structuralCompiler, SupportingRuleCompiler& supportingRuleCompiler, CompilationPersistence& compilationPersistence, CompilationReuse& compilationReuse) : parameters(parameters), body(body), allMappingsAna(allMappingsAna), globalDependencies(globalDependencies), definitions(definitions), anchorInfo(anchorInfo), anchorID_(anchorID_), permanentBodies(permanentBodies), logicalCores(logicalCores), structuralCompiler(structuralCompiler), supportingRuleCompiler(supportingRuleCompiler), compilationPersistence(compilationPersistence), compilationReuse(compilationReuse) {}
 /// @brief Initialize the configuration, compiler and memory services for one batch.
-/// @details Executes the existing configuration loads, backend selection, pool
+/// @details Executes the existing configuration loads, phase 2 settings, pool
 /// setup, mapping construction, registry load and rule preparation in their
 /// order. The caller owns every referenced store.
 ///
@@ -99,33 +77,21 @@ ProverInitialization::ProverInitialization(ProverParameters& parameters, Phase2B
 /// compiled-registry input, so the installed state is exactly what this
 /// prover's own compile would produce.
 /// @param anchorID Requested anchor configuration.
-/// @param selectedPhase2Backend Optional caller-selected phase-two backend.
 /// @param glBinaryFile Optional compiled-registry input.
 /// @param precompiled Optional recorded compile of the same configuration;
 ///        exclusive with @p glBinaryFile (asserted).
 /// @return No value.
 /// @invariant Runs at the prover construction boundary, before any proof work.
-void ProverInitialization::initialize(const std::string& anchorID, const std::optional<Phase2Backend>& selectedPhase2Backend, const std::optional<std::filesystem::path>& glBinaryFile, const PrecompiledDefinitions* precompiled) {
+void ProverInitialization::initialize(const std::string& anchorID, const std::optional<std::filesystem::path>& glBinaryFile, const PrecompiledDefinitions* precompiled) {
     assert(!(precompiled != nullptr && glBinaryFile.has_value())
         && "a precompiled configuration and a compiled-registry input are exclusive");
-    std::string configFileName = "Config" + anchorID + ".json";
-
-    // Adjust paths as needed for your specific execution environment
-    std::vector<std::string> searchPaths = {
-        "files/config/" + configFileName,
-        "../../../files/config/" + configFileName,
-        "../files/config/" + configFileName,
-        "GL/files/config/" + configFileName
-    };
-
     // ---------------------------------------------------------
     // LOAD JSON PARAMETERS (Using existing path logic)
     // ---------------------------------------------------------
     namespace fs = std::filesystem;
 
     // Path logic matches readSimpleFacts / saveProvedTheorems
-    fs::path configPath = gl::projectRoot()
-        / "files" / "config" / ("Config" + anchorID + ".json");
+    fs::path configPath = gl::batchConfigPath(anchorID);
 
     if (fs::exists(configPath)) {
         try {
@@ -137,14 +103,12 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
                 auto& pp = j["prover_parameters"];
                 if (pp.contains("sizeAllBinariesAna")) parameters.sizeAllBinariesAna = pp["sizeAllBinariesAna"];
                 if (pp.contains("maxIterationNumberProof")) parameters.maxIterationNumberProof = pp["maxIterationNumberProof"];
-                if (pp.contains("numberIterationsConjectureFiltering")) parameters.numberIterationsConjectureFiltering = pp["numberIterationsConjectureFiltering"];
                 if (pp.contains("maxSizeDefSetMapping")) parameters.maxSizeDefSetMapping = pp["maxSizeDefSetMapping"];
                 if (pp.contains("maxSizeTargetSetMapping")) parameters.maxSizeTargetSetMapping = pp["maxSizeTargetSetMapping"];
                 if (pp.contains("maxNumberSecondaryVariables")) parameters.maxNumberSecondaryVariables = pp["maxNumberSecondaryVariables"];
                 if (pp.contains("maxNumberSecondaryVariablesOrint")) parameters.maxNumberSecondaryVariablesOrint = pp["maxNumberSecondaryVariablesOrint"];
                 if (pp.contains("sizeAllPermutationsAna")) parameters.sizeAllPermutationsAna = pp["sizeAllPermutationsAna"];
                 if (pp.contains("minNumOperatorsKey")) parameters.minNumOperatorsKey = pp["minNumOperatorsKey"];
-                if (pp.contains("minNumOperatorsKeyCE")) parameters.minNumOperatorsKeyCE = pp["minNumOperatorsKeyCE"];
                 if (pp.contains("maxIterationNumberVariable")) parameters.maxIterationNumberVariable = pp["maxIterationNumberVariable"];
                 if (pp.contains("maxIntegrationDepth")) {
                     assert(pp["maxIntegrationDepth"].is_number_integer());
@@ -163,11 +127,14 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
                     parameters.maxNumberFilteredStatements = static_cast<int>(filteredLimit);
                 }
                 if (pp.contains("trackHistory")) parameters.trackHistory = pp["trackHistory"];
+                // The history write primitives assert the process switch
+                // (history_mode.hpp): a batch proving without history
+                // stores no history byte.
+                gl::history_mode::setEnabled(parameters.trackHistory);
                 if (pp.contains("weak_induction")) parameters.weak_induction = pp["weak_induction"];
                 if (pp.contains("strong_induction")) parameters.strong_induction = pp["strong_induction"];
                 if (pp.contains("inductionMaxAdmissionDepth")) parameters.inductionMaxAdmissionDepth = pp["inductionMaxAdmissionDepth"];
                 if (pp.contains("inductionMaxSecondaryNumber")) parameters.inductionMaxSecondaryNumber = pp["inductionMaxSecondaryNumber"];
-                if (pp.contains("counterExampleBoundary")) parameters.counterExampleBoundary = pp["counterExampleBoundary"];
                 if (pp.contains("minLenLongKey")) parameters.minLenLongKey = pp["minLenLongKey"];
                 if (pp.contains("maxLenHypoKey")) parameters.maxLenHypoKey = pp["maxLenHypoKey"];
                 if (pp.contains("debug")) parameters.debug = pp["debug"];
@@ -176,10 +143,31 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
                 if (pp.contains("max_origin_per_expr")) parameters.max_origin_per_expr = pp["max_origin_per_expr"];
                 if (pp.contains("compressor_max_origins_per_expr")) parameters.compressor_max_origins_per_expr = pp["compressor_max_origins_per_expr"];
                 if (pp.contains("compressor_hash_bursts")) parameters.compressor_hash_bursts = pp["compressor_hash_bursts"];
+                if (pp.contains("redundancy_filter_hash_bursts")) {
+                    assert(pp["redundancy_filter_hash_bursts"].is_number_integer()
+                        && pp["redundancy_filter_hash_bursts"].get<int>() >= 0
+                        && "redundancy_filter_hash_bursts must be a non-negative integer");
+                    parameters.redundancy_filter_hash_bursts = pp["redundancy_filter_hash_bursts"].get<int>();
+                }
+                if (pp.contains("compression_min_threshold")) {
+                    assert(pp["compression_min_threshold"].is_number_integer()
+                        && "compression_min_threshold must be an integer");
+                    parameters.compression_min_threshold = pp["compression_min_threshold"].get<int>();
+                    assert(parameters.compression_min_threshold > 0
+                        && "compression_min_threshold must be positive");
+                }
                 if (pp.contains("try_contradiction")) parameters.try_contradiction = pp["try_contradiction"];
                 if (pp.contains("try_contradiction_negated_head")) parameters.try_contradiction_negated_head = pp["try_contradiction_negated_head"];
                 if (pp.contains("skip_ce_filter")) parameters.skip_ce_filter = pp["skip_ce_filter"];
                 if (pp.contains("mirror_refutation")) parameters.mirror_refutation = pp["mirror_refutation"];
+                if (pp.contains("never_fired_definition_sets")) {
+                    const nlohmann::json& sets = pp["never_fired_definition_sets"];
+                    assert(sets.is_array() && "never_fired_definition_sets lists definition sets");
+                    for (const nlohmann::json& set : sets) {
+                        assert(set.is_string() && "never_fired_definition_sets holds definition-set labels");
+                        parameters.addNeverFiredDefinitionSet(set.get<std::string>());
+                    }
+                }
                 if (pp.contains("skip_eq_classes")) parameters.skip_eq_classes = pp["skip_eq_classes"];
                 if (pp.contains("incubator_mode")) parameters.incubator_mode = pp["incubator_mode"];
                 if (pp.contains("axed_anchor_exception")) parameters.axed_anchor_exception = pp["axed_anchor_exception"];
@@ -188,21 +176,79 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
                 if (pp.contains("max_or_depth")) parameters.max_or_depth = pp["max_or_depth"];
                 if (pp.contains("disable_lb_split")) parameters.disable_lb_split = pp["disable_lb_split"];
                 if (pp.contains("lb_split")) parameters.lb_split = pp["lb_split"];
-                if (pp.contains("split_growth_factor")) parameters.split_growth_factor = pp["split_growth_factor"];
-                if (pp.contains("max_number_splits")) parameters.max_number_splits = pp["max_number_splits"];
-                if (pp.contains("fixed_number_splits")) parameters.fixed_number_splits = pp["fixed_number_splits"];
-                if (pp.contains("split_fallback_ratio")) parameters.split_fallback_ratio = pp["split_fallback_ratio"];
-                if (pp.contains("second_split_submatch_cap")) parameters.second_split_submatch_cap = pp["second_split_submatch_cap"];
                 if (pp.contains("min_split_work")) parameters.min_split_work = pp["min_split_work"];
                 if (pp.contains("enable_quiesce_skip")) parameters.enable_quiesce_skip = pp["enable_quiesce_skip"];
                 if (pp.contains("enable_extent_deload")) parameters.enable_extent_deload = pp["enable_extent_deload"];
-                if (pp.contains("use_gpu")) parameters.use_gpu = pp["use_gpu"];
                 if (pp.contains("allow_ssd_deload")) parameters.allow_ssd_deload = pp["allow_ssd_deload"];
                 // Memory-size knobs (static pool/block/page, persistent
                 // pool/block, hot-arena) are intentionally NOT read from the
                 // config: they are fixed in parameters.hpp and identical for
                 // every batch (D-139).
             }
+            // The inference engine follows the batch kind: an incubator batch
+            // runs the join engine, its only engine; every other batch the
+            // hash engine (D-862). The join's process switch
+            // (join_mode.hpp) makes the install doors write the join records.
+            // The join reads every rule as written, so an incubator batch
+            // copies no rule; its phases 1 and 3 keep canonical forms only,
+            // copy no variable and no anchor, and read x = x by reflexivity
+            // (D-863).
+            {
+                parameters.inference_engine = parameters.incubator_mode
+                    ? InferenceEngine::join : InferenceEngine::hash;
+                const bool joinBatch = parameters.inference_engine == InferenceEngine::join;
+                assert((!joinBatch || !parameters.allow_multiplication)
+                    && "an incubator batch matches rules by a join, which reads every rule as written: allow_multiplication must be off");
+                gl::join_mode::setEnabled(joinBatch);
+                // The blocks below the anchor of an incubator batch that
+                // bans disintegration read the anchor's facts from the
+                // shared store (D-868).
+                parameters.shared_anchor_facts = joinBatch && parameters.ban_disintegration
+                    && !parameters.compressor_mode;
+                // A join batch records one derivation of a fact, not every
+                // later one (D-872).
+                parameters.join_skip_known_heads = joinBatch && !parameters.compressor_mode;
+            }
+            // The operators the batch declares commutative or cancellative,
+            // read like the conjecturer reads them: by the anchor's argument
+            // names, resolved to anchor positions through the shared
+            // resolution (D-681,
+            // D-680). Shapes are asserted, not left
+            // to the catch below.
+            const auto readDeclaredOperators = [&](const char* key, int16_t* positionsOut,
+                                                   int32_t& countOut) {
+                if (!j.contains("parameters") || !j["parameters"].contains(key)) return;
+                const nlohmann::json& declaredJson = j["parameters"][key];
+                assert(declaredJson.is_array() && "a declared operator list must be an array");
+                std::vector<std::string> declared;
+                for (const nlohmann::json& v : declaredJson) {
+                    assert(v.is_string() && "a declared operator list holds operator names");
+                    declared.push_back(v.get<std::string>());
+                }
+                if (declared.empty()) return;
+                assert(j.contains("anchor_name") && j["anchor_name"].is_string()
+                    && "a batch declaring operators names its anchor");
+                const std::string anchorName = j["anchor_name"].get<std::string>();
+                assert(j.contains(anchorName) && j[anchorName].contains("short_mpl")
+                    && j[anchorName]["short_mpl"].is_string()
+                    && "the anchor of a batch declaring operators has a short_mpl");
+                const std::vector<int16_t> positions = ce::resolveOperatorAnchorPositions(
+                    ce::getArgs(j[anchorName]["short_mpl"].get<std::string>()), declared);
+                assert(static_cast<int32_t>(positions.size())
+                        <= ProverParameters::kMaxCommutativeAnchorPositions
+                    && "more declared operators than anchor arguments");
+                countOut = static_cast<int32_t>(positions.size());
+                std::cout << "[INIT] " << key << " anchor positions:";
+                for (int32_t i = 0; i < countOut; ++i) {
+                    positionsOut[i] = positions[static_cast<std::size_t>(i)];
+                    std::cout << ' ' << positions[static_cast<std::size_t>(i)];
+                }
+                std::cout << std::endl;
+            };
+            readDeclaredOperators("commutative_operators", parameters.commutativeAnchorPositions,
+                parameters.commutativeAnchorPositionCount);
+            readDeclaredOperators("cancellative_operators", parameters.cancellativeAnchorPositions,
+                parameters.cancellativeAnchorPositionCount);
         }
         catch (const std::exception& e) {
             std::cerr << "Warning: Failed to load config from " << configPath << ": " << e.what() << std::endl;
@@ -211,41 +257,42 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
 
     assert(parameters.maxNumberFilteredStatements > 0
         && parameters.maxNumberFilteredStatements <= ExecutionParameters::MAX_FILTERED_POSITION_CODE);
-    phase2Backend = selectedPhase2Backend.value_or(
-        parameters.use_gpu ? Phase2Backend::cuda : Phase2Backend::cpu);
-#ifndef GL_CUDA
-    // A build without CUDA support (a Makefile build with USE_CUDA=0) has no
-    // CUDA route at all: selecting one is refused at startup, never worked
-    // around by the processor route (I-211).
-    assert(phase2Backend == Phase2Backend::cpu
-        && "the CUDA Phase 2 route was selected, but this build has no CUDA "
-           "support (build the Visual Studio project, or make USE_CUDA=1)");
-#else
-    // Create the CUDA context on a background thread while the rest of the
-    // batch sets up (D-554); the processor route never
-    // touches CUDA.
-    if (phase2Backend == Phase2Backend::cuda) {
-        assert(!cudaContextWarmup && "the CUDA context warm-up starts once per batch");
-        cudaContextWarmup = std::make_unique<gpu::CudaContextWarmup>();
+    // No rule key holds more than MAX_EXPRESSIONS premises, so no longer rule
+    // fires in any batch; the flat integration walk drops every longer variant
+    // on that bound (D-805).
+    assert(parameters.sizeAllPermutationsAna >= 0
+        && parameters.sizeAllPermutationsAna <= ExecutionParameters::MAX_EXPRESSIONS
+        && "sizeAllPermutationsAna exceeds the largest rule key (MAX_EXPRESSIONS)");
+    // The phase 2 matcher is the join in every batch (D-899,
+    // D-897). An incubator batch is a join batch; every
+    // other batch matches by the join in the restricted setting below, while
+    // its phases 1 and 3 stay a hash batch's.
+    if (parameters.inference_engine != InferenceEngine::join) {
+        parameters.join_distinct_binding = true;
+        parameters.join_reflexivity = false;
+        parameters.join_canonical_rows = false;
+        parameters.join_request_limits = true;
+        parameters.join_block_split = true;
+        parameters.join_drop_known_heads = !parameters.compressor_mode;
     }
-#endif
-    // Both Phase 2 backends keep the configured SSD permission (default true)
-    // and page through the working-set steward: the CUDA route claims every
-    // logic block it reads inside a steward window and keeps a window open
-    // while the device output grows the pool (D-409).
-    std::cout << "[EXECUTION-POLICY] phase2_backend="
-              << (phase2Backend == Phase2Backend::cuda ? "cuda" : "cpu")
-              << " config_use_gpu=" << (parameters.use_gpu ? "true" : "false")
-              << " allow_ssd_deload="
+    const int storeMode = theoremStoreMode();
+    logicalCores = std::max(1u, std::thread::hardware_concurrency());
+    //logicalCores = 1;
+    assert(logicalCores >= 1);
+    // The counterexample filter's fact join runs on parked workers created
+    // here, once per batch.
+    startCeJoinWorkerPool(logicalCores);
+    // Phase 2 keeps the configured SSD permission (default true) and pages
+    // through the working-set steward.
+    std::cout << "[EXECUTION-POLICY] allow_ssd_deload="
               << (parameters.allow_ssd_deload ? "true" : "false")
-              << (selectedPhase2Backend.has_value()
-                    ? " source=command-line-override" : " source=batch-config")
+              << " theorem_store=" << storeMode
+              << " inference_engine="
+              << (parameters.inference_engine == InferenceEngine::join ? "join" : "hash")
               << std::endl;
     // Batch header in the diagnostics log: every telemetry line that follows
     // belongs to this analyzer's batch until the next header.
-    diagnosticsLog() << "=== batch " << anchorID << " phase2_backend="
-                     << (phase2Backend == Phase2Backend::cuda ? "cuda" : "cpu")
-                     << " ===" << std::endl;
+    diagnosticsLog() << "=== batch " << anchorID << " ===" << std::endl;
     // Memory census: the fixed per-object sizes behind the pool figures (a
     // Memory shell occupies one LbStore slot; slots never straddle a block).
     {
@@ -261,60 +308,12 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
                          << std::endl;
     }
 
-    // Statification sizing triple must satisfy the carving contract (pool a
-    // whole multiple of block with block a power of two, and block a whole
-    // multiple of page with page a power of two). The values come solely from
-    // the parameters.hpp struct defaults — config cannot override them
-    // (D-139) — and a bad triple stops the run
-    // here, not at the first allocation (I-19).
-    assert(isValidStaticMemoryConfig(parameters.static_pool_bytes,
-                                     parameters.static_block_bytes)
-        && isValidStaticPageConfig(parameters.static_block_bytes,
-                                   parameters.static_page_bytes));
-    initStaticMemory(StaticMemoryConfig{ parameters.static_pool_bytes,
-                                         parameters.static_block_bytes,
-                                         parameters.static_page_bytes });
-
-    // The persistent (second) pool shares the page size and must satisfy the
-    // same carving contract; its blocks are smaller (the per-LB intToBeProved
-    // content is tiny). PoolKind::Persistent so exhaustion names its own knob.
-    assert(isValidStaticMemoryConfig(parameters.static_persistent_pool_bytes,
-                                     parameters.static_persistent_block_bytes)
-        && isValidStaticPageConfig(parameters.static_persistent_block_bytes,
-                                   parameters.static_page_bytes));
-    initPersistentMemory(StaticMemoryConfig{
-        parameters.static_persistent_pool_bytes,
-        parameters.static_persistent_block_bytes,
-        parameters.static_page_bytes,
-        PoolKind::Persistent });
-
-    // The mail (third) pool is stand-alone and never deloaded; it backs the
-    // cross-LB pull-model mail log (MailLog on this analyzer). Same carving
-    // contract; PoolKind::Mail so exhaustion names its own knob. The
-    // Prover-owned mailArena draws its blocks from this pool.
-    assert(isValidStaticMemoryConfig(parameters.static_mail_pool_bytes,
-                                     parameters.static_mail_block_bytes)
-        && isValidStaticPageConfig(parameters.static_mail_block_bytes,
-                                   parameters.static_page_bytes));
-    initMailMemory(StaticMemoryConfig{
-        parameters.static_mail_pool_bytes,
-        parameters.static_mail_block_bytes,
-        parameters.static_page_bytes,
-        PoolKind::Mail });
-
-    // The LB-body (fourth) pool is stand-alone and never deloaded; it backs the
-    // LB object store (LbStore on this analyzer), which places the Memory node
-    // shells off the malloc heap. Same carving contract; PoolKind::Lb so
-    // exhaustion names its own knob. The LbStore draws its blocks from this pool.
-    assert(isValidStaticMemoryConfig(parameters.static_lb_pool_bytes,
-                                     parameters.static_lb_block_bytes)
-        && isValidStaticPageConfig(parameters.static_lb_block_bytes,
-                                   parameters.static_page_bytes));
-    initLbMemory(StaticMemoryConfig{
-        parameters.static_lb_pool_bytes,
-        parameters.static_lb_block_bytes,
-        parameters.static_page_bytes,
-        PoolKind::Lb });
+    // The static pools share one RAM budget, the run setting "RAM limit"
+    // (GL_RAM_LIMIT_BYTES from main.py); the SSD deload limit
+    // (GL_SSD_DELOAD_LIMIT_BYTES) bounds the .deload files. The block and page
+    // sizes stay compile-time constants of parameters.hpp (D-139); a bad
+    // geometry stops the run here, not at the first allocation (I-19).
+    initBudgetedPools(parameters);
 
     std::cout << "[INIT] generating all mappings (defSet=" << parameters.maxSizeDefSetMapping
               << ", targetSet=" << parameters.maxSizeTargetSetMapping << ")..." << std::endl;
@@ -323,10 +322,6 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
         parameters.maxSizeTargetSetMapping
     );
 
-    std::cout << "[INIT] generating permutations (size=" << parameters.sizeAllPermutationsAna << ")..." << std::endl;
-    allPermutationsAna = ce::generateAllPermutations(
-        parameters.sizeAllPermutationsAna
-    );
 
 
     // Cross-batch persistent naming: load the per-batch GL_binary_<Tag>.json
@@ -375,10 +370,6 @@ void ProverInitialization::initialize(const std::string& anchorID, const std::op
 
     permanentBodies.clear();
     permanentBodies.push_back(&body);
-
-    logicalCores = std::max(1u, std::thread::hardware_concurrency());
-    //logicalCores = 1;
-    assert(logicalCores >= 1);
 
     // Scratch string arenas: one per worker slot (coreId-indexed), PLUS one
     // reserved slot (index logicalCores) for single-threaded contexts that

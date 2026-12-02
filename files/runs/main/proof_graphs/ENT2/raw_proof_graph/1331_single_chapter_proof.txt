@@ -1,0 +1,34 @@
+(powSeq[1,3,4,2,6,9,12,13])	main	implication	(>[](sequence[u_1,u_4,u_2,u_12,u_13])(>[](in[u_9,u_1])(>[](in2[u_2,u_6,u_13])(>[](implication8124[u_13,u_1,u_3,u_9])(powSeq[u_1,u_3,u_4,u_2,u_6,u_9,u_12,u_13])))))	main	(implication8124[13,1,3,9])	main	(in2[2,6,13])	main	(in[9,1])	main	(sequence[1,4,2,12,13])	main
+(>[](sequence[u_1,u_4,u_2,u_12,u_13])(>[](in[u_9,u_1])(>[](in2[u_2,u_6,u_13])(>[](implication8124[u_13,u_1,u_3,u_9])(powSeq[u_1,u_3,u_4,u_2,u_6,u_9,u_12,u_13])))))	main	expansion	(implication8125[1,4,2,12,13,9,6,3])	main
+(implication8125[1,4,2,12,13,9,6,3])	main	reformulation for integration and	(&(&(&(sequence[1,4,2,12,13])(in[9,1]))(in2[2,6,13]))(implication8124[13,1,3,9]))_integration_goal	main
+(&(&(&(sequence[1,4,2,12,13])(in[9,1]))(in2[2,6,13]))(implication8124[13,1,3,9]))_integration_goal	main	expansion for integration	(powSeq[1,3,4,2,6,9,12,13])_integration_goal	main
+(implication8124[13,1,3,9])	main	validity name	(=[repl_lev_3_29,9])	main_boundary_(implication8124[13,1,3,9])
+(=[repl_lev_3_29,9])	main_boundary_(implication8124[13,1,3,9])	or convergence	(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])	main_boundary_(implication8124[13,1,3,9])	(=[repl_lev_3_29,9])	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((and23[repl_lev_3_28,12,repl_lev_3_29,9]))	(=[repl_lev_3_29,9])	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((in2[repl_lev_3_28,repl_lev_3_29,11]))
+(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])	main_boundary_(implication8124[13,1,3,9])	implication	(>[1,2](in2[1,2,u_13])(or12[1,2,u_11,u_12,u_9]))	main	(in2[repl_lev_3_28,repl_lev_3_29,13])	main_boundary_(implication8124[13,1,3,9])
+(>[1,2](in2[1,2,u_13])(or12[1,2,u_11,u_12,u_9]))	main	expansion	(implication6899[13,11,12,9])	main
+(implication6899[13,11,12,9])	main	disintegration	(&(implication6899[13,11,12,9])(implication6900[11,12,9,13]))	main
+(&(implication6899[13,11,12,9])(implication6900[11,12,9,13]))	main	expansion	(appendToSequence[12,9,11,13])	main
+(appendToSequence[12,9,11,13])	main	task formulation
+(in2[repl_lev_3_28,repl_lev_3_29,13])	main_boundary_(implication8124[13,1,3,9])	premise element	(>[repl_lev_3_28,repl_lev_3_29](in2[repl_lev_3_28,repl_lev_3_29,13])(>[](inSequence[1,repl_lev_3_28,3])(=[repl_lev_3_29,9])))_integration_goal	main
+(>[repl_lev_3_28,repl_lev_3_29](in2[repl_lev_3_28,repl_lev_3_29,13])(>[](inSequence[1,repl_lev_3_28,3])(=[repl_lev_3_29,9])))_integration_goal	main	expansion for integration	(implication8124[13,1,3,9])_integration_goal	main
+(=[repl_lev_3_29,9])	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((and23[repl_lev_3_28,12,repl_lev_3_29,9]))	disintegration	(&(=[repl_lev_3_28,12])(=[repl_lev_3_29,9]))	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((and23[repl_lev_3_28,12,repl_lev_3_29,9]))
+(&(=[repl_lev_3_28,12])(=[repl_lev_3_29,9]))	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((and23[repl_lev_3_28,12,repl_lev_3_29,9]))	expansion	(and23[repl_lev_3_28,12,repl_lev_3_29,9])	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((and23[repl_lev_3_28,12,repl_lev_3_29,9]))
+(and23[repl_lev_3_28,12,repl_lev_3_29,9])	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((and23[repl_lev_3_28,12,repl_lev_3_29,9]))	or disintegration	(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])	main_boundary_(implication8124[13,1,3,9])
+(=[repl_lev_3_29,9])	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((in2[repl_lev_3_28,repl_lev_3_29,11]))	implication	(>[1,2](in2[1,2,u_11])(>[](inSequence[u_1,1,u_3])(=[2,u_9])))	main	(in2[repl_lev_3_28,repl_lev_3_29,11])	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((in2[repl_lev_3_28,repl_lev_3_29,11]))	(inSequence[1,repl_lev_3_28,3])	main_boundary_(implication8124[13,1,3,9])
+(>[1,2](in2[1,2,u_11])(>[](inSequence[u_1,1,u_3])(=[2,u_9])))	main	expansion	(implication8124[11,1,3,9])	main
+(implication8124[11,1,3,9])	main	disintegration	(&(&(&(sequence[1,4,2,10,11])(in[9,1]))(in2[2,6,11]))(implication8124[11,1,3,9]))	main
+(&(&(&(sequence[1,4,2,10,11])(in[9,1]))(in2[2,6,11]))(implication8124[11,1,3,9]))	main	expansion	(powSeq[1,3,4,2,6,9,10,11])	main
+(powSeq[1,3,4,2,6,9,10,11])	main	task formulation
+(in2[repl_lev_3_28,repl_lev_3_29,11])	main_boundary_(implication8124[13,1,3,9])_boundary_ordis_(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])_((in2[repl_lev_3_28,repl_lev_3_29,11]))	or disintegration	(or12[repl_lev_3_28,repl_lev_3_29,11,12,9])	main_boundary_(implication8124[13,1,3,9])
+(inSequence[1,repl_lev_3_28,3])	main_boundary_(implication8124[13,1,3,9])	premise element	(>[repl_lev_3_28,repl_lev_3_29](in2[repl_lev_3_28,repl_lev_3_29,13])(>[](inSequence[1,repl_lev_3_28,3])(=[repl_lev_3_29,9])))_integration_goal	main
+(in2[2,6,13])	main	implication	(>[1,2](or12[1,2,u_11,u_12,u_9])(in2[1,2,u_13]))	main	(or12[2,6,11,12,9])	main
+(>[1,2](or12[1,2,u_11,u_12,u_9])(in2[1,2,u_13]))	main	expansion	(implication6900[11,12,9,13])	main
+(implication6900[11,12,9,13])	main	disintegration	(&(implication6899[13,11,12,9])(implication6900[11,12,9,13]))	main
+(or12[2,6,11,12,9])	main	implication	(>[1,2](in2[1,2,u_11])(or12[1,2,u_11,u_12,u_9]))	main	(in2[2,6,11])	main
+(>[1,2](in2[1,2,u_11])(or12[1,2,u_11,u_12,u_9]))	main	expansion	(implication6900[11,12,9,13])	main
+(in2[2,6,11])	main	disintegration	(&(&(&(sequence[1,4,2,10,11])(in[9,1]))(in2[2,6,11]))(implication8124[11,1,3,9]))	main
+(in[9,1])	main	disintegration	(&(&(&(sequence[1,4,2,10,11])(in[9,1]))(in2[2,6,11]))(implication8124[11,1,3,9]))	main
+(sequence[1,4,2,12,13])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,9,11])(>[12](in[12,1])(>[13](appendToSequence[10,12,11,13])(sequence[1,4,2,10,13]))))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(appendToSequence[12,9,11,13])	main	(in2[10,12,3])	main	(in[9,1])	main	(sequence[1,4,2,10,11])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in2[10,12,3])	main	task formulation
+(sequence[1,4,2,10,11])	main	disintegration	(&(&(&(sequence[1,4,2,10,11])(in[9,1]))(in2[2,6,11]))(implication8124[11,1,3,9]))	main

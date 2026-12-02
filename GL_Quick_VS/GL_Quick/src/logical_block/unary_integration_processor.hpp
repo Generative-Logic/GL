@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -38,7 +21,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -120,8 +103,9 @@ public:
 /// @param hashRuleInstaller Borrowed HashRuleInstaller interface or state; must outlive this component.
 /// @param rejectedSourceReplay Borrowed RejectedSourceReplay interface or state; must outlive this component.
 /// @param integrationProcessor Existing shared state or operation interface, borrowed for this component lifetime.
+/// @param definitions Borrowed compiled-definition registry; must outlive this component.
 /// @return None; construction binds the supplied references.
-UnaryIntegrationProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, UnaryRuleMemory& unaryMemory, HashRuleInstaller& hashRuleInstaller, RejectedSourceReplay& rejectedSourceReplay, IntegrationProcessor& integrationProcessor);
+UnaryIntegrationProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, UnaryRuleMemory& unaryMemory, HashRuleInstaller& hashRuleInstaller, RejectedSourceReplay& rejectedSourceReplay, IntegrationProcessor& integrationProcessor, const CompiledDefinitionRegistry& definitions);
 
 public:
 /// @brief Compose producer chains with demanded unary consumers.
@@ -133,9 +117,43 @@ public:
     /// Closure installs share one rule-index staging window. The independent
     /// composition indexes expose each new rule immediately; hash indexes are
     /// flushed once before returning to admission transfer or inference.
+    /// A composed implication that is the compact of an open implication
+    /// subproof also becomes that compact statement (`publishSubproofCompact`).
     /// @param mb Resident claimed block with flushed rule indexes.
+    /// @param output The processing call's internal-mail output channel; a
+    ///        published compact statement and its history travel there.
     /// @return Nothing.
-void drainUnaryComposition(Memory& mb);
+void drainUnaryComposition(Memory& mb, ColdMail& output);
+
+/// @brief Publish the compact statement of an open implication subproof that a
+///        composed implication proves.
+    /// @details
+    /// A composed implication lives as hash-memory rules only, and a goal
+    /// closes only from a statement. When the composed implication is, byte
+    /// for byte, the rule-form expansion of the compact `(implication<N>[...])`
+    /// of an open implication subproof (a bare payload or the bare part of a
+    /// goal-driven `<goal>_subproof_<bare>` payload) whose parent scope is the
+    /// composition's scope or lies inside it, that compact is published at the
+    /// composition's scope: a `compilation` history row citing the composed
+    /// implication, the composition's levels, the statement on the internal
+    /// output channel. The absorb registers it; the subproof's known-part
+    /// retirement then wipes the subproof (`retireSettledImplicationSubproofs`),
+    /// and the compact's consumers cite the compilation. One compact is
+    /// published per composed implication; without a matching open subproof
+    /// nothing is published. Heap-free: the scope and compact copies and the
+    /// expansion ride the string tier, reclaimed at return.
+    /// @param mb Resident claimed block that installed the composed implication.
+    /// @param output The processing call's internal-mail output channel.
+    /// @param composed The composed implication in rule form (`u_`-prefixed fixed
+    ///        arguments, every other variable bound at its first premise).
+    /// @param scopeId The composition's scope.
+    /// @param levels Ascending supporting levels of the composition.
+    /// @param levelCount Number of supporting levels.
+    /// @return Nothing.
+    /// @invariant Every prepared implication payload has its compiled entity of
+    ///            category `implication` (asserted).
+void publishSubproofCompact(Memory& mb, ColdMail& output, StrSpan composed, NameId scopeId,
+    const int* levels, int32_t levelCount);
 
 public:
 /// @brief Transfer unary witness demands and request demanded equality copies.
@@ -146,6 +164,8 @@ public:
     /// alias when a positive equality connects it to the demanded marker. Other
     /// premises remain firing obligations. Copies use the deepest compatible
     /// scope and the ordinary variable-copy mail and provenance contract.
+    /// In a join batch no alias is requested: the join
+    /// binds two variables to one name (D-863).
     /// Receipts process each rule/demand pair once and are cleared with closure
     /// invalidation. The original integration instruction is never modified.
     /// Every effect follows a receipt mint, and a walk mints a receipt for each
@@ -158,6 +178,7 @@ public:
 void transferUnaryIntegrationDemands(Memory& mb);
 private:
 IntegrationProcessor& integrationProcessor;
+const CompiledDefinitionRegistry& definitions;
 
 CanonicalTemplateMatcher& canonicalTemplates;
 Canonicalizer& canonicalizer;

@@ -1,0 +1,3795 @@
+{
+  "format": "gl-interfaces-1",
+  "description": "Interfaces of the MPLs in this folder.",
+  "interfaces": [
+    {
+      "name": "in",
+      "atomic": true,
+      "args": [
+        {
+          "name": "1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "x,y,z,t,u"
+        },
+        {
+          "name": "2",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "X,Y,Z"
+        }
+      ]
+    },
+    {
+      "name": "=",
+      "atomic": true,
+      "symmetric": true,
+      "args": [
+        {
+          "name": "1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "x,y,z,t,u"
+        },
+        {
+          "name": "2",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "y,z,t,u,x"
+        }
+      ]
+    },
+    {
+      "name": "in2",
+      "atomic": true,
+      "args": [
+        {
+          "name": "1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "x,y,z,t,u"
+        },
+        {
+          "name": "2",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "y,z,t,u,x"
+        },
+        {
+          "name": "3",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        }
+      ]
+    },
+    {
+      "name": "in3",
+      "atomic": true,
+      "args": [
+        {
+          "name": "1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "2",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,d,e,a"
+        },
+        {
+          "name": "3",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "c,d,e,a,b"
+        },
+        {
+          "name": "4",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "addToSet",
+      "args": [
+        {
+          "name": "M",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "M,L,K"
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "L",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "L,K,M"
+        }
+      ],
+      "notation": {
+        "reads": "{L} = {M} \\cup \\{{a}\\}",
+        "negated": "{L} \\ne {M} \\cup \\{{a}\\}"
+      }
+    },
+    {
+      "name": "AnchorFTA",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "id",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "\\text{FTA anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id})"
+      }
+    },
+    {
+      "name": "AnchorGauss",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "id",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "\\text{Gauss anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id})"
+      }
+    },
+    {
+      "name": "AnchorIncubator3",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "id",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i3",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "\\text{Incubator3 anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id}, {i3})"
+      }
+    },
+    {
+      "name": "AnchorIncubator8",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "id",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i3",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i4",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i5",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i6",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i7",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i8",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "\\text{Incubator8 anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id}, {i3}, {i4}, {i5}, {i6}, {i7}, {i8})"
+      }
+    },
+    {
+      "name": "AnchorPeano",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "\\text{Peano anchor} ({N}, {i0}, {s}, {+}, {*}, {i1})"
+      }
+    },
+    {
+      "name": "appendToSequence",
+      "args": [
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "f",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        },
+        {
+          "name": "g",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "g,h,f"
+        }
+      ],
+      "notation": {
+        "reads": "{g} = {f} \\cup \\{\\mbox{{n} \\mapsto {a}}\\}",
+        "negated": "{g} \\ne {f} \\cup \\{\\mbox{{n} \\mapsto {a}}\\}"
+      }
+    },
+    {
+      "name": "bez1",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "d,c,k"
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,d,e,a"
+        }
+      ],
+      "symmetric": true,
+      "notation": {
+        "reads": "\\exists m, n \\in {N}: {a} \\cdot m = {b} \\cdot n \\pm {i1}",
+        "negated": "\\nexists m, n \\in {N}: {a} \\cdot m = {b} \\cdot n \\pm {i1}"
+      }
+    },
+    {
+      "name": "bezEq",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "c,n,k"
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "x",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "x,y,z,t,u"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,d,e,a"
+        },
+        {
+          "name": "y",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "y,z,t,u,x"
+        }
+      ],
+      "notation": {
+        "reads": "{a} \\cdot {x} = {b} \\cdot {y} + {i1}",
+        "negated": "{a} \\cdot {x} \\ne {b} \\cdot {y} + {i1}"
+      }
+    },
+    {
+      "name": "constSeq",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "seq",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        },
+        {
+          "name": "n_start",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "m,k,n"
+        },
+        {
+          "name": "I",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "I,J,K"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "c,d,e"
+        }
+      ],
+      "notation": {
+        "reads": "{I} = \\mbox{[{n_start}, {n}]} \\land {seq}: {I} \\to {N} \\land {seq} \\equiv {c}"
+      }
+    },
+    {
+      "name": "coprime",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,d,e,a"
+        }
+      ],
+      "symmetric": true,
+      "notation": {
+        "reads": "\\gcd({a}, {b}) = 1",
+        "negated": "\\gcd({a}, {b}) \\ne 1"
+      }
+    },
+    {
+      "name": "divisorSet",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "k",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "k,m,n"
+        },
+        {
+          "name": "D",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "D,E,A"
+        }
+      ],
+      "notation": {
+        "reads": "{D} = \\mbox{\\{d \\in {N} :} \\mbox{{i2} \\le d \\le {k},} \\mbox{d \\mid {k}\\}}",
+        "negated": "{D} \\ne \\mbox{\\{d \\in {N} :} \\mbox{{i2} \\le d \\le {k},} \\mbox{d \\mid {k}\\}}"
+      }
+    },
+    {
+      "name": "empty",
+      "args": [
+        {
+          "name": "X",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "X,Y,Z"
+        }
+      ],
+      "notation": {
+        "reads": "{X} = \\emptyset",
+        "negated": "{X} \\ne \\emptyset"
+      }
+    },
+    {
+      "name": "EnumerationRelationSet1",
+      "args": [
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "b,c,d,e,a"
+        },
+        {
+          "name": "X",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "f,g,h"
+        }
+      ],
+      "notation": {
+        "reads": "{X} = \\{\\mbox{{a} \\mapsto {b}}\\}",
+        "negated": "{X} \\ne \\{\\mbox{{a} \\mapsto {b}}\\}"
+      }
+    },
+    {
+      "name": "EnumerationSet1",
+      "args": [
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "M",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "M,L,K"
+        }
+      ],
+      "notation": {
+        "reads": "{M} = \\mbox{\\{{a}\\}}",
+        "negated": "{M} \\ne \\mbox{\\{{a}\\}}"
+      }
+    },
+    {
+      "name": "EnumerationSet2",
+      "args": [
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "b,c,d,e,a"
+        },
+        {
+          "name": "M",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "M,L,K"
+        }
+      ],
+      "notation": {
+        "reads": "{M} = \\mbox{\\{{a}, {b}\\}}",
+        "negated": "{M} \\ne \\mbox{\\{{a}, {b}\\}}"
+      }
+    },
+    {
+      "name": "EnumerationSet3",
+      "args": [
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "b,c,d,e,a"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "c,d,e,a,b"
+        },
+        {
+          "name": "M",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "M,L,K"
+        }
+      ],
+      "notation": {
+        "reads": "{M} = \\mbox{\\{{a}, {b}, {c}\\}}",
+        "negated": "{M} \\ne \\mbox{\\{{a}, {b}, {c}\\}}"
+      }
+    },
+    {
+      "name": "EnumerationSet5",
+      "args": [
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "b,c,d,e,a"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "c,d,e,a,b"
+        },
+        {
+          "name": "d",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "d,e,a,b,c"
+        },
+        {
+          "name": "e",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "e,a,b,c,d"
+        },
+        {
+          "name": "M",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "M,L,K"
+        }
+      ],
+      "notation": {
+        "reads": "{M} = \\mbox{\\{{a}, {b}, {c}, {d}, {e}\\}}",
+        "negated": "{M} \\ne \\mbox{\\{{a}, {b}, {c}, {d}, {e}\\}}"
+      }
+    },
+    {
+      "name": "fold",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "op",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "f",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "m",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "m,n,k"
+        },
+        {
+          "name": "p",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "p,q,r"
+        }
+      ],
+      "notation": {
+        "by": "op",
+        "cases": {
+          "+": {
+            "reads": "\\sum_{i={n}}^{{m}} {f}(i) = {p}",
+            "negated": "\\sum_{i={n}}^{{m}} {f}(i) \\ne {p}"
+          },
+          "*": {
+            "reads": "\\prod_{i={n}}^{{m}} {f}(i) = {p}",
+            "negated": "\\prod_{i={n}}^{{m}} {f}(i) \\ne {p}"
+          }
+        },
+        "otherwise": {
+          "reads": "\\mathrm{fold}({N}, {s}, {+}, {op}, {f}, {n}, {m}) = {p}",
+          "negated": "\\mathrm{fold}({N}, {s}, {+}, {op}, {f}, {n}, {m}) \\ne {p}"
+        }
+      }
+    },
+    {
+      "name": "fXY",
+      "args": [
+        {
+          "name": "f",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        },
+        {
+          "name": "X",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "X,Y,Z"
+        },
+        {
+          "name": "Y",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "Y,Z,X"
+        }
+      ],
+      "notation": {
+        "reads": "{f}: {X} \\to {Y}"
+      }
+    },
+    {
+      "name": "fXYZ",
+      "args": [
+        {
+          "name": "f",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "F,G,H"
+        },
+        {
+          "name": "X",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "X,Y,Z"
+        },
+        {
+          "name": "Y",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "Y,Z,X"
+        },
+        {
+          "name": "Z",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "Z,X,Y"
+        }
+      ],
+      "notation": {
+        "reads": "{f}: {X} \\times {Y} \\to {Z}"
+      }
+    },
+    {
+      "name": "gcd",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,a"
+        },
+        {
+          "name": "g",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "d,e,c"
+        }
+      ],
+      "notation": {
+        "reads": "\\gcd({a}, {b}) = {g}",
+        "negated": "\\gcd({a}, {b}) \\ne {g}"
+      }
+    },
+    {
+      "name": "hasMinimum",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "M",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "M,L,K"
+        }
+      ],
+      "notation": {
+        "reads": "{M} \\text{ has a minimum}",
+        "negated": "{M} \\text{ has no minimum}"
+      }
+    },
+    {
+      "name": "hasPrimeFactorization",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        }
+      ],
+      "notation": {
+        "reads": "\\exists \\text{ primes } p_0 \\ge p_1 \\ge \\ldots \\ge p_k: {n} = \\prod_{i=0}^{k} p_i",
+        "negated": "\\nexists \\text{ primes } p_0 \\ge p_1 \\ge \\ldots \\ge p_k: {n} = \\prod_{i=0}^{k} p_i"
+      }
+    },
+    {
+      "name": "identity",
+      "args": [
+        {
+          "name": "X",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "X,Y,Z"
+        },
+        {
+          "name": "id",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": true,
+          "preferred_name": "f,g,h"
+        }
+      ],
+      "notation": {
+        "reads": "{id} \\text{ is the identity on } {X}",
+        "negated": "{id} \\text{ is not the identity on } {X}"
+      }
+    },
+    {
+      "name": "infiniteSequence",
+      "args": [
+        {
+          "name": "f",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        },
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "{f}: {N} \\to {N}"
+      }
+    },
+    {
+      "name": "inSequence",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "p",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "p,q,r"
+        },
+        {
+          "name": "P",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "P,Q,R"
+        }
+      ],
+      "notation": {
+        "reads": "{p} \\text{ is a value of } {P}",
+        "negated": "{p} \\text{ is not a value of } {P}"
+      }
+    },
+    {
+      "name": "interval",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "m",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "m,k,n"
+        },
+        {
+          "name": "M",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "M,L,K"
+        }
+      ],
+      "notation": {
+        "reads": "{M} = \\mbox{[{n}, {m}]}",
+        "negated": "{M} \\ne \\mbox{[{n}, {m}]}"
+      }
+    },
+    {
+      "name": "limitSequence",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "f",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        },
+        {
+          "name": "g",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "g,h,f"
+        }
+      ],
+      "notation": {
+        "reads": "{g} = {f}|_{\\le {n}}",
+        "negated": "{g} \\ne {f}|_{\\le {n}}"
+      }
+    },
+    {
+      "name": "limitSet",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "M",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "M,L,K"
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "L",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "L,K,M"
+        }
+      ],
+      "notation": {
+        "reads": "{L} = {M} \\cap \\mbox{[0, {n}]}",
+        "negated": "{L} \\ne {M} \\cap \\mbox{[0, {n}]}"
+      }
+    },
+    {
+      "name": "minimum",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "M",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "M,L,K"
+        },
+        {
+          "name": "m",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "m,n,k"
+        }
+      ],
+      "notation": {
+        "reads": "{m} = \\min {M}",
+        "negated": "{m} \\ne \\min {M}"
+      }
+    },
+    {
+      "name": "NaturalNumbers",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "\\text{Peano axioms} ({N}, {i0}, {s}, {+}, {*})"
+      }
+    },
+    {
+      "name": "nonInterval",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "ni",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "A,B,C"
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "I",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "I,J,K"
+        },
+        {
+          "name": "sn",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "m,k,n"
+        },
+        {
+          "name": "ssn",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "k,n,m"
+        }
+      ],
+      "notation": {
+        "reads": "{I} = {ni} \\cap \\mbox{[0, {n}]} \\land {s}({n}) = {sn} \\notin {ni} \\land {s}({sn}) = {ssn} \\in {ni}"
+      }
+    },
+    {
+      "name": "nonSequence",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "ns",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "seq",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "g,h,f"
+        },
+        {
+          "name": "z0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "z1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "b,c,a"
+        },
+        {
+          "name": "sn",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "m,k,n"
+        }
+      ],
+      "notation": {
+        "reads": "{seq} = {ns}|_{\\le {n}} \\land {s}({n}) = {sn} \\land {ns}({sn}) = {z0}, {ns}({sn}) = {z1}"
+      }
+    },
+    {
+      "name": "nontrivialFactor",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        }
+      ],
+      "notation": {
+        "reads": "{a} \\text{ is a nontrivial factor of } {n}",
+        "negated": "{a} \\text{ is not a nontrivial factor of } {n}"
+      }
+    },
+    {
+      "name": "ordered",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "P",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "P,Q,R"
+        }
+      ],
+      "notation": {
+        "reads": "{P} \\text{ is } \\mbox{\\text{non-increasing}}",
+        "negated": "{P} \\text{ is not } \\mbox{\\text{non-increasing}}"
+      }
+    },
+    {
+      "name": "preorder",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "m",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "m,k,n"
+        }
+      ],
+      "symmetric": false,
+      "notation": {
+        "by": "+",
+        "cases": {
+          "+": {
+            "reads": "{n} \\le {m}",
+            "negated": "{n} \\nleq {m}"
+          },
+          "*": {
+            "reads": "{n} \\mid {m}",
+            "negated": "{n} \\nmid {m}"
+          }
+        }
+      }
+    },
+    {
+      "name": "prime",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "p",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "p,q,r"
+        }
+      ],
+      "notation": {
+        "reads": "{p} \\text{ is prime}",
+        "negated": "{p} \\text{ is not prime}"
+      }
+    },
+    {
+      "name": "primeFactorSeq",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "k",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "k,m,n"
+        },
+        {
+          "name": "P",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "input",
+          "unique": true,
+          "preferred_name": "P,Q,R"
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "n,m,k"
+        }
+      ],
+      "notation": {
+        "reads": "{n} = \\prod_{i=0}^{{k}} {P}(i) \\\\ \\text{with primes } {P}(0) \\ge {P}(1) \\ge \\ldots \\ge {P}({k})"
+      }
+    },
+    {
+      "name": "primeseq",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "P",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "P,Q,R"
+        }
+      ],
+      "notation": {
+        "reads": "\\text{all values of } {P} \\text{ are prime}",
+        "negated": "\\text{not all values of } {P} \\text{ are prime}"
+      }
+    },
+    {
+      "name": "quotient",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "d",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "d,e,b"
+        },
+        {
+          "name": "q",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "q,r,c"
+        }
+      ],
+      "notation": {
+        "reads": "{a} \\operatorname{div} {d} = {q}",
+        "negated": "{a} \\operatorname{div} {d} \\ne {q}"
+      }
+    },
+    {
+      "name": "remainder",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "d",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "d,e,b"
+        },
+        {
+          "name": "r",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "r,q,c"
+        }
+      ],
+      "notation": {
+        "reads": "{a} \\bmod {d} = {r}",
+        "negated": "{a} \\bmod {d} \\ne {r}"
+      }
+    },
+    {
+      "name": "residual",
+      "args": [
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "m",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "m,k,n"
+        },
+        {
+          "name": "p",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "p,q,r"
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "{p} {+} {m} = {n}",
+        "negated": "{p} {+} {m} \\ne {n}"
+      }
+    },
+    {
+      "name": "sequence",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "m",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "m,k,n"
+        },
+        {
+          "name": "seq",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        }
+      ],
+      "notation": {
+        "reads": "{seq}: \\mbox{[{n}, {m}]} \\to {N}"
+      }
+    },
+    {
+      "name": "split",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "m",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "m,k,n"
+        },
+        {
+          "name": "f",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "f,g,h"
+        },
+        {
+          "name": "g",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "g,h,f"
+        }
+      ],
+      "notation": {
+        "reads": "{g} = {f}|_{[{n}, {m})}",
+        "negated": "{g} \\ne {f}|_{[{n}, {m})}"
+      }
+    },
+    {
+      "name": "strictOrder",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "m",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "m,k,n"
+        }
+      ],
+      "symmetric": false,
+      "notation": {
+        "by": "+",
+        "cases": {
+          "+": {
+            "reads": "{n} < {m}",
+            "negated": "{n} \\nless {m}"
+          },
+          "*": {
+            "reads": "{n} \\mid {m} \\land {n} \\ne {m}"
+          }
+        }
+      }
+    },
+    {
+      "name": "subset",
+      "args": [
+        {
+          "name": "X",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "X,Y,Z"
+        },
+        {
+          "name": "Y",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "Y,Z,X"
+        }
+      ],
+      "notation": {
+        "reads": "{X} \\subseteq {Y}",
+        "negated": "{X} \\nsubseteq {Y}"
+      }
+    },
+    {
+      "name": "linSol",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false,
+          "preferred_name": "c,n,k"
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c,d,e"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,d,e,a"
+        }
+      ],
+      "symmetric": false,
+      "notation": {
+        "reads": "\\exists x, y \\in {N}: {a} \\cdot x = {b} \\cdot y + {c}",
+        "negated": "\\nexists x, y \\in {N}: {a} \\cdot x = {b} \\cdot y + {c}"
+      }
+    },
+    {
+      "name": "lcm",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,a"
+        },
+        {
+          "name": "m",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "m,n,k"
+        }
+      ],
+      "notation": {
+        "reads": "\\operatorname{lcm}({a}, {b}) = {m}",
+        "negated": "\\operatorname{lcm}({a}, {b}) \\ne {m}"
+      }
+    },
+    {
+      "name": "cd",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "g",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "d,e,c"
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,a"
+        }
+      ],
+      "notation": {
+        "reads": "{g} \\mid {a} \\land {g} \\mid {b}",
+        "negated": "{g} \\nmid {a} \\lor {g} \\nmid {b}"
+      }
+    },
+    {
+      "name": "bezCd",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "g",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "d,e,c"
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,a"
+        }
+      ],
+      "notation": {
+        "reads": "{g} \\mid {a}, {g} \\mid {b}, {a} \\cdot m = {b} \\cdot n \\pm {g}",
+        "negated": "\\neg({g} \\mid {a}, {g} \\mid {b}, {a} \\cdot m = {b} \\cdot n \\pm {g})"
+      }
+    },
+    {
+      "name": "bezGcd",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b,c,a"
+        }
+      ],
+      "symmetric": true,
+      "notation": {
+        "reads": "\\exists g: g \\mid {a}, g \\mid {b}, {a} \\cdot m = {b} \\cdot n \\pm g",
+        "negated": "\\nexists g: g \\mid {a}, g \\mid {b}, {a} \\cdot m = {b} \\cdot n \\pm g"
+      }
+    },
+    {
+      "name": "xorGate",
+      "args": [
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "c"
+        }
+      ],
+      "notation": {
+        "reads": "{c} = {a} \\operatorname{xor} {b}",
+        "negated": "{c} \\ne {a} \\operatorname{xor} {b}"
+      }
+    },
+    {
+      "name": "andGate",
+      "args": [
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "c"
+        }
+      ],
+      "notation": {
+        "reads": "{c} = {a} \\operatorname{and} {b}",
+        "negated": "{c} \\ne {a} \\operatorname{and} {b}"
+      }
+    },
+    {
+      "name": "orGate",
+      "args": [
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "c"
+        }
+      ],
+      "notation": {
+        "reads": "{c} = {a} \\operatorname{or} {b}",
+        "negated": "{c} \\ne {a} \\operatorname{or} {b}"
+      }
+    },
+    {
+      "name": "fullAdder",
+      "args": [
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "c"
+        },
+        {
+          "name": "x",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "x"
+        },
+        {
+          "name": "y",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "y"
+        }
+      ],
+      "notation": {
+        "reads": "\\operatorname{FA}({a}, {b}, {c}) = ({x}, {y})",
+        "negated": "\\operatorname{FA}({a}, {b}, {c}) \\ne ({x}, {y})"
+      }
+    },
+    {
+      "name": "mac",
+      "args": [
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "p",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "p"
+        },
+        {
+          "name": "d",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "d"
+        },
+        {
+          "name": "w",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "u"
+        },
+        {
+          "name": "e",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "e"
+        }
+      ],
+      "notation": {
+        "reads": "{p} + {d} \\cdot {w} = {e}",
+        "negated": "{p} + {d} \\cdot {w} \\ne {e}"
+      }
+    },
+    {
+      "name": "adderEq",
+      "args": [
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "c"
+        },
+        {
+          "name": "x",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "x"
+        },
+        {
+          "name": "y",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "y"
+        },
+        {
+          "name": "w",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "u"
+        }
+      ],
+      "notation": {
+        "reads": "{a} + {b} + {c} = {x} + {y} \\cdot {w}",
+        "negated": "{a} + {b} + {c} \\ne {x} + {y} \\cdot {w}"
+      }
+    },
+    {
+      "name": "placeVal",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false
+        },
+        {
+          "name": "W",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "U"
+        },
+        {
+          "name": "A",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "P,Q,S"
+        },
+        {
+          "name": "v",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true
+        }
+      ],
+      "notation": {
+        "reads": "\\sum_{i=0}^{{n}} {A}(i) \\cdot {W}(i) = {v}",
+        "negated": "\\sum_{i=0}^{{n}} {A}(i) \\cdot {W}(i) \\ne {v}"
+      }
+    },
+    {
+      "name": "pow2Seq",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false
+        },
+        {
+          "name": "W",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "preferred_name": "U"
+        }
+      ],
+      "notation": {
+        "reads": "{W}(i) = 2^{i} \\text{ for } \\mbox{0 \\le i \\le {n}}",
+        "negated": "\\text{not } {W}(i) = 2^{i} \\text{ for } \\mbox{0 \\le i \\le {n}}"
+      }
+    },
+    {
+      "name": "rippleCarry",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "A",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "P"
+        },
+        {
+          "name": "B",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "Q"
+        },
+        {
+          "name": "C",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "R"
+        },
+        {
+          "name": "S",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "S"
+        }
+      ],
+      "notation": {
+        "reads": "{A} + {B} \\to ({S}, {C}) \\text{ is a ripple-carry adder on } \\mbox{[0, {n}]}",
+        "negated": "{A} + {B} \\to ({S}, {C}) \\text{ is not a ripple-carry adder on } \\mbox{[0, {n}]}"
+      }
+    },
+    {
+      "name": "adderSpec",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "k",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false
+        },
+        {
+          "name": "W",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "U"
+        },
+        {
+          "name": "A",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "P"
+        },
+        {
+          "name": "B",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "Q"
+        },
+        {
+          "name": "C",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "R"
+        },
+        {
+          "name": "S",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false,
+          "preferred_name": "S"
+        }
+      ],
+      "notation": {
+        "reads": "\\sum_{i=0}^{{k}} {A}(i) \\cdot {W}(i) + \\sum_{i=0}^{{k}} {B}(i) \\cdot {W}(i) + {C}(0) = \\sum_{i=0}^{{k}} {S}(i) \\cdot {W}(i) + {C}({k}+1) \\cdot {W}({k}+1)",
+        "negated": "\\sum_{i=0}^{{k}} {A}(i) \\cdot {W}(i) + \\sum_{i=0}^{{k}} {B}(i) \\cdot {W}(i) + {C}(0) \\ne \\sum_{i=0}^{{k}} {S}(i) \\cdot {W}(i) + {C}({k}+1) \\cdot {W}({k}+1)"
+      }
+    },
+    {
+      "name": "powSeq",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "P",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "P,Q,R"
+        }
+      ],
+      "notation": {
+        "reads": "{P} = (1, {a}, \\ldots, {a}) \\text{ on } \\mbox{[0, {n}]}",
+        "negated": "{P} \\ne (1, {a}, \\ldots, {a}) \\text{ on } \\mbox{[0, {n}]}"
+      }
+    },
+    {
+      "name": "power",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a,b,c"
+        },
+        {
+          "name": "n",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "n,m,k"
+        },
+        {
+          "name": "p",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "p,q,r"
+        }
+      ],
+      "notation": {
+        "reads": "{a}^{{n}} = {p}",
+        "negated": "{a}^{{n}} \\ne {p}"
+      }
+    },
+    {
+      "name": "AnchorIncubator11",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "id",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i3",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i4",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i5",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i6",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i7",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i8",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i9",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i10",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i11",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "\\text{Incubator11 anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id}, {i3}, {i4}, {i5}, {i6}, {i7}, {i8}, {i9}, {i10}, {i11})"
+      }
+    },
+    {
+      "name": "AnchorIncubator15",
+      "args": [
+        {
+          "name": "N",
+          "type": "P(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "s",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i2",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "id",
+          "type": "P(x(1)(1))",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i3",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i4",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i5",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i6",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i7",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i8",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i9",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i10",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i11",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i12",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i13",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i14",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i15",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": false
+        }
+      ],
+      "notation": {
+        "reads": "\\text{Incubator15 anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id}, {i3}, {i4}, {i5}, {i6}, {i7}, {i8}, {i9}, {i10}, {i11}, {i12}, {i13}, {i14}, {i15})"
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+(=[P,Q])	main	implication	(>[](implication75[P,Q])(>[](implication75[Q,P])(=[P,Q])))	main	(implication75[P,Q])	main	(implication75[Q,P])	main
+(implication75[Q,P])	main	validity name	(in2[x,y,P])	main_boundary_(=[P,Q])_subproof_(implication75[Q,P])
+(implication75[P,Q])	main	validity name	(in2[z,t,Q])	main_boundary_(=[P,Q])_subproof_(implication75[P,Q])
+(>[](implication75[P,Q])(>[](implication75[Q,P])(=[P,Q])))	main	expansion	(implication7769[P,Q])	main
+(implication7769[P,Q])	main	reformulation for integration and	(&(implication75[P,Q])(implication75[Q,P]))_integration_goal	main
+(&(implication75[P,Q])(implication75[Q,P]))_integration_goal	main	expansion for integration	(=[P,Q])_integration_goal	main
+(in2[z,t,Q])	main_boundary_(=[P,Q])_subproof_(implication75[P,Q])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,ñ,P̃](powSeq[N,s,+,i0,i1,ã,ñ,P̃])(>[Q̃](powSeq[N,s,+,i0,i1,ã,ñ,Q̃])(>[x̃,ỹ](in2[x̃,ỹ,P̃])(in2[x̃,ỹ,Q̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[z,t,P])	main_boundary_(=[P,Q])_subproof_(implication75[P,Q])	(powSeq[N,s,+,i0,i1,a,n,P])	main	(powSeq[N,s,+,i0,i1,a,n,Q])	main
+(in2[z,t,P])	main_boundary_(=[P,Q])_subproof_(implication75[P,Q])	premise element	(>[z,t](in2[z,t,P])(in2[z,t,Q]))_integration_goal	main
+(>[z,t](in2[z,t,P])(in2[z,t,Q]))_integration_goal	main	expansion for integration	(implication75[P,Q])_integration_goal	main
+(in2[x,y,P])	main_boundary_(=[P,Q])_subproof_(implication75[Q,P])	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,ñ,P̃](powSeq[N,s,+,i0,i1,ã,ñ,P̃])(>[Q̃](powSeq[N,s,+,i0,i1,ã,ñ,Q̃])(>[x̃,ỹ](in2[x̃,ỹ,P̃])(in2[x̃,ỹ,Q̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[x,y,Q])	main_boundary_(=[P,Q])_subproof_(implication75[Q,P])	(powSeq[N,s,+,i0,i1,a,n,P])	main	(powSeq[N,s,+,i0,i1,a,n,Q])	main
+(in2[x,y,Q])	main_boundary_(=[P,Q])_subproof_(implication75[Q,P])	premise element	(>[x,y](in2[x,y,Q])(in2[x,y,P]))_integration_goal	main
+(>[x,y](in2[x,y,Q])(in2[x,y,P]))_integration_goal	main	expansion for integration	(implication75[Q,P])_integration_goal	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,n,P](powSeq[N,s,+,i0,i1,a,n,P])(>[Q](powSeq[N,s,+,i0,i1,a,n,Q])(>[x,y](in2[x,y,P])(in2[x,y,Q])))))	main	theorem
+(powSeq[N,s,+,i0,i1,a,n,Q])	main	task formulation
+(powSeq[N,s,+,i0,i1,a,n,P])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

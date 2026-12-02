@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 
@@ -13,19 +13,26 @@ import unittest
 from unittest.mock import patch
 
 import analyze_incubator as incubator
-from configuration_reader import configuration_reader
+from configurator import model
+from configuration_reader import configuration_reader, split_mpl_definition
 from proof_export.mpl import iter_atoms, parse_mpl
+from tests.project_notations import NOTATIONS  # noqa: E402
 import visu_helpers as visu
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class FoldContractTests(unittest.TestCase):
-    def test_all_eight_configurations_agree_on_slots_and_types(self):
-        # FTA and FTA2 are one AnchorFTA batch, so ConfigFTA2.json is gone.
-        paths = [p for p in (ROOT / 'files/config').glob('Config*.json')
+    def test_every_configuration_with_fold_agrees_on_slots_and_types(self):
+        # Every batch of run main that uses fold, and ConfigVisu.json; FTA1, FTA2
+        # and ENT1 share AnchorFTA and the same fold contract.
+        paths = [p for p in (ROOT / 'files/runs/main/configs').glob('Config*.json')
                  if 'fold' in json.loads(p.read_text(encoding='utf-8'))]
-        self.assertEqual(len(paths), 8)
+        run = model.load_run("main")
+        using = {f"Config{b['name']}.json" for b in run["batches"]
+                 if any(u["name"] == "fold" for u in model.config_of(run, b)["mpls"])}
+        self.assertEqual({p.name for p in paths}, using | {"ConfigVisu.json"})
+        self.assertGreaterEqual(len(using), 10)
         for path in paths:
             with self.subTest(path=path.name):
                 data = json.loads(path.read_text(encoding='utf-8'))['fold']
@@ -38,7 +45,9 @@ class FoldContractTests(unittest.TestCase):
                 self.assertEqual(config.data['fold'].indices_input_args, [6])
 
     def test_definition_separates_interval_and_accumulation(self):
-        definition = ''.join((ROOT / 'files/definitions/fold.mpl').read_text().split())
+        _arguments, body = split_mpl_definition(
+            (ROOT / 'files/definitions/fold.mpl').read_text(encoding='utf-8'), 'fold')
+        definition = ''.join(body.split())
         atoms = list(iter_atoms(parse_mpl(definition)))
         self.assertEqual([a.arguments for a in atoms if a.head == 'interval'], [('N', '+', 'n', 'm', 'M')])
         self.assertEqual([a.arguments for a in atoms if a.head == 'in3'], [('r', 't', 'q', 'op')])
@@ -48,7 +57,7 @@ class FoldContractTests(unittest.TestCase):
 
     def test_gauss_filters_preserve_addition_only_and_argument_restrictions(self):
         for tag in ('Gauss', 'IncubatorGauss1', 'IncubatorGauss2'):
-            data = json.loads((ROOT / f'files/config/Config{tag}.json').read_text())
+            data = json.loads((ROOT / f'files/runs/main/configs/Config{tag}.json').read_text())
             patterns = [re.compile(p) for p in data['patterns_to_exclude']]
             base = ['1', '3', '4', '4', '8', '2', '9', '10']
             def excluded(arguments):
@@ -60,7 +69,7 @@ class FoldContractTests(unittest.TestCase):
                 self.assertTrue(excluded(changed), (tag, slot))
 
     def test_main_gauss_budget_does_not_admit_four_old_binary_slots(self):
-        data = json.loads((ROOT / 'files/config/ConfigGauss.json').read_text())
+        data = json.loads((ROOT / 'files/runs/main/configs/ConfigGauss.json').read_text())
         self.assertEqual(data['parameters']['max_values_for_uncomb_def_sets']['P(x(1)(x(1)(1)))'], 4)
         guard = re.compile(data['patterns_to_exclude'][-1])
         atoms = ['(in3[9,10,11,4])', '(in3[12,13,14,5])',
@@ -81,7 +90,7 @@ class FoldContractTests(unittest.TestCase):
             'IncubatorPeano2': (['(fXY[8,1,1])'], ['(fXY[8,9,1])']),
         }
         for tag, (rejected, accepted) in examples.items():
-            data = json.loads((ROOT / f'files/config/Config{tag}.json').read_text())
+            data = json.loads((ROOT / f'files/runs/main/configs/Config{tag}.json').read_text())
             patterns = [re.compile(p) for p in data['patterns_to_exclude']]
             for atom in rejected:
                 self.assertTrue(any(p.search(atom) for p in patterns), (tag, atom))
@@ -91,7 +100,7 @@ class FoldContractTests(unittest.TestCase):
 
 class FoldReadableTests(unittest.TestCase):
     def setUp(self):
-        self.readable = visu.ReadableForm({}, {})
+        self.readable = visu.ReadableForm({}, {}, NOTATIONS)
 
     def test_sum_and_product_with_identity_and_other_functions(self):
         for operation, glyph in (('+', '∑'), ('*', '∏')):
@@ -107,9 +116,9 @@ class FoldReadableTests(unittest.TestCase):
                     self.assertIn('i = 2', page)
                     self.assertIn('>4<', page)
 
-    def test_other_operations_and_traversals_remain_explicit(self):
-        for atom in ('(fold[N,s,+,op,f,n,m,p])', '(fold[N,s,*,*,id,n,m,p])',
-                     '(fold[N,next,+,*,id,n,m,p])'):
+    def test_other_operations_remain_explicit(self):
+        # The fold's notation reads by its operation slot: ∑ on +, ∏ on ·, the explicit fold on any other.
+        for atom in ('(fold[N,s,+,op,f,n,m,p])', '(fold[N,s,+,max,id,n,m,p])'):
             result = self.readable.reading(atom, as_html=False)
             self.assertTrue(result.startswith('READS: fold('))
             self.assertNotIn('∑', result)

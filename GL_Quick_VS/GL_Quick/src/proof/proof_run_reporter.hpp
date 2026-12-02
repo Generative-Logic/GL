@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include <chrono>
@@ -40,7 +23,22 @@ ProofRunReporter(const std::vector<Memory*>& permanentBodies, const std::vector<
 /// @param t0 Existing proof-run start timestamp.
 /// @return No value.
 void reportCompletion(size_t initialBodyCount, int64_t initialWitnessCounterSum, std::chrono::high_resolution_clock::time_point t0);
+/// @brief Name the run in its completion lines.
+/// @details The label stands before the colon of `Runtime prover` and
+/// `Number proven theorems`: ` (equivalence round)` for a batch's
+/// equivalence round, empty for its main run (D-763).
+/// @param label The label.
+/// @return No value.
+void setRunLabel(const std::string& label);
+/// @brief The completion lines' label.
+/// @details The text `reportCompletion` writes between `Runtime prover` (and
+/// `Number proven theorems`) and the colon: what `setRunLabel` set last, empty
+/// until then, so a batch's main run keeps its unlabelled lines.
+/// @return The label.
+const std::string& runLabel() const { return runLabel_; }
 private:
 const std::vector<Memory*>& permanentBodies;
 const std::vector<std::tuple<std::string, std::string, std::string, std::string>>& globalTheoremList;
+/// @brief The label of the completion lines.
+std::string runLabel_;
 }; }

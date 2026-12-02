@@ -1,0 +1,19 @@
+(existence48[N,i0,s,+,*,i1,a,x,p])	main	contradiction	!(power[N,i0,s,+,*,i1,a,x,q])	main	(power[N,i0,s,+,*,i1,a,x,q])	main	!(existence48[N,i0,s,+,*,i1,a,x,p])	main
+!(power[N,i0,s,+,*,i1,a,x,q])	main	implication	(>[ã](in3[ã,a,p,*])!(power[N,i0,s,+,*,i1,a,x,ã]))	main	(in3[q,a,p,*])	main
+(>[ã](in3[ã,a,p,*])!(power[N,i0,s,+,*,i1,a,x,ã]))	main	contraposition	(>[p̃](power[N,i0,s,+,*,i1,a,x,p̃])!(in3[p̃,a,p,*]))	main
+(>[p̃](power[N,i0,s,+,*,i1,a,x,p̃])!(in3[p̃,a,p,*]))	main	expansion	(implication8165[N,i0,s,+,*,i1,a,x,p])	main
+(implication8165[N,i0,s,+,*,i1,a,x,p])	main	expansion	!(existence48[N,i0,s,+,*,i1,a,x,p])	main
+(power[N,i0,s,+,*,i1,a,x,q])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,ỹ,f̃](powSeq[N,s,+,i0,i1,ã,ỹ,f̃])(>[x̃](in2[x̃,ỹ,s])(>[p̃](fold[N,s,+,*,f̃,i0,x̃,p̃])(power[N,i0,s,+,*,i1,ã,x̃,p̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(fold[N,s,+,*,f,i0,x,q])	main	(in2[x,y,s])	main	(powSeq[N,s,+,i0,i1,a,y,f])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,y,f](powSeq[N,s,+,i0,i1,a,y,f])(>[x](in2[x,y,s])(>[p](fold[N,s,+,*,f,i0,x,p])(power[N,i0,s,+,*,i1,a,x,p])))))	main	theorem
+(in3[q,a,p,*])	main	disintegration	!(>[q](fold[N,s,+,*,f,i0,x,q])!(in3[q,a,p,*]))	main
+(fold[N,s,+,*,f,i0,x,q])	main	disintegration	!(>[q](fold[N,s,+,*,f,i0,x,q])!(in3[q,a,p,*]))	main
+!(>[q](fold[N,s,+,*,f,i0,x,q])!(in3[q,a,p,*]))	main	expansion	(existence45[N,s,+,*,f,i0,x,a,p])	main
+(existence45[N,s,+,*,f,i0,x,a,p])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,ỹ,P̃](powSeq[N,s,+,i0,i1,ã,ỹ,P̃])(>[x̃](in2[x̃,ỹ,s])(>[p̃](fold[N,s,+,*,P̃,i0,ỹ,p̃])(existence45[N,s,+,*,P̃,i0,x̃,ã,p̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(fold[N,s,+,*,f,i0,y,p])	main	(in2[x,y,s])	main	(powSeq[N,s,+,i0,i1,a,y,f])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,y,P](powSeq[N,s,+,i0,i1,a,y,P])(>[x](in2[x,y,s])(>[p](fold[N,s,+,*,P,i0,y,p])(existence45[N,s,+,*,P,i0,x,a,p])))))	main	theorem
+(fold[N,s,+,*,f,i0,y,p])	main	disintegration	!(>[f](powSeq[N,s,+,i0,i1,a,y,f])!(fold[N,s,+,*,f,i0,y,p]))	main
+(powSeq[N,s,+,i0,i1,a,y,f])	main	disintegration	!(>[f](powSeq[N,s,+,i0,i1,a,y,f])!(fold[N,s,+,*,f,i0,y,p]))	main
+!(>[f](powSeq[N,s,+,i0,i1,a,y,f])!(fold[N,s,+,*,f,i0,y,p]))	main	expansion	(power[N,i0,s,+,*,i1,a,y,p])	main
+!(existence48[N,i0,s,+,*,i1,a,x,p])	main	task formulation
+(in2[x,y,s])	main	task formulation
+(power[N,i0,s,+,*,i1,a,y,p])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

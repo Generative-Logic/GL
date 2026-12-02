@@ -1,0 +1,54 @@
+(interval[1,4,2,2,9])	main	contradiction	(in[2,1])	main	!(in[2,1])	main	!(interval[1,4,2,2,9])	main
+(in[2,1])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main	expansion	(NaturalNumbers[1,2,3,4,5])	main
+(NaturalNumbers[1,2,3,4,5])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main	expansion	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+!(in[2,1])	main	implication	(>[](implication41[u_9,u_1,u_4,u_2])(>[](implication42[u_9,u_1,u_4,u_2])(>[](implication43[u_1,u_4,u_2,u_2,u_9])(>[](in[u_2,u_1])!(in[u_2,u_1])))))	main	(implication41[9,1,4,2])	main	(implication42[9,1,4,2])	main	(implication43[1,4,2,2,9])	main	(in[2,1])	main
+(>[](implication41[u_9,u_1,u_4,u_2])(>[](implication42[u_9,u_1,u_4,u_2])(>[](implication43[u_1,u_4,u_2,u_2,u_9])(>[](in[u_2,u_1])!(in[u_2,u_1])))))	main	disintegration	!(&(&(&(&(implication41[9,1,4,2])(implication42[9,1,4,2]))(implication43[1,4,2,2,9]))(in[2,1]))(in[2,1]))	main
+!(&(&(&(&(implication41[9,1,4,2])(implication42[9,1,4,2]))(implication43[1,4,2,2,9]))(in[2,1]))(in[2,1]))	main	expansion	!(interval[1,4,2,2,9])	main
+!(interval[1,4,2,2,9])	main	task formulation
+(implication41[9,1,4,2])	main	validity name	(preorder[1,4,2,repl_lev_1_0])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])
+(preorder[1,4,2,repl_lev_1_0])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(preorder[1,4,10,11])))	main	(AnchorFTA[1,x2,3,4,5,6,7,8])	main	(in3[2_copy,2,repl_lev_1_0,4])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])
+(AnchorFTA[1,x2,3,4,5,6,7,8])	main	anchor handling	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in3[2_copy,2,repl_lev_1_0,4])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])	equality1	(in3[2,2,2,4])	main	(=[2,2_copy])	main	(=[2,repl_lev_1_0])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])
+(in3[2,2,2,4])	main	equality1	(in3[2,2,2_copy,4])	main	(=[2_copy,2])	main
+(in3[2,2,2_copy,4])	main	implication	(>[1,2](=[1,2])(>[](in[1,u_1])(>[](in[2,u_1])(in3[1,u_2,2,u_4]))))	main	(=[2,2_copy])	main	(in[2,1])	main	(in[2_copy,1])	main
+(>[1,2](=[1,2])(>[](in[1,u_1])(>[](in[2,u_1])(in3[1,u_2,2,u_4]))))	main	expansion	(implication22[1,2,4])	main
+(implication22[1,2,4])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(=[2,2_copy])	main	variable copy
+(in[2_copy,1])	main	equality1	(in[2,1])	main	(=[2,2_copy])	main
+(=[2_copy,2])	main	symmetry of equality	(=[2,2_copy])	main
+(=[2,repl_lev_1_0])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])	symmetry of equality	(=[repl_lev_1_0,2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])
+(=[repl_lev_1_0,2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])	implication	(>[1](in[1,u_9])(=[1,u_2]))	main	(in[repl_lev_1_0,9])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])
+(>[1](in[1,u_9])(=[1,u_2]))	main	expansion	(implication6888[9,2])	main
+(implication6888[9,2])	main	disintegration	(&(implication6888[9,2])(implication6889[2,9]))	main
+(&(implication6888[9,2])(implication6889[2,9]))	main	expansion	(EnumerationSet1[2,9])	main
+(EnumerationSet1[2,9])	main	task formulation
+(in[repl_lev_1_0,9])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication41[9,1,4,2])	premise element	(>[repl_lev_1_0](in[repl_lev_1_0,9])(preorder[1,4,2,repl_lev_1_0]))_integration_goal	main
+(>[repl_lev_1_0](in[repl_lev_1_0,9])(preorder[1,4,2,repl_lev_1_0]))_integration_goal	main	expansion for integration	(implication41[9,1,4,2])_integration_goal	main
+(implication42[9,1,4,2])	main	validity name	(preorder[1,4,repl_lev_1_1,2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])
+(preorder[1,4,repl_lev_1_1,2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(preorder[1,4,10,11])))	main	(AnchorFTA[1,x2,3,4,5,6,7,8])	main	(in3[2_copy,repl_lev_1_1,2,4])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])
+(in3[2_copy,repl_lev_1_1,2,4])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])	equality1	(in3[2,2,2,4])	main	(=[2,2_copy])	main	(=[2,repl_lev_1_1])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])
+(=[2,repl_lev_1_1])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])	symmetry of equality	(=[repl_lev_1_1,2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])
+(=[repl_lev_1_1,2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])	implication	(>[1](in[1,u_9])(=[1,u_2]))	main	(in[repl_lev_1_1,9])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])
+(in[repl_lev_1_1,9])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication42[9,1,4,2])	premise element	(>[repl_lev_1_1](in[repl_lev_1_1,9])(preorder[1,4,repl_lev_1_1,2]))_integration_goal	main
+(>[repl_lev_1_1](in[repl_lev_1_1,9])(preorder[1,4,repl_lev_1_1,2]))_integration_goal	main	expansion for integration	(implication42[9,1,4,2])_integration_goal	main
+(implication43[1,4,2,2,9])	main	validity name	(in[repl_lev_1_2,9])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])
+(in[repl_lev_1_2,9])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	equality1	(in[2,9])	main	(=[2,repl_lev_1_2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])
+(in[2,9])	main	equality1	(in[2_copy,9])	main	(=[2_copy,2])	main
+(in[2_copy,9])	main	implication	(>[1](=[1,u_2])(in[1,u_9]))	main	(=[2_copy,2])	main
+(>[1](=[1,u_2])(in[1,u_9]))	main	expansion	(implication6889[2,9])	main
+(implication6889[2,9])	main	disintegration	(&(implication6888[9,2])(implication6889[2,9]))	main
+(=[2,repl_lev_1_2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	equality2	(=[2,2_copy])	main	(=[2_copy,repl_lev_1_2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])
+(=[2_copy,repl_lev_1_2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](preorder[1,4,7,8])(>[](preorder[1,4,8,7])(=[7,8]))))	main	(AnchorPeano[1,2,3,4,5,6])	main	(preorder[1,4,2_copy,repl_lev_1_2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	(preorder[1,4,repl_lev_1_2,2_copy])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[](NaturalNumbers[u_1,u_2,u_3,u_4,u_5])(>[](in2[u_2,u_6,u_3])(AnchorPeano[u_1,u_2,u_3,u_4,u_5,u_6])))	main	(NaturalNumbers[1,2,3,4,5])	main	(in2[2,6,3])	main
+(>[](NaturalNumbers[u_1,u_2,u_3,u_4,u_5])(>[](in2[u_2,u_6,u_3])(AnchorPeano[u_1,u_2,u_3,u_4,u_5,u_6])))	main	expansion	(implication36[1,2,3,4,5,6])	main
+(implication36[1,2,3,4,5,6])	main	reformulation for integration and	(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))_integration_goal	main
+(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))_integration_goal	main	expansion for integration	(AnchorPeano[1,2,3,4,5,6])_integration_goal	main
+(in2[2,6,3])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(preorder[1,4,2_copy,repl_lev_1_2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	equality1	(preorder[1,4,2,repl_lev_1_2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	(=[2,2_copy])	main
+(preorder[1,4,2,repl_lev_1_2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	premise element	(>[repl_lev_1_2](preorder[1,4,2,repl_lev_1_2])(>[](preorder[1,4,repl_lev_1_2,2])(in[repl_lev_1_2,9])))_integration_goal	main
+(>[repl_lev_1_2](preorder[1,4,2,repl_lev_1_2])(>[](preorder[1,4,repl_lev_1_2,2])(in[repl_lev_1_2,9])))_integration_goal	main	expansion for integration	(implication43[1,4,2,2,9])_integration_goal	main
+(preorder[1,4,repl_lev_1_2,2_copy])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	equality1	(preorder[1,4,repl_lev_1_2,2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	(=[2,2_copy])	main
+(preorder[1,4,repl_lev_1_2,2])	main_boundary_(interval[1,4,2,2,9])_subproof_(implication43[1,4,2,2,9])	premise element	(>[repl_lev_1_2](preorder[1,4,2,repl_lev_1_2])(>[](preorder[1,4,repl_lev_1_2,2])(in[repl_lev_1_2,9])))_integration_goal	main

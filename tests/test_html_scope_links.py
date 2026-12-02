@@ -4,6 +4,8 @@ import unittest
 from unittest.mock import patch
 
 import generate_full_proof_graph as gen
+import visu_helpers
+from tests.project_notations import NOTATIONS
 
 
 class Links(HTMLParser):
@@ -18,7 +20,22 @@ class Links(HTMLParser):
         if tag=="a" and "href" in fields:self.links.append(fields["href"])
 
 
+class RowKeyTests(unittest.TestCase):
+    def test_row_keys_keep_case(self):
+        # p an element, P a sequence; n a variable, N the carrier: different rows keep different keys.
+        self.assertNotEqual(gen._norm_expr("(inSequence[N,p,P])"), gen._norm_expr("(inSequence[N,P,p])"))
+        self.assertNotEqual(gen._norm_expr("(in[n,N])"), gen._norm_expr("(in[N,n])"))
+        self.assertEqual(gen._norm_expr(" (in[a, N]) "), "(in[a,N])")
+        self.assertEqual(gen._norm_expr(None), "")
+
+
 class ProofScopeLinksTests(unittest.TestCase):
+    def setUp(self):
+        # Captions read through the render-time ReadableForm, which the books create for each graph.
+        patcher = patch.object(gen, "_readable_form_for_render", visu_helpers.ReadableForm({}, {}, NOTATIONS))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_induction_parts_have_distinct_nested_identifiers(self):
         child="main_boundary_subproof_(in[x,N])"
         nested=child+"_boundary_subproof_(in[y,N])"

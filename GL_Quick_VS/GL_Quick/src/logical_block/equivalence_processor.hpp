@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../compiler/compact_expression_syntax.hpp"
 #include "../project_paths.hpp"
@@ -39,7 +22,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -222,6 +205,10 @@ private:
         /// — the Pass-2 `deltaIds` key builder) into @p seenKeys: a key
         /// already present means a later entry owns it, so the current
         /// entry's flag is set. One view + one key per entry — O(n) total.
+        /// Each entry's view straddle copy and packed key are released before
+        /// the next entry (the key is minted into the page tier first), so the
+        /// pass holds one snapshot at a time however many entries the delta
+        /// has and however large they are (G-90).
         /// The first form of this dedup compared entry PAIRS (O(n²) views
         /// per round) and ground the incubator's chatty-class steps
         /// (hundreds of same-validity delta entries) ~30–100× slower; the
@@ -234,7 +221,7 @@ private:
         ///
         /// @param memoryBlock The LB whose delta buffer is examined.
         /// @param viewScratch Byte-bump arena for view straddle assembly
-        ///                    and the packed keys.
+        ///                    and the packed keys, released per entry.
         /// @param seenKeys    Fresh per-round key interner (page tier).
         /// @param superseded  Fresh per-round flag column; filled to the
         ///                    current delta size, 1 = skip the entry.
@@ -322,6 +309,29 @@ void collectEquiAffectedRows(const Memory& mb, const EquiClassTable& table,
                                      ColdHashSet<PodKeyStore<NameId>>* reactivatedScopes = nullptr) const;
 
 public:
+/// @brief List the distinct scopes of the table's classes that are not
+        ///        refuted, shallower scopes first.
+        ///
+        /// @details
+        /// The deposit scopes of the class application below a row's own
+        /// scope (`EqualityPropagation::stageReadSpellings`). A scope at or
+        /// below an OR case whose asserted disjunct is refuted
+        /// (`refutedOrBranchAtOrAbove`, which stages the case for the same
+        /// burst's retirement, I-181) is left out: everything spelled there
+        /// is content of a subtree the burst wipes. The order is depth, then
+        /// decoded scope name, so a scope comes after its ancestors and the
+        /// list does not depend on ids.
+        ///
+        /// @param mb     The LB (NameMap read; the dead-branch inbox written).
+        /// @param table  The apply's class table.
+        /// @param scopes Out: the scopes (emptied first).
+        /// @return Nothing.
+        /// @invariant Every listed scope is the scope of a table class.
+        /// @see buildEquiClassTable.
+void collectEquiClassScopes(Memory& mb, const EquiClassTable& table,
+                                    PagedVector<NameId>& scopes);
+
+public:
 /// @brief One explicit equivalence-class application pass per
         ///        elementary step.
         ///
@@ -351,7 +361,7 @@ public:
         /// `updateEquivalenceClasses` — the class-merge step still
         /// runs there, but the per-statement application loop
         /// lives here. The hashburst rule-firing output (today
-        /// `checkLocalEncodedMemoryStatic` → `addExprToMemoryBlock`)
+        /// `HashRuleEvaluator::applyFiringRecords`)
         /// is redirected to `sameIterationInternalMail`, so the next elementary
         /// step's mail-absorb pass picks up the new statements and
         /// this driver re-applies classes against the enriched set.
@@ -428,19 +438,17 @@ public:
 /// @brief Install an equality `(=[a,b])` into an LB.
 ///
 /// @details
-/// - Asserts `args[0] != args[1]` per I-9. A firing assert here means an
-///   upstream produced a trivial reflexive equality, which the
-///   conjecturer / prover should never emit (per I-8 trivial equality
-///   is forbidden in heads).
-/// - Searches `memoryBlock.equivalenceClassesMap` for an existing class
-///   containing either `args[0]` or `args[1]`; if found, merges the
-///   other arg into the class via `mergeTwoEquivalenceClasses` per I-33.
-/// - Otherwise creates a fresh
-///   `EquivalenceClass{ {args[0], args[1]}, ... }` and seeds
-///   `equalityLevelsMap` / `equalityOriginMap`.
-/// - Emits the canonical mirror `(=[args[1], args[0]])` as a separate
-///   statement so the verifier sees both directions; the per-pair
-///   `args[0] != args[1]` assert keeps this from looping.
+/// - Registers the equality at its scope: its levels, its known-statement
+///   key, its history line when history is tracked, and the statement
+///   registry; a local deposit also enters the local registries and the
+///   delta that `fillMailOut` mails. A statement already known at the
+///   scope is left as it is.
+/// - Registers the mirror `(=[args[1], args[0]])` the same way, with a
+///   symmetry-of-equality history line citing the original, unless the
+///   two sides are one name (I-9): `(=[a,a])` is its own mirror. A join
+///   batch writes such an equality only as a reflexive witness
+///   (`registerReflexiveWitness`, D-866).
+/// - The equivalence classes are not touched here.
 ///
 /// @param expr         Equality expression text.
 /// @param memoryBlock  Owning LB.
@@ -497,6 +505,34 @@ void addNegatedEquality(StrSpan expr,
             const int* levels, int32_t levelCount,
             const TransientOrigin& origin,
             StrSpan validityName);
+
+/// @brief Register `(=[x,x])` at `main` as the side that opposes a negated
+///        equality of one name with itself, in a batch that runs the join
+///        engine.
+///
+/// @details
+/// In a join batch no statement states `x = x` (D-864):
+/// reflexivity makes it true at every scope, the join reads it without a row
+/// and the deposit door refuses it. A statement `!(=[x,x])` is therefore false
+/// wherever it stands. Every contradiction test of the block looks for two
+/// opposing rows, so the registration of `!(=[x,x])` writes the row
+/// `(=[x,x])` it contradicts (D-866): at `main`, where
+/// reflexivity holds, as a row no rule of this block derived (not local, the
+/// non-derived level run `{-1}`), and without a history row, since a cited
+/// `(=[x,x])` needs none. The sweep, the scope tests and the wake-ups of a new
+/// known row then read an ordinary pair. The join skips the row
+/// (`JoinFiring::buildRows`): it already reads the premise by reflexivity. A
+/// row that is already known is left as it is (`addEquality`).
+///
+/// @param memoryBlock Owning block.
+/// @param name        The name `x`; its bytes stay valid through the call
+///                    (they are copied before any mint).
+/// @return Nothing.
+/// @invariant Called only in a batch that runs the join engine (asserted);
+///            the only writer of a `(=[x,x])` row there outside a goal.
+/// @see addNegatedEquality, StatementMemory::addExprToMemoryBlock — the
+///      callers (a negated equality, a goal `x = x`).
+void registerReflexiveWitness(Memory& memoryBlock, StrSpan name);
 
 private:
 
@@ -559,6 +595,7 @@ template<class Map>
                     entries.buildFromCold(mb.overallHashMemory.admissionMapIntegration, key);
                     for (int32_t i = 0; i < entries.entries.size(); ++i) {
                         value(entries.entries[i].markedGoalId);
+                        value(entries.entries[i].goalId);
                         if (entries.entries[i].pathVarsId != 0) value(entries.entries[i].pathVarsId);
                     }
                     for (int32_t i = 0; i < entries.les.size(); ++i) value(entries.les[i].sigId);
@@ -620,17 +657,21 @@ template<class Map, class ClassT>
                 const ClassT& clss, NameId scope, int kind, TypedColdSet<int64_t>& selected,
                 ScratchArena& arena) {
             {
-
+                RT_SCOPE_HERE("CANONICAL_SYNC");
                 uses.synchronize(map, arena, [&](int64_t key) {
+                    RT_SCOPE_HERE("CANONICAL_SYNC_VISIT");
                     indexCanonicalRecord(mb, map, uses, key, kind, arena);
                 });
             }
 
-            for (int32_t i = 0; i < clss.memberCount(); ++i) {
-                const NameId member = clss.memberId(i);
-                const int32_t* version = mb.lbMemory.canonicalUses.memberVersions.find(packInt32Pair(member, scope));
-                uses.select(scope, mb.nameMap.decodeView(member), version == nullptr ? 0 : *version,
-                    [&](int64_t key) { selected.mint(key); });
+            {
+                RT_SCOPE_HERE("CANONICAL_SELECT");
+                for (int32_t i = 0; i < clss.memberCount(); ++i) {
+                    const NameId member = clss.memberId(i);
+                    const int32_t* version = mb.lbMemory.canonicalUses.memberVersions.find(packInt32Pair(member, scope));
+                    uses.select(scope, mb.nameMap.decodeView(member), version == nullptr ? 0 : *version,
+                        [&](int64_t key) { selected.mint(key); });
+                }
             }
         }
 
@@ -700,6 +741,10 @@ template <class ClassT>
         /// — the Pass-2 `deltaIds` key builder) into @p seenKeys: a key
         /// already present means a later entry owns it, so the current
         /// entry's flag is set. One view + one key per entry — O(n) total.
+        /// Each entry's view straddle copy and packed key are released before
+        /// the next entry (the key is minted into the page tier first), so the
+        /// pass holds one snapshot at a time however many entries the delta
+        /// has and however large they are (G-90).
         /// The first form of this dedup compared entry PAIRS (O(n²) views
         /// per round) and ground the incubator's chatty-class steps
         /// (hundreds of same-validity delta entries) ~30–100× slower; the
@@ -712,7 +757,7 @@ template <class ClassT>
         ///
         /// @param memoryBlock The LB whose delta buffer is examined.
         /// @param viewScratch Byte-bump arena for view straddle assembly
-        ///                    and the packed keys.
+        ///                    and the packed keys, released per entry.
         /// @param seenKeys    Fresh per-round key interner (page tier).
         /// @param superseded  Fresh per-round flag column; filled to the
         ///                    current delta size, 1 = skip the entry.
@@ -726,6 +771,7 @@ inline void EquivalenceProcessor::fillDeltaKeepLastFlags(Memory& memoryBlock,
             const int32_t n = memoryBlock.changedClassesThisStep.size();
             for (int32_t i = 0; i < n; ++i) superseded.push_back(0);
             for (int32_t j = n - 1; j >= 0; --j) {
+                ScratchScope keyScope(viewScratch);
                 const EquivalenceClassView v =
                     memoryBlock.changedClassesThisStep.classViewAt(
                         j, viewScratch);
@@ -930,6 +976,54 @@ inline void EquivalenceProcessor::collectEquiAffectedRows(const Memory& mb, cons
             }
         }
 
+/// @brief List the distinct scopes of the table's classes that are not
+        ///        refuted, shallower scopes first.
+        ///
+        /// @details
+        /// The deposit scopes of the class application below a row's own
+        /// scope (`EqualityPropagation::stageReadSpellings`). A scope at or
+        /// below an OR case whose asserted disjunct is refuted
+        /// (`refutedOrBranchAtOrAbove`, which stages the case for the same
+        /// burst's retirement, I-181) is left out: everything spelled there
+        /// is content of a subtree the burst wipes. The order is depth, then
+        /// decoded scope name, so a scope comes after its ancestors and the
+        /// list does not depend on ids.
+        ///
+        /// @param mb     The LB (NameMap read; the dead-branch inbox written).
+        /// @param table  The apply's class table.
+        /// @param scopes Out: the scopes (emptied first).
+        /// @return Nothing.
+        /// @invariant Every listed scope is the scope of a table class.
+        /// @see buildEquiClassTable.
+inline void EquivalenceProcessor::collectEquiClassScopes(Memory& mb, const EquiClassTable& table,
+                                    PagedVector<NameId>& scopes) {
+            scopes.clear();
+            for (int32_t c = 0; c < table.classCount(); ++c) {
+                const NameId vid = table.rowAt(c).vid;
+                bool listed = false;
+                for (int32_t k = 0; k < scopes.size() && !listed; ++k)
+                    listed = scopes[k] == vid;
+                if (listed) continue;
+                if (caseProcessor.refutedOrBranchAtOrAbove(vid, mb) != 0) continue;
+                scopes.push_back(vid);
+            }
+            for (int32_t i = 1; i < scopes.size(); ++i) {
+                for (int32_t j = i; j > 0; --j) {
+                    const NameId left = scopes[j - 1];
+                    const NameId right = scopes[j];
+                    const int32_t leftDepth = mb.nameMap.ancLen(left);
+                    const int32_t rightDepth = mb.nameMap.ancLen(right);
+                    const bool ordered = leftDepth < rightDepth
+                        || (leftDepth == rightDepth
+                            && compareSpans(mb.nameMap.decodeView(left),
+                                            mb.nameMap.decodeView(right)) < 0);
+                    if (ordered) break;
+                    scopes.setAt(j - 1, right);
+                    scopes.setAt(j, left);
+                }
+            }
+        }
+
 /// @brief One explicit equivalence-class application pass per
         ///        elementary step.
         ///
@@ -959,7 +1053,7 @@ inline void EquivalenceProcessor::collectEquiAffectedRows(const Memory& mb, cons
         /// `updateEquivalenceClasses` — the class-merge step still
         /// runs there, but the per-statement application loop
         /// lives here. The hashburst rule-firing output (today
-        /// `checkLocalEncodedMemoryStatic` → `addExprToMemoryBlock`)
+        /// `HashRuleEvaluator::applyFiringRecords`)
         /// is redirected to `sameIterationInternalMail`, so the next elementary
         /// step's mail-absorb pass picks up the new statements and
         /// this driver re-applies classes against the enriched set.
@@ -1207,11 +1301,9 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
             RejectedValidityBuckets cbBuckets(&deltaArena, &deltaDirty);
             PagedVector<int64_t> cbKeys(&deltaArena, &deltaDirty);
             ColdHashSet<BytesKeyStore> cbVisited(&deltaArena, &deltaDirty);
-            ColdHashSet<PodKeyStore<int64_t>> cbDropSet(&deltaArena, &deltaDirty);
             ColdHashSet<PodKeyStore<int64_t>> cbRemoved(&deltaArena, &deltaDirty);
             TypedColdSet<int64_t> pendingCompacts(&deltaArena, &deltaDirty);
-            TypedColdMap<int64_t, uint8_t> pendingIntegrationCompacts(&deltaArena, &deltaDirty);
-            cbDropSet.resetToFresh();
+            TypedColdMap<int64_t, int64_t> pendingIntegrationCompacts(&deltaArena, &deltaDirty);
             cbRemoved.resetToFresh();
             // The deferred expanded-pair erase context (`DeferredExpandedErase`):
             // armed for the whole apply so every install door — the hooks'
@@ -1248,6 +1340,8 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
             bool tableBuilt = false;
             StagedEquiProducts staged(&deltaArena, &deltaDirty);
             PagedVector<int32_t> classStamp(&deltaArena, &deltaDirty);
+            PagedVector<NameId> classScopes(&deltaArena, &deltaDirty);
+            PagedVector<uint32_t> anchorMasks(&deltaArena, &deltaDirty);
             int32_t closureStamp = 0;
             PagedVector<int32_t> closureCand(&deltaArena, &deltaDirty);
             PagedVector<int32_t> affectedRows(&deltaArena, &deltaDirty);
@@ -1257,7 +1351,13 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
             ColdHashSet<PodKeyStore<int64_t>> newlyEligible(&deltaArena, &deltaDirty);
             // A core's first all-row coverage is complete after one round;
             // rows appended afterward follow the ordinary class waterlines.
+            // Coverage is recorded per core and premise-pattern set (the
+            // stamp): the closure registers the spellings the live premise
+            // patterns read, so a core with a new pattern is covered again.
             ColdHashSet<PodKeyStore<int64_t>> newlyCovered(&deltaArena, &deltaDirty);
+            ColdHashSet<PodKeyStore<int64_t>> patternCores(&deltaArena, &deltaDirty);
+            PagedVector<int64_t> patternSums(&deltaArena, &deltaDirty);
+            int64_t patternAll = 0;
             ColdHashSet<PodKeyStore<NameId>> reactivatedScopes(&deltaArena, &deltaDirty);
 
             while (true) {
@@ -1280,72 +1380,54 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                 // apply unfiltered (the next round's pre-pass covers them).
                 PagedVector<uint8_t> deltaSuperseded(&deltaArena, &deltaDirty);
                 {
-                    ColdHashSet<BytesKeyStore> deltaKeysSeen(&deltaArena,
-                                                             &deltaDirty);
-                    this->fillDeltaKeepLastFlags(memoryBlock, deltaArena,
-                                                 deltaKeysSeen,
-                                                 deltaSuperseded);
-                }
-                while (deltaLive.size() < memoryBlock.changedClassesThisStep.size())
-                    deltaLive.push_back(0);
-                while (startIdx.size() < memoryBlock.changedClassesThisStep.size())
-                    startIdx.push_back(0);
-                for (std::size_t k = 0; k < static_cast<std::size_t>(
-                         memoryBlock.changedClassesThisStep.size()); ++k) {
-                    // `classValidity` is an owned copy (the apply loop below
-                    // mints, I-3). `cls` reads the changed-class blob through a
-                    // zero-copy view instead of the heap classAt decode: the view
-                    // points into the ChangedClassesBuffer's paged blob pool (or
-                    // `deltaArena`'s byte-bump tier on a page straddle), which
-                    // stays valid across the consumer calls — PagedVector pages
-                    // are address-stable under append and no compaction runs
-                    // mid-kernel (phase-1/3 is single-threaded), so a mid-loop
-                    // changedClassesThisStep.push (equality formation) does not
-                    // move this entry's blob.
-                    // classValidity feeds the apply* hooks + applyEquivalenceClass,
-                    // which MINT NameMap; copy onto the string-scratch arena (a
-                    // DIFFERENT arena) so the span survives those mints (I-3). Held
-                    // for the whole per-class iteration (map hooks + statement loop);
-                    // nested consumers open their own ScratchScope ABOVE this copy.
-                    ScratchScope cvScope(cvStrArena);
-                    const NameId classValidityId =
-                        memoryBlock.changedClassesThisStep.validityAt(
-                            static_cast<int32_t>(k));
-                    if (memoryBlock.phase3IgnoresScope(classValidityId)) continue;
+                    RT_SCOPE_HERE("AEC_PASS1");
+                    {
+                        ColdHashSet<BytesKeyStore> deltaKeysSeen(&deltaArena,
+                                                                 &deltaDirty);
+                        this->fillDeltaKeepLastFlags(memoryBlock, deltaArena,
+                                                     deltaKeysSeen,
+                                                     deltaSuperseded);
+                    }
+                    while (deltaLive.size() < memoryBlock.changedClassesThisStep.size())
+                        deltaLive.push_back(0);
+                    while (startIdx.size() < memoryBlock.changedClassesThisStep.size())
+                        startIdx.push_back(0);
+                    for (std::size_t k = 0; k < static_cast<std::size_t>(
+                             memoryBlock.changedClassesThisStep.size()); ++k) {
+                        // Pass 1 only decides which delta entries this apply
+                        // serves; it reads no class snapshot, so it copies
+                        // none (G-90).
+                        const NameId classValidityId =
+                            memoryBlock.changedClassesThisStep.validityAt(
+                                static_cast<int32_t>(k));
+                        if (memoryBlock.phase3IgnoresScope(classValidityId)) continue;
 
-                    // Keep-last dedup: a class updated several times this
-                    // step appears once per change; every snapshot before
-                    // the last with the same (validity, member set) would
-                    // re-sweep the registry for rewrites the surviving
-                    // snapshot re-emits with at least the same level state
-                    // (D-261). Flag column filled by
-                    // the pre-pass above; unflagged tail = mid-round push.
-                    if (k < static_cast<std::size_t>(deltaSuperseded.size())
-                        && deltaSuperseded[static_cast<int32_t>(k)] != 0)
-                        continue;
+                        // Keep-last dedup: a class updated several times this
+                        // step appears once per change; every snapshot before
+                        // the last with the same (validity, member set) would
+                        // re-sweep the registry for rewrites the surviving
+                        // snapshot re-emits with at least the same level state
+                        // (D-261). Flag column filled by
+                        // the pre-pass above; unflagged tail = mid-round push.
+                        if (k < static_cast<std::size_t>(deltaSuperseded.size())
+                            && deltaSuperseded[static_cast<int32_t>(k)] != 0)
+                            continue;
 
-                    // Dead-scope skip: a delta class at or below a refuted
-                    // `_ordis_` branch is ex-falso content in a subtree the
-                    // end-of-burst drain wipes; back-applying it across the
-                    // registry is pure waste
-                    // (D-262). The helper stages
-                    // the branch so this same burst's drainDeadOrBranches
-                    // retires it (I-181).
-                    if (caseProcessor.refutedOrBranchAtOrAbove(classValidityId,
-                                                       memoryBlock) != 0)
-                        continue;
+                        // Dead-scope skip: a delta class at or below a refuted
+                        // `_ordis_` branch is ex-falso content in a subtree the
+                        // end-of-burst drain wipes; back-applying it across the
+                        // registry is pure waste
+                        // (D-262). The helper stages
+                        // the branch so this same burst's drainDeadOrBranches
+                        // retires it (I-181).
+                        if (caseProcessor.refutedOrBranchAtOrAbove(classValidityId,
+                                                           memoryBlock) != 0)
+                            continue;
 
-                    const StrSpan cvView =
-                        memoryBlock.nameMap.decodeView(classValidityId);
-                    const ScratchString classValidity =
-                        ScratchString::copyFrom(cvStrArena, cvView.ptr, cvView.len);
-                    const EquivalenceClassView cls =
-                        memoryBlock.changedClassesThisStep.classViewAt(
-                            static_cast<int32_t>(k), deltaArena);
-
-                    // This entry's statement work belongs to the batch below;
-                    // the flag admits its class into the table.
-                    deltaLive.setAt(static_cast<int32_t>(k), 1);
+                        // This entry's statement work belongs to the batch below;
+                        // the flag admits its class into the table.
+                        deltaLive.setAt(static_cast<int32_t>(k), 1);
+                    }
                 }
 
                 // Canonical consumers use each complete view at exactly its own scope.
@@ -1435,7 +1517,10 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                             if (!selected.empty()) {
                                 RT_NOTE_ITERATIONS_HERE(selected.count());
                                 canonicalRecordsVisitedThisRound += selected.count();
-                                rmiDropsThisRound += equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapIntegration(cls, memoryBlock, StrSpan(classValidity), rmiBuckets, &selected);
+                                {
+                                    RT_SCOPE_HERE("CANONICAL_APPLY_REJECTED_INTEGRATION");
+                                    rmiDropsThisRound += equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapIntegration(cls, memoryBlock, StrSpan(classValidity), rmiBuckets, &selected);
+                                }
                             }
                         }
                         {
@@ -1446,7 +1531,10 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                             if (!selected.empty()) {
                                 RT_NOTE_ITERATIONS_HERE(selected.count());
                                 canonicalRecordsVisitedThisRound += selected.count();
-                                rmDropsThisRound += equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMap(cls, memoryBlock, StrSpan(classValidity), rmBuckets, &selected);
+                                {
+                                    RT_SCOPE_HERE("CANONICAL_APPLY_REJECTED");
+                                    rmDropsThisRound += equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMap(cls, memoryBlock, StrSpan(classValidity), rmBuckets, &selected);
+                                }
                             }
                         }
                         {
@@ -1457,7 +1545,10 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                             if (!selected.empty()) {
                                 RT_NOTE_ITERATIONS_HERE(selected.count());
                                 canonicalRecordsVisitedThisRound += selected.count();
-                                equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis(cls, memoryBlock, StrSpan(classValidity), rmoBuckets, &selected);
+                                {
+                                    RT_SCOPE_HERE("CANONICAL_APPLY_REJECTED_ORDIS");
+                                    equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis(cls, memoryBlock, StrSpan(classValidity), rmoBuckets, &selected);
+                                }
                             }
                         }
                         {
@@ -1468,7 +1559,10 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                             if (!selected.empty()) {
                                 RT_NOTE_ITERATIONS_HERE(selected.count());
                                 canonicalRecordsVisitedThisRound += selected.count();
-                                equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis2(cls, memoryBlock, StrSpan(classValidity), rmo2Buckets, &selected);
+                                {
+                                    RT_SCOPE_HERE("CANONICAL_APPLY_REJECTED_ORDIS2");
+                                    equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapOrdis2(cls, memoryBlock, StrSpan(classValidity), rmo2Buckets, &selected);
+                                }
                             }
                         }
                         {
@@ -1479,7 +1573,10 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                             if (!selected.empty()) {
                                 RT_NOTE_ITERATIONS_HERE(selected.count());
                                 canonicalRecordsVisitedThisRound += selected.count();
-                                equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMapIntegration(cls, memoryBlock, StrSpan(classValidity), &selected);
+                                {
+                                    RT_SCOPE_HERE("CANONICAL_APPLY_ADMISSION_INTEGRATION");
+                                    equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMapIntegration(cls, memoryBlock, StrSpan(classValidity), &selected);
+                                }
                             }
                         }
                         {
@@ -1490,7 +1587,10 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                             if (!selected.empty()) {
                                 RT_NOTE_ITERATIONS_HERE(selected.count());
                                 canonicalRecordsVisitedThisRound += selected.count();
-                                equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMapOrdis2(cls, memoryBlock, StrSpan(classValidity), &selected);
+                                {
+                                    RT_SCOPE_HERE("CANONICAL_APPLY_ADMISSION_ORDIS2");
+                                    equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMapOrdis2(cls, memoryBlock, StrSpan(classValidity), &selected);
+                                }
                             }
                         }
                         {
@@ -1501,7 +1601,10 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                             if (!selected.empty()) {
                                 RT_NOTE_ITERATIONS_HERE(selected.count());
                                 canonicalRecordsVisitedThisRound += selected.count();
-                                equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMap(cls, memoryBlock, StrSpan(classValidity), &selected);
+                                {
+                                    RT_SCOPE_HERE("CANONICAL_APPLY_ADMISSION");
+                                    equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMap(cls, memoryBlock, StrSpan(classValidity), &selected);
+                                }
                             }
                         }
                         {
@@ -1512,7 +1615,7 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                             if (!selected.empty()) {
                                 RT_NOTE_ITERATIONS_HERE(selected.count());
                                 canonicalRecordsVisitedThisRound += selected.count();
-                                cbHitsThisRound += compactRuleProcessor.applyEquivalenceClassToCompactImplications(cls, memoryBlock, StrSpan(classValidity), cbBuckets, cbKeys, cbVisited, cbDropSet, cbRemoved, pendingCompacts, pendingIntegrationCompacts, &selected);
+                                cbHitsThisRound += compactRuleProcessor.applyEquivalenceClassToCompactImplications(cls, memoryBlock, StrSpan(classValidity), cbBuckets, cbKeys, cbVisited, cbRemoved, pendingCompacts, pendingIntegrationCompacts, &selected);
                             }
                         }
 
@@ -1520,13 +1623,19 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                 }
                 }   // complete-scope consumer pass
 
-                if (cbRemoved.count() > 0 || cbDropSet.count() > 0) {
-                    gl::CompactRuleProcessor::finishCompactRemovals(memoryBlock, cbDropSet, cbRemoved, deltaArena);
-                    cbDropSet.resetToFresh();
+                if (cbRemoved.count() > 0) {
+                    RT_SCOPE_HERE("AEC_FINISH_COMPACT_REMOVALS");
+                    gl::CompactRuleProcessor::finishCompactRemovals(memoryBlock, cbRemoved, deltaArena);
                     cbRemoved.resetToFresh();
                 }
-                compactRuleProcessor.installCanonicalCompacts(memoryBlock,pendingCompacts,pendingIntegrationCompacts);
-                rejectedSourceReplay.drainCanonicalWakes(memoryBlock);
+                {
+                    RT_SCOPE_HERE("AEC_INSTALL_COMPACTS");
+                    compactRuleProcessor.installCanonicalCompacts(memoryBlock,pendingCompacts,pendingIntegrationCompacts);
+                }
+                {
+                    RT_SCOPE_HERE("AEC_DRAIN_WAKES");
+                    rejectedSourceReplay.drainCanonicalWakes(memoryBlock);
+                }
 
                 // ============================================================
                 // THE STATEMENT BATCH — one statement-major pass replaces the
@@ -1539,9 +1648,18 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                 // track.
                 gl::HashRuleIndex::closeRuleIndexStaging(memoryBlock);
                 newlyEligible.resetToFresh();
+                premisePatternStampsInto(memoryBlock, patternCores, patternSums, patternAll);
+                // The anchor statements the premise patterns' tied slots read
+                // belong to every core's stamp: a new anchor statement makes
+                // other spellings readable.
+                fillBlockAnchorSlotMasks(memoryBlock, anchorMasks);
+                patternAll = static_cast<int64_t>(static_cast<uint64_t>(patternAll)
+                    + static_cast<uint64_t>(blockAnchorNamesStamp(anchorMasks)));
                 const auto markNewCore = [&](int64_t core) {
-                    if (memoryBlock.lbMemory.appliedPremiseCorePairs.lookup(core) == 0
-                        && newlyCovered.lookup(core) == 0)
+                    const int64_t stamp = premisePatternStampOf(core, patternCores,
+                        patternSums, patternAll);
+                    if (memoryBlock.lbMemory.appliedPremiseCorePairs.lookup(stamp) == 0
+                        && newlyCovered.lookup(stamp) == 0)
                         newlyEligible.mint(core);
                 };
                 for (int32_t id = 1; id <= memoryBlock.lbMemory.usedAsPremiseCorePairs.count(); ++id)
@@ -1552,6 +1670,7 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                                               startIdx, deltaArena);
                     for (int32_t c = 0; c < table.classCount(); ++c)
                         classStamp.push_back(-1);
+                    this->collectEquiClassScopes(memoryBlock, table, classScopes);
                     tableBuilt = true;
                 }
                 {
@@ -1566,9 +1685,19 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                     for (int32_t i = 0; i < affectedRows.size(); ++i) {
                         if (!usedAsPremise(memoryBlock,
                                 memoryBlock.intEncodedStatements[affectedRows[i]])) continue;
-                        equalityPropagation.stageEquiClosure(memoryBlock, table, affectedRows[i],
-                                               staged, classStamp, closureStamp,
-                                               closureCand);
+                        // The compressor reads the history of every
+                        // spelling and keeps the full closure; every other
+                        // block gets the canonical forms and the spellings
+                        // its premises read.
+                        if (parameters.compressor_mode) {
+                            equalityPropagation.stageEquiClosure(memoryBlock, table, affectedRows[i],
+                                                   staged, classStamp, closureStamp,
+                                                   closureCand);
+                        } else {
+                            equalityPropagation.stageReadSpellings(memoryBlock, table,
+                                                   affectedRows[i], staged, classScopes,
+                                                   blockAnchorNamesOf(anchorMasks));
+                        }
                     }
                 }
                 {
@@ -1577,7 +1706,8 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                                                   committed, deltaArena);
                 }
                 for (int32_t id = 1; id <= newlyEligible.count(); ++id)
-                    newlyCovered.mint(newlyEligible.keyAt(id));
+                    newlyCovered.mint(premisePatternStampOf(newlyEligible.keyAt(id),
+                        patternCores, patternSums, patternAll));
                 // Every class has now been applied to every row below the
                 // registry size (the committed products are complete
                 // closures); rows appended from here on are the next round's.
@@ -1669,12 +1799,11 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
             }
 
             // The compact hook's removals finish once per apply: the removed
-            // carriers' index entries erased in one pass, every instance's
-            // LMV compaction over the staged drop set and its owner-less
-            // erasure (the rules a non-canonical compact installed are gone
-            // before the next hashburst).
-            if (cbRemoved.count() > 0 || cbDropSet.count() > 0) {
-                gl::CompactRuleProcessor::finishCompactRemovals(memoryBlock, cbDropSet, cbRemoved, deltaArena);
+            // carriers' index entries erased in one pass and every instance's
+            // owner-less erasure (the rules a non-canonical compact installed
+            // are gone before the next hashburst).
+            if (cbRemoved.count() > 0) {
+                gl::CompactRuleProcessor::finishCompactRemovals(memoryBlock, cbRemoved, deltaArena);
             }
             // Activation can revisit rows without a new class delta. Clean
             // those scopes only after every rewrite round has completed, in
@@ -1702,10 +1831,15 @@ inline void EquivalenceProcessor::applyEquiClassesCore(Memory& memoryBlock) {
                     equalityPropagation.cleanUpExpressions(memoryBlock, reactivatedCleanup);
                 }
             }
+            // The stamps of the last round's pattern sums: a rule installed
+            // after that round changes its core's stamp, and the next apply
+            // covers the core again.
             auto& applied = memoryBlock.lbMemory.appliedPremiseCorePairs;
             applied.resetToFresh();
             for (int32_t id = 1; id <= memoryBlock.lbMemory.usedAsPremiseCorePairs.count(); ++id)
-                applied.mint(memoryBlock.lbMemory.usedAsPremiseCorePairs.keyAt(id));
+                applied.mint(premisePatternStampOf(
+                    memoryBlock.lbMemory.usedAsPremiseCorePairs.keyAt(id),
+                    patternCores, patternSums, patternAll));
         }
 
 /// @brief Refresh canonicalization classes after an application-class change.
@@ -1811,6 +1945,12 @@ inline void
                 const TransientOrigin& origin,
                 PagedVector<IntEncodedExpr>& newStatements,
                 StrSpan validityName) {
+            // A theorem store block's only statements are theorem compacts
+            // (`TheoremStore::install`), whose disintegration yields no
+            // equality: no class is ever created there, so its deposits keep
+            // their text (`EqualityPropagation::canonicalizeUnusedDeposit`).
+            assert(!mb.theoremStoreBlock
+                && "updateEquivalenceClasses: a theorem store block holds no equivalence class");
             const NameId phase3Scope = mb.nameMap.lookup(validityName);
             if (phase3Scope != 0 && mb.phase3IgnoresScope(phase3Scope))
                 return;
@@ -1904,7 +2044,7 @@ inline void
                 mergedClass.setLevel(
                     packEqPairKey(eqArgIds[0], eqArgIds[eqArgN - 1]), run, lvN);
             }
-            if (origin.present) {
+            if (parameters.trackHistory && origin.present) {
                 assert(origin.tag != OriginTag::COUNT);
                 mergedClass.addOriginEnc(mb.originInterner, eqlty, StrSpan(validityName), origin.tag, origin.deps, origin.depN, (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
             }
@@ -2280,7 +2420,7 @@ inline void
             // per-key run rebuild is the 0% heap serialize+memcmp raw-door
             // exprOriginRunReplace (no heap newRun / recordsAt snapshot); its
             // ScratchScope nests ABOVE forEachOriginSorted's mcArena okeys/idx.
-            {
+            if (parameters.trackHistory) {
                 const int cap = parameters.compressor_mode
                     ? parameters.compressor_max_origins_per_expr
                     : parameters.max_origin_per_expr;

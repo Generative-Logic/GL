@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -77,7 +78,7 @@ The string form of a validity name carries enough structure to recover the ances
 
 Two consumers walk ancestors this way:
 
-- **`proof/proof_reconstructor.cpp::buildStack`** (per `D-56`) — for every `(expr, validity)` it visits, it lifts to the closest-to-`"main"` ancestor whose `(expr, ancestor)` has an origin in the emitting LB's `exprOriginMap`. The chapter row emitted at the lifted scope is truthful: "the derivation lives at this scope." The walk has an **OR-branch barrier**: it may not cross `_boundary_orint_` or `_boundary_ordis_` delimiters because those scopes are conditional on a disjunct hypothesis and the OR-family verifier checkers require branch-distinct chapter-cell namespaces. A contradiction scope is a barrier for its own assumption only: the statement it assumes is cited at that scope, never at an ancestor's copy ([D-561](../40_decisions.md#d-561)). See [`10_pipeline/04_prover.md`](../10_pipeline/04_prover.md#buildstack-chapter-walker-d-51-algorithm-lifting-per-d-56).
+- **`proof/proof_reconstructor.cpp::buildStack`** (per `D-56`) — for every `(expr, validity)` it visits, it lifts to the closest-to-`"main"` ancestor whose `(expr, ancestor)` has an origin in the emitting LB's `exprOriginMap`. The chapter row emitted at the lifted scope is truthful: "the derivation lives at this scope." The walk has an **OR-branch barrier**: it may not cross `_boundary_orint_` or `_boundary_ordis_` delimiters because those scopes are conditional on a disjunct hypothesis and the OR-family verifier checkers require branch-distinct chapter-cell namespaces. A contradiction scope is a barrier for its own assumption only: the statement it assumes is cited at that scope, never at an ancestor's copy ([D-561](../40_decisions.md#d-561)). See [`10_pipeline/04_prover.md`](../10_pipeline/04_prover.md#buildstack-chapter-walker-d-51-algorithm--lifting-per-d-56).
 - **`verifier.py::_ns_matches_or_strict_prefix`** — used by `check_equality1` / `check_equality2` to match a source-validity to a target-validity when the equivalence-class rewrite spans an ancestor relationship. The helper enforces the `"_boundary_"` delimiter on the prefix match.
 
 The runtime ancestor metadata (`ancestorsOf`, and `verdict` derived from it) lives inside `Memory` and is never exported. All export-side ancestor reasoning therefore goes through string-prefix-with-delimiter.
@@ -116,6 +117,7 @@ A scope's `payload` is the arbitrary string handed to `encodePush`. Convention: 
 | Integration trial (experiment, [D-481](../40_decisions.md#d-481)) | `integration_<names>` | The witnesses a gated integration admission mints, `<names>` joined by `_`, live here until their gate elements are known; recognized only by the payload-prefix test `ScopeSyntax::isIntegrationTrialPayload` (never a substring test — the sentinel payload above contains `integration_`), and `ScopeSyntax::atOrBelowIntegrationTrial` walks the parent chain. Records in `LbMemory::integrationTrials`. |
 | Induction scope ([D-519](../40_decisions.md#d-519)) | `is_<chain>_<w1>[_<w2>]` | `AdmissionMemory::isAdmitted` (route-1 eat of a chain flagged "admitted by induction hypothesis") and `disintegrateExpr2` (route 5 through one of the strong step's two demands, sum and product). One per witness admission while an induction hypothesis is eaten forward: `<chain>` is the admitting key's premise chain with the admitted slot written `marker` (`marker1` / `marker2` for the strong demand), `<names>` the one or two admitted names. Carries no assumption; holds the admitted subtree and the advanced chain (several catches of one expansion: each scope its own copy of the path and its own catch, [D-566](../40_decisions.md#d-566)); refuses an admission whose marked chain already names a scope on its path. Recognized by the payload-prefix test `ScopeSyntax::isInductionScopePayload` (never a substring test — `ordis_` ends in `is_`); `inductionRootOf` is the nearest non-induction ancestor, where a goal visible there and reached inside the tree is deposited. The processed proof graph deletes these segments ([I-321](../30_invariants.md#i-321)). |
 | Int scope ([D-578](../40_decisions.md#d-578)) | `int_scope_<premise>_<witness>` | `AdmissionMemory::openIntScope`, called by the route-3 commit of `isAdmittedIntegration` and by the statement fill `updateAdmissionMapIntegration` on the first fill of a premise-bound integration copy outside every int scope: `<premise>` is the key of the ancestor block at the copy's premise level, `<witness>` the filling name. Never at or below another int scope; recognized only by the payload-prefix test `ScopeSyntax::isIntScopePayload` (`ScopeSyntax::atOrBelowIntScope` walks the parent chain). Records in `LbMemory::intScopes`, `intScopeGroups` and `intScopeFirstFinish`. |
+| If scope ([D-723](../40_decisions.md#d-723)) | `if_<premises>_shot_<head>` | `HashRuleEvaluator::applyFiringRecords`, for a new head of an induction hypothesis firing (`FiringRecord::recursionHead`) at the scope's parent, the firing scope: `<premises>` are the firing's matched premises concatenated in the producers' sorted order, `<head>` the fired head (`ScopeSyntax::ifScopePayloadParts` splits them). One scope per hypothesis instance up to the firing scope's classes and declared cancellative operations: an identical firing opens none, and of two scopes that became identical later the smaller is wiped ([D-724](../40_decisions.md#d-724)). Holds the head, its unfolding and what follows; carries no assumption. At or below it the hypothesis does not fire, its chain neither admits nor advances, neither strong demand catches and no induction scope opens. A goal of the fence root (`ScopeSyntax::fenceRootOf`, the nearest scope that is neither an induction scope nor an `_if_` scope) reached inside leaves through the `induction scope` row; route-3 readers read the root's demands. Recognized by the payload-prefix test `ScopeSyntax::isIfScopePayload`; `atOrBelowIfScope` walks the parent chain. A contradiction scope and every scope below it see the `_if_` scopes of the contradiction scope and its ancestors in rule firing (`ScopeSyntax::joinFactScopes`), never in the induction hypothesis (experiment [D-732](../40_decisions.md#d-732)). The processed proof graph deletes these segments ([I-380](../30_invariants.md#i-380)). |
 
 The goal-carrying `<goal>_subproof_` prefix and the goal-qualified prep gates exist for disproof cleanup ([D-239](../40_decisions.md#d-239), [I-170](../30_invariants.md#i-170)): two goals needing the same compact each prep their own subproof (accepted duplication), so wiping one goal's machinery cannot starve the other.
 
@@ -129,13 +131,13 @@ The primitive: `0` if `a == b`, `-1` if `a` is a strict ancestor of `b`, `+1` if
 
 ### `comparable(a, b)`
 
-Returns whether scope `a` and scope `b` are on the same root-to-leaf path (a `verdict` exists). Used whenever the prover needs to decide "does a fact valid in scope `a` also apply in scope `b`" — it applies iff `b` is a descendant of `a`.
+Returns whether scope `a` and scope `b` are on the same root-to-leaf path (a `verdict` exists). Used whenever the prover needs to decide "does a fact valid in scope `a` also apply in scope `b`" — it applies iff `b` is a descendant of `a`. The hash engine's rule firing joins with `ScopeSyntax::joinFactScopes` instead: `comparable` / `deeperOf`, and in addition a scope at or below a contradiction scope sees the `_if_` scopes of that contradiction scope and its ancestors (experiment [D-732](../40_decisions.md#d-732)).
 
 ### `deeperOf(a, b)`
 
 Returns whichever of `a`, `b` is deeper in the scope tree. Used during scope-joining: a fact derived in scope `a` broadcast to an LB active in scope `b` takes effective scope `deeperOf(a, b)` — it holds wherever both hold.
 
-All three walk the parent-pointer forest in O(scope-depth), using 32-bit `NameId` values. Scope minting occurs on single-worker or barrier paths; parallel request generation and firing also use the non-minting `comparable` and `deeperOf` readers against fixed metadata (`memory.cpp` / `generateEncodedRequestsStatic` and `checkLocalEncodedMemoryStatic`). Orphan scopes (bypassing `encodePush`) break these comparisons because their ancestry would be wrong.
+All three walk the parent-pointer forest in O(scope-depth), using 32-bit `NameId` values. Scope minting occurs on single-worker or barrier paths; the parallel join and firing also use the non-minting `comparable` and `deeperOf` readers against fixed metadata (`JoinFiring::fireBlock`, `HashRuleEvaluator::prepareFiringPremises` / `fireRuleRecord`). Orphan scopes (bypassing `encodePush`) break these comparisons because their ancestry would be wrong.
 
 ---
 
@@ -250,4 +252,4 @@ The full structure list (containers wiped, containers preserved on purpose) live
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

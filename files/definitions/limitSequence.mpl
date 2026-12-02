@@ -1,3 +1,4 @@
+(limitSequence[N,+,n,f,g]) :=
 (&
 	(>[i,p]
 		(in2[i,p,g])

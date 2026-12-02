@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "or_theorem_builder.hpp"
 namespace gl {
 /// @brief Bind the or theorem builder operation inputs.
@@ -29,8 +12,6 @@ namespace gl {
 /// @param fullTheoremList Borrowed std::vector interface or state; must outlive this component.
 /// @param globalTheoremList Borrowed std::vector interface or state; must outlive this component.
 /// @param orBuiltByPair Borrowed std::vector interface or state; must outlive this component.
-/// @param orCandidates Borrowed std::vector interface or state; must outlive this component.
-/// @param orCandidatesMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param orInRunScannedRows Borrowed std::vector interface or state; must outlive this component.
 /// @param orPairsFromHeadSwitch Borrowed std::vector interface or state; must outlive this component.
 /// @param orRuleCompiler Borrowed OrRuleCompiler interface or state; must outlive this component.
@@ -42,20 +23,153 @@ namespace gl {
 /// @param scopeLifecycle Existing shared state or operation interface, borrowed for this component lifetime.
 /// @param deactivationSweepOwed Existing shared state or operation interface, borrowed for this component lifetime.
 /// @return None; construction binds the supplied references.
-OrTheoremBuilder::OrTheoremBuilder(const CompiledDefinitionRegistry& definitions, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& fullTheoremList, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& globalTheoremList, std::map<std::pair<std::string, std::string>, std::string>& orBuiltByPair, std::vector<OrCandidate>& orCandidates, std::mutex& orCandidatesMutex, std::unordered_set<std::string>& orInRunScannedRows, std::vector<std::pair<std::string, std::string>>& orPairsFromHeadSwitch, OrRuleCompiler& orRuleCompiler, const ProverParameters& parameters, ProofHistory& proofHistory, std::mutex& theoremListMutex, TheoremPublisher& theoremPublisher, std::unordered_set<std::string>& orInRunCompanions, ScopeLifecycle& scopeLifecycle, bool& deactivationSweepOwed) : definitions(definitions), fullTheoremList(fullTheoremList), globalTheoremList(globalTheoremList), orBuiltByPair(orBuiltByPair), orCandidates(orCandidates), orCandidatesMutex(orCandidatesMutex), orInRunScannedRows(orInRunScannedRows), orPairsFromHeadSwitch(orPairsFromHeadSwitch), orRuleCompiler(orRuleCompiler), parameters(parameters), proofHistory(proofHistory), theoremListMutex(theoremListMutex), theoremPublisher(theoremPublisher) , orInRunCompanions(orInRunCompanions), scopeLifecycle(scopeLifecycle), deactivationSweepOwed(deactivationSweepOwed) {}
+OrTheoremBuilder::OrTheoremBuilder(const CompiledDefinitionRegistry& definitions, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& fullTheoremList, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& globalTheoremList, std::map<std::pair<std::string, std::string>, std::string>& orBuiltByPair, std::unordered_set<std::string>& orInRunScannedRows, std::vector<std::pair<std::string, std::string>>& orPairsFromHeadSwitch, OrRuleCompiler& orRuleCompiler, const ProverParameters& parameters, ProofHistory& proofHistory, std::mutex& theoremListMutex, TheoremPublisher& theoremPublisher, std::unordered_set<std::string>& orInRunCompanions, ScopeLifecycle& scopeLifecycle, bool& deactivationSweepOwed) : definitions(definitions), fullTheoremList(fullTheoremList), globalTheoremList(globalTheoremList), orBuiltByPair(orBuiltByPair), orInRunScannedRows(orInRunScannedRows), orPairsFromHeadSwitch(orPairsFromHeadSwitch), orRuleCompiler(orRuleCompiler), parameters(parameters), proofHistory(proofHistory), theoremListMutex(theoremListMutex), theoremPublisher(theoremPublisher) , orInRunCompanions(orInRunCompanions), scopeLifecycle(scopeLifecycle), deactivationSweepOwed(deactivationSweepOwed) {}
 
+
+/// @brief Move a disintegrated implication's negated premises behind its
+///        other premises, each variable bound at its first use.
+///
+/// @details
+/// An or theorem is read off a proved implication: each negated premise
+/// that binds no variable is a disjunct besides the head. The order of an
+/// implication's premises does not change what it states, as long as every
+/// variable is bound before it is used: `!a(x) → (p(x) → h(x))` states the
+/// same as `p(x) → (!a(x) → h(x))`. So the head switch and the fold first
+/// reshuffle the chain: the anchor link stays first, the other non-negated
+/// links follow in their order, and the negated links come last, in their
+/// order. Each variable the chain binds is then bound at the first link of
+/// the new order whose premise mentions it; a variable no premise mentions
+/// stays at its own link. The bound variables are then renamed so that they
+/// appear in the new text in the order in which the chain bound them (the
+/// first one to appear takes the first bound name, and so on), and every
+/// binder list follows that order: the text is in the first-appearance
+/// numbering the compiler gives a theorem's compact, so a broadcast or
+/// theorem expands to its own registered text. The head is renamed with the
+/// premises. A chain whose negated links already follow every other link is
+/// returned unchanged, so a theorem written that way keeps its exact text.
+///
+/// @param chain A chain from `ce::disintegrateImplication`: per link the
+///        premise text, the variables bound at the link and the premise's
+///        free variables. Its first link is the anchor, never negated.
+/// @param head  The chain's head, from the same call.
+/// @return The reshuffled chain, in the same format, and the renamed head.
+/// @invariant Every variable bound in @p chain is bound exactly once in the
+///            result, never at a link after one whose premise uses it.
+/// @see OrTheoremBuilder::headSwitchOne — the license and the companion.
+/// @see OrTheoremBuilder::constructOrTheorem — the fold.
+std::pair<std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>>, std::string>
+moveNegatedPremisesLast(
+    const std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>>& chain,
+    const std::string& head) {
+    assert(!chain.empty() && "moveNegatedPremisesLast: a theorem chain starts with its anchor link");
+    const auto isNegated = [&chain](std::size_t link) {
+        const std::string& premise = std::get<0>(chain[link]);
+        return !premise.empty() && premise[0] == '!';
+    };
+    assert(!isNegated(0) && "moveNegatedPremisesLast: the anchor link is never negated");
+
+    std::vector<std::size_t> order;
+    order.reserve(chain.size());
+    order.push_back(0);
+    for (std::size_t link = 1; link < chain.size(); ++link)
+        if (!isNegated(link)) order.push_back(link);
+    for (std::size_t link = 1; link < chain.size(); ++link)
+        if (isNegated(link)) order.push_back(link);
+    bool alreadyLast = true;
+    for (std::size_t position = 0; position < order.size(); ++position)
+        if (order[position] != position) alreadyLast = false;
+    if (alreadyLast) return {chain, head};
+
+    // Each bound variable, in the chain's binding order, with its position
+    // in the new order: the first link whose premise mentions it, else its
+    // own link.
+    std::vector<std::pair<std::string, std::size_t>> placement;
+    for (std::size_t link = 0; link < chain.size(); ++link) {
+        for (const std::string& variable : std::get<1>(chain[link])) {
+            std::size_t position = 0;
+            while (position < order.size() && std::get<2>(chain[order[position]]).count(variable) == 0)
+                ++position;
+            if (position == order.size())
+                position = static_cast<std::size_t>(std::find(order.begin(), order.end(), link) - order.begin());
+            placement.emplace_back(variable, position);
+        }
+    }
+
+    // The argument tokens of a text, in order: the comma-separated entries of
+    // its `[...]` lists (nested binder names included; they are never bound
+    // by the chain itself).
+    const auto forEachArgument = [](const std::string& text, const auto& visit) {
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if (text[i] != '[' && text[i] != ',') continue;
+            std::size_t end = i + 1;
+            while (end < text.size() && text[end] != ',' && text[end] != ']') ++end;
+            visit(i + 1, end);
+            i = end - 1;
+        }
+    };
+    std::set<std::string> bound;
+    for (const auto& [variable, home] : placement) bound.insert(variable);
+    std::vector<std::string> appearance;
+    std::set<std::string> seen;
+    for (std::size_t position = 0; position < order.size(); ++position) {
+        const std::string& premise = std::get<0>(chain[order[position]]);
+        forEachArgument(premise, [&](std::size_t from, std::size_t to) {
+            const std::string token = premise.substr(from, to - from);
+            if (bound.count(token) != 0 && seen.insert(token).second) appearance.push_back(token);
+        });
+    }
+    for (const auto& [variable, home] : placement)
+        if (seen.insert(variable).second) appearance.push_back(variable);
+    assert(appearance.size() == placement.size() && "moveNegatedPremisesLast: every bound variable is renamed once");
+    // The i-th variable to appear takes the i-th bound name.
+    std::map<std::string, std::string> names;
+    for (std::size_t i = 0; i < appearance.size(); ++i) names[appearance[i]] = placement[i].first;
+    const auto rename = [&](const std::string& text) {
+        std::string renamed;
+        renamed.reserve(text.size());
+        std::size_t copied = 0;
+        forEachArgument(text, [&](std::size_t from, std::size_t to) {
+            const auto found = names.find(text.substr(from, to - from));
+            if (found == names.end()) return;
+            renamed.append(text, copied, from - copied);
+            renamed += found->second;
+            copied = to;
+        });
+        renamed.append(text, copied, std::string::npos);
+        return renamed;
+    };
+
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> result;
+    result.reserve(chain.size());
+    for (std::size_t position = 0; position < order.size(); ++position) {
+        const auto& link = chain[order[position]];
+        std::vector<std::string> variables;
+        for (const std::string& variable : appearance) {
+            const auto home = std::find_if(placement.begin(), placement.end(),
+                [&variable](const auto& entry) { return entry.first == variable; });
+            if (home->second == position) variables.push_back(names.at(variable));
+        }
+        std::set<std::string> freeVariables;
+        for (const std::string& variable : std::get<2>(link)) {
+            const auto found = names.find(variable);
+            freeVariables.insert(found == names.end() ? variable : found->second);
+        }
+        result.emplace_back(rename(std::get<0>(link)), std::move(variables), std::move(freeVariables));
+    }
+    return {result, rename(head)};
+}
 
 std::string OrTheoremBuilder::headSwitchOne(const std::string& theorem) const {
-    // Stateless head-switch (contrapositive) construction.
-    // Returns the rebuilt implication string if the chain has a negated,
-    // non-quantified premise; returns an empty string otherwise. The byte-
-    // level construction is identical to the one inlined inside the
-    // big-iteration loop in analyzeExpressions: same disintegrateImplication
-    // call, same rightmost-negated-premise scan, same manual `(>[vars]…)`
-    // concatenation.
+    // Stateless head-switch (contrapositive) construction. The negated
+    // premises first move behind the other premises; the chain then licenses
+    // the switch when its last premise is negated and binds no variable, and
+    // the rebuilt implication is returned; otherwise an empty string.
     std::vector<std::tuple<std::string, std::vector<std::string>,
-                           std::set<std::string>>> chain;
-    std::string head = ce::disintegrateImplication(theorem, chain, this->definitions.configurations());
+                           std::set<std::string>>> written;
+    const std::string writtenHead = ce::disintegrateImplication(theorem, written, this->definitions.configurations());
+    const auto reshuffled = moveNegatedPremisesLast(written, writtenHead);
+    const auto& chain = reshuffled.first;
+    const std::string& head = reshuffled.second;
 
     int negIdx = -1;
     for (int i = (int)chain.size() - 1; i >= 0; --i) {
@@ -66,35 +180,9 @@ std::string OrTheoremBuilder::headSwitchOne(const std::string& theorem) const {
         }
     }
     if (negIdx < 0) return std::string();
-
-    // The negated head takes the swapped premise's place, unless a later
-    // premise binds a variable of the head: then it goes right after the
-    // last such premise, so every variable it uses is bound before it. The
-    // swapped premise precedes those binders and cannot mention them, so the
-    // move keeps the theorem's meaning (D-564).
-    const auto headMentions = [&head](const std::string& variable) {
-        for (std::size_t open = head.find('['); open != std::string::npos;
-             open = head.find('[', open + 1)) {
-            const std::size_t close = head.find(']', open);
-            assert(close != std::string::npos && "headSwitchOne: unclosed argument list");
-            for (std::size_t start = open + 1; start <= close;) {
-                std::size_t comma = head.find(',', start);
-                if (comma == std::string::npos || comma > close) comma = close;
-                if (head.compare(start, comma - start, variable) == 0) return true;
-                start = comma + 1;
-            }
-        }
-        return false;
-    };
-    int newPremAfter = -1;
-    for (int i = negIdx + 1; i < (int)chain.size(); ++i) {
-        for (const std::string& variable : std::get<1>(chain[i])) {
-            if (headMentions(variable)) {
-                newPremAfter = i;
-                break;
-            }
-        }
-    }
+    // The negated premises stand last, so the one found is the last link:
+    // the negated head takes its place, after every binder.
+    assert(negIdx == (int)chain.size() - 1 && "headSwitchOne: the switched premise is the last link");
 
     const std::string& negPrem = std::get<0>(chain[negIdx]);
     std::string newHead = negPrem.substr(1);
@@ -108,8 +196,6 @@ std::string OrTheoremBuilder::headSwitchOne(const std::string& theorem) const {
 
     std::string rebuilt = newHead;
     for (int i = (int)chain.size() - 1; i >= 0; --i) {
-        if (i == newPremAfter) rebuilt = "(>[]" + newPrem + rebuilt + ")";
-        if (i == negIdx && newPremAfter >= 0) continue;
         const auto& link = chain[i];
         const std::string& premise = (i == negIdx) ? newPrem : std::get<0>(link);
         const std::vector<std::string>& vars = std::get<1>(link);
@@ -128,8 +214,10 @@ std::string OrTheoremBuilder::headSwitchOne(const std::string& theorem) const {
         /// n-ary OR theorem and register its `or<N>` compact.
         ///
         /// @details
-        /// Disintegrates @p existenceThm and folds EVERY binder-free
-        /// negated premise into the OR head: classically
+        /// Disintegrates @p existenceThm, moves its negated premises
+        /// behind the other premises (`moveNegatedPremisesLast`, as the
+        /// head switch does) and folds EVERY negated premise that then
+        /// binds no variable into the OR head: classically
         /// `!d_1 → (!d_2 → h)` is equivalent to `d_1 ∨ d_2 ∨ h`, so a
         /// chain with K binder-free negated premises yields K+1 disjuncts
         /// — each folded premise un-negated, the head last, all in chain
@@ -160,9 +248,13 @@ std::string OrTheoremBuilder::constructOrTheorem(
     const std::string& existenceThm, const std::string& companionThm) {
 
     // Disintegrate both theorems
-    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> chain1, chain2;
-    std::string head1 = ce::disintegrateImplication(existenceThm, chain1, this->definitions.configurations());
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> written1, chain2;
+    const std::string writtenHead1 = ce::disintegrateImplication(existenceThm, written1, this->definitions.configurations());
     std::string head2 = ce::disintegrateImplication(companionThm, chain2, this->definitions.configurations());
+    // The fold reads the same reshuffled chain as the head switch.
+    const auto reshuffled1 = moveNegatedPremisesLast(written1, writtenHead1);
+    const auto& chain1 = reshuffled1.first;
+    const std::string head1 = reshuffled1.second;
 
     // Existence theorem: chain has shared premises + one or more binder-free
     // negated premises (!d_1, !d_2, ...), head = the last disjunct.
@@ -340,6 +432,14 @@ std::vector<std::string> OrTheoremBuilder::constructOrTheoremsFromPairs(
         const auto built = orBuiltByPair.find(pairKey);
         if (built != orBuiltByPair.end()) {
             orThm = built->second;
+            // The or theorem has left the list: the compressor removed it
+            // (the surviving theorems, this parent among them, give each of
+            // its exclusion steps, D-712) or it was retracted as vacuous.
+            // The pair then licenses no or and the parent stays in the list.
+            if (provedSet.count(orThm) == 0) {
+                std::cout << "OR theorem compressed out, parent kept: " << orThm << std::endl;
+                continue;
+            }
             std::cout << "OR theorem already constructed in-run: " << orThm << std::endl;
         } else {
             orThm = constructOrTheorem(exist, comp);

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for the definition-set typing of `=` and the LB records
@@ -46,6 +29,7 @@
 #include "prover_fixture.hpp"
 #include "scope_type_fixture.hpp"
 #include "compiled_definition_fixture.hpp"
+#include "structural_compiler_fixture.hpp"
 
 #include "../prover.hpp"
 
@@ -68,10 +52,10 @@ namespace {
                            const std::vector<std::string>& leaves,
                            const std::string& var) {
         gl::VarTypeTable table;
-        for (const std::string& leaf : leaves) gl::tests::ScopeTypeFixture::typeLeafInto(ea.scopeTypes, gl::StrSpan(leaf), table);
+        for (const std::string& leaf : leaves) gl::ScopeTypeResolver::typeLeafInto(ea.definitions, gl::StrSpan(leaf), table);
         const int32_t node = table.indexOf(gl::StrSpan(var));
         if (node < 0) return std::string("<absent>");
-        return gl::tests::ScopeTypeFixture::resolvedLabel(ea.scopeTypes, table, node).toStdString();
+        return gl::ScopeTypeResolver::resolvedLabel(ea.definitions, table, node).toStdString();
     }
 
     /// The LB reached from the root through the given key chain.
@@ -141,7 +125,7 @@ TEST(typed_equality, set_equality_types_through_interval_slots) {
 
 TEST(typed_equality, unfixed_equality_takes_the_start_label) {
     gl::tests::ProverFixture ea(std::string("FTA"));
-    ASSERT_EQ(gl::tests::ScopeTypeFixture::equalityStartLabel(ea.scopeTypes).toStdString(), std::string("(1)"));
+    ASSERT_EQ(gl::ScopeTypeResolver::equalityStartLabel(ea.definitions).toStdString(), std::string("(1)"));
     const std::vector<std::string> leaves = { "(=[a,b])" };
     ASSERT_EQ(labelAfter(ea, leaves, "a"), std::string("(1)"));
     ASSERT_EQ(labelAfter(ea, leaves, "b"), std::string("(1)"));
@@ -659,4 +643,117 @@ TEST(typed_equality, set_goal_opens_two_subset_subproofs_digit_goal_stays_atomic
     gl::Memory* digitLB = childAt(ea, { "(AnchorFTA[1,2,3,4,5,6,7,8])", "(in2[9,10,3])" });
     ASSERT_TRUE(digitLB != nullptr);
     ASSERT_TRUE(subproofPayloadsOf(ea, *digitLB, "(=[9,10])").empty());
+}
+
+// A compact's formal that only an `=` with a typed witness reaches takes the
+// witness's type when the compact is configured (I-267: `=` only joins its
+// two arguments, StructuralCompiler::extendCoreExpressionMap), not `=`'s
+// configured (1). The shape of ENT1's existence21: exists w:
+// appendToSequence(n, a, f, w) and w = g, where w sits in appendToSequence's
+// sequence slot, so g is a sequence.
+TEST(typed_equality, compact_formal_joined_by_equality_takes_its_partner_type) {
+    gl::tests::ProverFixture analyzer(std::string("FTA"));
+    const std::string compact = analyzer.structuralCompiler.compileExpression(
+        "!(>[13](appendToSequence[9,10,11,13])!(=[13,12]))");
+    const gl::StrSpan core = gl::extractExpressionSpan(gl::StrSpan(compact));
+    ASSERT_TRUE(analyzer.definitions.compiledEntity(core) != nullptr);
+    ASSERT_TRUE(analyzer.definitions.coreConfig(core) == nullptr);
+    gl::tests::StructuralCompilerFixture::extendCoreExpressionMap(analyzer.structuralCompiler);
+    const ce::CoreExpressionConfig* cfg = analyzer.definitions.coreConfig(core);
+    ASSERT_TRUE(cfg != nullptr);
+
+    const std::vector<std::string> args = ce::getArgs(compact);
+    const auto g = std::find(args.begin(), args.end(), std::string("12"));
+    ASSERT_TRUE(g != args.end());
+    const int slot = static_cast<int>(g - args.begin()) + 1;
+    const ce::CoreExpressionConfig* append = analyzer.definitions.coreConfig(gl::StrSpan("appendToSequence"));
+    ASSERT_TRUE(append != nullptr);
+    const std::pair<std::string, bool>* sequenceSlot = gl::CompiledDefinitionRegistry::findDefinitionSet(append, 4);
+    ASSERT_TRUE(sequenceSlot != nullptr);
+    const std::pair<std::string, bool>* gSlot = gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, slot);
+    ASSERT_TRUE(gSlot != nullptr);
+    ASSERT_TRUE(gSlot->first == sequenceSlot->first);
+    // Every formal is fixed, so the existence keeps its slot typing.
+    ASSERT_FALSE(cfg->typedThroughElements);
+}
+
+// A compact is typed through the elements of a part that the same step
+// configures, never through the part's new configuration, so the order of the
+// compacts plays no part (I-267, StructuralCompiler::extendCoreExpressionMap).
+// The shape: exists w: appendToSequence(n, a, f, w) and (w = g and g = w). The
+// conjunction is a numbered part that sorts before the existence. Only `=`
+// reaches its two formals, so nothing fixes them and they keep `=`'s starting
+// label (1). Through the part's elements g is joined to w, so in the existence
+// g takes w's sequence type.
+TEST(typed_equality, compact_is_typed_through_a_part_the_same_step_configures) {
+    gl::tests::ProverFixture analyzer(std::string("FTA"));
+    const std::string compact = analyzer.structuralCompiler.compileExpression(
+        "!(>[13](appendToSequence[9,10,11,13])!(&(=[13,12])(=[12,13])))");
+    const gl::StrSpan core = gl::extractExpressionSpan(gl::StrSpan(compact));
+    const gl::LogicalEntity* existence = analyzer.definitions.compiledEntity(core);
+    ASSERT_TRUE(existence != nullptr);
+    ASSERT_TRUE(analyzer.definitions.coreConfig(core) == nullptr);
+    std::string part;
+    for (const std::string& element : existence->elements) {
+        if (element.empty()) continue;
+        gl::StrSpan body(element);
+        if (body.len >= 2 && body.ptr[0] == '!') body = gl::StrSpan(body.ptr + 1, body.len - 1);
+        const std::string elementCore = gl::extractExpressionSpan(body).toStdString();
+        if (elementCore == "appendToSequence") continue;
+        ASSERT_TRUE(part.empty());
+        part = elementCore;
+    }
+    ASSERT_FALSE(part.empty());
+    ASSERT_TRUE(analyzer.definitions.compiledEntity(gl::StrSpan(part)) != nullptr);
+    ASSERT_TRUE(analyzer.definitions.coreConfig(gl::StrSpan(part)) == nullptr);
+    ASSERT_TRUE(part < core.toStdString());   // the step meets the part first
+    gl::tests::StructuralCompilerFixture::extendCoreExpressionMap(analyzer.structuralCompiler);
+
+    const ce::CoreExpressionConfig* partCfg = analyzer.definitions.coreConfig(gl::StrSpan(part));
+    ASSERT_TRUE(partCfg != nullptr);
+    ASSERT_EQ(static_cast<int32_t>(partCfg->definitionSets.size()), 2);
+    for (const auto& slot : partCfg->definitionSets) ASSERT_TRUE(slot.second.first == "(1)");
+    ASSERT_TRUE(partCfg->typedThroughElements);   // only `=` reaches its formals
+
+    const ce::CoreExpressionConfig* cfg = analyzer.definitions.coreConfig(core);
+    ASSERT_TRUE(cfg != nullptr);
+    const std::vector<std::string> args = ce::getArgs(compact);
+    const auto g = std::find(args.begin(), args.end(), std::string("12"));
+    ASSERT_TRUE(g != args.end());
+    const ce::CoreExpressionConfig* append = analyzer.definitions.coreConfig(gl::StrSpan("appendToSequence"));
+    ASSERT_TRUE(append != nullptr);
+    const std::pair<std::string, bool>* sequenceSlot = gl::CompiledDefinitionRegistry::findDefinitionSet(append, 4);
+    ASSERT_TRUE(sequenceSlot != nullptr);
+    const std::pair<std::string, bool>* gSlot =
+        gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, static_cast<int>(g - args.begin()) + 1);
+    ASSERT_TRUE(gSlot != nullptr);
+    ASSERT_TRUE(gSlot->first == sequenceSlot->first);
+    ASSERT_FALSE(cfg->typedThroughElements);   // every formal of the existence is fixed
+}
+
+// A compact whose formals only `=` reaches stays type-generic once
+// configured, so the element of an OR-case scope types its formals through
+// the formal's actual at the parent scope, as an unconfigured one does (I-267;
+// StructuralCompiler::extendCoreExpressionMap,
+// ScopeTypeResolver::elementVarLabel). The or (10 = dd or dd = ee) of an
+// OR-case branch over the interval set 10, configured as the next batch
+// configures it: the branch goal dd = ee is a set equality, not a number one.
+TEST(typed_equality, configured_equality_only_or_types_its_branch_goal_through_the_parent_scope) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ea.proofGridBuilder.addTheoremToMemory(std::string(kRow84), ea.body, 0, false, ea.globalDependencies);
+    gl::Memory* lb = childAt(ea, { "(AnchorFTA[1,2,3,4,5,6,7,8])",
+        "(interval[1,4,2,9,10])", "(interval[1,4,2,9,11])" });
+    ASSERT_TRUE(lb != nullptr);
+    const gl::NameId mainId = ((*(lb)).nameMap).encode(std::string("main"));
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).emplace("typedEqTestOrFree", gl::LogicalEntity(
+        "or", { "(=[u_1,u_2])", "(=[u_2,u_3])" }, "(typedEqTestOrFree[u_1,u_2,u_3])", 3));
+    gl::tests::StructuralCompilerFixture::extendCoreExpressionMap(ea.structuralCompiler);
+    const ce::CoreExpressionConfig* orConfig = ea.definitions.coreConfig(gl::StrSpan("typedEqTestOrFree"));
+    ASSERT_TRUE(orConfig != nullptr);
+    const gl::NameId freeScope = ((*(lb)).nameMap).encodePush(mainId,
+        gl::StrSpan(std::string("orint_(typedEqTestOrFree[10,dd,ee])_((=[dd,ee]))")));
+    ASSERT_EQ(ea.scopeTypes.resolveEqualityGoalLabel(gl::StrSpan(std::string("(=[dd,ee])")), *lb,
+                  gl::StrSpan(((*(lb)).nameMap).decode(freeScope))).toStdString(),
+              std::string("P(1)"));
+    ASSERT_TRUE(gl::ScopeTypeResolver::typesThroughElements(orConfig));
 }

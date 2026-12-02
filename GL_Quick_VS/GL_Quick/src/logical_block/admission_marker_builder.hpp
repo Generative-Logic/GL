@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "admission_policy.hpp"
@@ -28,6 +11,24 @@ namespace gl {
 /// @brief Generate and install the eligible admission-marker variants of a rule.
 /// @details Reads policy and definition interfaces, then delegates ordered index
 /// writes to HashRuleIndex using the supplied memory and scratch lifetimes.
+/// @brief Whether a batch's admission-marker and demand variants are never
+///        served.
+///
+/// @details
+/// An incubator batch that bans disintegration neither disintegrates nor
+/// admits a witness: a marker's construction request and a demand's case
+/// split are never served there, so the batch installs no marker or demand
+/// variant (`AdmissionMarkerBuilder::makeNormalizedKeysForAdmission`) and
+/// reaches no goal-demand install (`HashRuleInstaller::installGoalDemandVariant`)
+/// (D-867). An incubator batch that disintegrates
+/// (IncubatorGauss3) and every other batch keep them.
+///
+/// @param parameters The batch's prover parameters.
+/// @return True for an incubator batch with `ban_disintegration` on.
+inline bool markersLost(const ProverParameters& parameters) {
+    return parameters.incubator_mode && parameters.ban_disintegration;
+}
+
 class AdmissionMarkerBuilder {
 public:
 /// @brief Bind the inputs required to generate admission-marker rules.
@@ -35,9 +36,8 @@ public:
 /// @param definitions Read-only operator and configuration definitions.
 /// @param admissionPolicy Admission classification operations.
 /// @param parameters Existing length thresholds.
-/// @param allPermutationsAna Precomputed premise permutations, read without mutation.
 /// @return Constructed marker generator.
-AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const AdmissionPolicy& admissionPolicy, const ProverParameters& parameters, const std::map<int, std::vector<std::vector<int>>>& allPermutationsAna);
+AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const AdmissionPolicy& admissionPolicy, const ProverParameters& parameters);
 
 /// @brief Install one admission-marker rule variant family — the
         ///        shared interior of @ref makeNormalizedKeysForAdmission's
@@ -48,13 +48,12 @@ AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const Admi
         /// @details
         /// For each accepted element, the variant installer
         /// builds the marker form of `key[index]` (@p markedArg replaced by
-        /// the literal `marker`), installs the int subkey owner records
-        /// (`normalizedEncodedSubkeys`),
-        /// then the permutation main variants — normalized key buffers, the
-        /// reverse-map decimal rename, the marker LMV via `appendLmvIdsRecord`
-        /// (carrying @p ordisOnly), the `normalizedEncodedKeys` owner record,
-        /// and the batched remaining-args index insert. The regular and OR routes share key construction; the OR route
-        /// marks its records with the corresponding rule tag.
+        /// the literal `marker`), then the sorted-ordering main variants —
+        /// the normalized key buffer with its reverse map, the reverse-map
+        /// decimal rename and, in the first ordering, the marker join record
+        /// via `appendJoinRule` (carrying @p ordisOnly). The regular and OR
+        /// routes share key construction; the OR route marks its records with
+        /// the corresponding rule tag.
         ///
         /// @param key           The full key element run.
         /// @param n             The key element count.
@@ -66,7 +65,9 @@ AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const Admi
         ///                      subkey), as built by the caller.
         /// @param subkey        The subkey elements (spans into @p key).
         /// @param subCount      The subkey element count.
-        /// @param intHashMemory Target hash memory.
+        /// @param joinRules     The block's join rule store.
+        /// @param pool          The pool the variant's join record enters
+        ///                      (one `JoinRuleStore` pool bit).
         /// @param nameMap       `NameMap` for int16 encoding.
         /// @param ruleInterner  Rule-registry value interner.
         /// @param originalImpl  The admitting implication span (D-72 owner).
@@ -91,10 +92,7 @@ AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const Admi
         ///                      @p key / @p n; every subkey element is
         ///                      `key[i]` for a masked `i` (asserted), so the
         ///                      installer reads its encodes through the mask
-        ///                      instead of re-encoding the text per
-        ///                      permutation and prefix.
-        /// @param staging       The rule-index staging serving
-        ///                      @p intHashMemory on this slot.
+        ///                      instead of re-encoding the text.
         /// @param demandJustification The justification stamped on the
         ///                      LMV: `integration` for a demand extracted
         ///                      from an integration-justified rule,
@@ -112,29 +110,30 @@ AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const Admi
         ///            inline code (the frozen mint order of the admission
         ///            build); scratch rides the per-slot string / gen arenas
         ///            under this function's own scopes (Rule 28).
-        /// @invariant An install leaves `intHashMemory.maxKeyLength` at least
-        ///            @p subCount, the premise count of the whole keys it
-        ///            stages: request growth stops at that bound
-        ///            (I-337).
-        /// @see makeNormalizedKeysForAdmission — the six call sites of the
+        /// @see makeNormalizedKeysForAdmission — the seven call sites of the
         ///      admission build; `HashRuleInstaller::installGoalDemandVariant`;
-        ///      `appendLmvIdsRecord` — the LMV door; `KeyEncodeMemo`.
+        ///      `appendJoinRule` — the record door; `KeyEncodeMemo`.
 /// @param owner Rule and scope owning the installed variant.
+/// @param ruleOwner The packed owner of the rule whose install produced the
+///                  copy @p originalImpl, stamped on the variant's join
+///                  records (`JoinRuleRecord::ruleOwner`); 0 when the install
+///                  lists no rule on the copy.
 void installAdmissionMarkerVariants(
             const StrSpan* key, std::size_t n,
             std::size_t index, StrSpan markedArg,
             const int* binary, const StrSpan* subkey, int32_t subCount,
-            HashMemory& intHashMemory,
+            JoinRuleStore& joinRules,
+            int32_t pool,
             NameMap& nameMap,
             ValueInterner& ruleInterner,
             StrSpan originalImpl,
             NameId ownerVid,
             RuleOwner owner,
+            RuleOwner ruleOwner,
             bool ordisOnly,
             bool ordis2Demand,
             const RuleIndexOp& op,
             KeyEncodeMemo& memo,
-            RuleIndexStaging& staging,
             RuleJustification demandJustification = RuleJustification::none);
 
 public:
@@ -156,7 +155,9 @@ public:
 /// @param key                The key elements as a `StrSpan` run; cap
 ///                           `MAX_ADMISSION_KEY_ELEMENTS + 1`.
 /// @param keyN               The element count.
-/// @param intHashMemory      Target hash memory.
+/// @param joinRules          The block's join rule store.
+/// @param pool               The pool the variants' join records enter (one
+///                           `JoinRuleStore` pool bit).
 /// @param nameMap            `NameMap` for int16 encoding.
 /// @param ruleInterner       Rule-registry value interner.
 /// @param value              Head expression span.
@@ -172,27 +173,24 @@ public:
 ///                           owns a local memo. Either way every
 ///                           derivative key reads its premises through
 ///                           the memo, never re-encoding a text.
-/// @param staging            The rule-index staging serving
-///                           @p intHashMemory on this slot (the
-///                           install's); `nullptr` = a standalone call,
-///                           which acquires it and flushes at exit.
 /// @param integrationJustified Whether the installing rule carries the
 ///                           `"integration"` justification — selects the
 ///                           integration floor in the ordis2 demand
-///                           pass's minimum-premise gate.
+///                           pass's minimum-premise gate; refuses the
+///                           theorem-relation pass.
 /// @return (void)
 /// @see makeNormalizedKeysForAdmission(const std::vector<std::string>&, …)
 ///      — the twin oracle.
 void makeNormalizedKeysForAdmission(
             const std::vector<std::string>& key,
-            HashMemory& intHashMemory,
+            JoinRuleStore& joinRules,
+            int32_t pool,
             NameMap& nameMap,
             ValueInterner& ruleInterner,
             const std::string& value,
             int minNumOperatorsKey,
-            // D-72: owner provenance for the marker LMVs in encodedMap. Caller passes
-            // the implication being admitted and its scope; the radical wipe
-            // at impl close uses these to filter dead-scope entries out.
+            // D-72: owner provenance for the marker join records. Caller passes
+            // the implication being admitted and its scope.
             const std::string& originalImpl,
             const std::string& validityName,
             const Memory* mbTrap = nullptr,
@@ -217,13 +215,20 @@ public:
         /// @param key                The key elements as a `StrSpan` run; cap
         ///                           `MAX_ADMISSION_KEY_ELEMENTS + 1`.
         /// @param keyN               The element count.
-        /// @param intHashMemory      Target hash memory.
+        /// @param joinRules          The block's join rule store.
+        /// @param pool               The pool the variants' join records enter
+        ///                           (one `JoinRuleStore` pool bit).
         /// @param nameMap            `NameMap` for int16 encoding.
         /// @param ruleInterner       Rule-registry value interner.
         /// @param value              Head expression span.
         /// @param minNumOperatorsKey Threshold for `implicationIsQualified`.
         /// @param originalImpl       The admitting implication span (D-72 owner).
         /// @param validityName       Owner scope span.
+        /// @param ruleOwner          The packed owner of the rule whose install
+        ///                           produced the copy @p originalImpl, stamped
+        ///                           on every variant's join records
+        ///                           (`JoinRuleRecord::ruleOwner`); 0 when the
+        ///                           install lists no rule on the copy.
         /// @param mbTrap             Reserved (debug instrumentation hook).
         /// @param op                 Install (default) or the removal policy.
         /// @param memo               The caller's per-copy premise encode memo
@@ -233,14 +238,11 @@ public:
         ///                           owns a local memo. Either way every
         ///                           derivative key reads its premises through
         ///                           the memo, never re-encoding a text.
-        /// @param staging            The rule-index staging serving
-        ///                           @p intHashMemory on this slot (the
-        ///                           install's); `nullptr` = a standalone call,
-        ///                           which acquires it and flushes at exit.
         /// @param integrationJustified Whether the installing rule carries the
         ///                           `"integration"` justification — selects the
         ///                           integration floor in the ordis2 demand
-        ///                           pass's minimum-premise gate.
+        ///                           pass's minimum-premise gate; refuses the
+        ///                           theorem-relation pass.
         /// @param goalNearMiss       Whether the installing rule is a root
         ///                           goal's flat integration rule — runs the
         ///                           near-miss pass, which installs a
@@ -254,17 +256,18 @@ public:
         ///      — the twin oracle.
 void makeNormalizedKeysForAdmission(
             const StrSpan* key, int32_t keyN,
-            HashMemory& intHashMemory,
+            JoinRuleStore& joinRules,
+            int32_t pool,
             NameMap& nameMap,
             ValueInterner& ruleInterner,
             StrSpan value,
             int minNumOperatorsKey,
             StrSpan originalImpl,
             StrSpan validityName,
+            RuleOwner ruleOwner,
             const Memory* mbTrap = nullptr,
             const RuleIndexOp& op = RuleIndexOp{},
             KeyEncodeMemo* memo = nullptr,
-            RuleIndexStaging* staging = nullptr,
             bool integrationJustified = false,
             bool goalNearMiss = false);
 
@@ -272,6 +275,5 @@ private:
 const CompiledDefinitionRegistry& definitions;
 const AdmissionPolicy& admissionPolicy;
 const ProverParameters& parameters;
-const std::map<int, std::vector<std::vector<int>>>& allPermutationsAna;
 };
 } // namespace gl

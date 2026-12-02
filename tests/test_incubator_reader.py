@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import generate_full_proof_graph as generator
 import visu_helpers
+from tests.project_notations import NOTATIONS, SLOT_LETTERS  # noqa: E402
 from process_proof_graphs import _build_fname_list
 from proof_convergence import process_to_fixed_point
 from proof_hierarchy import is_reader_theorem, order_main_hierarchies, resolved_dependencies
@@ -19,8 +20,8 @@ class IncubatorReaderTests(unittest.TestCase):
     def test_both_incubator_anchors_share_reshuffling_without_row_rewrites(self):
         for anchor in ("AnchorIncubator3", "AnchorIncubator8"):
             with self.subTest(anchor=anchor):
-                source = f"(>[N]({anchor}[N])(in[a,N]))"
-                consumer = f"(>[N]({anchor}[N])(in[b,N]))"
+                source = f"(>[N,a]({anchor}[N])(>[](in[a,N])(in[a,N])))"
+                consumer = f"(>[N,a,b]({anchor}[N])(>[](and9[a,b,N])(>[](>[](in[a,N])(=[a,a]))(in[b,N]))))"
                 registry = [[consumer,"single chapter proof","-1"], [source,"single chapter proof","-1"]]
                 groups = _build_fname_list(registry)
                 rows = disintegration_rows()
@@ -45,7 +46,7 @@ class IncubatorReaderTests(unittest.TestCase):
 
     def test_incubator_single_chapter_uses_the_shared_reader(self):
         rows = [["(in[a,N])","main","task formulation"]]
-        readable = visu_helpers.ReadableForm({}, {}, structured_implications=True)
+        readable = visu_helpers.ReadableForm({}, {}, NOTATIONS, structured_implications=True)
         with patch.object(generator,"read_stack",return_value=deepcopy(rows)), patch.object(generator,"rename_stack"), patch.object(generator,"_readable_form_for_render",readable):
             text = generator.single_chapter_proof("(>[N](AnchorIncubator8[N])(in[a,N]))", "fixture", "c3s0")
         self.assertIn('data-proof-steps="1"',text)
@@ -53,7 +54,7 @@ class IncubatorReaderTests(unittest.TestCase):
         self.assertIn('id="c3s0-entry0"',text)
 
     def test_integration_targets_keep_a_visible_to_prove_label(self):
-        readable = visu_helpers.ReadableForm({}, {}, structured_implications=True)
+        readable = visu_helpers.ReadableForm({}, {}, NOTATIONS, structured_implications=True)
         target = ["(in[a,N])_integration_goal","main","expansion for integration"]
         caption = complete_caption(target,readable)
         self.assertIn("rf-target-label",caption)
@@ -68,7 +69,7 @@ class IncubatorReaderTests(unittest.TestCase):
         rows = disintegration_rows()
         rows = [rows[i] for i in reversed(expanded_rows(reader_plan(rows,resolved_dependencies(rows,()))))]
         definitions = {"and9":{"category":"and","signature":"(and9[u_1,u_2,u_3])","elements":["(in[u_1,u_3])","(in[u_2,u_3])"]}}
-        readable = visu_helpers.ReadableForm(definitions,{},structured_implications=True)
+        readable = visu_helpers.ReadableForm(definitions, {}, NOTATIONS,structured_implications=True, slot_letters=SLOT_LETTERS)
         with patch.object(generator,"_readable_form_for_render",readable):
             text = render_reader_proof(rows,"c4s0",generator,())
         from html.parser import HTMLParser
@@ -84,6 +85,7 @@ class IncubatorReaderTests(unittest.TestCase):
             self.assertEqual(span["data-parts"],generator._extract_expr_parts(span["data-text"]))
         self.assertTrue(any(span["data-parts"]=="and9" for span in spans))
 
+    @patch.object(generator, "_or_entities_for_render", frozenset({"or1"}))
     def test_or_introduction_uses_negated_premise_and_restores_explanation(self):
         from unittest.mock import Mock
         ns = "main_boundary_orint_(or1[a,b])_((in[a,N]))"
@@ -97,6 +99,8 @@ class IncubatorReaderTests(unittest.TestCase):
         self.assertEqual(info["case_expressions"], ["!(in[b,N])"])
         self.assertEqual(info["goal_expr"], "(in[a,N])")
         readable = Mock()
+        readable.presentation_base = readable
+        readable.presentation.return_value = readable
         readable.formula.side_effect = lambda text: text
         with patch.object(generator,"_readable_form_for_render",readable):
             text = render_reader_proof(rows,"c212s0",generator,())
@@ -108,6 +112,7 @@ class IncubatorReaderTests(unittest.TestCase):
         self.assertIn("This branch proves the disjunct",header)
         self.assertNotIn("This branch asserts the disjunct",header)
 
+    @patch.object(generator, "_or_entities_for_render", frozenset({"or1"}))
     def test_refuted_or_case_has_contradiction_goal_and_explanation(self):
         from unittest.mock import Mock
         ns = "main_boundary_ordis_(or1[a,b])_((in[a,N]))"
@@ -122,6 +127,8 @@ class IncubatorReaderTests(unittest.TestCase):
         self.assertIsNone(info["goal_expr"])
         self.assertEqual(info["goal_kind"],"contradiction")
         readable=Mock();readable.formula.side_effect=lambda text:text
+        readable.presentation_base = readable
+        readable.presentation.return_value = readable
         with patch.object(generator,"_readable_form_for_render",readable):
             text=render_reader_proof(rows,"c249s0",generator,())
         self.assertIn("Contradiction (case refuted)",text)
@@ -146,13 +153,16 @@ class IncubatorReaderTests(unittest.TestCase):
             generator._partition_stack_subproofs(rows[1:])
 
     def test_prose_identifies_the_recorded_step_without_hiding_the_formula(self):
-        readable=visu_helpers.ReadableForm({}, {}, structured_implications=True)
+        readable=visu_helpers.ReadableForm({}, {}, NOTATIONS, structured_implications=True)
         for tag,phrase in (("task formulation","Given in this proof."),
                            ("or branch assumption","Assumed as a negated premise"),
                            ("equality1","Obtained by substitution using the cited equalities."),
                            ("expansion","Obtained by unfolding the definition."),
                            ("validity name","Obtained as a result of a subproof.")):
-            caption=complete_caption(["(in[a,N])","main",tag],readable)
+            row = ["(in[a,N])", "main", tag]
+            if tag == "expansion":
+                row += ["(preorder[N,+,a,b])", "main"]
+            caption=complete_caption(row,readable)
             self.assertIn('class="reader-prose"',caption)
             self.assertIn(phrase,caption)
             self.assertIn(readable.formula("(in[a,N])"),caption)
@@ -161,7 +171,7 @@ class IncubatorReaderTests(unittest.TestCase):
 
     def test_contradiction_seed_reads_as_an_assumption(self):
         from proof_reader_html import CONTRADICTION_SEED_PROSE, contradiction_seeds
-        readable = visu_helpers.ReadableForm({}, {}, structured_implications=True)
+        readable = visu_helpers.ReadableForm({}, {}, NOTATIONS, structured_implications=True)
         rows = [["!(=[a,b])","main","contradiction","!(in[a,N])","main","(in[a,N])","main","(=[a,b])","main"],
                 ["(=[a,b])","main","task formulation"],
                 ["(in[c,N])","main","task formulation"],
@@ -194,6 +204,12 @@ class IncubatorReaderTests(unittest.TestCase):
             def handle_starttag(self,tag,attrs):
                 if tag == 'button': buttons.append(dict(attrs))
         Parser().feed(notation_toggle_html(True, proof_controls=True))
+        history = [b for b in buttons if 'data-chapter-history' in b]
+        self.assertEqual([b['data-chapter-history'] for b in history], ['back', 'forward'])
+        for button in history:
+            self.assertEqual(button['type'], 'button')
+            self.assertIn('disabled', button)
+        buttons = [b for b in buttons if 'data-proof-action' in b]
         self.assertEqual([b['data-proof-action'] for b in buttons],['expand','collapse'])
         for button in buttons:
             self.assertEqual(button['type'],'button')

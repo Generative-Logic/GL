@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../logical_block/statement_registry_operations.hpp"
 #include "proof_grid_builder.hpp"
 #include "../compiler/definition_expansion.hpp"
@@ -28,7 +11,15 @@
 #include "../infra/diagnostics_log.hpp"
 #include "or_theorem_builder.hpp"
 #include "../logical_block/block_mail_processor.hpp"
+#include "../logical_block/theorem_store.hpp"
+#include "../logical_block/shared_fact_store.hpp"
 #include "variable_copy_detector.hpp"
+#include "../memory_infra/rule_index_staging.hpp"
+#include "../memory_infra/scratch_arena.hpp"
+#include "../memory_infra/ram_budget.hpp"
+#include "../memory_infra/deload_disk_budget.hpp"
+#include "../memory_infra/lb_deload.hpp"
+#include <unordered_map>
 namespace gl {
 /// @brief Bind the proof grid builder operation inputs.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -48,8 +39,9 @@ namespace gl {
 /// @param simpleMapStore Borrowed SimpleMapStore interface or state; must outlive this component.
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @param theoremPublisher Borrowed TheoremPublisher interface or state; must outlive this component.
+/// @param theoremStore The theorem store `destroyGrid` releases with the grid; must outlive this component.
 /// @return None; construction binds the supplied references.
-ProofGridBuilder::ProofGridBuilder(AdmissionMemory& admissionMemory, const ce::AnchorInfo& anchorInfo, AnchorScopeQueries& anchorScopeQueries, LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, HashRuleInstaller& hashRuleInstaller, InductionUsefulness& inductionUsefulness, IntegrationProcessor& integrationProcessor, LbStore& lbStore, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, ScopeTypeResolver& scopeTypes, SimpleMapStore& simpleMapStore, StatementMemory& statementMemory, TheoremPublisher& theoremPublisher) : admissionMemory(admissionMemory), anchorInfo(anchorInfo), anchorScopeQueries(anchorScopeQueries), blockIdentity(blockIdentity), body(body), definitions(definitions), hashRuleInstaller(hashRuleInstaller), inductionUsefulness(inductionUsefulness), integrationProcessor(integrationProcessor), lbStore(lbStore), mailLog(mailLog), parameters(parameters), permanentBodies(permanentBodies), scopeTypes(scopeTypes), simpleMapStore(simpleMapStore), statementMemory(statementMemory), theoremPublisher(theoremPublisher) {}
+ProofGridBuilder::ProofGridBuilder(AdmissionMemory& admissionMemory, const ce::AnchorInfo& anchorInfo, AnchorScopeQueries& anchorScopeQueries, LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, HashRuleInstaller& hashRuleInstaller, InductionUsefulness& inductionUsefulness, IntegrationProcessor& integrationProcessor, LbStore& lbStore, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, ScopeTypeResolver& scopeTypes, SimpleMapStore& simpleMapStore, StatementMemory& statementMemory, TheoremPublisher& theoremPublisher, TheoremStore& theoremStore) : admissionMemory(admissionMemory), anchorInfo(anchorInfo), anchorScopeQueries(anchorScopeQueries), blockIdentity(blockIdentity), body(body), definitions(definitions), hashRuleInstaller(hashRuleInstaller), inductionUsefulness(inductionUsefulness), integrationProcessor(integrationProcessor), lbStore(lbStore), mailLog(mailLog), parameters(parameters), permanentBodies(permanentBodies), scopeTypes(scopeTypes), simpleMapStore(simpleMapStore), statementMemory(statementMemory), theoremPublisher(theoremPublisher), theoremStore(theoremStore) {}
 
 
 
@@ -741,43 +733,319 @@ bool ProofGridBuilder::strongPremiseSymmetric(const std::vector<std::string>& pr
 //#pragma optimize("", off)
 
 // Member of gl::Prover
+/// @brief Register one conjecture in the grid and seed its blocks at once.
+///
+/// @details
+/// `recordTheoremSeeding` followed by `runRecordedSeeding(0)`: the blocks are
+/// created and their seed work runs on the calling thread, in the order it is
+/// recorded, before the call returns. For callers that register a single
+/// conjecture; `prepareBatch` records every conjecture of the batch first and
+/// seeds them together on the worker slots.
+///
+/// @param expr            The conjecture (compiled, canonical).
+/// @param memory          The block the premise chain starts below (the root).
+/// @param iteration       Iteration stamped on the seeded statements.
+/// @param proved          Must be false: registration accepts conjectures only.
+/// @param dependencyTable The batch's dependency table.
+/// @return Nothing.
+/// @see recordTheoremSeeding, runRecordedSeeding.
 void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                                             Memory& memory,
                                             int iteration,
                                             bool proved,
                                             Dependencies& dependencyTable) {
+    recordTheoremSeeding(expr, memory, iteration, proved, dependencyTable);
+    runRecordedSeeding(0);
+}
+
+/// @brief Run the recorded seed work, then publish the directly proved
+///        conjectures.
+///
+/// @details
+/// With @p workerSlots 0 the tasks run on the calling thread in recorded
+/// order. Otherwise `runBlockTasksInOrder` runs them on worker slots
+/// `0 .. workerSlots-1`, every block's tasks in recorded order, and releases
+/// the slot's scratch after each task (every staging window closed inside the
+/// task). A goal admission whose climb leaves its task's blocks (a sub-goal
+/// registered inside a seed) is deferred during the sweep and replayed after
+/// it by `AdmissionMemory::drainGridBuildAncestorAdmissions`, in the drain's
+/// fixed order. Then each `directTheorems` row whose goal block already knew
+/// the head is published to the global theorem list, in registration order
+/// (`TheoremPublisher::publishDirectProof`: first-class, or the
+/// proved-not-broadcast tier for a lemma added only as a bridge).
+/// Both lists are empty afterwards.
+///
+/// @param workerSlots Number of worker slots, or 0 for the calling thread.
+/// @return Nothing.
+/// @invariant Every block's own writes happen in the order
+///            `recordTheoremSeeding` recorded them; deferred ancestor
+///            admissions land after the sweep; the global theorem list grows
+///            in registration order.
+/// @see recordTheoremSeeding, runBlockTasksInOrder,
+///      TheoremPublisher::publishDirectProof.
+/// @brief Free bytes of the RAM limit below which the grid build moves a
+///        finished block to the SSD.
+///
+/// @details
+/// The steward's reserve (`steward::kReserveBlocks` main-pool blocks), the
+/// level at which it starts to evict during a burst. A unit test sets another
+/// value with `setBuildEvictionReserveForTest`.
+///
+/// @return The reserve in bytes, at least 0.
+/// @see evictBuiltBlock, MemorySteward.
+int64_t ProofGridBuilder::buildEvictionReserveBytes() const {
+    if (buildEvictionReserveOverride_ >= 0) return buildEvictionReserveOverride_;
+    return steward::kReserveBlocks * static_cast<int64_t>(staticMemory().blockBytes());
+}
+
+/// @brief Move a block the grid build has finished writing to the SSD when
+///        the run's RAM is short.
+///
+/// @details
+/// No steward exists before `prove()`, so without this the grid build holds
+/// every block in RAM and a grid larger than the RAM limit stops with
+/// "RAM exhausted" before the first burst. The block's containers are written
+/// as a raw image and its pool blocks returned; its claim word becomes
+/// `Dumped`, the state in which the burst loop and the seams after it already
+/// find evicted blocks. Nothing is moved while the RAM budget has more free
+/// bytes than `buildEvictionReserveBytes`, when the run forbids SSD deload, or
+/// for a block that is not active (its reload door is the export's).
+///
+/// @param block A resident block no later build step writes without loading
+///              it first (`loadBuiltBlock`).
+/// @return True when the block was moved to the SSD.
+/// @invariant On true: the block is not resident and its claim is `Dumped`.
+/// @see bindSeedEviction, loadBuiltBlock, MemorySteward::evictOneForReload.
+bool ProofGridBuilder::evictBuiltBlock(Memory& block) {
+    if (!parameters.allow_ssd_deload) return false;
+    if (!block.isActive || block.dischargedForever) return false;
+    if (gl::ramBudget().freeBytes() >= buildEvictionReserveBytes()) return false;
+    assert(block.lbMemory.manager.resident()
+        && "evictBuiltBlock: the block is on the SSD already");
+    assert(block.stewardClaim.load(std::memory_order_acquire)
+               == static_cast<uint8_t>(Memory::StewardClaim::Idle)
+        && "evictBuiltBlock: the grid build runs without claims");
+    block.deloadStaticContainersRaw(lbdeload::kDeloadDirectory);
+    gl::deloadDiskBudget().notePressureDeload();
+    block.stewardClaim.store(static_cast<uint8_t>(Memory::StewardClaim::Dumped),
+                             std::memory_order_release);
+    builtBlocksEvicted_.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+/// @brief Let the seeding sweep evict each childless block after its last
+///        seed task.
+///
+/// @details
+/// Wraps the recorded seed tasks: the task that is the last one naming a
+/// block offers that block to `evictBuiltBlock` when its work is done. A
+/// block with a child stays in RAM: the seeds of the blocks below it read it,
+/// and the deferred ancestor admissions are written to it after the sweep.
+/// The root stays too. Without SSD deload the tasks are left as recorded.
+///
+/// @return Nothing.
+/// @invariant Every task's recorded work runs exactly as before; only what
+///            happens after the last task of a childless block is added.
+/// @see runRecordedSeeding, evictBuiltBlock.
+void ProofGridBuilder::bindSeedEviction() {
+    if (!parameters.allow_ssd_deload) return;
+    // The blocks that stay: the root and every block with a child.
+    std::unordered_set<const Memory*> kept;
+    kept.insert(&this->body);
+    for (const Memory* lb : permanentBodies) {
+        assert(lb != nullptr && "bindSeedEviction: permanentBodies contains null");
+        if (lb->parentMemory != nullptr) kept.insert(lb->parentMemory);
+    }
+    // The last task that names each block.
+    std::unordered_map<const void*, std::size_t> lastTask;
+    lastTask.reserve(this->seedTasks.size());
+    for (std::size_t i = 0; i < this->seedTasks.size(); ++i) {
+        lastTask[this->seedTasks[i].first] = i;
+        if (this->seedTasks[i].second != nullptr) lastTask[this->seedTasks[i].second] = i;
+    }
+    for (std::size_t i = 0; i < this->seedTasks.size(); ++i) {
+        BlockTask& task = this->seedTasks[i];
+        Memory* finished[2] = { nullptr, nullptr };
+        int finishedN = 0;
+        for (const void* key : { task.first, task.second }) {
+            if (key == nullptr || lastTask.at(key) != i) continue;
+            Memory* const block = static_cast<Memory*>(const_cast<void*>(key));
+            if (kept.count(block) != 0) continue;
+            finished[finishedN++] = block;
+        }
+        if (finishedN == 0) continue;
+        task.work = [this, recorded = std::move(task.work), a = finished[0], b = finished[1]] {
+            recorded();
+            evictBuiltBlock(*a);
+            if (b != nullptr) evictBuiltBlock(*b);
+        };
+    }
+}
+
+/// @brief Bring a block the grid build evicted back for one build step.
+///
+/// @details
+/// The steward-free seam door of the grid build (compare
+/// `TheoremPublisher::conjectureOpen`). A resident block is left alone. A cold
+/// block is reloaded: fully for a step that writes it, without its derived
+/// indexes for a pure read.
+///
+/// @param block    The block the step is about to touch.
+/// @param forWrite Whether the step writes the block.
+/// @return True when the block was cold; the caller then ends the step with
+///         `unloadBuiltBlock`.
+/// @invariant The block is resident on return; a cold block's claim is
+///            `Dumped` (the build evicted it).
+/// @see unloadBuiltBlock, evictBuiltBlock.
+bool ProofGridBuilder::loadBuiltBlock(Memory& block, bool forWrite) {
+    if (block.lbMemory.manager.resident()) return false;
+    assert(block.stewardClaim.load(std::memory_order_acquire)
+               == static_cast<uint8_t>(Memory::StewardClaim::Dumped)
+        && "loadBuiltBlock: a cold block of the grid build was evicted by the build");
+    if (forWrite) block.ensureLoaded(lbdeload::kDeloadDirectory);
+    else block.ensureLoadedForRead(lbdeload::kDeloadDirectory);
+    return true;
+}
+
+/// @brief Return a block `loadBuiltBlock` reloaded to the SSD.
+///
+/// @details
+/// After a step that wrote the block its image is written again; after a pure
+/// read the image on disk is still exact and the blocks are only released.
+/// The claim word stays `Dumped`.
+///
+/// @param block   The block `loadBuiltBlock` reported cold.
+/// @param written Whether the step wrote the block.
+/// @return Nothing.
+/// @invariant The block is not resident on return.
+/// @see loadBuiltBlock.
+void ProofGridBuilder::unloadBuiltBlock(Memory& block, bool written) {
+    assert(block.lbMemory.manager.resident()
+        && "unloadBuiltBlock: the block was not reloaded");
+    if (written) block.deloadStaticContainersRaw(lbdeload::kDeloadDirectory);
+    else block.releaseStaticBlocksDispatch();
+}
+
+void ProofGridBuilder::runRecordedSeeding(unsigned workerSlots) {
+    if (workerSlots == 0) {
+        for (BlockTask& task : this->seedTasks) task.work();
+    } else {
+        // Under a short RAM limit a childless block goes to the SSD after its
+        // last seed task (D-876).
+        bindSeedEviction();
+        // A sub-goal registered inside a seed may write the admission map of a
+        // block its task does not hold; that write is deferred and replayed
+        // after the sweep in the drain's fixed order (D-650).
+        admissionMemory.openGridBuildAncestorAdmissions();
+        runBlockTasksInOrder(this->seedTasks, workerSlots, [](unsigned slot) {
+            releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), slot);
+        });
+        admissionMemory.drainGridBuildAncestorAdmissions();
+    }
+    this->seedTasks.clear();
+    // Directly proved conjectures, in registration order: the goal block
+    // already knew the head when its goal step ran. A lemma added only as a
+    // bridge lands in the proved-not-broadcast tier (D-770).
+    for (const DirectTheorem& row : this->directTheorems) {
+        if (!row.known) continue;
+        if (theoremPublisher.publishDirectProof(row.theorem, row.producer)) {
+            std::cout << row.theorem << std::endl;
+        }
+    }
+    this->directTheorems.clear();
+}
+
+/// @brief Create a conjecture's blocks and record their seed work.
+///
+/// @details
+/// Walks the conjecture's premise chain, creating each missing premise block,
+/// the induction triads, the contradiction blocks and the batch-wide records
+/// (dependency table, recursion counters, typed-equality entities,
+/// diagnostics) at once. Every write into a block after its creation — the
+/// seeds, history lines, rule installs, admission filings and flags — is
+/// appended to `seedTasks` as a task bound to that block, in the order it is
+/// written; a goal seed's task also names the block that owns the goal's
+/// numeral (`AdmissionMemory::goalAdmissionBlock`), whose admission map the
+/// goal writes. The goal step adds a row to `directTheorems`. Nothing is seeded
+/// until `runRecordedSeeding` (D-650).
+///
+/// @param expr            The conjecture (compiled, canonical).
+/// @param memory          The block the premise chain starts below (the root).
+/// @param iteration       Iteration stamped on the seeded statements.
+/// @param proved          Must be false: registration accepts conjectures only.
+/// @param dependencyTable The batch's dependency table.
+/// @return Nothing.
+/// @invariant Writes no block other than by creating it; reads no seeded state.
+/// @see runRecordedSeeding, addTheoremToMemory, prepareBatch.
+void ProofGridBuilder::recordTheoremSeeding(const std::string& expr,
+                                            Memory& memory,
+                                            int iteration,
+                                            bool proved,
+                                            Dependencies& dependencyTable) {
+    // This function creates the conjecture's blocks and keeps the batch-wide
+    // records (dependency table, recursion counters, registry entities,
+    // diagnostics). Every write into a block after its creation is recorded as
+    // a task bound to that block, in the order it used to run here; the grid
+    // build runs the tasks on worker threads, every block's tasks in that order
+    // (D-650).
+    const auto record = [this](Memory* block, Memory* second, std::function<void()> work) {
+        this->seedTasks.push_back(BlockTask{ block, second, std::move(work) });
+    };
+    // A goal seed also writes the admission map of the block that owns the
+    // goal's numeral (`AdmissionMemory::updateAdmissionMap3`); its task holds
+    // that block too when it is not the goal's own block.
+    const auto goalAdmissionSecond = [this](const std::string& goal, Memory* block) -> Memory* {
+        StrSpan digitBuf[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+        int32_t digitN = 0;
+        Memory* const owner = this->admissionMemory.goalAdmissionBlock(StrSpan(goal), *block, digitBuf, digitN);
+        return owner == block ? nullptr : owner;
+    };
     // Initial compound deposits can install many rules before the next reader.
     // Use the same staging window as premise seeding in the compressor.
-    const auto seedExpression = [&](auto&& expression, Memory& block, auto&&... args) {
+    StatementMemory* const statements = &this->statementMemory;
+    const auto seedExpression = [statements](auto&& expression, Memory& block, auto&&... args) {
         ++block.ruleStagingArmDepth;
-        statementMemory.addExprToMemoryBlock(std::forward<decltype(expression)>(expression),
+        statements->addExprToMemoryBlock(std::forward<decltype(expression)>(expression),
             block, std::forward<decltype(args)>(args)...);
         --block.ruleStagingArmDepth;
         if (block.ruleStagingArmDepth == 0) gl::HashRuleIndex::closeRuleIndexStaging(block);
     };
-    // The dead-end variable-copy axiom (=[v,v_copy]) at a premise block
-    // (variableCopy origin, no dependencies), shared by the output-collision,
-    // antisymmetry and defined-set triggers (D-265, D-235,
-    // D-599). LB-creation paired mailOut write — the
+    const bool trackHistory = parameters.trackHistory;
+    const int maxOriginsLocal = parameters.compressor_mode
+        ? parameters.compressor_max_origins_per_expr
+        : parameters.max_origin_per_expr;
+    // The dead-end variable-copy axiom (=[v,v_copy]) at a premise block or a
+    // zero block (variableCopy origin, no dependencies), shared by the
+    // output-collision, antisymmetry, defined-set, base-case and
+    // number-typing triggers (D-265, D-235, D-599, D-736,
+    // D-768). LB-creation paired mailOut write — the
     // same timing exception as the premise deposit: buildGrid's startup
     // commit needs mailOut populated so every descendant receives the axiom
     // and its history line on its first phase-1 pull. Family sibling rows
     // sharing the block re-run the deposit; the door dedups.
-    const auto depositVariableCopy = [&](Memory& block, const std::string& variable) {
+    const auto depositVariableCopy = [seedExpression, iteration, trackHistory, maxOriginsLocal](
+            Memory& block, const std::string& variable) {
         const std::string copyEquality = "(=[" + variable + "," + variable + "_copy])";
         const TransientOrigin copyOrigin{ true, OriginTag::variableCopy, nullptr, 0 };
         const int lvRunCopy[1] = { block.level };
         seedExpression(StrSpan(copyEquality), block, iteration, 0, lvRunCopy, 1,
             copyOrigin, -1, -1, StrSpan("main", 4), false);
-        if (parameters.trackHistory) {
-            const int maxOriginsLocal = parameters.compressor_mode
-                ? parameters.compressor_max_origins_per_expr
-                : parameters.max_origin_per_expr;
-            ExpressionWithValidity ev(copyEquality, "main");
-            block.insertMailOutStatement(StrSpan(ev.original), StrSpan(ev.validityName), lvRunCopy, 1);
+        // The statement ships with or without history; only its history row
+        // depends on trackHistory.
+        ExpressionWithValidity ev(copyEquality, "main");
+        block.insertMailOutStatement(StrSpan(ev.original), StrSpan(ev.validityName), lvRunCopy, 1);
+        if (trackHistory) {
             block.addMailOutOrigin(StrSpan(ev.original), StrSpan(ev.validityName), copyOrigin.tag,
                 copyOrigin.deps, copyOrigin.depN, maxOriginsLocal);
         }
+    };
+    // A join batch writes no copy axiom: the join binds two variables to one
+    // name (D-863).
+    const bool variableCopies = parameters.inference_engine == InferenceEngine::hash;
+    const auto recordVariableCopy = [&record, depositVariableCopy, variableCopies](Memory* block,
+                                                                                   const std::string& variable) {
+        if (!variableCopies) return;
+        record(block, nullptr, [depositVariableCopy, block, variable] { depositVariableCopy(*block, variable); });
     };
     // Initial registration accepts conjectures only. Supplied theorems enter
     // through broadcast and mail absorption as already available rule fuel.
@@ -825,12 +1093,18 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
     const bool haveOutputCollision = gl::VariableCopyDetector::detectOutputCollisionCopyVar(
         chain, this->definitions.configurations(), collisionCopyVar, collisionDepositIndex);
 
+    // Number-typing conjecture: the premise right below the anchor types an
+    // arbitrary number v; its LB is the root every lemma about v shares, and
+    // the deposit there reaches all of them by mail
+    // (D-768).
+    std::string typingCopyVar;
+    const bool haveNumberTyping = gl::VariableCopyDetector::detectNumberTypingCopyVar(chain, typingCopyVar);
+
     // 2) Walk/build the memory path for the chain
     Memory* memoryBlock = &memory;
     bool markedGoalPending = false;
     for (std::size_t index = 0; index < chain.size(); ++index) {
         const std::string& element = chain[index];
-        bool isNewBody = false;
 
         Memory* existingChild = simpleMapStore.findChild(memoryBlock, element);
         if (existingChild != NULL) {
@@ -838,6 +1112,10 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
             // (I-267), so the rebuilt record must agree.
             assert(scopeTypes.lbVarDefinitionSetsMatch(*existingChild)
                 && "addTheoremToMemory: shared LB's variable definition sets changed");
+            // A premise key names only premise blocks: induction and
+            // contradiction blocks have keys no premise spells.
+            assert(existingChild->directProofBlock
+                && "addTheoremToMemory: a shared chain prefix is a premise block");
             memoryBlock = existingChild;
         } else {
             Memory* child = lbStore.create<Memory>();
@@ -846,15 +1124,16 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
             child->parentMemory = memoryBlock;
             child->level = static_cast<int>(index);
             child->setExprKey(element);
+            // A premise block or the goal block: a block of the conjecture's
+            // direct proof, where a bracket lemma is installed and its heads
+            // are forced (D-778, D-881).
+            child->directProofBlock = true;
             scopeTypes.assignLbVarDefinitionSets(*child);
 
             this->permanentBodies.push_back(child);
 
             memoryBlock = child;
-            isNewBody = true;
 
-            const int lvRun[1] = { child->level };
-            const TransientOrigin origin{ true, OriginTag::taskFormulation, nullptr, 0 };
             // A conjecture's last non-anchor premise is seeded into its goal
             // block with the goal pending (D-495).
             // Every non-anchor premise carries the conjecture-premise
@@ -868,43 +1147,63 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                 !equalSpans(extractExpressionUniversalSpan(StrSpan(element)),
                             StrSpan(this->anchorInfo.name));
             const bool goalBlockPremise = index == chain.size() - 1 && nonAnchorPremise;
-            if (goalBlockPremise) {
-                assert(!child->goalPending
-                    && "addTheoremToMemory: a fresh block has no pending goal");
-                child->goalPending = true;
-                markedGoalPending = true;
-            }
-            seedExpression(element, *child, iteration, 0, lvRun, 1, origin, -1, -1, StrSpan("main", 4), false,
-                /*allowOrDisintegration=*/false, /*registeredOut=*/nullptr,
-                /*recursionHead=*/false, /*convergenceMailOut=*/nullptr,
-                /*replayKinds=*/0, /*replayIntegrationDepth=*/-1,
-                /*integrationPremise=*/false, /*conjecturePremise=*/nonAnchorPremise);
+            if (goalBlockPremise) markedGoalPending = true;
+            record(child, nullptr, [seedExpression, child, element, iteration, goalBlockPremise,
+                                    nonAnchorPremise, trackHistory, maxOriginsLocal] {
+                if (goalBlockPremise) {
+                    assert(!child->goalPending
+                        && "addTheoremToMemory: a fresh block has no pending goal");
+                    child->goalPending = true;
+                }
+                const int lvRun[1] = { child->level };
+                const TransientOrigin origin{ true, OriginTag::taskFormulation, nullptr, 0 };
+                seedExpression(element, *child, iteration, 0, lvRun, 1, origin, -1, -1, StrSpan("main", 4), false,
+                    /*allowOrDisintegration=*/false, /*registeredOut=*/nullptr,
+                    /*recursionHead=*/false, /*convergenceMailOut=*/nullptr,
+                    /*replayKinds=*/0, /*replayIntegrationDepth=*/-1,
+                    /*integrationPremise=*/false, /*conjecturePremise=*/nonAnchorPremise);
 
-            // LB-creation paired mailOut write — documented exception to the
-            // "fillMailOut sole writer" invariant. fillMailOut runs only
-            // during prover steps (step 1's pre-burst standardProcessing);
-            // buildGrid()'s startup commit needs mailOut already populated so
-            // the LB's task-formulation entry lands in its log and reaches every
-            // descendant on that descendant's first phase-1 pull. Without this
-            // pair, a descendant's exprOriginMap would miss the dep history at
-            // its step 1.
-            if (parameters.trackHistory) {
-                const int maxOriginsLocal = parameters.compressor_mode
-                    ? parameters.compressor_max_origins_per_expr
-                    : parameters.max_origin_per_expr;
+                // LB-creation paired mailOut write — documented exception to the
+                // "fillMailOut sole writer" invariant. fillMailOut runs only
+                // during prover steps (step 1's pre-burst standardProcessing);
+                // buildGrid()'s startup commit needs mailOut already populated so
+                // the LB's task-formulation entry lands in its log and reaches every
+                // descendant on that descendant's first phase-1 pull. Without this
+                // pair, a descendant's exprOriginMap would miss the dep history at
+                // its step 1. The statement ships with or without history; only
+                // its history row depends on trackHistory.
                 ExpressionWithValidity ev(element, "main");
                 child->insertMailOutStatement(StrSpan(ev.original),
                     StrSpan(ev.validityName), lvRun, 1);
-                child->addMailOutOrigin(StrSpan(ev.original),
-                    StrSpan(ev.validityName), origin.tag, origin.deps,
-                    origin.depN, maxOriginsLocal);
-            }
+                // A premise that is itself an OR was staged for the
+                // unconditional-ordis mail by its seeding (D-528, route (b)
+                // for the root OR). This startup row reaches every descendant
+                // before fillMailOut's flagged copy, which a descendant then
+                // refuses as known (Site F of addExprToMemoryBlock), so the
+                // row carries flag 6 itself, as fillMailOut would set it.
+                const NameId premiseId = child->nameMap.lookup(StrSpan(ev.original));
+                assert(premiseId != 0
+                    && "addTheoremToMemory: the seeded premise is interned in its block");
+                if (child->lbMemory.pendingUnconditionalOrdis.lookup(premiseId) != 0) {
+                    child->setMailOutStatementFlag(StrSpan(ev.original),
+                        StrSpan(ev.validityName), kMailStatementFlagUnconditionalOrdis, -1);
+                }
+                if (trackHistory) {
+                    child->addMailOutOrigin(StrSpan(ev.original),
+                        StrSpan(ev.validityName), origin.tag, origin.deps,
+                        origin.depN, maxOriginsLocal);
+                }
+            });
         }
 
         // Output-collision copy axiom (=[r,r_copy]) at the second
         // colliding premise LB.
         if (haveOutputCollision && index == collisionDepositIndex)
-            depositVariableCopy(*memoryBlock, collisionCopyVar);
+            recordVariableCopy(memoryBlock, collisionCopyVar);
+        // Number-typing copy axiom (=[v,v_copy]) at the typing premise LB
+        // directly below the anchor.
+        if (haveNumberTyping && index == 1)
+            recordVariableCopy(memoryBlock, typingCopyVar);
 
         // 3) At the last node: set up recursion/auxiliaries.
         // (D-45: the historical proved=true branch was dead — single caller
@@ -949,6 +1248,20 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                     || (strongCandidates.size() == 2
                         && strongPremiseSymmetric(chain, StrSpan(*strongCandidates.begin()),
                             StrSpan(*strongCandidates.rbegin())));
+                // A variable at a slot whose interface marks it as never
+                // inducted on gets no triad, weak or strong
+                // (D-795). The twin partners and the
+                // strong candidates above are chosen as before, so every
+                // other variable keeps today's selection.
+                std::set<std::string> markedDigits;
+                for (const std::string& digit : digits) {
+                    if (!scopeTypes.occursAtNoInductionSlot(StrSpan(expr), StrSpan(digit))) continue;
+                    markedDigits.insert(digit);
+                    std::ostringstream line;
+                    line << "[induction slot] skipped variable=" << digit
+                         << " conjecture=" << expr << '\n';
+                    diagnosticsLog() << line.str() << std::flush;
+                }
                 // One triad per digit argument and enabled induction kind,
                 // weak before strong (D-500). Both
                 // kinds share the step and zero block shapes; they differ
@@ -958,6 +1271,7 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                     const bool strongInduction = inductionKind == 1;
                     if (strongInduction ? !parameters.strong_induction : !parameters.weak_induction) continue;
                     if (partnerDigits.count(*dit) != 0) continue;
+                    if (markedDigits.count(*dit) != 0) continue;
                     if (strongInduction && strongCandidates.count(*dit) == 0) {
                         std::ostringstream line;
                         line << "[strong induction] skipped variable=" << *dit
@@ -1028,101 +1342,110 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                         tempMb->parentMemory = memoryBlock;
                         tempMb->setExprKey(tempExpr);
                         scopeTypes.assignLbVarDefinitionSets(*tempMb);
-                        tempMb->recursionHypothesisId =
-                            tempMb->nameMap.encode(tempExpr2);
-                        tempMb->isPartOfRecursion = true;
-                        // Before the install: its integration keys are held
-                        // to the induction already
-                        // (D-583,
-                        // D-584).
-                        tempMb->weakStepBlock = !strongInduction;
-                        tempMb->strongStepBlock = strongInduction;
                         assert(!zeroArgName.empty() && "step block: the anchor names the induction's zero");
-                        tempMb->inductionZeroId = tempMb->nameMap.encode(zeroArgName);
-                        // The weak hypothesis leaves the partner universal
-                        // (D-587); the install
-                        // arms the zero case of the partner's
-                        // zero-or-successor OR
-                        // (D-588).
-                        if (!strongInduction && !partner.empty()) {
-                            tempMb->twinPartnerId = tempMb->nameMap.encode(partner);
-                            tempMb->twinZeroId = tempMb->nameMap.encode(zeroArgName);
-                            tempMb->twinSuccessorId = tempMb->nameMap.encode(sName);
-                        }
-
-
-                        // history tag for auxy implication
-                        // L3 span-record door. "recursion" has empty antecedents
-                        // (P1); the KEY `auxyImplication` is a stable std::string
-                        // local, "main" a static literal.
-                        addOriginEncoded(tempMb->exprOriginMap, tempMb->originInterner, StrSpan(auxyImplication), StrSpan("main", 4), OriginTag::recursion, nullptr, 0, (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
 
                         this->permanentBodies.push_back(tempMb);
 
-                        const int lvRun[1] = { tempMb->level };
+                        record(tempMb, nullptr, [this, seedExpression, tempMb, tempExpr2, strongInduction, partner,
+                                                 zeroArgName, sName, auxyImplication, auxyChain, auxyHead, remainingArgsKey,
+                                                 iteration, trackHistory, maxOriginsLocal] {
+                            tempMb->recursionHypothesisId =
+                                tempMb->nameMap.encode(tempExpr2);
+                            tempMb->isPartOfRecursion = true;
+                            // Before the install: its integration keys are held
+                            // to the induction already
+                            // (D-583,
+                            // D-584).
+                            tempMb->weakStepBlock = !strongInduction;
+                            tempMb->strongStepBlock = strongInduction;
+                            tempMb->inductionZeroId = tempMb->nameMap.encode(zeroArgName);
+                            // The weak hypothesis leaves the partner universal
+                            // (D-587); the install
+                            // arms the zero case of the partner's
+                            // zero-or-successor OR
+                            // (D-588).
+                            if (!strongInduction && !partner.empty()) {
+                                tempMb->twinPartnerId = tempMb->nameMap.encode(partner);
+                                tempMb->twinZeroId = tempMb->nameMap.encode(zeroArgName);
+                                tempMb->twinSuccessorId = tempMb->nameMap.encode(sName);
+                            }
 
-                        StrSpan auxyChainRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-                        int32_t auxyChainRunN = 0;
-                        for (const std::string& s : auxyChain) {
-                            assert(auxyChainRunN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
-                                && "addToHashMemory auxyChain run exceeds cap");
-                            auxyChainRun[auxyChainRunN++] = StrSpan(s);
-                        }
-                        StrSpan auxyRemRun[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
-                        int32_t auxyRemRunN = 0;
-                        for (const std::string& s : remainingArgsKey) {
-                            assert(auxyRemRunN < ExecutionParameters::MAX_ADMISSION_REM_ARGS
-                                && "addToHashMemory auxyRem run exceeds cap");
-                            auxyRemRun[auxyRemRunN++] = StrSpan(s);
-                        }
-                        // The hypothesis's own chain: recursion-owned and
-                        // "admitted by induction hypothesis", the one flag
-                        // that opens induction scopes
-                        // (D-519).
-                        hashRuleInstaller.addToHashMemory(auxyChainRun, auxyChainRunN, StrSpan(auxyHead),
-                            auxyRemRun, auxyRemRunN,
-                            *tempMb, tempMb->overallHashMemory, lvRun, 1,
-                            StrSpan(auxyImplication),
-                            parameters.inductionMaxAdmissionDepth,
-                            parameters.inductionMaxSecondaryNumber,
-                            static_cast<uint8_t>(kAdmissionRecursionFlag | kAdmissionInductionHypothesisFlag),
-                            parameters.minNumOperatorsKey,
-                            StrSpan("implication", 11), true, StrSpan(auxyImplication), StrSpan("main", 4),
-                            RuleIndexOp{}, nullptr, false, !strongInduction);
+                            // history tag for auxy implication
+                            // L3 span-record door. "recursion" has empty antecedents
+                            // (P1); the KEY `auxyImplication` is a stable std::string
+                            // local, "main" a static literal.
+                            if (trackHistory)
+                                addOriginEncoded(tempMb->exprOriginMap, tempMb->originInterner, StrSpan(auxyImplication), StrSpan("main", 4), OriginTag::recursion, nullptr, 0, maxOriginsLocal);
 
-                        // The installed induction implication's ruleInterner id
-                        // — the firing site marks this rule's fired head as the
-                        // induction hypothesis (FiringRecord::recursionHead).
-                        // Non-minting: addToHashMemory minted it just above.
-                        tempMb->recursionAuxyImplId =
-                            tempMb->ruleInterner.lookup(StrSpan(auxyImplication));
-                        assert(tempMb->recursionAuxyImplId != 0
-                            && "recursion block #1: auxy implication not in ruleInterner after install");
-                        // At main nothing is eaten yet: the hypothesis's premises
-                        // with only fixed arguments are its missing expressions
-                        // there, each a reason to open an OR it is a disjunct of
-                        // (D-575).
-                        admissionMemory.fileHypothesisDemandsAtMain(*tempMb, auxyChainRun, auxyChainRunN,
-                            tempMb->recursionAuxyImplId);
+                            const int lvRun[1] = { tempMb->level };
 
-                        // add (in2[rec,...]) to temp block
-                        {
-                            const int lvRun2[1] = { tempMb->level };
-							const TransientOrigin or1{ true, OriginTag::recursion, nullptr, 0 };
-                            seedExpression(tempExpr2, *tempMb, iteration, 0, lvRun2, 1, or1, -1, -1, StrSpan("main", 4), false);
-                        }
+                            StrSpan auxyChainRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                            int32_t auxyChainRunN = 0;
+                            for (const std::string& s : auxyChain) {
+                                assert(auxyChainRunN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                                    && "addToHashMemory auxyChain run exceeds cap");
+                                auxyChainRun[auxyChainRunN++] = StrSpan(s);
+                            }
+                            StrSpan auxyRemRun[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+                            int32_t auxyRemRunN = 0;
+                            for (const std::string& s : remainingArgsKey) {
+                                assert(auxyRemRunN < ExecutionParameters::MAX_ADMISSION_REM_ARGS
+                                    && "addToHashMemory auxyRem run exceeds cap");
+                                auxyRemRun[auxyRemRunN++] = StrSpan(s);
+                            }
+                            // The hypothesis's own chain: recursion-owned and
+                            // "admitted by induction hypothesis", the one flag
+                            // that opens induction scopes
+                            // (D-519).
+                            hashRuleInstaller.addToHashMemory(auxyChainRun, auxyChainRunN, StrSpan(auxyHead),
+                                auxyRemRun, auxyRemRunN,
+                                *tempMb, JoinRuleStore::kPoolAll, lvRun, 1,
+                                StrSpan(auxyImplication),
+                                parameters.inductionMaxAdmissionDepth,
+                                parameters.inductionMaxSecondaryNumber,
+                                static_cast<uint8_t>(kAdmissionRecursionFlag | kAdmissionInductionHypothesisFlag),
+                                parameters.minNumOperatorsKey,
+                                StrSpan("implication", 11), true, StrSpan(auxyImplication), StrSpan("main", 4),
+                                RuleIndexOp{}, false, !strongInduction);
+
+                            // The installed induction implication's ruleInterner id
+                            // — the firing site marks this rule's fired head as the
+                            // induction hypothesis (FiringRecord::recursionHead).
+                            // Non-minting: addToHashMemory minted it just above.
+                            tempMb->recursionAuxyImplId =
+                                tempMb->ruleInterner.lookup(StrSpan(auxyImplication));
+                            assert(tempMb->recursionAuxyImplId != 0
+                                && "recursion block #1: auxy implication not in ruleInterner after install");
+                            // At main nothing is eaten yet: the hypothesis's premises
+                            // with only fixed arguments are its missing expressions
+                            // there, each a reason to open an OR it is a disjunct of
+                            // (D-575).
+                            admissionMemory.fileHypothesisDemandsAtMain(*tempMb, auxyChainRun, auxyChainRunN,
+                                tempMb->recursionAuxyImplId);
+
+                            // add (in2[rec,...]) to temp block
+                            {
+                                const int lvRun2[1] = { tempMb->level };
+                                const TransientOrigin or1{ true, OriginTag::recursion, nullptr, 0 };
+                                seedExpression(tempExpr2, *tempMb, iteration, 0, lvRun2, 1, or1, -1, -1, StrSpan("main", 4), false);
+                            }
+                        });
 
                         // queue head as "to be proved" with auxy index
-                        seedExpression(head,
-                                                   *tempMb,
-                                                   iteration,
-                                                   2,
-                                                   nullptr, 0,
-                                                   TransientOrigin{},
-							                       -1,
-                                                   dependencyTable.auxyIndex,
-                                                   StrSpan("main", 4),
-                                                   false);
+                        const int headAuxyIndex = dependencyTable.auxyIndex;
+                        record(tempMb, goalAdmissionSecond(head, tempMb), [seedExpression, tempMb, head, iteration,
+                                                                           headAuxyIndex] {
+                            seedExpression(head,
+                                           *tempMb,
+                                           iteration,
+                                           2,
+                                           nullptr, 0,
+                                           TransientOrigin{},
+                                           -1,
+                                           headAuxyIndex,
+                                           StrSpan("main", 4),
+                                           false);
+                        });
 
                         // A strong step block demands a value below n: the
                         // hypothesis's bound premise in3[m,x,n,+] (m and x open,
@@ -1139,35 +1462,19 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                         if (strongInduction) {
                             assert(!auxyChain.empty() && startsWithSpan(StrSpan(auxyChain[0]), "(in3[", 5)
                                 && "strong step block: the hypothesis does not open with its bound premise");
-                            const bool filed = admissionMemory.updateAdmissionMapIntegrationDouble(*tempMb,
-                                StrSpan(auxyChain[0]), StrSpan("main", 4), InductionDemand::sum);
-                            assert(filed && "strong step block: its bound premise files no double-marker demand");
-                            tempMb->inductionParameterDigitCount = inductionParameterDigits(chain, head,
-                                tempMb->inductionParameterDigits, ExecutionParameters::MAX_ARITY);
                             // The lemma's induction variables: the demand admits an
                             // original only when its inputs are among them
                             // (D-601).
                             assert(digitN <= ExecutionParameters::MAX_ARITY
                                 && "strong step block: more induction variables than its record holds");
+                            std::vector<int> variableDigits;
                             for (int32_t v = 0; v < digitN; ++v) {
                                 int value = 0;
                                 const bool decimal = parseDigitRunToInt(digitBuf[v].ptr, digitBuf[v].len, value);
                                 assert(decimal && "strong step block: an induction variable is a number");
                                 (void)decimal;
-                                tempMb->inductionVariableDigits[tempMb->inductionVariableDigitCount++] = value;
+                                variableDigits.push_back(value);
                             }
-                            // The chain every induction scope this demand
-                            // opens carries in its name, with the demand's two
-                            // markers (D-519).
-                            const unsigned chainSlot = gl::WorkerContext::coreId() >= 0
-                                ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                                : scratchArenas().slotCount() - 1;
-                            ScratchArena& chainStrings = scratchArenas().forSlot(chainSlot);
-                            ScratchScope chainFrame(chainStrings);
-                            const ScratchString markedChain = gl::ScopeSyntax::inductionDoubleChainScratch(
-                                chainStrings, auxyChainRun, auxyChainRunN);
-                            tempMb->inductionDoubleChainId = tempMb->nameMap.encode(StrSpan(markedChain));
-
                             // The multiplication catcher
                             // (D-566): x·m = n,
                             // m ≠ n and the lemma's premises at m give the
@@ -1176,49 +1483,140 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                             // files the block's second induction demand.
                             const auto productTuple = createStrongAuxyImplication(expr, digitArg,
                                 this->anchorInfo.name, true);
-                            const std::string& productImplication = std::get<0>(productTuple);
-                            const std::vector<std::string>& productChain = std::get<1>(productTuple);
-                            const std::string& productHead = std::get<2>(productTuple);
-                            const std::set<std::string>& productRemaining = std::get<3>(productTuple);
-                            addOriginEncoded(tempMb->exprOriginMap, tempMb->originInterner, StrSpan(productImplication),
-                                StrSpan("main", 4), OriginTag::recursion, nullptr, 0,
-                                (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
-                            StrSpan productChainRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-                            int32_t productChainRunN = 0;
-                            for (const std::string& s : productChain) {
-                                assert(productChainRunN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
-                                    && "addToHashMemory product chain run exceeds cap");
-                                productChainRun[productChainRunN++] = StrSpan(s);
+                            const std::string productImplication = std::get<0>(productTuple);
+                            const std::vector<std::string> productChain = std::get<1>(productTuple);
+                            const std::string productHead = std::get<2>(productTuple);
+                            const std::set<std::string> productRemaining = std::get<3>(productTuple);
+                            // The strong hypothesis with each partner of n's set
+                            // written as n: its instance at partner = n (Euclid's
+                            // gcd(b, a mod b) for gcd(a, b)), which the exact match
+                            // cannot reach from the hypothesis itself; a rule of
+                            // its own beside the catcher, with no demand of its own
+                            // (D-737).
+                            const std::vector<std::string> strongPartnerVariables =
+                                gl::VariableCopyDetector::strongPartners(chain, digitArg, digits);
+                            assert(static_cast<int32_t>(strongPartnerVariables.size()) <= Memory::kMaxStrongPartners
+                                && "strong step block: more partners of n's set than the block records");
+                            std::vector<std::vector<std::string>> mergedChains;
+                            std::vector<std::string> mergedHeads;
+                            std::vector<std::string> mergedImplications;
+                            for (const std::string& strongPartner : strongPartnerVariables) {
+                                std::vector<std::string> mergedChain;
+                                for (const std::string& element : auxyChain)
+                                    mergedChain.push_back(gl::VariableCopyDetector::mergePartnerIntoInductionVariable(
+                                        element, strongPartner, digitArg));
+                                const std::string mergedHead = gl::VariableCopyDetector::mergePartnerIntoInductionVariable(
+                                    auxyHead, strongPartner, digitArg);
+                                mergedImplications.push_back(gl::ImplicationBuilder::reconstructImplication(
+                                    mergedChain, mergedHead));
+                                mergedChains.push_back(mergedChain);
+                                mergedHeads.push_back(mergedHead);
                             }
-                            StrSpan productRemRun[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
-                            int32_t productRemRunN = 0;
-                            for (const std::string& s : productRemaining) {
-                                assert(productRemRunN < ExecutionParameters::MAX_ADMISSION_REM_ARGS
-                                    && "addToHashMemory product remaining run exceeds cap");
-                                productRemRun[productRemRunN++] = StrSpan(s);
-                            }
-                            hashRuleInstaller.addToHashMemory(productChainRun, productChainRunN, StrSpan(productHead),
-                                productRemRun, productRemRunN,
-                                *tempMb, tempMb->overallHashMemory, lvRun, 1,
-                                StrSpan(productImplication),
-                                parameters.inductionMaxAdmissionDepth,
-                                parameters.inductionMaxSecondaryNumber,
-                                static_cast<uint8_t>(kAdmissionRecursionFlag | kAdmissionInductionHypothesisFlag),
-                                parameters.minNumOperatorsKey,
-                                StrSpan("implication", 11), true, StrSpan(productImplication), StrSpan("main", 4));
-                            tempMb->recursionProductImplId = tempMb->ruleInterner.lookup(StrSpan(productImplication));
-                            assert(tempMb->recursionProductImplId != 0
-                                && tempMb->recursionProductImplId != tempMb->recursionAuxyImplId
-                                && "strong step block: the multiplication catcher is a rule of its own");
-                            admissionMemory.fileHypothesisDemandsAtMain(*tempMb, productChainRun, productChainRunN,
-                                tempMb->recursionProductImplId);
-                            const bool productFiled = admissionMemory.updateAdmissionMapIntegrationDouble(*tempMb,
-                                StrSpan(productChain[0]), StrSpan("main", 4), InductionDemand::product);
-                            assert(productFiled
-                                && "strong step block: the multiplication catcher files no double-marker demand");
-                            const ScratchString productMarkedChain = gl::ScopeSyntax::inductionDoubleChainScratch(
-                                chainStrings, productChainRun, productChainRunN);
-                            tempMb->inductionProductChainId = tempMb->nameMap.encode(StrSpan(productMarkedChain));
+                            record(tempMb, nullptr, [this, tempMb, auxyChain, chain, head, variableDigits,
+                                                     productImplication, productChain, productHead,
+                                                     productRemaining, trackHistory, maxOriginsLocal,
+                                                     mergedChains, mergedHeads, mergedImplications,
+                                                     remainingArgsKey] {
+                                const bool filed = admissionMemory.updateAdmissionMapIntegrationDouble(*tempMb,
+                                    StrSpan(auxyChain[0]), StrSpan("main", 4), InductionDemand::sum);
+                                assert(filed && "strong step block: its bound premise files no double-marker demand");
+                                (void)filed;
+                                tempMb->inductionParameterDigitCount = inductionParameterDigits(chain, head,
+                                    tempMb->inductionParameterDigits, ExecutionParameters::MAX_ARITY);
+                                for (const int value : variableDigits)
+                                    tempMb->inductionVariableDigits[tempMb->inductionVariableDigitCount++] = value;
+                                // The chain every induction scope this demand
+                                // opens carries in its name, with the demand's two
+                                // markers (D-519).
+                                const unsigned chainSlot = gl::WorkerContext::coreId() >= 0
+                                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                                    : scratchArenas().slotCount() - 1;
+                                ScratchArena& chainStrings = scratchArenas().forSlot(chainSlot);
+                                ScratchScope chainFrame(chainStrings);
+                                StrSpan auxyChainRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                                int32_t auxyChainRunN = 0;
+                                for (const std::string& s : auxyChain) {
+                                    assert(auxyChainRunN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                                        && "addToHashMemory auxyChain run exceeds cap");
+                                    auxyChainRun[auxyChainRunN++] = StrSpan(s);
+                                }
+                                const ScratchString markedChain = gl::ScopeSyntax::inductionDoubleChainScratch(
+                                    chainStrings, auxyChainRun, auxyChainRunN);
+                                tempMb->inductionDoubleChainId = tempMb->nameMap.encode(StrSpan(markedChain));
+
+                                const int lvRun[1] = { tempMb->level };
+                                if (trackHistory)
+                                    addOriginEncoded(tempMb->exprOriginMap, tempMb->originInterner, StrSpan(productImplication),
+                                        StrSpan("main", 4), OriginTag::recursion, nullptr, 0, maxOriginsLocal);
+                                StrSpan productChainRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                                int32_t productChainRunN = 0;
+                                for (const std::string& s : productChain) {
+                                    assert(productChainRunN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                                        && "addToHashMemory product chain run exceeds cap");
+                                    productChainRun[productChainRunN++] = StrSpan(s);
+                                }
+                                StrSpan productRemRun[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+                                int32_t productRemRunN = 0;
+                                for (const std::string& s : productRemaining) {
+                                    assert(productRemRunN < ExecutionParameters::MAX_ADMISSION_REM_ARGS
+                                        && "addToHashMemory product remaining run exceeds cap");
+                                    productRemRun[productRemRunN++] = StrSpan(s);
+                                }
+                                hashRuleInstaller.addToHashMemory(productChainRun, productChainRunN, StrSpan(productHead),
+                                    productRemRun, productRemRunN,
+                                    *tempMb, JoinRuleStore::kPoolAll, lvRun, 1,
+                                    StrSpan(productImplication),
+                                    parameters.inductionMaxAdmissionDepth,
+                                    parameters.inductionMaxSecondaryNumber,
+                                    static_cast<uint8_t>(kAdmissionRecursionFlag | kAdmissionInductionHypothesisFlag),
+                                    parameters.minNumOperatorsKey,
+                                    StrSpan("implication", 11), true, StrSpan(productImplication), StrSpan("main", 4));
+                                tempMb->recursionProductImplId = tempMb->ruleInterner.lookup(StrSpan(productImplication));
+                                assert(tempMb->recursionProductImplId != 0
+                                    && tempMb->recursionProductImplId != tempMb->recursionAuxyImplId
+                                    && "strong step block: the multiplication catcher is a rule of its own");
+                                admissionMemory.fileHypothesisDemandsAtMain(*tempMb, productChainRun, productChainRunN,
+                                    tempMb->recursionProductImplId);
+                                const bool productFiled = admissionMemory.updateAdmissionMapIntegrationDouble(*tempMb,
+                                    StrSpan(productChain[0]), StrSpan("main", 4), InductionDemand::product);
+                                assert(productFiled
+                                    && "strong step block: the multiplication catcher files no double-marker demand");
+                                (void)productFiled;
+                                const ScratchString productMarkedChain = gl::ScopeSyntax::inductionDoubleChainScratch(
+                                    chainStrings, productChainRun, productChainRunN);
+                                tempMb->inductionProductChainId = tempMb->nameMap.encode(StrSpan(productMarkedChain));
+                                for (std::size_t p = 0; p < mergedImplications.size(); ++p) {
+                                    StrSpan mergedRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                                    int32_t mergedRunN = 0;
+                                    for (const std::string& s : mergedChains[p]) {
+                                        assert(mergedRunN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                                            && "addToHashMemory merged chain run exceeds cap");
+                                        mergedRun[mergedRunN++] = StrSpan(s);
+                                    }
+                                    StrSpan mergedRemRun[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+                                    int32_t mergedRemRunN = 0;
+                                    for (const std::string& s : remainingArgsKey) {
+                                        assert(mergedRemRunN < ExecutionParameters::MAX_ADMISSION_REM_ARGS
+                                            && "addToHashMemory merged remaining run exceeds cap");
+                                        mergedRemRun[mergedRemRunN++] = StrSpan(s);
+                                    }
+                                    hashRuleInstaller.addToHashMemory(mergedRun, mergedRunN, StrSpan(mergedHeads[p]),
+                                        mergedRemRun, mergedRemRunN,
+                                        *tempMb, JoinRuleStore::kPoolAll, lvRun, 1,
+                                        StrSpan(mergedImplications[p]),
+                                        parameters.inductionMaxAdmissionDepth,
+                                        parameters.inductionMaxSecondaryNumber,
+                                        static_cast<uint8_t>(0),
+                                        parameters.minNumOperatorsKey,
+                                        StrSpan("implication", 11), false, StrSpan(mergedImplications[p]),
+                                        StrSpan("main", 4), RuleIndexOp{}, false, false, false);
+                                    const int32_t mergedId = tempMb->ruleInterner.lookup(StrSpan(mergedImplications[p]));
+                                    assert(mergedId != 0 && mergedId != tempMb->recursionAuxyImplId
+                                        && mergedId != tempMb->recursionProductImplId
+                                        && "strong step block: a partner-merged hypothesis is a rule of its own");
+                                    tempMb->recursionPartnerImplIds[p] = mergedId;
+                                }
+                            });
                         }
 
                         // A weak step whose hypothesis head can only repeat the
@@ -1231,16 +1629,18 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                             InductionUsefulness::Test usefulnessTest;
                             if (inductionUsefulness.qualify(chain, this->anchorInfo.name, auxyChain, auxyHead,
                                     tempMb->level, usefulnessTest)) {
-                                const int lvRunTest[1] = { tempMb->level };
-                                const TransientOrigin testOrigin{ true, OriginTag::recursion, nullptr, 0 };
-                                const StrSpan testScope(gl::ScopeSyntax::kUsefulnessScopeName,
-                                    static_cast<int32_t>(sizeof(gl::ScopeSyntax::kUsefulnessScopeName) - 1));
-                                for (const std::string& premise : usefulnessTest.premises)
-                                    seedExpression(StrSpan(premise), *tempMb, iteration, 0, lvRunTest, 1,
+                                record(tempMb, nullptr, [seedExpression, tempMb, usefulnessTest, iteration] {
+                                    const int lvRunTest[1] = { tempMb->level };
+                                    const TransientOrigin testOrigin{ true, OriginTag::recursion, nullptr, 0 };
+                                    const StrSpan testScope(gl::ScopeSyntax::kUsefulnessScopeName,
+                                        static_cast<int32_t>(sizeof(gl::ScopeSyntax::kUsefulnessScopeName) - 1));
+                                    for (const std::string& premise : usefulnessTest.premises)
+                                        seedExpression(StrSpan(premise), *tempMb, iteration, 0, lvRunTest, 1,
+                                            testOrigin, -1, -1, testScope, true);
+                                    seedExpression(StrSpan(usefulnessTest.head), *tempMb, iteration, 0, lvRunTest, 1,
                                         testOrigin, -1, -1, testScope, true);
-                                seedExpression(StrSpan(usefulnessTest.head), *tempMb, iteration, 0, lvRunTest, 1,
-                                    testOrigin, -1, -1, testScope, true);
-                                InductionUsefulness::arm(*tempMb, usefulnessTest);
+                                    InductionUsefulness::arm(*tempMb, usefulnessTest);
+                                });
                                 std::ostringstream line;
                                 line << "[STEP-USEFULNESS] variable=" << digitArg
                                      << " step=" << tempMb->exprKey()
@@ -1250,6 +1650,19 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                                 diagnosticsLog() << line.str() << std::flush;
                             }
                         }
+
+                        // A fixed constant that one atom of the conjecture holds
+                        // at several element slots (E6's 0ⁿ = 0: 0 at the base
+                        // and the result) needs a name per occurrence where the
+                        // pattern is read: in this step block, whose hypothesis
+                        // repeats the head. The first name lives at the premise
+                        // block (D-776); the further ones only here, so
+                        // conjectures sharing the premise block do not receive
+                        // them (D-878).
+                        for (const std::string& copyVar : gl::VariableCopyDetector::fixedConstantCopyVariables(
+                                chain, head, this->definitions.configurations()))
+                            if (copyVar.find("_copy") != std::string::npos)
+                                recordVariableCopy(tempMb, copyVar);
 
                         // update dependency table (original entry collects this auxy)
                         dependencyTable.originalAuxyMap[dependencyTable.originalIndex] = DependencyItem();
@@ -1288,41 +1701,66 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                         tempMb2->setExprKey(
                             tempExpr4 + "_induction_" + recArg + "_");
                         scopeTypes.assignLbVarDefinitionSets(*tempMb2);
-                        tempMb2->recursionHypothesisId =
-                            tempMb2->nameMap.encode(tempExpr4);
-                        tempMb2->isPartOfRecursion = true;
-                        // A zero block releases the successor case of the
-                        // partner's zero-or-successor OR
-                        // (D-588).
-                        if (!partner.empty()) {
-                            tempMb2->twinPartnerId = tempMb2->nameMap.encode(partner);
-                            tempMb2->twinZeroId = tempMb2->nameMap.encode(zeroArgName);
-                            tempMb2->twinSuccessorId = tempMb2->nameMap.encode(sName);
-                            tempMb2->twinExperiment = TwinExperiment::successorCase;
-                        }
+                        record(tempMb2, nullptr, [tempMb2, tempExpr4, partner, zeroArgName, sName] {
+                            tempMb2->recursionHypothesisId =
+                                tempMb2->nameMap.encode(tempExpr4);
+                            tempMb2->isPartOfRecursion = true;
+                            // The zero block reads the functions' values at
+                            // the zero and at its successor (route 7,
+                            // D-889).
+                            assert(!sName.empty() && "zero block: the anchor names its successor");
+                            tempMb2->inductionSuccessorId = tempMb2->nameMap.encode(sName);
+                            // A zero block releases the successor case of the
+                            // partner's zero-or-successor OR
+                            // (D-588).
+                            if (!partner.empty()) {
+                                tempMb2->twinPartnerId = tempMb2->nameMap.encode(partner);
+                                tempMb2->twinZeroId = tempMb2->nameMap.encode(zeroArgName);
+                                tempMb2->twinSuccessorId = tempMb2->nameMap.encode(sName);
+                                tempMb2->twinExperiment = TwinExperiment::successorCase;
+                            }
+                        });
 
                         // Register toBeProved (status=2) BEFORE adding expression (status=0).
                         // When head == tempExpr4 (e.g. companion theorem where head is (=[7,2])),
                         // the status=0 add puts it in intKnownStatements, which would cause
                         // the status=2 call to return early without creating the toBeProved entry.
-                        seedExpression(head,
-                                                   *tempMb2,
-                                                   iteration,
-                                                   2,
-                                                   nullptr, 0,
-                                                   TransientOrigin{},
-                                                   -1,
-                                                   dependencyTable.auxyIndex,
-                                                   StrSpan("main", 4),
-                                                   false);
+                        const int headAuxyIndex = dependencyTable.auxyIndex;
+                        record(tempMb2, goalAdmissionSecond(head, tempMb2), [seedExpression, tempMb2, head, iteration,
+                                                                             headAuxyIndex] {
+                            seedExpression(head,
+                                           *tempMb2,
+                                           iteration,
+                                           2,
+                                           nullptr, 0,
+                                           TransientOrigin{},
+                                           -1,
+                                           headAuxyIndex,
+                                           StrSpan("main", 4),
+                                           false);
+                        });
 
-                        {
+                        record(tempMb2, nullptr, [seedExpression, tempMb2, tempExpr4, iteration] {
                             const int lvRun4[1] = { tempMb2->level };
-							const TransientOrigin or2{ true, OriginTag::recursion, nullptr, 0 };
+                            const TransientOrigin or2{ true, OriginTag::recursion, nullptr, 0 };
                             seedExpression(tempExpr4, *tempMb2, iteration, 0, lvRun4, 1, or2, -1, -1, StrSpan("main", 4), false);
-                        }
+                            tempMb2->isActive = false;
+                        });
 
-                        tempMb2->isActive = false;
+                        // The base case of a lemma whose head is constructed
+                        // through flattened integration implications receives two
+                        // more names of every other induction variable the head
+                        // names (D-736): gcd(a, 0) = a with
+                        // a·1 = a binds three rule variables to a, and rule
+                        // variables bind only distinct names.
+                        const LogicalEntity* headEntity = (head.empty() || head[0] != '(')
+                            ? nullptr
+                            : this->definitions.compiledEntity(extractExpressionSpan(StrSpan(head)));
+                        for (const std::string& copyVariable :
+                                VariableCopyDetector::baseCaseCopyVariables(head, headEntity, digitArg, digits)) {
+                            recordVariableCopy(tempMb2, copyVariable);
+                            recordVariableCopy(tempMb2, copyVariable + "_copy");
+                        }
 
                         this->permanentBodies.push_back(tempMb2);
 
@@ -1337,26 +1775,31 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                     }
                 }
 
-                // finally mark head as "to be proved" at the original block too
-                const StatementFlags* headRow = lookupStatementFlags(
-                    memoryBlock->intKnownStatements, memoryBlock->nameMap, head, "main");
-                if (headRow != nullptr) {
-                    // Head already derived (e.g. from anchor disintegration) — register directly
-                    std::string fullTheorem = gl::ImplicationBuilder::reconstructImplication(chain, head);
-                    if (theoremPublisher.appendGlobalTheorem(fullTheorem, "single chapter proof", "-1",
-                            "-1", memoryBlock)) {
-                        std::cout << fullTheorem << std::endl;
+                // finally mark head as "to be proved" at the original block too.
+                // Whether the goal block already knows the head is decided in
+                // the goal block's order; a known head's theorem is published
+                // after the seeding, in registration order.
+                const std::size_t directRow = this->directTheorems.size();
+                this->directTheorems.push_back(DirectTheorem{
+                    gl::ImplicationBuilder::reconstructImplication(chain, head), memoryBlock, false });
+                record(memoryBlock, goalAdmissionSecond(head, memoryBlock),
+                       [this, seedExpression, memoryBlock, head, iteration, directRow, markedGoalPending] {
+                    const StatementFlags* headRow = lookupStatementFlags(
+                        memoryBlock->intKnownStatements, memoryBlock->nameMap, head, "main");
+                    if (headRow != nullptr) {
+                        // Head already derived (e.g. from anchor disintegration) — register directly
+                        this->directTheorems[directRow].known = true;
+                    } else {
+                        seedExpression(head, *memoryBlock, iteration, 2, nullptr, 0, TransientOrigin{}, -1, -1, StrSpan("main", 4), false);
                     }
-                } else {
-                    seedExpression(head, *memoryBlock, iteration, 2, nullptr, 0, TransientOrigin{}, -1, -1, StrSpan("main", 4), false);
-                }
-                // The goal step is done: the goal is registered, or the
-                // theorem was published directly.
-                if (markedGoalPending) {
-                    assert(memoryBlock->goalPending
-                        && "addTheoremToMemory: the goal block's mark survives until its goal step");
-                    memoryBlock->goalPending = false;
-                }
+                    // The goal step is done: the goal is registered, or the
+                    // theorem is published directly.
+                    if (markedGoalPending) {
+                        assert(memoryBlock->goalPending
+                            && "addTheoremToMemory: the goal block's mark survives until its goal step");
+                        memoryBlock->goalPending = false;
+                    }
+                });
             }
 
             // Antisymmetry-shaped conjecture: the variable-copy axiom
@@ -1367,7 +1810,7 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
             {
                 std::string copyVar;
                 if (gl::VariableCopyDetector::detectAntisymmetryCopyVar(chain, head, copyVar))
-                    depositVariableCopy(*memoryBlock, copyVar);
+                    recordVariableCopy(memoryBlock, copyVar);
             }
             // Defined-set conjecture: the head is a property of a set D that
             // a premise defines from one number n, so the proof about D's
@@ -1378,8 +1821,60 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                 std::string copyVar;
                 if (gl::VariableCopyDetector::detectDefinedSetCopyVar(chain, head,
                         this->definitions.configurations(), copyVar))
-                    depositVariableCopy(*memoryBlock, copyVar);
+                    recordVariableCopy(memoryBlock, copyVar);
             }
+            // Repeated number slots: an atom holding a variable at two number
+            // slots (A4's r·r = d) needs the value under two names, because
+            // the exact normalized-key match binds distinct rule variables
+            // only to distinct names; the copy axiom (=[v,v_copy]) at this
+            // innermost LB gives each such value its second name
+            // (D-775).
+            for (const std::string& copyVar : gl::VariableCopyDetector::repeatedNumberSlotCopyVariables(
+                    chain, head, this->definitions.configurations()))
+                recordVariableCopy(memoryBlock, copyVar);
+            // Fixed constants at element slots: an atom holding one of its own
+            // fixed element parameters' anchor constants at an element slot
+            // (E1's a¹ = p: 1 at the exponent of power[…,i0,…,i1,a,n,p]) cannot
+            // be read by a rule with a variable there, since every rule over the
+            // atom names the same constant at the fixed slot; the copy axiom
+            // (=[c,c_copy]) of each such constant gives the second name
+            // (D-776).
+            // The names of further element-slot occurrences (those with a
+            // `_copy` suffix) go to the conjecture's own induction step
+            // blocks instead, below (D-878).
+            for (const std::string& copyVar : gl::VariableCopyDetector::fixedConstantCopyVariables(
+                    chain, head, this->definitions.configurations()))
+                if (copyVar.find("_copy") == std::string::npos)
+                    recordVariableCopy(memoryBlock, copyVar);
+
+            // A primed contradiction block's own records, its fuel and the
+            // fuel's paired mailOut write — see the comment at the chain-walk
+            // LB-creation site for the rationale (documented exception to the
+            // fillMailOut sole-writer invariant).
+            const auto recordContradictionSeed = [&record, seedExpression, iteration, trackHistory, maxOriginsLocal](
+                    Memory* contradictionLB, const std::string& theorem, const std::string& fuel) {
+                record(contradictionLB, nullptr, [seedExpression, contradictionLB, theorem, fuel, iteration,
+                                                  trackHistory, maxOriginsLocal] {
+                    contradictionLB->primedForContradiction = true;
+                    contradictionLB->contradictionTheoremId =
+                        contradictionLB->nameMap.encode(theorem);
+                    const int lvRun[1] = { contradictionLB->level };
+                    const TransientOrigin origin{ true, OriginTag::taskFormulation, nullptr, 0 };
+                    seedExpression(fuel, *contradictionLB, iteration, 0, lvRun, 1, origin, -1, -1, StrSpan("main", 4), false);
+                    // The statement ships with or without history; only its
+                    // history row depends on trackHistory.
+                    ExpressionWithValidity ev(fuel, "main");
+                    contradictionLB->insertMailOutStatement(
+                        StrSpan(ev.original), StrSpan(ev.validityName),
+                        lvRun, 1);
+                    if (trackHistory) {
+                        contradictionLB->addMailOutOrigin(
+                            StrSpan(ev.original), StrSpan(ev.validityName),
+                            origin.tag, origin.deps, origin.depN,
+                            maxOriginsLocal);
+                    }
+                });
+            };
 
             // --- Incubator: create contradiction LB ---
             if (parameters.try_contradiction && !proved) {
@@ -1431,34 +1926,11 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                                         contradictionLB->level = static_cast<int>(index);
                                         contradictionLB->setExprKey(contradictionKey);
                                         scopeTypes.assignLbVarDefinitionSets(*contradictionLB);
-                                        contradictionLB->primedForContradiction = true;
-                                        contradictionLB->contradictionTheoremId =
-                                            contradictionLB->nameMap.encode(contrTheorem);
 
                                         this->permanentBodies.push_back(contradictionLB);
 
                                         // Seed with clean operator expression as fuel
-                                        const int lvRun[1] = { contradictionLB->level };
-                                        const TransientOrigin origin{ true, OriginTag::taskFormulation, nullptr, 0 };
-                                        seedExpression(cleanOp, *contradictionLB, iteration, 0, lvRun, 1, origin, -1, -1, StrSpan("main", 4), false);
-
-                                        // LB-creation paired mailOut write — see comment at the
-                                        // chain-walk LB-creation site (~line 4618) for rationale.
-                                        // Documented exception to fillMailOut sole-writer invariant.
-                                        if (parameters.trackHistory) {
-                                            const int maxOriginsLocal = parameters.compressor_mode
-                                                ? parameters.compressor_max_origins_per_expr
-                                                : parameters.max_origin_per_expr;
-                                            ExpressionWithValidity ev(cleanOp, "main");
-                                            contradictionLB->insertMailOutStatement(
-                                                StrSpan(ev.original),
-                                                StrSpan(ev.validityName), lvRun, 1);
-                                            contradictionLB->addMailOutOrigin(
-                                                StrSpan(ev.original),
-                                                StrSpan(ev.validityName), origin.tag,
-                                                origin.deps, origin.depN,
-                                                maxOriginsLocal);
-                                        }
+                                        recordContradictionSeed(contradictionLB, contrTheorem, cleanOp);
                                     }
                                     reformulatedOperator = true;
                                 }
@@ -1477,35 +1949,13 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                         contradictionLB->level = static_cast<int>(index + 1);
                         contradictionLB->setExprKey(contradictionKey);
                         scopeTypes.assignLbVarDefinitionSets(*contradictionLB);
-                        contradictionLB->primedForContradiction = true;
-                        contradictionLB->contradictionTheoremId =
-                            contradictionLB->nameMap.encode(
-                                gl::ImplicationBuilder::reconstructImplication(chain, gl::DefinitionExpansion::negate(head)));
 
                         this->permanentBodies.push_back(contradictionLB);
 
                         // Add the head expression as fuel (status 0)
-                        const int lvRun[1] = { contradictionLB->level };
-                        const TransientOrigin origin{ true, OriginTag::taskFormulation, nullptr, 0 };
-                        seedExpression(head, *contradictionLB, iteration, 0, lvRun, 1, origin, -1, -1, StrSpan("main", 4), false);
-
-                        // LB-creation paired mailOut write — see comment at the
-                        // chain-walk LB-creation site (~line 4618) for rationale.
-                        // Documented exception to fillMailOut sole-writer invariant.
-                        if (parameters.trackHistory) {
-                            const int maxOriginsLocal = parameters.compressor_mode
-                                ? parameters.compressor_max_origins_per_expr
-                                : parameters.max_origin_per_expr;
-                            ExpressionWithValidity ev(head, "main");
-                            contradictionLB->insertMailOutStatement(
-                                StrSpan(ev.original), StrSpan(ev.validityName),
-                                lvRun, 1);
-                            contradictionLB->addMailOutOrigin(
-                                StrSpan(ev.original), StrSpan(ev.validityName),
-                                origin.tag, origin.deps, origin.depN,
-                                maxOriginsLocal);
-                        }
-
+                        recordContradictionSeed(contradictionLB,
+                            gl::ImplicationBuilder::reconstructImplication(chain, gl::DefinitionExpansion::negate(head)),
+                            head);
                     }
                 }
             }
@@ -1525,34 +1975,13 @@ void ProofGridBuilder::addTheoremToMemory(const std::string& expr,
                     contradictionLB->level = static_cast<int>(index + 1);
                     contradictionLB->setExprKey(contradictionKey);
                     scopeTypes.assignLbVarDefinitionSets(*contradictionLB);
-                    contradictionLB->primedForContradiction = true;
-                    contradictionLB->contradictionTheoremId =
-                        contradictionLB->nameMap.encode(
-                            gl::ImplicationBuilder::reconstructImplication(chain, head));
 
                     this->permanentBodies.push_back(contradictionLB);
 
                     // Add the negated head as fuel (status 0)
-                    const int lvRun[1] = { contradictionLB->level };
-                    const TransientOrigin origin{ true, OriginTag::taskFormulation, nullptr, 0 };
-                    seedExpression(negHead, *contradictionLB, iteration, 0, lvRun, 1, origin, -1, -1, StrSpan("main", 4), false);
-
-                    // LB-creation paired mailOut write — see comment at the
-                    // chain-walk LB-creation site for rationale. Documented
-                    // exception to fillMailOut sole-writer invariant.
-                    if (parameters.trackHistory) {
-                        const int maxOriginsLocal = parameters.compressor_mode
-                            ? parameters.compressor_max_origins_per_expr
-                            : parameters.max_origin_per_expr;
-                        ExpressionWithValidity ev(negHead, "main");
-                        contradictionLB->insertMailOutStatement(
-                            StrSpan(ev.original), StrSpan(ev.validityName),
-                            lvRun, 1);
-                        contradictionLB->addMailOutOrigin(
-                            StrSpan(ev.original), StrSpan(ev.validityName),
-                            origin.tag, origin.deps, origin.depN,
-                            maxOriginsLocal);
-                    }
+                    recordContradictionSeed(contradictionLB,
+                        gl::ImplicationBuilder::reconstructImplication(chain, head),
+                        negHead);
                 }
             }
 
@@ -1840,7 +2269,8 @@ bool ProofGridBuilder::goalCitesSlotValueAsArgument(const std::string& goal,
 ///        x-substituted anchor expression as a `{-1}`-tier statement with
 ///        an `anchor handling` history line; recursion subtrees take one
 ///        of two containment modes (set-only, or the anchor-numeral
-///        exception).
+///        mode, which holds the copied anchor like a block outside
+///        recursion).
 ///
 /// @details
 /// For each LB whose ancestor chain reaches the batch anchor LB, the pass
@@ -1859,11 +2289,11 @@ bool ProofGridBuilder::goalCitesSlotValueAsArgument(const std::string& goal,
 /// I-188): a block-#1 root whose goal (the
 /// theorem head, queued verbatim at creation) cites a `(1)`-typed anchor
 /// slot value as a combinable argument (`goalCitesSlotValueAsArgument`)
-/// puts its whole subtree in the ANCHOR-NUMERAL EXCEPTION mode
-/// — untouched by this pass, so the ancestor's axed-anchor statement
-/// arriving by mail registers at the inert door and the historical
-/// premise-completion machinery runs there (anchor-numeral theorems such
-/// as unit-product need it). Every other recursion subtree — block-#2
+/// puts its whole subtree in the ANCHOR-NUMERAL mode: every LB mints its
+/// axed names and registers its own copied anchor, as outside recursion,
+/// so the armed doors refuse every derived x-citing deposit, the mailed
+/// ancestor form included, and the x-names stay in the copied anchor
+/// (D-788). Every other recursion subtree — block-#2
 /// `_induction_` side-chains always included — is SET-ONLY: axed names
 /// minted, no statement, the mailed ancestor form refused at the armed
 /// door (a descendant's trace-accumulated axed set is a superset of its
@@ -1872,7 +2302,7 @@ bool ProofGridBuilder::goalCitesSlotValueAsArgument(const std::string& goal,
 /// @param mb Subtree root to process; the sole production caller passes
 ///           the grid root once per grid build (from `buildGrid`).
 /// @param axedMode Threaded subtree mode: 0 outside recursion subtrees,
-///                 1 set-only containment, 2 anchor-numeral exception
+///                 1 set-only containment, 2 anchor-numeral mode
 ///                 (see the mode comment in the body); callers pass 0.
 /// @invariant Registration is level-tier `{-1}` (definitional, not
 ///            derived) and dedup-guarded by the `intKnownStatements`
@@ -1888,11 +2318,11 @@ void ProofGridBuilder::prehandleAnchor(Memory* mb, int axedMode) {
     //   1 — set-only containment: mint the axed names so the door refuses
     //       every x-citing deposit (the mailed ancestor-form axed anchor
     //       included); no statement. The subtree stays entirely x-free.
-    //   2 — anchor-numeral exception: the subtree is untouched — no mint,
-    //       no registration — so the ancestor's axed-anchor statement
-    //       arriving by mail registers at the inert door and the
-    //       historical premise-completion machinery runs inside this
-    //       grid's induction blocks. Chosen at a block-#1 recursion root
+    //   2 — anchor-numeral subtree: mint + register, as in mode 0. Every
+    //       LB holds its own copied anchor and its armed doors refuse every
+    //       derived x-citing deposit, the mailed ancestor form included,
+    //       so the x-names stay in the copied anchor
+    //       (D-788). Chosen at a block-#1 recursion root
     //       whose goal (the theorem head verbatim) cites a `(1)`-typed
     //       anchor slot value as a combinable argument, never as a fixed
     //       definition parameter; block-#2 roots (`_induction_` equality
@@ -1906,8 +2336,7 @@ void ProofGridBuilder::prehandleAnchor(Memory* mb, int axedMode) {
     const bool isAnchorLB = blockIdentity.isAnchorLb(*mb);
 
     // Skip the body work for the Anchor LB itself; still recurse below.
-    // Mode-2 descendants skip it too — their whole subtree is untouched.
-    if (!isAnchorLB && mode != 2) {
+    if (!isAnchorLB) {
 
         // 1. Trace the hierarchy to find the specific Anchor Key
         std::string anchorExprKey;
@@ -1930,42 +2359,19 @@ void ProofGridBuilder::prehandleAnchor(Memory* mb, int axedMode) {
 
         // 2. If we found an anchor ancestor, proceed
         if (!anchorExprKey.empty()) {
-            std::vector<std::string> args = ce::getArgs(anchorExprKey);
-            std::map<std::string, std::string> replacementMap;
-
             // 3. Collect the (1)-typed slot VALUES and build the
             //    replacement map (trace-guarded). Minting is deferred until
-            //    the subtree mode is final: a mode-2 root must stay
-            //    entirely untouched.
+            //    the subtree mode is final: the mode decides whether the
+            //    statement is registered.
             std::set<std::string> slotValues;
-            for (const auto& [slot, pattern] : this->anchorInfo.definitionSets) {
-                if (pattern == "(1)") {
-                    try {
-                        int index = std::stoi(slot) - 1;
-                        if (index >= 0 && index < static_cast<int>(args.size())) {
-                            std::string originalVar = args[index];
-                            slotValues.insert(originalVar);
-
-                            // Check if the variable exists in the trace
-                            if (traceVariables.find(originalVar) != traceVariables.end()) {
-                                // Only apply x-prefix if not already present
-                                if (originalVar.rfind("x", 0) != 0) {
-                                    replacementMap[originalVar] = "x" + originalVar;
-                                }
-                            }
-                        }
-                    }
-                    catch (...) {
-                        // Ignore malformed slots
-                    }
-                }
-            }
+            const std::map<std::string, std::string> replacementMap =
+                axedAnchorReplacements(anchorExprKey, traceVariables, slotValues);
 
             // 3b. Anchor-numeral exception: at a block-#1 recursion root,
             //     scan the LB's own goals (the theorem head, queued
             //     verbatim at recursion-block creation) for a (1)-typed
             //     slot value cited as a combinable argument. A hit
-            //     upgrades the subtree to mode 2 (untouched).
+            //     upgrades the subtree to mode 2 (copied anchor held).
             if (isSubtreeRoot
                 && mb->exprKey().find("_induction_") == std::string::npos
                 && !slotValues.empty()) {
@@ -1975,66 +2381,16 @@ void ProofGridBuilder::prehandleAnchor(Memory* mb, int axedMode) {
                 }
             }
 
-            // 3c. Mint the axed names (modes 0 and 1 — the armed door).
-            if (mode != 2) {
-                for (const auto& [originalVar, xVar] : replacementMap) {
-                    mb->intAxedVariables.mint(mb->nameMap.encode(xVar));
-                }
-            }
-
-            // 4. Create and Add the Anchor Expression using the map —
-            //    mode 0 only (D-272): mode-1
-            //    subtrees mint the axed set above but never hold the
-            //    axed-anchor statement, so no x-citing firing can exist
-            //    there; mode-2 subtrees receive the ancestor's form by
-            //    mail instead.
-            if (!replacementMap.empty() && mode == 0) {
-                std::string replacedAnchor = ce::replaceKeysInString(anchorExprKey, replacementMap);
-
-                EncodedExpression enc(replacedAnchor, "main");
-
-                // Add only if not already present
-                const StatementFlags* anchorRow = lookupStatementFlags(
-                    mb->intKnownStatements, mb->nameMap,
-                    enc.original, enc.validityName);
-                if (anchorRow == nullptr) {
-
-                    // Anchors are definitional, not derived — the {-1}
-                    // non-derived tier, transparent to level accounting.
-                    const int lv0[1] = { -1 };
-
-                    { IntEncodedExpr ie = encodeExpression(enc, mb->nameMap);
-                      mb->intEncodedStatements.push_back(ie);
-                      mb->intLocalEncodedStatements.push_back(ie);
-                      mb->intLocalEncodedStatementsDelta.push_back(ie);
-                      mb->intLocalEncodedStatementsSet.mint(
-                          packStatementKey(ie.originalId, ie.validityId));
-                      mb->intStatementLevelsMap.assignSetRange(
-                          packStatementKey(ie.originalId, ie.validityId),
-                          lv0, lv0 + 1); }
-                    gl::StatementRegistryOperations::publishKnownStatementKey(*mb, packStatementKey(
-                        mb->nameMap.encode(enc.original),
-                        mb->nameMap.encode(enc.validityName)),
-                        /*local=*/true);
-
-                    // L3 span-record door. The "anchor handling" antecedent
-                    // (the original anchor expression `anchorExprKey`) and the
-                    // KEY (`replacedAnchor`) are in-hand std::string locals;
-                    // "main" is a static literal.
-                    const StrSpan pMain("main", 4);
-                    const OriginDep pDeps[1] = { { StrSpan(anchorExprKey), pMain } };
-                    addOriginEncoded(mb->exprOriginMap, mb->originInterner, StrSpan(replacedAnchor), pMain, OriginTag::anchorHandling, pDeps, 1, (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
-                    // The history line is written locally on the same LB
-                    // that registers the statement, so buildStack resolves
-                    // any firing that cites the axed anchor as an
-                    // antecedent. The statement also rides the Delta into
-                    // mailOut, but every descendant's axed set is a superset
-                    // of this LB's (the trace accumulates down the chain), so
-                    // the mailed copy is refused at descendant doors rather
-                    // than re-registered — recursion subtrees in particular
-                    // never hold it (D-272).
-                }
-            }
+            // 3c/4. Mint the axed names in every mode (the armed door) and
+            //    register the axed-anchor statement in modes 0 and 2
+            //    (D-272, D-788): mode-1
+            //    subtrees mint the axed set but never hold the statement, so
+            //    no x-citing firing can exist there. The statement also
+            //    rides the Delta into mailOut, but every descendant's axed
+            //    set is a superset of this LB's (the trace accumulates down
+            //    the chain), so the mailed copy is refused at descendant
+            //    doors rather than re-registered.
+            registerAxedAnchor(*mb, anchorExprKey, replacementMap, mode != 1);
         }
     }
 
@@ -2044,15 +2400,152 @@ void ProofGridBuilder::prehandleAnchor(Memory* mb, int axedMode) {
     });
 }
 
+/// @brief Map each `(1)`-typed slot value of a batch-anchor expression that a
+///        trace cites to its x-copy name.
+///
+/// @details
+/// The anchor's slots are typed by `anchorInfo.definitionSets`; a slot typed
+/// `(1)` (an element of the base domain, such as `i0` or `i1`) is copied
+/// when its value in @p anchorExprKey is one of @p traceVariables and is not
+/// already an x-name: value `6` maps to `x6`. Every `(1)`-typed slot value is
+/// also collected into @p slotValues, the input of the anchor-numeral test.
+/// The copies let a rule bind an element argument to an anchor slot value
+/// (the element-versus-anchor-slot collision, I-36 family).
+///
+/// @param anchorExprKey The batch anchor expression as a theorem states it,
+///        with `anchorInfo.arity` arguments.
+/// @param traceVariables Every argument the trace cites: the exprKeys between
+///        an LB and its anchor LB.
+/// @param slotValues Receives every `(1)`-typed slot value; cleared first.
+/// @return Original slot value to x-copy name, for the cited slots only.
+/// @invariant Every `(1)`-typed slot index lies inside the anchor's argument
+///            list (asserted).
+/// @see prehandleAnchor.
+std::map<std::string, std::string> ProofGridBuilder::axedAnchorReplacements(
+    const std::string& anchorExprKey, const std::set<std::string>& traceVariables,
+    std::set<std::string>& slotValues) const {
+    const std::vector<std::string> args = ce::getArgs(anchorExprKey);
+    slotValues.clear();
+    std::map<std::string, std::string> replacementMap;
+    for (const auto& [slot, pattern] : this->anchorInfo.definitionSets) {
+        if (pattern != "(1)") continue;
+        const int index = std::stoi(slot) - 1;
+        assert(index >= 0 && index < static_cast<int>(args.size())
+            && "axedAnchorReplacements: an element slot lies inside the anchor's arguments");
+        const std::string& originalVar = args[index];
+        slotValues.insert(originalVar);
+        if (traceVariables.count(originalVar) != 0 && originalVar.rfind("x", 0) != 0)
+            replacementMap[originalVar] = "x" + originalVar;
+    }
+    return replacementMap;
+}
+
+/// @brief Mint an LB's axed names and, when asked, register its axed anchor
+///        statement with an `anchor handling` history line.
+///
+/// @details
+/// Each x-copy in @p replacementMap is minted into `intAxedVariables`, which
+/// arms the containment doors against derived x-citing deposits. With
+/// @p withStatement and a non-empty map, the anchor expression with every
+/// copied value replaced is registered on the LB as a `{-1}`-tier
+/// (non-derived) statement at `main`, written directly past the doors, and,
+/// with history on, its `anchor handling` origin cites @p anchorExprKey on
+/// the same LB, so `buildStack` resolves any firing that cites the axed
+/// anchor. A statement already known is not registered again.
+///
+/// @param mb The LB to write; only its own interners and statement stores.
+/// @param anchorExprKey The original anchor expression.
+/// @param replacementMap Original slot value to x-copy name
+///        (`axedAnchorReplacements`).
+/// @param withStatement Whether to register the statement and history line
+///        (modes 0 and 2 of `prehandleAnchor`) or only to mint the names (set-only
+///        containment).
+/// @return Nothing.
+/// @invariant Writes only @p mb; registration is dedup-guarded by the
+///            `intKnownStatements` lookup.
+/// @see prehandleAnchor.
+void ProofGridBuilder::registerAxedAnchor(Memory& mb, const std::string& anchorExprKey,
+    const std::map<std::string, std::string>& replacementMap, bool withStatement) {
+    for (const auto& [originalVar, xVar] : replacementMap)
+        mb.intAxedVariables.mint(mb.nameMap.encode(xVar));
+    if (withStatement && !replacementMap.empty()) {
+        const std::string replacedAnchor = ce::replaceKeysInString(anchorExprKey, replacementMap);
+        EncodedExpression enc(replacedAnchor, "main");
+        const StatementFlags* anchorRow = lookupStatementFlags(
+            mb.intKnownStatements, mb.nameMap, enc.original, enc.validityName);
+        if (anchorRow == nullptr) {
+            // Anchors are definitional, not derived — the {-1} non-derived
+            // tier, transparent to level accounting.
+            const int lv0[1] = { -1 };
+            { IntEncodedExpr ie = encodeExpression(enc, mb.nameMap);
+              mb.intEncodedStatements.push_back(ie);
+              mb.intLocalEncodedStatements.push_back(ie);
+              mb.intLocalEncodedStatementsDelta.push_back(ie);
+              mb.intLocalEncodedStatementsSet.mint(
+                  packStatementKey(ie.originalId, ie.validityId));
+              mb.intStatementLevelsMap.assignSetRange(
+                  packStatementKey(ie.originalId, ie.validityId),
+                  lv0, lv0 + 1); }
+            gl::StatementRegistryOperations::publishKnownStatementKey(mb, packStatementKey(
+                mb.nameMap.encode(enc.original),
+                mb.nameMap.encode(enc.validityName)),
+                /*local=*/true);
+
+            // L3 span-record door: the "anchor handling" antecedent (the
+            // original anchor expression) and the key are in-hand strings;
+            // "main" is a static literal.
+            const StrSpan pMain("main", 4);
+            const OriginDep pDeps[1] = { { StrSpan(anchorExprKey), pMain } };
+            if (parameters.trackHistory)
+                addOriginEncoded(mb.exprOriginMap, mb.originInterner, StrSpan(replacedAnchor), pMain, OriginTag::anchorHandling, pDeps, 1, (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+        }
+    }
+}
+
+/// @brief Give a check block of the conjecture filter the anchor handling a
+///        conjecture's goal block receives in the main prover.
+///
+/// @details
+/// The trace is the arguments of every fact after the anchor; the cited
+/// `(1)`-typed slot values are x-copied and the copied anchor is registered
+/// at `main` (`axedAnchorReplacements`, `registerAxedAnchor`), as
+/// `prehandleAnchor` does for a goal block. Compressor nodes hold no copy
+/// (D-718); check blocks do (D-757).
+///
+/// @param block The check block, seeded with its facts and goal; a root
+///        block.
+/// @param facts The block's facts in chain order, the batch anchor first.
+/// @return Nothing.
+/// @invariant Compression is active and @p block is a root (asserted);
+///            @p facts starts with the batch anchor (asserted); writes only
+///            @p block.
+/// @see prehandleAnchor, axedAnchorReplacements, registerAxedAnchor.
+void ProofGridBuilder::handleCheckBlockAnchor(Memory& block, const std::vector<std::string>& facts) {
+    assert(parameters.compressor_mode && block.parentMemory == nullptr
+        && "handleCheckBlockAnchor: a check block is a root in compression mode");
+    const std::string batchAnchor = "(" + this->anchorInfo.name + "[";
+    assert(!facts.empty() && facts.front().rfind(batchAnchor, 0) == 0
+        && "handleCheckBlockAnchor: a check block's first fact is the batch anchor");
+    std::set<std::string> traceVariables;
+    for (std::size_t f = 1; f < facts.size(); ++f) {
+        const std::vector<std::string> args = ce::getArgs(facts[f]);
+        traceVariables.insert(args.begin(), args.end());
+    }
+    std::set<std::string> slotValues;
+    const std::map<std::string, std::string> replacementMap =
+        axedAnchorReplacements(facts.front(), traceVariables, slotValues);
+    registerAxedAnchor(block, facts.front(), replacementMap, true);
+}
+
 /// @brief Tear down the LB grid at batch end — delete every child Memory and
 ///        reset the root's grid links. See the declaration for the full
 ///        contract.
 ///
 /// @details
-/// The four `HashMemory` instances per LB are arena-backed (every `encodedMap`
+/// The four `HashMemory` instances per LB are arena-backed (every cold map
 /// on the cold `lbMemory.manager`) yet declared before that arena, so their
 /// `~PagedVector` would otherwise `freePage` on a dead arena. Empty each LB's
-/// `encodedMap` while the arena is alive — children before `delete`, the root in
+/// cold maps while the arena is alive — children before `delete`, the root in
 /// place — then drop the grid links. A deload-released LB is already empty, so
 /// the release is residency-gated.
 void ProofGridBuilder::destroyGrid() {
@@ -2060,6 +2553,11 @@ void ProofGridBuilder::destroyGrid() {
     //    first so ~Memory does not freePage on an already-released arena.
     std::unordered_set<Memory*> seen;
     seen.insert(&this->body);  // never delete the root
+    // Fill census of the blocks still in RAM at batch end: how much of the
+    // pool blocks they hold is live pages and byte-bump storage.
+    int64_t fillBlocks = 0, fillPoolBlocks = 0, fillLivePages = 0, fillBumpBytes = 0;
+    // The same blocks' bytes per container (`LbMemory::visitLiveBytes`).
+    std::map<std::string, int64_t> fillByContainer;
     std::vector<Memory*> stack;
     simpleMapStore.forEachChild(&this->body, [&](const gl::StrSpan&, Memory* child) {
         if (child) stack.push_back(child);
@@ -2071,12 +2569,18 @@ void ProofGridBuilder::destroyGrid() {
             if (child) stack.push_back(child);
         });
         if (node->lbMemory.manager.resident()) {
+            ++fillBlocks;
+            fillPoolBlocks += node->lbMemory.manager.blocksHeld();
+            fillLivePages += node->lbMemory.manager.livePages();
+            fillBumpBytes += node->lbMemory.manager.usedBytes();
+            node->lbMemory.visitLiveBytes([&fillByContainer](const char* name, int64_t bytes) {
+                fillByContainer[name] += bytes;
+            });
             node->lbMemory.existenceLookups.clear();
             node->lbMemory.contradictionFacts.clear();
             node->overallHashMemory.releaseAllCold();
-            node->localHashMemory.releaseAllCold();
-            node->localHashMemoryDelta.releaseAllCold();
-            node->workingMemory.releaseAllCold();
+            node->lbMemory.localPremisePatterns.release();
+            node->lbMemory.localDeltaPremisePatterns.release();
         }
         lbStore.destroy(node);
     }
@@ -2086,9 +2590,33 @@ void ProofGridBuilder::destroyGrid() {
         this->body.lbMemory.existenceLookups.clear();
         this->body.lbMemory.contradictionFacts.clear();
         this->body.overallHashMemory.releaseAllCold();
-        this->body.localHashMemory.releaseAllCold();
-        this->body.localHashMemoryDelta.releaseAllCold();
-        this->body.workingMemory.releaseAllCold();
+        this->body.lbMemory.localPremisePatterns.release();
+        this->body.lbMemory.localDeltaPremisePatterns.release();
+    }
+    if (fillBlocks > 0)
+        // permanent instrument: block fill census
+        gl::diagnosticsLog() << "[lb-fill] resident_blocks=" << fillBlocks
+            << " pool_blocks=" << fillPoolBlocks
+            << " pool_bytes=" << fillPoolBlocks * static_cast<int64_t>(staticMemory().blockBytes())
+            << " live_pages=" << fillLivePages
+            << " live_page_bytes=" << fillLivePages * static_cast<int64_t>(staticMemory().pageBytes())
+            << " byte_bump_bytes=" << fillBumpBytes << std::endl;
+    if (fillBlocks > 0) {
+        // The sixteen largest containers of those blocks, largest first.
+        std::vector<std::pair<int64_t, std::string>> largest;
+        int64_t named = 0;
+        for (const auto& entry : fillByContainer) {
+            largest.emplace_back(entry.second, entry.first);
+            named += entry.second;
+        }
+        std::sort(largest.begin(), largest.end(), [](const auto& a, const auto& b) {
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
+        });
+        // permanent instrument: block fill census
+        gl::diagnosticsLog() << "[lb-fill-containers] named_bytes=" << named;
+        for (std::size_t i = 0; i < largest.size() && i < 16; ++i)
+            gl::diagnosticsLog() << ' ' << largest[i].second << '=' << largest[i].first;
+        gl::diagnosticsLog() << std::endl;
     }
     // 3) Drop child links and reset the grid LB list to the root.
     simpleMapStore.clear();
@@ -2098,6 +2626,25 @@ void ProofGridBuilder::destroyGrid() {
     // cursors. The Memory* keys were just freed above, so clearing here keeps a
     // stale pointer-keyed entry from aliasing a reused address next batch.
     this->mailLog.clear();
+    // The shared anchor facts name blobs of the cleared log. Their census is
+    // written before they go: how many facts the anchor block kept in the
+    // store, how many of its statements stayed mail and how many facts the
+    // blocks below it took in over the whole batch.
+    if (gl::sharedFactStore().active()) {
+        gl::diagnosticsLog() << "[shared-facts] facts=" << gl::sharedFactStore().count()
+                  << " atom_rows=" << gl::sharedFactStore().sortedCount()
+                  << " mailed_statements=" << gl::sharedFactStore().keptStatements
+                  << " intakes=" << gl::sharedFactStore().intakes.load(std::memory_order_relaxed)
+                  << " full_intakes=" << gl::sharedFactStore().fullIntakes.load(std::memory_order_relaxed)
+                  << " new_fact_intakes=" << gl::sharedFactStore().newFactIntakes.load(std::memory_order_relaxed)
+                  << " unseen_row_intakes=" << gl::sharedFactStore().unseenRowIntakes.load(std::memory_order_relaxed)
+                  << " whole_for_no_rows=" << gl::sharedFactStore().wholeForNoRows.load(std::memory_order_relaxed)
+                  << " whole_for_classes=" << gl::sharedFactStore().wholeForClasses.load(std::memory_order_relaxed)
+                  << "\n";
+    }
+    gl::sharedFactStore().reset();
+    // The theorem store's blocks go with the grid (D-663).
+    theoremStore.clear();
 }
 /// @brief The canonical spelling of a compiled conjecture: its variables
 ///        renumbered in first-occurrence order and each bound at its first
@@ -2116,7 +2663,7 @@ void ProofGridBuilder::destroyGrid() {
 /// canonical already, so for them the call is the identity.
 ///
 /// @param compiled A conjecture after
-///                 `StructuralCompiler::precompileStructuralOperators`:
+///                 `StructuralCompiler::compileConjecture`:
 ///                 every premise and the head a simple, possibly negated,
 ///                 atom; every argument a bound variable.
 /// @return The canonical spelling.
@@ -2160,6 +2707,101 @@ std::string ProofGridBuilder::canonicalConjecture(const std::string& compiled) c
     return ImplicationBuilder::reconstructImplicationFullBind(premises, ce::replaceKeysInString(head, renaming));
 }
 
+/// @brief Number the variables of an MPL text in first-occurrence order.
+///
+/// @details
+/// Every list item of the text, between a `[` or `,` and the next `,` or
+/// `]` (the arguments of an atom and the variables of a binder list), that
+/// is a number is a variable. The first one met becomes `1`, the next new one
+/// `2`, and so on; every occurrence of one variable gets the same number.
+/// Other list items and every other byte stay as they are. Two texts that
+/// differ only in the numbers of their variables, gaps in the numbering
+/// included, get the same result.
+///
+/// @param text An MPL text in numbered form.
+/// @return The text with its variables renumbered.
+/// @invariant The renumbering is a bijection on the text's variables, so two
+///            texts with the same result differ by a renaming only. Every list
+///            of the text is closed (asserted).
+/// @see dropKnownTheorems — the caller.
+std::string ProofGridBuilder::numberVariablesInOrder(const std::string& text) {
+    std::unordered_map<std::string, std::string> numbers;
+    std::string numbered;
+    numbered.reserve(text.size());
+    std::size_t at = 0;
+    while (at < text.size()) {
+        const char c = text[at++];
+        numbered += c;
+        if (c != '[' && c != ',') continue;
+        std::size_t end = at;
+        while (end < text.size() && text[end] != ',' && text[end] != ']') ++end;
+        assert(end < text.size() && "numberVariablesInOrder: every list of the text is closed");
+        const std::string item = text.substr(at, end - at);
+        const bool variable = !item.empty() && std::all_of(item.begin(), item.end(),
+            [](char digit) { return digit >= '0' && digit <= '9'; });
+        if (variable) {
+            const std::string next = std::to_string(numbers.size() + 1);
+            numbered += numbers.emplace(item, next).first->second;
+        } else {
+            numbered += item;
+        }
+        at = end;
+    }
+    return numbered;
+}
+
+/// @brief Remove from a batch's compiled conjectures each one that restates a
+///        theorem the batch loaded as proved.
+///
+/// @details
+/// The batch applies the theorems it loaded as proved as rules, so it would
+/// prove such a conjecture again through the theorem itself: the conclusion's
+/// only derivation cites the chapter's own theorem, which a chapter never
+/// cites (D-715), and the theorem would be listed twice. So the conjecture
+/// opens no goal block (D-809).
+///
+/// A conjecture is compared in the form a theorem file stores: its canonical
+/// spelling (`canonicalConjecture`) expanded to base form
+/// (`DefinitionExpansion::expandToBaseForm`), as a batch writes its proved
+/// theorems. A loaded theorem is read as stored. Both are renumbered in
+/// first-occurrence order (`numberVariablesInOrder`), so the match holds up to
+/// a renaming of the variables. Nothing is compiled or minted. The kept
+/// conjectures keep their order.
+///
+/// @param compiledConjectures The batch's conjectures after
+///        `StructuralCompiler::compileConjecture`; the restating ones are
+///        removed.
+/// @param provedTheorems The theorems the batch loaded as proved, as read from
+///        the theorem file.
+/// @return Each removed conjecture with the proved theorem it restates, in the
+///         conjectures' order.
+/// @invariant Writes nothing but @p compiledConjectures; mints no registry
+///            entry.
+/// @see canonicalConjecture, numberVariablesInOrder,
+///      Prover::analyzeExpressions — the caller.
+std::vector<std::pair<std::string, std::string>> ProofGridBuilder::dropKnownTheorems(
+        std::vector<std::string>& compiledConjectures,
+        const std::vector<std::string>& provedTheorems) const {
+    const DefinitionExpansion expansion(definitions.configurations(), definitions.entries());
+    std::unordered_map<std::string, const std::string*> known;
+    for (const std::string& theorem : provedTheorems)
+        known.emplace(numberVariablesInOrder(theorem), &theorem);
+    std::vector<std::pair<std::string, std::string>> dropped;
+    std::vector<std::string> kept;
+    kept.reserve(compiledConjectures.size());
+    for (std::string& conjecture : compiledConjectures) {
+        const auto found = known.find(numberVariablesInOrder(
+            expansion.expandToBaseForm(canonicalConjecture(conjecture))));
+        if (found != known.end()) {
+            dropped.emplace_back(conjecture, *found->second);
+        } else {
+            kept.push_back(std::move(conjecture));
+        }
+    }
+    compiledConjectures = std::move(kept);
+    return dropped;
+}
+
 /// @brief The partner of each induction variable of a conjecture with twin
 ///        premises (D-587).
 ///
@@ -2182,7 +2824,7 @@ std::string ProofGridBuilder::canonicalConjecture(const std::string& compiled) c
 /// gives nothing.
 ///
 /// @param compiled A conjecture after
-///                 `StructuralCompiler::precompileStructuralOperators`
+///                 `StructuralCompiler::compileConjecture`
 ///                 (every premise and the head a simple, possibly negated,
 ///                 atom; every argument bound).
 /// @param digits   The conjecture's digit arguments (`findDigitArgs`).
@@ -2267,39 +2909,27 @@ std::map<std::string, std::string> ProofGridBuilder::twinInductionPartners(const
     return partners;
 }
 
-/// @brief Compile conjectures and prepare their logical-block grid.
-/// @details Preserves mirror generation, registration, anchor preprocessing and startup mail order. The conjecture vector and raw-to-compiled map remain caller-owned at their original lifetimes.
-/// @param filteredConjectures Surviving conjectures, extended with distinct mirrors.
-/// @param rawToCompiled Caller-owned mapping for changed compiled forms.
-/// @param structuralCompiler Compiler operation for nested structural forms.
+/// @brief Register compiled conjectures and prepare their logical-block grid.
+/// @details Preserves mirror generation, registration, anchor preprocessing and startup mail order. The conjecture vector and raw-to-compiled map remain caller-owned at their original lifetimes. The conjectures arrive compiled (`StructuralCompiler::compileConjecture`, called by `Prover::analyzeExpressions`): every premise and head a simple, possibly negated, atom; `canonicalConjecture` asserts it.
+/// @param filteredConjectures Surviving conjectures, compiled, extended with distinct mirrors.
+/// @param rawToCompiled Caller-owned mapping from a compiled conjecture to its canonical spelling where the two differ.
 /// @param orTheoremBuilder Mirror construction operation.
 /// @param globalDependencies Existing global dependency store.
 /// @param blockMailProcessor Ancestor-routing operation.
 /// @param dormantLogicBlocksAtGridBuild Dormant-block observation count.
 /// @param rollingMailHistoryEnabled Existing retention-policy result.
 /// @return No value.
-void ProofGridBuilder::prepareBatch(std::vector<std::string>& filteredConjectures, std::unordered_map<std::string, std::string>& rawToCompiled, StructuralCompiler& structuralCompiler, OrTheoremBuilder& orTheoremBuilder, Dependencies& globalDependencies, BlockMailProcessor& blockMailProcessor, int& dormantLogicBlocksAtGridBuild, bool& rollingMailHistoryEnabled) {
+void ProofGridBuilder::prepareBatch(std::vector<std::string>& filteredConjectures, std::unordered_map<std::string, std::string>& rawToCompiled, OrTheoremBuilder& orTheoremBuilder, Dependencies& globalDependencies, BlockMailProcessor& blockMailProcessor, int& dormantLogicBlocksAtGridBuild, bool& rollingMailHistoryEnabled) {
     auto compileAndRegister = [&](const std::vector<std::string>& conjectures) {
         for (std::size_t ti = 0; ti < conjectures.size(); ++ti) {
             const std::string raw = conjectures[ti];
-            std::string conj = raw;
-
-            // Precompile ALL structural operators (!(&..) / !(>..)) anywhere
-            // in the theorem so addTheoremToMemory's disintegrateImplication
-            // produces chain elements and a head that are all already compiled
-            // names (or<N> / existence<N>). Substring-scan approach leaves the
-            // outer (>...) chain untouched, so the bound-variable lists stay
-            // self-consistent even when the inner existence encoding renames
-            // its bound variables.
-            structuralCompiler.precompileStructuralOperators(conj);
             // Register the spelling the theorem's compact expands to
-            // (D-493); generated conjectures
-            // are canonical already.
-            conj = canonicalConjecture(conj);
+            // (D-493); generated conjectures are canonical already.
+            std::string conj = canonicalConjecture(raw);
 
             if (conj != raw) rawToCompiled[raw] = conj;
 
-            addTheoremToMemory(conj, this->body, 0, false, globalDependencies);
+            recordTheoremSeeding(conj, this->body, 0, false, globalDependencies);
         }
     };
 
@@ -2313,7 +2943,9 @@ void ProofGridBuilder::prepareBatch(std::vector<std::string>& filteredConjecture
     auto buildGrid = [&]() {
         // Integration demand comes from explicit goals and installed rule premises.
         // A known operator premise does not request alternative output witnesses.
-        prehandleAnchor(&this->body);
+        // A join batch makes no anchor copy: a rule variable binds an anchor
+        // slot's value directly (D-863).
+        if (parameters.inference_engine == InferenceEngine::hash) prehandleAnchor(&this->body);
 
         // Process-documentation telemetry for the mail-history experiment.
         // Count after every LB has been created and anchor prehandling has run,
@@ -2326,6 +2958,18 @@ void ProofGridBuilder::prepareBatch(std::vector<std::string>& filteredConjecture
         rollingMailHistoryEnabled =
             dormantLogicBlocksAtGridBuild == 0;
 
+        // Shared anchor facts (D-868): every block
+        // below the incubator's anchor block reads the anchor's facts from
+        // the shared store. The facts' blobs live in the mail log for the
+        // whole batch, so the batch keeps its full mail history.
+        if (parameters.shared_anchor_facts) {
+            const Memory* const anchorLb = blockMailProcessor.incubatorAnchorLb();
+            for (Memory* lb : permanentBodies)
+                lb->readsSharedFacts = lb != &this->body && lb != anchorLb;
+            gl::sharedFactStore().setActive(true);
+            rollingMailHistoryEnabled = false;
+        }
+
         // New mail system (D-137): register every LB so the
         // parallel phase-1 pull only advances pre-existing cursor cells, never
         // inserting or rehashing. Every LB the prover will ever run -- the root
@@ -2336,11 +2980,49 @@ void ProofGridBuilder::prepareBatch(std::vector<std::string>& filteredConjecture
         // and stops at the anchor LB inside it (collectMailAncestors,
         // D-332).
         std::vector<const Memory*> ancestors;
+        // The first reader of each stream, which the store compares every
+        // later reader with, and those of them the build had evicted: they
+        // stay loaded until the loop ends (D-876).
+        std::unordered_map<const Memory*, Memory*> firstReaders;
+        std::vector<Memory*> reloadedFirstReaders;
         for (Memory* lb : permanentBodies) {
             if (!lb) continue;
             blockMailProcessor.collectMailAncestors(lb, ancestors);
             this->mailLog.registerLb(lb, ancestors);
+            // The theorem store a block reads is the one of the outermost log
+            // it pulls: the root's, or in incubator mode the anchor block's for
+            // the blocks below it (D-663). While the store is
+            // off no block reads it.
+            if (!ancestors.empty()) {
+                const Memory* stream = ancestors.back();
+                assert((stream == &this->body
+                        || (parameters.incubator_mode && blockIdentity.isAnchorLb(*stream)))
+                    && "buildGrid: a block's outermost mail ancestor is neither the root nor the anchor");
+                // The stream's store installs with this block's anchor element.
+                // It reads the element in this block and in the stream's first
+                // reader, so both are in RAM for the call.
+                Memory*& firstReader = firstReaders[stream];
+                bool cold = false;
+                if (firstReader == nullptr) {
+                    firstReader = lb;
+                    if (loadBuiltBlock(*lb, /*forWrite=*/false)) reloadedFirstReaders.push_back(lb);
+                } else {
+                    cold = loadBuiltBlock(*lb, /*forWrite=*/false);
+                }
+                theoremStore.noteStreamReader(*stream, *lb, StrSpan(anchorInfo.name));
+                if (cold) unloadBuiltBlock(*lb, /*written=*/false);
+            }
+            if (theoremStoreMode() != 0 && !ancestors.empty()) {
+                const Memory* stream = ancestors.back();
+                lb->theoremStoreStream = stream;
+                lb->theoremStore = &this->theoremStore;
+                lb->theoremStoreCursor = 0;
+                lb->theoremStoreCursorBefore = 0;
+                lb->storeGoalScanChainMark = 0;
+                lb->storeContradictionChainMark = 0;
+            }
         }
+        for (Memory* reloaded : reloadedFirstReaders) unloadBuiltBlock(*reloaded, /*written=*/false);
 
         // New mail system (D-137): commit every LB's startup
         // mailOut (the LB-creation paired writes at theorem-load +
@@ -2350,9 +3032,19 @@ void ProofGridBuilder::prepareBatch(std::vector<std::string>& filteredConjecture
         // build; every LB was registered just above, so commit never inserts.
         for (Memory* lb : permanentBodies) {
             if (!lb) continue;
-            this->mailLog.commit(lb, lb->mailOut);
+            // A block the build evicted is loaded for its commit and returned
+            // to the SSD after it (D-876).
+            const bool cold = loadBuiltBlock(*lb, /*forWrite=*/true);
+            if (parameters.shared_anchor_facts && lb == blockMailProcessor.incubatorAnchorLb())
+                gl::commitAnchorMailThroughStore(*lb, this->mailLog, this->definitions);
+            else
+                this->mailLog.commit(lb, lb->mailOut);
             lb->clearMailOut();
+            if (cold) unloadBuiltBlock(*lb, /*written=*/true);
         }
+        if (builtBlocksEvicted() > 0)
+            diagnosticsLog() << "[grid-build] blocks_moved_to_ssd=" << builtBlocksEvicted()
+                             << " of " << permanentBodies.size() << std::endl;
     };
 
     // =========================================================================
@@ -2362,21 +3054,14 @@ void ProofGridBuilder::prepareBatch(std::vector<std::string>& filteredConjecture
     // structurally-qualifying conjecture into the initial pool so the prover
     // gets the same proof opportunities in one pass that the legacy
     // multi-iteration path reached across multiple passes. headSwitchOne
-    // calls disintegrateImplication which expects structural operators in
-    // compiled form (or<N> / existence<N>), not raw `!(&...)` / `!(>...)`.
-    // Conjectures coming out of the CE filter are still raw, so we
-    // precompile a working copy per conjecture before the structural scan.
-    // The original filteredConjectures stays raw — compileAndRegister
-    // precompiles it again (its own per-conjecture pass at the top of the
-    // lambda), so the input contract is preserved.
+    // calls disintegrateImplication on the compiled conjecture (every chain
+    // element a compiled name such as or<N> / existence<N> / and<N>).
     {
         std::unordered_set<std::string> seen(filteredConjectures.begin(),
                                              filteredConjectures.end());
         std::vector<std::string> mirrors;
         for (const std::string& conj : filteredConjectures) {
-            std::string compiled = conj;
-            structuralCompiler.precompileStructuralOperators(compiled);
-            std::string mirror = orTheoremBuilder.headSwitchOne(compiled);
+            std::string mirror = orTheoremBuilder.headSwitchOne(conj);
             if (mirror.empty()) continue;
             // Normalize-recognize-skip (maintainer-designed): a mirror that
             // is the SAME statement as its source up to bound-variable
@@ -2386,7 +3071,7 @@ void ProofGridBuilder::prepareBatch(std::vector<std::string>& filteredConjecture
             // scheduling it; genuinely different mirrors (the Peano or0
             // parents, predicate-swapping shapes) keep being scheduled so
             // the pair or-construction stays intact.
-            if (mirrorIsAlphaVariant(compiled, mirror)) {
+            if (mirrorIsAlphaVariant(conj, mirror)) {
                 diagnosticsLog() << "[head-switch pre-emit] mirror is an "
                              "alpha-variant of its source - skipped: "
                           << conj << std::endl;
@@ -2403,7 +3088,12 @@ void ProofGridBuilder::prepareBatch(std::vector<std::string>& filteredConjecture
                                        mirrors.begin(), mirrors.end());
         }
     }
+    assert(this->seedTasks.empty() && this->directTheorems.empty()
+        && "prepareBatch: seed work left over from an earlier batch");
     compileAndRegister(filteredConjectures);
+    // The batch's seed work on every worker slot, every block's tasks in
+    // their recorded order (D-650).
+    runRecordedSeeding(scratchArenas().slotCount() - 1);
     buildGrid();
 
 }

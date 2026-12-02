@@ -1,3 +1,4 @@
+(coprime[N,i0,s,*,a,b]) :=
 (>[d]
 	(in[d,N])
 	(>[k1,k2]

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -38,7 +21,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -117,7 +100,6 @@ public:
 /// @brief Bind inputs for goal processor.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
-/// @param contradictionTable Borrowed std::vector interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param inductionMemoryBlocks Borrowed std::vector interface or state; must outlive this component.
 /// @param inductionMemoryBlocksMutex Borrowed std::mutex interface or state; must outlive this component.
@@ -133,7 +115,7 @@ public:
 /// @param scopeLifecycle Borrowed ScopeLifecycle interface or state; must outlive this component.
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-GoalProcessor(Canonicalizer& canonicalizer, std::vector<ContradictionItem>& contradictionTable, const CompiledDefinitionRegistry& definitions, std::vector<Memory*>& inductionMemoryBlocks, std::mutex& inductionMemoryBlocksMutex, const ProverParameters& parameters, std::mutex& updateGlobalMutex, std::mutex& updateGlobalSingleChapterMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, BlockKeyReader& blockKeyReader, CaseProcessor& caseProcessor, ImplicationSubproofs& implicationSubproofs, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, StatementMemory& statementMemory);
+GoalProcessor(Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, std::vector<Memory*>& inductionMemoryBlocks, std::mutex& inductionMemoryBlocksMutex, const ProverParameters& parameters, std::mutex& updateGlobalMutex, std::mutex& updateGlobalSingleChapterMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, BlockKeyReader& blockKeyReader, CaseProcessor& caseProcessor, ImplicationSubproofs& implicationSubproofs, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, StatementMemory& statementMemory);
 
 private:
 /// @brief Parse a `contradiction_`-marked scope payload into its
@@ -176,7 +158,7 @@ public:
         ///
         /// For the first contradicting statement found — a positive `expr`
         /// at exact `main` whose negation is also proved at `main` —
-        /// exactly one of four mutually-exclusive LB roles reacts, the LB
+        /// exactly one of three mutually-exclusive LB roles reacts, the LB
         /// is deactivated, and the sweep returns (fire-once):
         ///   1. `primedForContradiction` (incubator) — record a
         ///      `contradiction` origin for `!`+cleanOp @ "main" (cleanOp is
@@ -184,9 +166,7 @@ public:
         ///      broadcast the contradiction theorem via `updateGlobalSingleChapter`,
         ///      then clear the theorem. D-51: the record stays local to this
         ///      LB — no ancestor propagation, no `mailOut`.
-        ///   2. `contradictionIndex >= 0` (CE filter) — the conjecture is
-        ///      refuted: mark its `contradictionTable` row.
-        ///   3. `isPartOfRecursion` at validity "main" (vacuous truth) —
+        ///   2. `isPartOfRecursion` at validity "main" (vacuous truth) —
         ///      record a `vacuous truth` origin for the first main goal of
         ///      `toBeProved` (deps: expr, negation, the recursion hypothesis)
         ///      and close that goal directly through `closeRecursionGoal`,
@@ -195,7 +175,7 @@ public:
         ///      classes (a zero block's own premise `(=[n,0])` respells n),
         ///      where `dischargeToBeProved`'s exact-key match would miss it
         ///      (D-573).
-        ///   4. No role (a NORMAL premise LB) — the pair was derived from
+        ///   3. No role (a NORMAL premise LB) — the pair was derived from
         ///      the premises alone, so the premise set is inconsistent and
         ///      everything at or below this LB is vacuous: set
         ///      `mainContradiction` (read by the post-join emission gates
@@ -217,23 +197,21 @@ public:
         ///
         /// @param memoryBlock The LB under inspection. On a hit it is
         ///        deactivated and one of: `exprOriginMap` +
-        ///        `contradictionTheoremId` (incubator); `exprOriginMap` + the
-        ///        closed goal (vacuous); or the conjecture's
-        ///        `contradictionTable` row (CE-filter) is mutated.
+        ///        `contradictionTheoremId` (incubator); or `exprOriginMap` +
+        ///        the closed goal (vacuous) is mutated.
         /// @param coreId Worker core id, forwarded to `updateGlobalSingleChapter`
         ///        and carried by the vacuous closure's induction tuples.
         /// @invariant Fires at most once per call and is a no-op when
         ///            `!memoryBlock.isActive`. Runs in the serial
         ///            `standardProcessing` phase, so `nameMap.encode` minting
-        ///            is safe. Handles four LB roles: incubator
-        ///            (`primedForContradiction`), CE-filter
-        ///            (`contradictionIndex >= 0`), vacuous-truth
+        ///            is safe. Handles three LB roles: incubator
+        ///            (`primedForContradiction`), vacuous-truth
         ///            (`isPartOfRecursion`), and the normal-LB
         ///            vacuous-premise branch (no role).
         /// @see `closeRecursionGoal` — the induction closure the vacuous-truth
         ///      branch shares with `dischargeToBeProved`.
         /// @see `burstDeactivates` — the read-only phase-2 mirror that stops a
-        ///      doomed LB's hashburst early (incubator / vacuous / CE-filter).
+        ///      doomed LB's hashburst early (incubator / vacuous).
 inline void dischargeContradiction(Memory& memoryBlock, int coreId);
 
 public:
@@ -257,6 +235,13 @@ public:
         /// wipe (`intValidityNamesToFilter` + `pendingWipeScopes` — the
         /// scoped-goal-closure cleanup pair). `pendingWipeScopes` membership
         /// doubles as the once-per-step guard.
+        ///
+        /// An `_if_` scope whose parent is the contradiction scope or one of
+        /// its ancestors counts as seen by the scope, in both arrival orders:
+        /// the negation of a statement at the scope may be known there, and a
+        /// new statement in such an `_if_` scope refutes the scope when the
+        /// scope knows its negation (experiment D-732; an `_if_`
+        /// scope carries no assumption, D-723).
         ///
         /// Deliberate scoped relaxation of the main/main contradiction
         /// contract ([I-78](../../docs/agentic_swdd/30_invariants.md#i-78)):
@@ -453,7 +438,6 @@ void drainDisprovedGoals(Memory& memoryBlock);
 private:
 
 Canonicalizer& canonicalizer;
-std::vector<ContradictionItem>& contradictionTable;
 const CompiledDefinitionRegistry& definitions;
 std::vector<Memory*>& inductionMemoryBlocks;
 std::mutex& inductionMemoryBlocksMutex;
@@ -529,7 +513,7 @@ inline StrSpan GoalProcessor::contradictionScopeProductView(StrSpan payload) {
         ///
         /// For the first contradicting statement found — a positive `expr`
         /// at exact `main` whose negation is also proved at `main` —
-        /// exactly one of four mutually-exclusive LB roles reacts, the LB
+        /// exactly one of three mutually-exclusive LB roles reacts, the LB
         /// is deactivated, and the sweep returns (fire-once):
         ///   1. `primedForContradiction` (incubator) — record a
         ///      `contradiction` origin for `!`+cleanOp @ "main" (cleanOp is
@@ -537,9 +521,7 @@ inline StrSpan GoalProcessor::contradictionScopeProductView(StrSpan payload) {
         ///      broadcast the contradiction theorem via `updateGlobalSingleChapter`,
         ///      then clear the theorem. D-51: the record stays local to this
         ///      LB — no ancestor propagation, no `mailOut`.
-        ///   2. `contradictionIndex >= 0` (CE filter) — the conjecture is
-        ///      refuted: mark its `contradictionTable` row.
-        ///   3. `isPartOfRecursion` at validity "main" (vacuous truth) —
+        ///   2. `isPartOfRecursion` at validity "main" (vacuous truth) —
         ///      record a `vacuous truth` origin for the first main goal of
         ///      `toBeProved` (deps: expr, negation, the recursion hypothesis)
         ///      and close that goal directly through `closeRecursionGoal`,
@@ -548,7 +530,7 @@ inline StrSpan GoalProcessor::contradictionScopeProductView(StrSpan payload) {
         ///      classes (a zero block's own premise `(=[n,0])` respells n),
         ///      where `dischargeToBeProved`'s exact-key match would miss it
         ///      (D-573).
-        ///   4. No role (a NORMAL premise LB) — the pair was derived from
+        ///   3. No role (a NORMAL premise LB) — the pair was derived from
         ///      the premises alone, so the premise set is inconsistent and
         ///      everything at or below this LB is vacuous: set
         ///      `mainContradiction` (read by the post-join emission gates
@@ -570,23 +552,21 @@ inline StrSpan GoalProcessor::contradictionScopeProductView(StrSpan payload) {
         ///
         /// @param memoryBlock The LB under inspection. On a hit it is
         ///        deactivated and one of: `exprOriginMap` +
-        ///        `contradictionTheoremId` (incubator); `exprOriginMap` + the
-        ///        closed goal (vacuous); or the conjecture's
-        ///        `contradictionTable` row (CE-filter) is mutated.
+        ///        `contradictionTheoremId` (incubator); or `exprOriginMap` +
+        ///        the closed goal (vacuous) is mutated.
         /// @param coreId Worker core id, forwarded to `updateGlobalSingleChapter`
         ///        and carried by the vacuous closure's induction tuples.
         /// @invariant Fires at most once per call and is a no-op when
         ///            `!memoryBlock.isActive`. Runs in the serial
         ///            `standardProcessing` phase, so `nameMap.encode` minting
-        ///            is safe. Handles four LB roles: incubator
-        ///            (`primedForContradiction`), CE-filter
-        ///            (`contradictionIndex >= 0`), vacuous-truth
+        ///            is safe. Handles three LB roles: incubator
+        ///            (`primedForContradiction`), vacuous-truth
         ///            (`isPartOfRecursion`), and the normal-LB
         ///            vacuous-premise branch (no role).
         /// @see `closeRecursionGoal` — the induction closure the vacuous-truth
         ///      branch shares with `dischargeToBeProved`.
         /// @see `burstDeactivates` — the read-only phase-2 mirror that stops a
-        ///      doomed LB's hashburst early (incubator / vacuous / CE-filter).
+        ///      doomed LB's hashburst early (incubator / vacuous).
 inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreId) {
             // Idempotency across the phase-1 / phase-3 double-run: phase 3 is
             // not re-filtered by isActive, so an LB this sweep closed in
@@ -600,9 +580,9 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
 
             // Whole-set sweep, insertion-ordered (deterministic in the serial
             // phase). Fire on the first contradiction, react, deactivate,
-            // return. The return is also required for iteration safety: the
-            // vacuous-truth reaction's addStatement may push_back to the
-            // statement registry, which this index loop must not walk into.
+            // return: one reaction per call. No reaction deposits a statement
+            // (the vacuous-truth reaction closes its goal directly, D-573), so
+            // the registry this index loop walks does not grow under it.
             for (int32_t si = 0; si < memoryBlock.intEncodedStatements.size(); ++si) {
                 const IntEncodedExpr& ie = memoryBlock.intEncodedStatements[si];
 
@@ -792,18 +772,6 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
                     return;
                 }
 
-                // ---- CE filter: conjecture refuted. A CE LB's fired heads now
-                //      enter the statement registry like any derived statement,
-                //      so this sweep sees the refuting head whose negation is a
-                //      loaded fact. Mark the conjecture's contradictionTable row
-                //      and deactivate. CE LBs are never primed or recursion, so
-                //      the incubator / vacuous branches never fire for them. ----
-                if (memoryBlock.contradictionIndex >= 0) {
-                    this->contradictionTable[memoryBlock.contradictionIndex].successful = true;
-                    memoryBlock.isActive = false;
-                    return;
-                }
-
                 // ---- Vacuous truth in induction steps ----
                 // Confined to contradicting pairs at validity "main": a
                 // hypo-scope contradiction must not justify a main-scope
@@ -957,6 +925,13 @@ inline void GoalProcessor::dischargeContradiction(Memory& memoryBlock, int coreI
         /// scoped-goal-closure cleanup pair). `pendingWipeScopes` membership
         /// doubles as the once-per-step guard.
         ///
+        /// An `_if_` scope whose parent is the contradiction scope or one of
+        /// its ancestors counts as seen by the scope, in both arrival orders:
+        /// the negation of a statement at the scope may be known there, and a
+        /// new statement in such an `_if_` scope refutes the scope when the
+        /// scope knows its negation (experiment D-732; an `_if_`
+        /// scope carries no assumption, D-723).
+        ///
         /// Deliberate scoped relaxation of the main/main contradiction
         /// contract ([I-78](../../docs/agentic_swdd/30_invariants.md#i-78)):
         /// it fires ONLY for scopes carrying the `contradiction_` marker,
@@ -991,95 +966,46 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
                 : scratchArenas().slotCount() - 1;
             ScratchArena& sArena = scratchArenas().forSlot(dcsStrSlot);
 
-            for (int32_t di = 0; di < deltaSnapshot.size(); ++di) {
-                const IntEncodedExpr ie = deltaSnapshot[di];
-                if (memoryBlock.phase3IgnoresScope(ie.validityId)) continue;
-                if (ie.validityId == NameMap::MAIN_ID) continue;
+            // The negation of a statement: strip or prefix `!` (fresh bytes on
+            // sArena).
+            const auto negationOf = [&](StrSpan stmt) -> StrSpan {
+                if (stmt.len > 0 && stmt.ptr[0] == '!')
+                    return StrSpan(stmt.ptr + 1, stmt.len - 1);
+                char* nb = sArena.allocBytes(1 + stmt.len);
+                nb[0] = '!';
+                std::memcpy(nb + 1, stmt.ptr, static_cast<size_t>(stmt.len));
+                return StrSpan(nb, 1 + stmt.len);
+            };
 
-                // The statement must sit EXACTLY at a contradiction-marked
-                // scope. A statement at a DEEPER node (an `_ordis_`/`orint_`
-                // branch, a nested subproof) is conditional on that node's
-                // own assumption — its contradiction refutes the branch
-                // (D-242's machinery), never the reductio seed; firing on it
-                // would be unsound.
-                const StrSpan ownPl = memoryBlock.nameMap.decodeSubView(
-                    memoryBlock.nameMap.stackBack(ie.validityId));
-                const StrSpan productView =
-                    contradictionScopeProductView(ownPl);
-                if (productView.empty()) continue;
-                const NameId contraId = ie.validityId;
-                if (memoryBlock.pendingWipeScopes.contains(contraId)) continue;
-
-                ScratchScope entryScope(sArena);
-                // Owned copies (I-3): the probes below are non-minting, but
-                // the fire path mints (internal-mail encode), so every span
-                // read from the NameMap is copied before use.
-                const StrSpan stmtView =
-                    memoryBlock.nameMap.decodeView(ie.originalId);
-                const ScratchString stmt = ScratchString::copyFrom(
-                    sArena, stmtView.ptr, stmtView.len);
-                const StrSpan stmtScopeView =
-                    memoryBlock.nameMap.decodeView(ie.validityId);
-                const ScratchString stmtScope = ScratchString::copyFrom(
-                    sArena, stmtScopeView.ptr, stmtScopeView.len);
+            // One refutation of a contradiction scope: its product (the
+            // negated assumption) at the scope's parent on internal mail with a
+            // `contradiction` row citing both opposing statements, and the
+            // scope queued for the end-of-burst wipe. Every span argument is
+            // an owned copy (I-3).
+            const auto refute = [&](NameId contraId, StrSpan stmt, StrSpan stmtScope,
+                                    StrSpan negStmt, StrSpan hitScope) {
+                const StrSpan productView = contradictionScopeProductView(
+                    memoryBlock.nameMap.decodeSubView(memoryBlock.nameMap.stackBack(contraId)));
+                assert(!productView.empty()
+                    && "dischargeContradictionScopes: a refuted scope is a contradiction scope");
                 const ScratchString productS = ScratchString::copyFrom(
                     sArena, productView.ptr, productView.len);
-                const NameId parentId =
-                    memoryBlock.nameMap.parentOf(contraId);
-                const StrSpan parentView =
-                    memoryBlock.nameMap.decodeView(parentId);
+                const NameId parentId = memoryBlock.nameMap.parentOf(contraId);
+                const StrSpan parentView = memoryBlock.nameMap.decodeView(parentId);
                 const ScratchString parentScope = ScratchString::copyFrom(
                     sArena, parentView.ptr, parentView.len);
-
-                // gl::DefinitionExpansion::negate(stmt): strip or prefix `!` (fresh bytes on sArena).
-                StrSpan negStmt;
-                if (StrSpan(stmt).len > 0 && StrSpan(stmt).ptr[0] == '!') {
-                    negStmt = StrSpan(StrSpan(stmt).ptr + 1,
-                                      StrSpan(stmt).len - 1);
-                } else {
-                    char* nb = sArena.allocBytes(1 + StrSpan(stmt).len);
-                    nb[0] = '!';
-                    std::memcpy(nb + 1, StrSpan(stmt).ptr,
-                                static_cast<size_t>(StrSpan(stmt).len));
-                    negStmt = StrSpan(nb, 1 + StrSpan(stmt).len);
-                }
-
-                // Probe the negation (known-bit) at every scope on the chain
-                // from the statement's scope up to and including main.
-                NameId hitScopeId = 0;
-                for (NameId w = ie.validityId;;) {
-                    const StrSpan wView = memoryBlock.nameMap.decodeView(w);
-                    const StatementFlags* row = lookupStatementFlags(
-                        memoryBlock.intKnownStatements, memoryBlock.nameMap,
-                        negStmt, wView);
-                    if (row != nullptr) {
-                        hitScopeId = w;
-                        break;
-                    }
-                    if (w == NameMap::MAIN_ID) break;
-                    w = memoryBlock.nameMap.parentOf(w);
-                    if (w == 0) break;
-                }
-                if (hitScopeId == 0) continue;
-
-                const StrSpan hitScopeView =
-                    memoryBlock.nameMap.decodeView(hitScopeId);
-                const ScratchString hitScope = ScratchString::copyFrom(
-                    sArena, hitScopeView.ptr, hitScopeView.len);
 
                 // Levels: the delta statement's own level row (contract-backed
                 // by the addStatement post-loop invariant), UNIONED with the
                 // ambient collision partner's levels — the product's
                 // derivation used BOTH antecedents, so its level set carries
-                // both sides (dropping the partner's side starved the
-                // discharge gate's level accounting of the premise levels the
-                // reductio genuinely consumed). The {-1} non-derived tier is
-                // transparent to the union (an all-non-derived product
-                // re-enters as {-1} at the addStatement door).
+                // both sides. The {-1} non-derived tier is transparent to the
+                // union (an all-non-derived product re-enters as {-1} at the
+                // addStatement door).
                 int lvRun[256];
                 const int32_t lvlsId = lookupStatementLevels(
                     memoryBlock.intStatementLevelsMap, memoryBlock.nameMap,
-                    StrSpan(stmt), StrSpan(stmtScope));
+                    stmt, stmtScope);
                 assert(lvlsId != 0
                     && memoryBlock.intStatementLevelsMap.runLen(lvlsId) > 0
                     && "dischargeContradictionScopes: delta statement without "
@@ -1089,7 +1015,7 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
                 {
                     const int32_t negLvlsId = lookupStatementLevels(
                         memoryBlock.intStatementLevelsMap, memoryBlock.nameMap,
-                        negStmt, StrSpan(hitScope));
+                        negStmt, hitScope);
                     assert(negLvlsId != 0
                         && memoryBlock.intStatementLevelsMap.runLen(negLvlsId) > 0
                         && "dischargeContradictionScopes: known collision "
@@ -1110,8 +1036,8 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
                         ? parameters.compressor_max_origins_per_expr
                         : parameters.max_origin_per_expr;
                     const OriginDep deps[2] = {
-                        { StrSpan(stmt), StrSpan(stmtScope) },
-                        { negStmt, StrSpan(hitScope) } };
+                        { stmt, stmtScope },
+                        { negStmt, hitScope } };
                     addInternalMailOrigin(internalMailOut,
                         memoryBlock.originInterner, StrSpan(productS),
                         StrSpan(parentScope), OriginTag::contradiction,
@@ -1120,6 +1046,119 @@ inline void GoalProcessor::dischargeContradictionScopes(Memory& memoryBlock,
 
                 memoryBlock.intValidityNamesToFilter.mint(contraId);
                 memoryBlock.pendingWipeScopes.mint(contraId);
+            };
+
+            // An `_if_` scope carries no assumption: what it holds is true at
+            // its parent (D-723). So an `_if_` scope whose parent
+            // is a contradiction scope or one of its ancestors counts as seen
+            // by that contradiction scope (experiment D-732):
+            // the `_if_` scope holding a known statement `text`, or 0 when
+            // none does.
+            const auto ifScopeHolding = [&](StrSpan text, NameId contraId) -> NameId {
+                const NameId textId = memoryBlock.nameMap.lookup(text);
+                if (textId == 0) return 0;
+                for (int32_t si = 0; si < memoryBlock.intEncodedStatements.size(); ++si) {
+                    const IntEncodedExpr& row = memoryBlock.intEncodedStatements[si];
+                    if (row.originalId != textId) continue;
+                    if (!gl::ScopeSyntax::isIfScope(memoryBlock.nameMap, row.validityId)) continue;
+                    if (memoryBlock.phase3IgnoresScope(row.validityId)) continue;
+                    if (memoryBlock.intKnownStatements.find(
+                            StatementKey{ row.originalId, row.validityId }) == nullptr) continue;
+                    const NameId firing = memoryBlock.nameMap.parentOf(row.validityId);
+                    if (firing == contraId || memoryBlock.nameMap.isStrictAncestor(firing, contraId))
+                        return row.validityId;
+                }
+                return 0;
+            };
+
+            for (int32_t di = 0; di < deltaSnapshot.size(); ++di) {
+                const IntEncodedExpr ie = deltaSnapshot[di];
+                if (memoryBlock.phase3IgnoresScope(ie.validityId)) continue;
+                if (ie.validityId == NameMap::MAIN_ID) continue;
+
+                // A new statement in an `_if_` scope holds at the scope's
+                // parent, so it refutes every contradiction scope at or below
+                // that parent whose own statements hold its negation
+                // (experiment D-732).
+                if (gl::ScopeSyntax::isIfScope(memoryBlock.nameMap, ie.validityId)) {
+                    const NameId firing = memoryBlock.nameMap.parentOf(ie.validityId);
+                    ScratchScope ifEntryScope(sArena);
+                    const StrSpan stmtView = memoryBlock.nameMap.decodeView(ie.originalId);
+                    const ScratchString stmt = ScratchString::copyFrom(
+                        sArena, stmtView.ptr, stmtView.len);
+                    const StrSpan stmtScopeView = memoryBlock.nameMap.decodeView(ie.validityId);
+                    const ScratchString stmtScope = ScratchString::copyFrom(
+                        sArena, stmtScopeView.ptr, stmtScopeView.len);
+                    const StrSpan negStmt = negationOf(StrSpan(stmt));
+                    auto& scopes = memoryBlock.lbMemory.contradictionScopes;
+                    for (int32_t id = 1; id <= scopes.count(); ++id) {
+                        const NameId contraId = static_cast<NameId>(scopes.decodeKey(id));
+                        if (contraId != firing && !memoryBlock.nameMap.isStrictAncestor(firing, contraId))
+                            continue;
+                        if (memoryBlock.pendingWipeScopes.contains(contraId)
+                            || memoryBlock.phase3IgnoresScope(contraId)) continue;
+                        const StrSpan contraView = memoryBlock.nameMap.decodeView(contraId);
+                        const ScratchString hitScope = ScratchString::copyFrom(
+                            sArena, contraView.ptr, contraView.len);
+                        if (lookupStatementFlags(memoryBlock.intKnownStatements, memoryBlock.nameMap,
+                                negStmt, StrSpan(hitScope)) == nullptr) continue;
+                        refute(contraId, StrSpan(stmt), StrSpan(stmtScope), negStmt, StrSpan(hitScope));
+                    }
+                    continue;
+                }
+
+                // The statement must sit EXACTLY at a contradiction-marked
+                // scope. A statement at a DEEPER node (an `_ordis_`/`orint_`
+                // branch, a nested subproof) is conditional on that node's
+                // own assumption — its contradiction refutes the branch
+                // (D-242's machinery), never the reductio seed; firing on it
+                // would be unsound.
+                const StrSpan ownPl = memoryBlock.nameMap.decodeSubView(
+                    memoryBlock.nameMap.stackBack(ie.validityId));
+                if (contradictionScopeProductView(ownPl).empty()) continue;
+                const NameId contraId = ie.validityId;
+                if (memoryBlock.pendingWipeScopes.contains(contraId)) continue;
+
+                ScratchScope entryScope(sArena);
+                // Owned copies (I-3): the probes below are non-minting, but
+                // the fire path mints (internal-mail encode), so every span
+                // read from the NameMap is copied before use.
+                const StrSpan stmtView =
+                    memoryBlock.nameMap.decodeView(ie.originalId);
+                const ScratchString stmt = ScratchString::copyFrom(
+                    sArena, stmtView.ptr, stmtView.len);
+                const StrSpan stmtScopeView =
+                    memoryBlock.nameMap.decodeView(ie.validityId);
+                const ScratchString stmtScope = ScratchString::copyFrom(
+                    sArena, stmtScopeView.ptr, stmtScopeView.len);
+                const StrSpan negStmt = negationOf(StrSpan(stmt));
+
+                // Probe the negation (known-bit) at every scope on the chain
+                // from the statement's scope up to and including main, and
+                // failing that in an `_if_` scope whose parent lies on that
+                // chain (experiment D-732).
+                NameId hitScopeId = 0;
+                for (NameId w = ie.validityId;;) {
+                    const StrSpan wView = memoryBlock.nameMap.decodeView(w);
+                    const StatementFlags* row = lookupStatementFlags(
+                        memoryBlock.intKnownStatements, memoryBlock.nameMap,
+                        negStmt, wView);
+                    if (row != nullptr) {
+                        hitScopeId = w;
+                        break;
+                    }
+                    if (w == NameMap::MAIN_ID) break;
+                    w = memoryBlock.nameMap.parentOf(w);
+                    if (w == 0) break;
+                }
+                if (hitScopeId == 0) hitScopeId = ifScopeHolding(negStmt, contraId);
+                if (hitScopeId == 0) continue;
+
+                const StrSpan hitScopeView =
+                    memoryBlock.nameMap.decodeView(hitScopeId);
+                const ScratchString hitScope = ScratchString::copyFrom(
+                    sArena, hitScopeView.ptr, hitScopeView.len);
+                refute(contraId, StrSpan(stmt), StrSpan(stmtScope), negStmt, StrSpan(hitScope));
             }
         }
 
@@ -1392,12 +1431,25 @@ inline void GoalProcessor::dischargeToBeProved(Memory& memoryBlock, int coreId,
                         (lastBoundary < 0)
                             ? StrSpan("main", 4)
                             : StrSpan(goalValiditySpan.ptr, lastBoundary);
+                    // The or-branch-proven row cites its leaf at the branch
+                    // scope. A leaf closed from a strict ancestor's fact
+                    // (I-164) is first restated there by a zoom-in history
+                    // row; the fact itself is not inserted at the branch
+                    // scope (D-791).
                     const OriginDep branchProvenDeps[1] = {
-                        { StrSpan(expression), StrSpan(sourceValidity) } };
+                        { StrSpan(expression), StrSpan(goalValidity) } };
 
                     const int maxOrigins = parameters.compressor_mode
                         ? parameters.compressor_max_origins_per_expr
                         : parameters.max_origin_per_expr;
+                    if (parameters.trackHistory && sourceValidityId != goalValidityId) {
+                        const OriginDep zoomDeps[1] = {
+                            { StrSpan(expression), StrSpan(sourceValidity) } };
+                        addInternalMailOrigin(
+                            internalMailOut, memoryBlock.originInterner,
+                            StrSpan(expression), StrSpan(goalValidity),
+                            OriginTag::zoomIn, zoomDeps, 1, maxOrigins);
+                    }
                     insertInternalStatement(
                         internalMailOut, memoryBlock.nameMap,
                         StrSpan(orExpr), orEmitScope, levels, levelCount);
@@ -1441,8 +1493,11 @@ inline void GoalProcessor::dischargeToBeProved(Memory& memoryBlock, int coreId,
                     // leads back (D-557).
                     StrSpan citedGoal(expression);
                     StrSpan citedScope(sourceValidity);
-                    const int64_t* ownGoal = memoryBlock.subproofGoals.find(
-                        static_cast<int64_t>(goalValidityId));
+                    // The subproof's own goal is recorded only with history
+                    // (it serves the citation alone).
+                    const int64_t* ownGoal = parameters.trackHistory
+                        ? memoryBlock.subproofGoals.find(static_cast<int64_t>(goalValidityId))
+                        : nullptr;
                     if (ownGoal != nullptr
                         && static_cast<NameId>(*ownGoal) != expressionId) {
                         const StrSpan ownView = memoryBlock.nameMap.decodeView(
@@ -1561,8 +1616,13 @@ inline void GoalProcessor::dischargeToBeProved(Memory& memoryBlock, int coreId,
                     // sealed record instead and gates ONLY the global
                     // registration at drainUpdateGlobalSingleChapter
                     // (D-278).
+                    // A goal the conjecture filter retired is never proved:
+                    // it keeps its row until this block's end-of-burst
+                    // drainDisprovedGoals closes it without a theorem
+                    // (D-767).
                     if (this->isProved(StrSpan(addExpression))
-                        && ie.validityId == NameMap::MAIN_ID)
+                        && ie.validityId == NameMap::MAIN_ID
+                        && memoryBlock.retiredGoalHeads.lookup(StrSpan(addExpression)) == 0)
                     {
                         // The proven theorem's bytes as a span: the contradiction
                         // form aliases NameMap (no NameMap mint before the sealed

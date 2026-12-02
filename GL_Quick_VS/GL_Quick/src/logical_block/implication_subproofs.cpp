@@ -1,27 +1,11 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "implication_subproofs.hpp"
+#include "scope_lifecycle.hpp"
 namespace gl {
 /// @brief Bind inputs for implication subproofs.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -320,22 +304,31 @@ void ImplicationSubproofs::retireAliasInductionScopes(Memory& body) {
 ///        became class-equal the one with more statements survives.
 ///
 /// @details
-/// Candidates are the OPEN implication subproofs with a bare payload:
-/// `prepareIntegrationCore2` Case A scopes opened by an arriving
-/// statement (admission and marker replays) or nested below another
-/// scope. The prepared key at the parent names the payload; the
-/// scope is `<parent>_boundary_<payload>`, found by a non-minting
-/// lookup. A scope in `intValidityNamesToFilter` (already wiped) or
-/// queued on `pendingWipeScopes`, itself or through an ancestor, is
-/// not open. Goal-driven subproofs (`<goal>_subproof_` payloads)
-/// follow their goal's lifecycle and are not candidates: disproof
-/// cleanup relies on each goal owning its own copy.
+/// Candidates are the OPEN implication subproofs: those with a bare
+/// payload — `prepareIntegrationCore2` Case A scopes opened by an
+/// arriving statement (admission and marker replays) or nested below
+/// another scope — and the goal-driven ones (`<goal>_subproof_`
+/// payloads, whose implication follows the prefix). The prepared key
+/// at the parent names the payload; the scope is
+/// `<parent>_boundary_<payload>`, found by a non-minting lookup. A
+/// scope in `intValidityNamesToFilter` (already wiped) or queued on
+/// `pendingWipeScopes`, itself or through an ancestor, is not open.
 ///
-/// Three retirements, all queued on `pendingWipeScopes` so this
+/// Four retirements, all queued on `pendingWipeScopes` so this
 /// burst's wipe drain removes them:
-/// 1. Known part: the payload is a known statement at the parent
+/// 0. Settled goals: in a block whose own goals are all proved
+///    (`ownGoalsSettled`), every open candidate, bare or goal-driven —
+///    the block stays alive only for its descendants, which receive
+///    `main` facts alone (D-792).
+/// 1. Known part: the implication is a known statement at the parent
 ///    scope, exactly or through the parent's complete classes
 ///    (`compactKnownUpToEquality`) — the subproof can add nothing.
+///    This is the one retirement of a goal-driven subproof: a composed
+///    implication publishes its compact
+///    (`UnaryIntegrationProcessor::publishSubproofCompact`), and the
+///    goal uses the compact directly. Otherwise a goal-driven subproof
+///    follows its goal's lifecycle: disproof cleanup relies on each
+///    goal owning its own copy, so steps 2 and 3 skip it.
 /// 2. Refuted: outside a primed contradiction block, the negated
 ///    payload is known at the parent scope or an ancestor, literally
 ///    or through the parent's complete classes
@@ -402,16 +395,18 @@ void ImplicationSubproofs::retireSettledImplicationSubproofs(Memory& body) {
         return false;
     };
 
-    struct Candidate { NameId scope; NameId parent; StrSpan payload; StrSpan parentName; StrSpan canonical; };
+    struct Candidate { NameId scope; NameId parent; StrSpan payload; StrSpan parentName; StrSpan canonical; bool goalDriven; };
     DirtyState dirty = DirtyState::Clean;
     PagedVector<Candidate> open(&gArena, &dirty);
     for (int32_t id = 1; id <= keyN; ++id) {
         const int64_t key = body.integrationPrepared.decode(id);
         StrSpan payloadView, parentView;
         decodeTemplateKeyView(key, body.templateInterner, body.nameMap, payloadView, parentView);
-        // Bare implication payloads only: goal-driven payloads start with
-        // their goal, and every other prepared template is no subproof.
-        if (!startsWithSpan(payloadView, "(implication", 12)) continue;
+        // Implication payloads only, bare or behind their goal's
+        // `<goal>_subproof_` prefix; every other prepared template is no
+        // subproof.
+        const StrSpan bareView = gl::ScopeSyntax::stripSubproofPrefixView(payloadView);
+        if (!startsWithSpan(bareView, "(implication", 12)) continue;
         const int32_t boundaryLen = static_cast<int32_t>(NameMap::BOUNDARY_LEN);
         const int32_t nameLen = parentView.len + boundaryLen + payloadView.len;
         char* nameBuf = sArena.allocBytes(nameLen);
@@ -424,21 +419,31 @@ void ImplicationSubproofs::retireSettledImplicationSubproofs(Memory& body) {
         const NameId scope = body.nameMap.lookup(StrSpan(nameBuf, nameLen));
         if (scope == 0 || closedOrQueued(scope)) continue;
         const StatementKey sk = Codec<StatementKey>::decode(key);
-        const ScratchString payload = ScratchString::copyFrom(sArena, payloadView.ptr, payloadView.len);
+        const ScratchString payload = ScratchString::copyFrom(sArena, bareView.ptr, bareView.len);
         const ScratchString parentName = ScratchString::copyFrom(sArena, parentView.ptr, parentView.len);
-        open.push_back(Candidate{ scope, sk.validity, StrSpan(payload), StrSpan(parentName), StrSpan() });
+        open.push_back(Candidate{ scope, sk.validity, StrSpan(payload), StrSpan(parentName), StrSpan(),
+                                  bareView.len != payloadView.len });
     }
     if (open.empty()) { gArena.popTo(gMark); return; }
 
+    // 0. Settled goals: no goal of the block is left, every candidate goes.
     // 1. Known part: the implication is already known at the parent scope.
     // 2. Refuted: its negation is known at the parent or an ancestor.
+    // A goal-driven subproof otherwise follows its goal: step 1 only.
+    const bool settled = ownGoalsSettled(body);
     PagedVector<int32_t> alive(&gArena, &dirty);
     for (int32_t i = 0; i < open.size(); ++i) {
         const Candidate& c = open[i];
+        if (settled) {
+            RT_SCOPE_HERE("RETIRE_SETTLED_GOALS_SUBPROOF");
+            body.pendingWipeScopes.mint(c.scope);
+            continue;
+        }
         if (equivalenceQueries.compactKnownUpToEquality(c.payload, c.parentName, body)) {
             body.pendingWipeScopes.mint(c.scope);
             continue;
         }
+        if (c.goalDriven) continue;
         if (!body.primedForContradiction) {
             ScratchScope negationScope(sArena);
             const StrSpan negation = gl::DefinitionExpansion::negateScratch(sArena, c.payload);
@@ -494,6 +499,32 @@ void ImplicationSubproofs::retireSettledImplicationSubproofs(Memory& body) {
         start = end;
     }
     gArena.popTo(gMark);
+}
+
+/// @brief Whether a block's own goals are all proved: a goal was once
+///        registered at its `main` scope and none is left there.
+///
+/// @details
+/// Such a block stays alive only as the ancestor of active blocks, and
+/// its descendants receive its `main` facts alone (I-26). An implication
+/// subproof there serves no goal of the block: `openImplicationSubproof`
+/// refuses to open one, and `retireSettledImplicationSubproofs` retires
+/// the open ones (D-792). A block whose `main`
+/// never held a goal (a premise block, the anchor block) is never
+/// settled, and neither is a primed contradiction block, whose goal is
+/// the contradiction itself. The survey counts `main` goals with
+/// `ScopeLifecycle::mainGoalCount` (the I-48 survey); the goal registry
+/// lives in the persistent pool, so no residency door is needed (I-108).
+///
+/// @param body The block to examine.
+/// @return True when `body.hadMainGoal` is set, `body` is not primed for
+///         contradiction and no goal is left at its `main` scope.
+/// @see Memory::hadMainGoal — set by the goal door;
+///      ScopeLifecycle::mainGoalCount; retireSettledImplicationSubproofs;
+///      openImplicationSubproof.
+bool ImplicationSubproofs::ownGoalsSettled(const Memory& body) {
+    return body.hadMainGoal && !body.primedForContradiction
+        && ScopeLifecycle::mainGoalCount(body) == 0;
 }
 
 /// @brief Queue the reductio scope of every closed or queued bare implication

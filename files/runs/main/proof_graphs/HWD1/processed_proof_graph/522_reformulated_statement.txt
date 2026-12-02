@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,a,f,g](appendToSequence[n,a,f,g])(existence21[n,a,f,g])))	main	reformulated from	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,ã,f̃,g̃](appendToSequence[ñ,ã,f̃,g̃])(>[h̃](appendToSequence[ñ,ã,f̃,h̃])(=[g̃,h̃]))))	main

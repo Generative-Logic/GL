@@ -1,0 +1,6 @@
+(strictOrder[N,+,n,m])	main	implication	(>[](preorder[N,+,n,m])(>[]!(=[n,m])(strictOrder[N,+,n,m])))	main	!(=[n,m])	main	(preorder[N,+,n,m])	main
+(>[](preorder[N,+,n,m])(>[]!(=[n,m])(strictOrder[N,+,n,m])))	main	expansion	(implication6109[N,+,n,m])	main
+(implication6109[N,+,n,m])	main	reformulation for integration and	(&(preorder[N,+,n,m])!(=[n,m]))_integration_goal	main
+(&(preorder[N,+,n,m])!(=[n,m]))_integration_goal	main	expansion for integration	(strictOrder[N,+,n,m])_integration_goal	main
+(preorder[N,+,n,m])	main	task formulation
+!(=[n,m])	main	task formulation

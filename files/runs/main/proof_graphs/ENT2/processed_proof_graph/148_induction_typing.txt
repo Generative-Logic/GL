@@ -1,0 +1,5 @@
+(in[m,N])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,m]))(implication43[N,+,i0,m,X]))(in[i0,N]))(in[m,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,m]))(implication43[N,+,i0,m,X]))(in[i0,N]))(in[m,N]))	main	expansion	(interval[N,+,i0,m,X])	main
+(interval[N,+,i0,m,X])	main	disintegration	!(>[X](interval[N,+,i0,m,X])!(existence2[X,N,i0,id,m,p,s,+]))	main
+!(>[X](interval[N,+,i0,m,X])!(existence2[X,N,i0,id,m,p,s,+]))	main	expansion	(fold[N,s,+,+,id,i0,m,p])	main
+(fold[N,s,+,+,id,i0,m,p])	main	task formulation

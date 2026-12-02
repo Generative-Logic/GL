@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -43,7 +26,9 @@
 #include "canonical_use_index.hpp"
 #include "unary_composition_store.hpp"
 #include "contradiction_fact_index.hpp"
+#include "join_rule_store.hpp"
 
+#include <cassert>
 #include <cstdint>
 
 namespace gl {
@@ -242,14 +227,13 @@ namespace gl {
             EquivalenceClassesRunStarts = 48,
             EquivalenceClassesBlobStarts = 49,
             EquivalenceClassesBlobPool = 50,
-            // Tags 51..450 belong to the four HashMemory instances (overall
-            // 51.., local 151.., localHashMemoryDelta 251.., workingMemory
-            // 351.., 100-tag blocks). They are now LbMemory members
-            // (D-147); visitContainers enumerates each at its
-            // base via HashMemory::visitContainers (bases in hash_memory.hpp), so
-            // the deload reaches them through the one enumeration -- no extra
-            // columns. A new LbMemory container must NOT take a tag in that
-            // range; the next free LbMemory tag (after Batch 5 below) is 455.
+            // Tags 51..150 belong to the overall HashMemory (a 100-tag block,
+            // an LbMemory member, D-147);
+            // visitContainers enumerates it at its base via
+            // HashMemory::visitContainers (base in hash_memory.hpp), so the
+            // deload reaches it through the one enumeration -- no extra
+            // columns. Tags 151..450 are retired and must not be reassigned.
+            // A new LbMemory container must NOT take a tag in 51..450.
             // Batch 5: exprOriginMap (packed (expressionId, validityId) int64 ->
             // the key's run of IdOrigin history lines, each line one canonical
             // blob via Codec<IdOrigin>) on the cold BLOB map. FOUR tags (POD key +
@@ -385,10 +369,6 @@ namespace gl {
             // assumptions are disintegrated with force_ witnesses
             // (D-527): dischargeable side table.
             ForcedOrCohorts = 907,
-            // Statements a forced disintegration produced, and those a parent
-            // shipped with the from-premise mail flag
-            // (D-522): dischargeable side table.
-            ForcedProducts = 908,
             // Open negated-compound contradiction scopes the demand drain
             // serves, with their bootstrap state
             // (D-560): dischargeable side table.
@@ -426,6 +406,67 @@ namespace gl {
             // only (D-588): dischargeable side
             // table.
             ExperimentOrCohorts = 922,
+            // Marked premise groups filed from integration keys at uniquely
+            // definable positions, and the groups whose parked existences
+            // were woken (D-740): dischargeable side
+            // tables.
+            MarkedPremiseGroups = 923,
+            MarkedPremiseGroupsWoken = 924,
+            // Tags 925 and 926 are retired and must not be reassigned.
+            // The witnesses forced bracket heads minted and the forced
+            // bracket heads (D-881): dischargeable side
+            // tables.
+            BracketWitnesses = 927,
+            BracketForcedHeads = 928,
+            // The brackets opened, one per bracket
+            // (D-881): a dischargeable side table.
+            BracketsOpened = 929,
+            // The original integration goal each integration rule serves
+            // (D-777): a dischargeable side table.
+            IntegrationRuleGoalsKeys = 930,
+            IntegrationRuleGoalsValues = 931,
+            // The join engine's rule store: rule records, premise atoms, rule
+            // data bytes and the owner map (JoinRuleStore). Filled only in a
+            // batch that runs the join engine; survives discharge like the
+            // overall hash memory.
+            JoinRules = 932,
+            JoinAtoms = 933,
+            JoinRuleData = 934,
+            JoinOwnerKeys = 935,
+            JoinOwnerValues = 936,
+            // The statement keys of the rows the block's last shared-fact
+            // intake read, sorted (SharedFactIntake::run). Dischargeable.
+            SharedIntakeRowKeys = 937,
+            // The catch gate rules of induction step blocks and the
+            // permissions they fired (D-880):
+            // dischargeable side tables.
+            CatchGateKeysKeys = 938,
+            CatchGateKeysRunStarts = 939,
+            CatchGateKeysValues = 940,
+            CatchPermissionsKeys = 941,
+            CatchPermissionsRunStarts = 942,
+            CatchPermissionsValues = 943,
+            // The inner witnesses of compound operators' integrations
+            // (D-886): a dischargeable side table.
+            CompoundInternalWitnesses = 944,
+            // The goal shots fired in the block, rerun when new rules become
+            // visible (D-892): a dischargeable side table.
+            GoalShots = 945,
+            // The premise patterns of the local and of the new local rule
+            // pool (localPremisePatterns, localDeltaPremisePatterns): five
+            // facets each, the key lengths and bytes, then the owner run's
+            // run starts, blob starts and blob pool. They survive discharge
+            // like the overall HashMemory's band.
+            LocalPremisePatternsLengths = 946,
+            LocalPremisePatternsBytes = 947,
+            LocalPremisePatternsRunStarts = 948,
+            LocalPremisePatternsBlobStarts = 949,
+            LocalPremisePatternsBlobPool = 950,
+            LocalDeltaPremisePatternsLengths = 951,
+            LocalDeltaPremisePatternsBytes = 952,
+            LocalDeltaPremisePatternsRunStarts = 953,
+            LocalDeltaPremisePatternsBlobStarts = 954,
+            LocalDeltaPremisePatternsBlobPool = 955,
             // Append new tags here - never renumber, reorder, or reuse.
             // Tags 4..18 survive discharge (survivesDischarge): the cold STRING
             // tags (4..17) plus the NameMap validity-node forest (18). Tag 28
@@ -522,9 +563,18 @@ namespace gl {
               exprOriginMapBlobPool(&exprOriginMap.inner()),
               sharedNativeKeys(&manager, &dirty),
               overallHashMemory(&manager, &dirty),
-              localHashMemory(&manager, &dirty),
-              localHashMemoryDelta(&manager, &dirty),
-              workingMemory(&manager, &dirty),
+              localPremisePatterns(&manager, &dirty),
+              localPremisePatternsLengths(&localPremisePatterns.inner()),
+              localPremisePatternsBytes(&localPremisePatterns.inner()),
+              localPremisePatternsRunStarts(&localPremisePatterns.inner()),
+              localPremisePatternsBlobStarts(&localPremisePatterns.inner()),
+              localPremisePatternsBlobPool(&localPremisePatterns.inner()),
+              localDeltaPremisePatterns(&manager, &dirty),
+              localDeltaPremisePatternsLengths(&localDeltaPremisePatterns.inner()),
+              localDeltaPremisePatternsBytes(&localDeltaPremisePatterns.inner()),
+              localDeltaPremisePatternsRunStarts(&localDeltaPremisePatterns.inner()),
+              localDeltaPremisePatternsBlobStarts(&localDeltaPremisePatterns.inner()),
+              localDeltaPremisePatternsBlobPool(&localDeltaPremisePatterns.inner()),
               sameInternalMail(&manager, &dirty),
               nextInternalMail(&manager, &dirty),
               changedClassesThisStep(&manager, &dirty),
@@ -561,9 +611,17 @@ namespace gl {
             manager.enableSubPages();
             originStrings.keyStore().bindPrefixes(originPrefixes);
             overallHashMemory.bindSharedBytes(sharedNativeKeys);
-            localHashMemory.bindSharedBytes(sharedNativeKeys);
-            localHashMemoryDelta.bindSharedBytes(sharedNativeKeys);
-            workingMemory.bindSharedBytes(sharedNativeKeys);
+            // The local and new local premise patterns share the native key
+            // payload exactly as the overall memory's premise patterns do.
+            localPremisePatterns.inner().keyStore().bindSharedBytes(sharedNativeKeys);
+            localPremisePatterns.inner().bindSharedBlobBytes(sharedNativeKeys, true);
+            localDeltaPremisePatterns.inner().keyStore().bindSharedBytes(sharedNativeKeys);
+            localDeltaPremisePatterns.inner().bindSharedBlobBytes(sharedNativeKeys, true);
+            // The overall memory names the block's join rule store and the
+            // pool of all rules there, so emptying and releasing it reach the
+            // join records.
+            overallHashMemory.joinRules = &joinRules;
+            overallHashMemory.joinPool = JoinRuleStore::kPoolAll;
             // The stores whose key bytes recur across logic blocks hold
             // references into the process-wide batch byte dictionary.
             forEachBatchSharedStore([](BytesKeyStore& store) { store.enableBatchSharing(); });
@@ -651,20 +709,24 @@ namespace gl {
         ///        in this object instead of a spilled pool block.
         ///
         /// @details
-        /// A logic block's `Memory` shell takes one `LbStore` slot of an
-        /// LB-pool block with room to spare; `pageTableDirect_` and
-        /// `pageBlockDirect_` use that room, so the directories of a logic
-        /// block with up to this many pages need no pool block of their own.
-        /// Sized so the shell still fits one 256 KiB LB-pool block with about
-        /// 12 KiB spare; `LbStore` asserts if `Memory` outgrows the block, and
+        /// A logic block's `Memory` shell takes one `LbStore` slot;
+        /// `pageTableDirect_` and `pageBlockDirect_` are part of it, so the
+        /// directories of a logic block with up to this many pages (4 MiB of
+        /// pages at the 2 KiB page) need no pool block of their own; a larger
+        /// block spills its directory into pool blocks (`PtrDirectory`).
+        /// Sized so three shells fit one 512 KiB LB-pool block
+        /// (`ProverParameters::static_lb_block_bytes`): a grid of thousands
+        /// of small blocks pays for every shell byte, and the shell is never
+        /// deloaded. A shell that no longer fits three to a block is caught
+        /// by the unit test `static_memory.three_block_shells_fit_one_lb_pool_block`;
         /// these capacities are then the ones to shrink. The arrays are
         /// declared before `manager` so they outlive its directories, and are
         /// never read past the directory's size, so they are not initialized.
-        static constexpr int32_t kPageTableDirectEntries = 12288;
+        static constexpr int32_t kPageTableDirectEntries = 2048;
 
         /// @brief Direct entries of the arena's carved-block list (see
-        ///        `kPageTableDirectEntries`).
-        static constexpr int32_t kPageBlockDirectEntries = 512;
+        ///        `kPageTableDirectEntries`): 32 MiB of page blocks.
+        static constexpr int32_t kPageBlockDirectEntries = 128;
 
         char* pageTableDirect_[kPageTableDirectEntries];
         char* pageBlockDirect_[kPageBlockDirectEntries];
@@ -813,20 +875,91 @@ namespace gl {
         TypedColdBlobMap<int64_t, IdOrigin>::RunStartsView exprOriginMapRunStarts;
         TypedColdBlobMap<int64_t, IdOrigin>::BlobStartsView exprOriginMapBlobStarts;
         TypedColdBlobMap<int64_t, IdOrigin>::BlobPoolView exprOriginMapBlobPool;
-        // The four HashMemory instances (D-147): the per-LB
-        // hash-inference engine, folded in as members. Declared AFTER manager so
-        // they destruct before the arena their cold containers ride — the natural
-        // order that retired Memory's ~Memory releaseAllCold safeguard. Two
-        // persistent (overall / local) + two transient (localHashMemoryDelta /
-        // workingMemory, emptied per burst by resetToFresh). visitContainers
-        // enumerates each at bases 51 / 151 / 251 / 351; all survive discharge.
+        // The overall HashMemory (D-147): the per-LB
+        // rule, admission and rejected-source columns, folded in as a member.
+        // Declared AFTER manager so it destructs before the arena its cold
+        // containers ride — the natural order that retired Memory's ~Memory
+        // releaseAllCold safeguard. visitContainers enumerates it at base 51;
+        // it survives discharge.
         // Derived immutable payload owner. Canonical streams remain per map;
         // clients destruct first and raw eviction preserves all shared pages.
         SharedBytePool sharedNativeKeys;
         HashMemory overallHashMemory;
-        HashMemory localHashMemory;
-        HashMemory localHashMemoryDelta;
-        HashMemory workingMemory;
+        // The premise patterns of the rules in the local and in the new local
+        // pool of the join rule store (JoinRuleStore::kPoolLocal,
+        // kPoolNewLocal): the owner-run map of overallHashMemory.premisePatterns,
+        // written by the same install, removal and scope-wipe doors for the
+        // rules of those pools and read by the request statement filter
+        // (premisePatternAdmits) after the overall memory's. Bound to
+        // sharedNativeKeys like it. The new local index is emptied with its
+        // pool every burst. Five facets each at tags 946..950 / 951..955;
+        // both survive discharge.
+        PremisePatternMap localPremisePatterns;
+        PremisePatternMap::LengthsView localPremisePatternsLengths;
+        PremisePatternMap::BytesView localPremisePatternsBytes;
+        PremisePatternMap::RunStartsView localPremisePatternsRunStarts;
+        PremisePatternMap::BlobStartsView localPremisePatternsBlobStarts;
+        PremisePatternMap::BlobPoolView localPremisePatternsBlobPool;
+        PremisePatternMap localDeltaPremisePatterns;
+        PremisePatternMap::LengthsView localDeltaPremisePatternsLengths;
+        PremisePatternMap::BytesView localDeltaPremisePatternsBytes;
+        PremisePatternMap::RunStartsView localDeltaPremisePatternsRunStarts;
+        PremisePatternMap::BlobStartsView localDeltaPremisePatternsBlobStarts;
+        PremisePatternMap::BlobPoolView localDeltaPremisePatternsBlobPool;
+        // Raised by a rule removal from the local / new local pool, consumed
+        // by the owner-less sweep of that pool's premise patterns
+        // (HashRuleIndex::eraseOwnerlessPremisePatterns), as
+        // overallHashMemory.ownerlessPending is for the pool of all rules.
+        // Transient bookkeeping, never deloaded.
+        bool localPremisePatternsOwnerlessPending = false;
+        bool localDeltaPremisePatternsOwnerlessPending = false;
+
+        /// @brief The premise-pattern index of one rule pool of the block.
+        ///
+        /// @details
+        /// The pool of all rules keeps its premise patterns in the overall
+        /// memory (`overallHashMemory.premisePatterns`), the local pool in
+        /// `localPremisePatterns`, the new local pool in
+        /// `localDeltaPremisePatterns`. The mailed pool keeps none: every
+        /// rule it receives enters the pool of all rules in the same install,
+        /// which records the rule's premise patterns there.
+        ///
+        /// @param pool One pool bit: `JoinRuleStore::kPoolAll`, `kPoolLocal`
+        ///             or `kPoolNewLocal` (asserted).
+        /// @return The pool's premise-pattern index.
+        /// @see premisePatternsOwnerlessPending,
+        ///      HashRuleInstaller::addToHashMemory.
+        PremisePatternMap& premisePatternsOfPool(int32_t pool) {
+            assert((pool == JoinRuleStore::kPoolAll || pool == JoinRuleStore::kPoolLocal
+                    || pool == JoinRuleStore::kPoolNewLocal)
+                && "LbMemory::premisePatternsOfPool: one pool bit of a pool with premise patterns");
+            if (pool == JoinRuleStore::kPoolAll) return overallHashMemory.premisePatterns;
+            return pool == JoinRuleStore::kPoolLocal ? localPremisePatterns
+                                                     : localDeltaPremisePatterns;
+        }
+
+        /// @brief The owner-less flag of one rule pool's premise-pattern
+        ///        index.
+        ///
+        /// @details
+        /// A rule removal from the pool raises it; the pool's owner-less
+        /// sweep consumes it. The pool of all rules shares the overall
+        /// memory's flag (`overallHashMemory.ownerlessPending`), which also
+        /// covers its originals chains.
+        ///
+        /// @param pool One pool bit: `JoinRuleStore::kPoolAll`, `kPoolLocal`
+        ///             or `kPoolNewLocal` (asserted).
+        /// @return The pool's flag.
+        /// @see premisePatternsOfPool,
+        ///      HashRuleIndex::eraseOwnerlessPremisePatterns.
+        bool& premisePatternsOwnerlessPending(int32_t pool) {
+            assert((pool == JoinRuleStore::kPoolAll || pool == JoinRuleStore::kPoolLocal
+                    || pool == JoinRuleStore::kPoolNewLocal)
+                && "LbMemory::premisePatternsOwnerlessPending: one pool bit of a pool with premise patterns");
+            if (pool == JoinRuleStore::kPoolAll) return overallHashMemory.ownerlessPending;
+            return pool == JoinRuleStore::kPoolLocal ? localPremisePatternsOwnerlessPending
+                                                     : localDeltaPremisePatternsOwnerlessPending;
+        }
         // The two internal-mail channels on the cold deloadable path
         // (I-102). Declared after manager so they
         // destruct before the arena their columns ride. Spliced into
@@ -973,24 +1106,17 @@ namespace gl {
                   equivalenceClassesMapBlobStarts);
             visit(ContainerTag::EquivalenceClassesBlobPool,
                   equivalenceClassesMapBlobPool);
-            // The four HashMemory instances (D-147): enumerate
-            // each at its reserved 100-tag base (51 / 151 / 251 / 351), bridging
-            // HashMemory's uint32 base+offset tag into a ContainerTag so the
-            // deload directory records 51..450 exactly as the former extra-column
-            // path did (byte-identical on disk).
+            // The overall HashMemory (D-147): enumerate
+            // it at its reserved 100-tag base 51, bridging HashMemory's uint32
+            // base+offset tag into a ContainerTag so the deload directory
+            // records 51..150 exactly as the former extra-column path did.
             auto visitHashMemory = [&visit](uint32_t t, auto& facet) {
                 visit(static_cast<ContainerTag>(t), facet);
             };
             overallHashMemory.visitContainers(kOverallHashMemoryDeloadBase,
                                               visitHashMemory);
-            localHashMemory.visitContainers(kLocalHashMemoryDeloadBase,
-                                            visitHashMemory);
-            localHashMemoryDelta.visitContainers(kLocalHashMemoryDeltaDeloadBase,
-                                                 visitHashMemory);
-            workingMemory.visitContainers(kWorkingMemoryDeloadBase,
-                                          visitHashMemory);
             // Batch 5: exprOriginMap (tags 451..454) — after the HashMemory band
-            // (51..450) so the enumeration stays ascending.
+            // so the enumeration stays ascending.
             visit(ContainerTag::ExprOriginKeys, exprOriginMapKeys);
             visit(ContainerTag::ExprOriginRunStarts, exprOriginMapRunStarts);
             visit(ContainerTag::ExprOriginBlobStarts, exprOriginMapBlobStarts);
@@ -1075,11 +1201,17 @@ namespace gl {
             visit(ContainerTag::InductionSettledRoots, inductionSettledRootsKeys);
             visit(ContainerTag::PendingUnconditionalOrdis, pendingUnconditionalOrdisKeys);
             visit(ContainerTag::ForcedOrCohorts, forcedOrCohortsKeys);
-            visit(ContainerTag::ForcedProducts, forcedProductsKeys);
             visit(ContainerTag::ContradictionScopesKeys, contradictionScopesKeys);
             visit(ContainerTag::ContradictionScopesValues, contradictionScopesValues);
             visit(ContainerTag::HypothesisOrCohorts, hypothesisOrCohortsKeys);
             visit(ContainerTag::GoalDemandInstalls, goalDemandInstallsKeys);
+            visit(ContainerTag::GoalShots, goalShotsKeys);
+            visit(ContainerTag::CatchGateKeysKeys, catchGateKeysKeys);
+            visit(ContainerTag::CatchGateKeysRunStarts, catchGateKeysRunStarts);
+            visit(ContainerTag::CatchGateKeysValues, catchGateKeysValues);
+            visit(ContainerTag::CatchPermissionsKeys, catchPermissionsKeys);
+            visit(ContainerTag::CatchPermissionsRunStarts, catchPermissionsRunStarts);
+            visit(ContainerTag::CatchPermissionsValues, catchPermissionsValues);
             visit(ContainerTag::HypothesisShots, hypothesisShotsKeys);
             visit(ContainerTag::IntScopesKeys, intScopesKeys);
             visit(ContainerTag::IntScopesValues, intScopesValues);
@@ -1088,12 +1220,40 @@ namespace gl {
             visit(ContainerTag::IntScopeFirstFinishKeys, intScopeFirstFinishKeys);
             visit(ContainerTag::IntScopeFirstFinishValues, intScopeFirstFinishValues);
             visit(ContainerTag::SizeMarkers, sizeMarkersKeys);
+            visit(ContainerTag::CompoundInternalWitnesses, compoundInternalWitnessesKeys);
             visit(ContainerTag::OneWayWitnesses, oneWayWitnessesKeys);
             visit(ContainerTag::ExperimentOrCohorts, experimentOrCohortsKeys);
+            visit(ContainerTag::MarkedPremiseGroups, markedPremiseGroupsKeys);
+            visit(ContainerTag::MarkedPremiseGroupsWoken, markedPremiseGroupsWokenKeys);
+            visit(ContainerTag::BracketWitnesses, bracketWitnessesKeys);
+            visit(ContainerTag::BracketForcedHeads, bracketForcedHeadsKeys);
+            visit(ContainerTag::BracketsOpened, bracketsOpenedKeys);
+            visit(ContainerTag::IntegrationRuleGoalsKeys, integrationRuleGoalsKeys);
+            visit(ContainerTag::IntegrationRuleGoalsValues, integrationRuleGoalsValues);
+            visit(ContainerTag::JoinRules, joinRules.rules);
+            visit(ContainerTag::JoinAtoms, joinRules.atoms);
+            visit(ContainerTag::JoinRuleData, joinRules.data);
+            visit(ContainerTag::JoinOwnerKeys, joinRules.lastOfOwnerKeys);
+            visit(ContainerTag::JoinOwnerValues, joinRules.lastOfOwnerValues);
+            visit(ContainerTag::SharedIntakeRowKeys, sharedIntakeRowKeys);
+            visit(ContainerTag::LocalPremisePatternsLengths, localPremisePatternsLengths);
+            visit(ContainerTag::LocalPremisePatternsBytes, localPremisePatternsBytes);
+            visit(ContainerTag::LocalPremisePatternsRunStarts, localPremisePatternsRunStarts);
+            visit(ContainerTag::LocalPremisePatternsBlobStarts, localPremisePatternsBlobStarts);
+            visit(ContainerTag::LocalPremisePatternsBlobPool, localPremisePatternsBlobPool);
+            visit(ContainerTag::LocalDeltaPremisePatternsLengths,
+                  localDeltaPremisePatternsLengths);
+            visit(ContainerTag::LocalDeltaPremisePatternsBytes, localDeltaPremisePatternsBytes);
+            visit(ContainerTag::LocalDeltaPremisePatternsRunStarts,
+                  localDeltaPremisePatternsRunStarts);
+            visit(ContainerTag::LocalDeltaPremisePatternsBlobStarts,
+                  localDeltaPremisePatternsBlobStarts);
+            visit(ContainerTag::LocalDeltaPremisePatternsBlobPool,
+                  localDeltaPremisePatternsBlobPool);
         }
 
-        // Current signed premise eligibility (the only multiplication and
-        // GPU-upload criterion) and completed class coverage.
+        // Current signed premise eligibility (the multiplication criterion)
+        // and completed class coverage.
         ColdHashSet<PodKeyStore<int64_t>> usedAsPremiseCorePairs{ &manager, &dirty };
         ColdHashSet<PodKeyStore<int64_t>>::KeysView usedAsPremiseCorePairsKeys{ &usedAsPremiseCorePairs };
         ColdHashSet<PodKeyStore<int64_t>> appliedPremiseCorePairs{ &manager, &dirty };
@@ -1210,6 +1370,32 @@ namespace gl {
         // (D-574). Dischargeable.
         ColdHashSet<PodKeyStore<int64_t>> goalDemandInstalls{ &manager, &dirty };
         ColdHashSet<PodKeyStore<int64_t>>::KeysView goalDemandInstallsKeys{ &goalDemandInstalls };
+        // Fired goal shots: `packInt32Pair` of the shot's marked expression
+        // (`valueInterner` id) and its firing scope (NameMap id, low half).
+        // `AdmissionMemory::rerunGoalShots` reruns their rule search when the
+        // block's rules or its theorem-store cursor grow; an entry leaves
+        // with its scope (D-892).
+        // Dischargeable.
+        ColdHashSet<PodKeyStore<int64_t>> goalShots{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int64_t>>::KeysView goalShotsKeys{ &goalShots };
+        // Catch gate rules (D-880): the rule-interner
+        // id of each gate rule's identity to the template ids of the bare
+        // keys of the catchers it serves, so a fired permission wakes their
+        // parks. A rule identity is never reused within a block, so an entry
+        // outlives every scope wipe. Dischargeable.
+        TypedColdSetMap<int32_t, int32_t> catchGateKeys{ &manager, &dirty };
+        TypedColdSetMap<int32_t, int32_t>::KeysView catchGateKeysKeys{ &catchGateKeys.inner() };
+        TypedColdSetMap<int32_t, int32_t>::RunStartsView catchGateKeysRunStarts{ &catchGateKeys.inner() };
+        TypedColdSetMap<int32_t, int32_t>::RunValuesView catchGateKeysValues{ &catchGateKeys.inner() };
+        // Catch permissions: `packInt32Pair` of a gate rule's identity id and
+        // the firing scope (NameMap id, low half) to the template ids of the
+        // rule's fired heads (the index and value each shoots). An entry
+        // leaves with its scope (D-880).
+        // Dischargeable.
+        TypedColdSetMap<int64_t, int32_t> catchPermissions{ &manager, &dirty };
+        TypedColdSetMap<int64_t, int32_t>::KeysView catchPermissionsKeys{ &catchPermissions.inner() };
+        TypedColdSetMap<int64_t, int32_t>::RunStartsView catchPermissionsRunStarts{ &catchPermissions.inner() };
+        TypedColdSetMap<int64_t, int32_t>::RunValuesView catchPermissionsValues{ &catchPermissions.inner() };
         // Scopes (NameMap ids) where the induction hypothesis shot: a
         // statement fired by an installed induction hypothesis rule reached
         // the statement door there (`recursionHead`). A commit served by an
@@ -1249,6 +1435,16 @@ namespace gl {
         // Dischargeable.
         ColdHashSet<PodKeyStore<int32_t>> sizeMarkers{ &manager, &dirty };
         ColdHashSet<PodKeyStore<int32_t>>::KeysView sizeMarkersKeys{ &sizeMarkers };
+        // Compound-internal witnesses: the witnesses (`valueInterner` ids) a
+        // route-3 commit wrote into a part of an integration instruction
+        // other than the root's output, the root a compound operator with
+        // its output marked (the product t inside `mac`). The witnesses of
+        // one compound operator's integration share one integration depth,
+        // so a later expansion counts each at its depth minus one
+        // (D-886). A witness name is never reused within
+        // a block, so an entry outlives every scope wipe. Dischargeable.
+        ColdHashSet<PodKeyStore<int32_t>> compoundInternalWitnesses{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int32_t>>::KeysView compoundInternalWitnessesKeys{ &compoundInternalWitnesses };
         // One-way witnesses: the witnesses (NameMap ids) a route-3 commit
         // wrote into an integration instruction. The statement fill never
         // tries one of them, or a name of its class at the deposit scope, as
@@ -1263,14 +1459,67 @@ namespace gl {
         // (D-588). Dischargeable.
         ColdHashSet<PodKeyStore<int32_t>> experimentOrCohorts{ &manager, &dirty };
         ColdHashSet<PodKeyStore<int32_t>>::KeysView experimentOrCohortsKeys{ &experimentOrCohorts };
-        // Statements produced by a forced disintegration, a status-0 seed or a
-        // hypothesis shot (packed NameMap (expression id, scope id)), and the
-        // statements a parent shipped with the from-premise mail flag. The
-        // witness-history check ends its walk at a listed statement
-        // (D-522). Entries leave with their scope.
+        // Marked premise groups (D-740): each entry
+        // is `packInt32Pair(group text id, scope)`, the group text an
+        // `lbStateInterner` text `<trigger>|<marked premises>|<other
+        // premises>` (premises joined by `;`, bare names, `marker` at the
+        // trigger's uniquely definable position) and the scope the NameMap id
+        // of the trigger key's scope. `markedPremiseGroupsWoken` holds the
+        // groups whose parked existences were woken (once; the built-on-demand
+        // rules are offered every burst). Both leave with their scope
+        // (`wipeSubtrees`).
         // Dischargeable.
-        ColdHashSet<PodKeyStore<int64_t>> forcedProducts{ &manager, &dirty };
-        ColdHashSet<PodKeyStore<int64_t>>::KeysView forcedProductsKeys{ &forcedProducts };
+        ColdHashSet<PodKeyStore<int64_t>> markedPremiseGroups{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int64_t>>::KeysView markedPremiseGroupsKeys{ &markedPremiseGroups };
+        ColdHashSet<PodKeyStore<int64_t>> markedPremiseGroupsWoken{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int64_t>>::KeysView markedPremiseGroupsWokenKeys{ &markedPremiseGroupsWoken };
+        // The witnesses forced bracket heads minted
+        // (D-881): the NameMap ids of the forced witnesses
+        // the disintegration of a forced bracket head minted, its products
+        // and sums (`BracketOpeningProcessor::noteBracketWitnesses`). A firing
+        // whose facts hold one is not forced. A witness name is never reused
+        // within a block, so an entry outlives every scope wipe.
+        // Dischargeable.
+        ColdHashSet<PodKeyStore<int32_t>> bracketWitnesses{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int32_t>>::KeysView bracketWitnessesKeys{ &bracketWitnesses };
+        // The forced bracket heads (D-881): each entry is
+        // `packInt32Pair(head id, scope)`, the head's NameMap id as the
+        // firing drain deposits it and the scope the NameMap id of `main`.
+        // The statement door records the witnesses such a head's
+        // disintegration mints in `bracketWitnesses`. Leave with their scope
+        // (`wipeSubtrees`). Dischargeable.
+        ColdHashSet<PodKeyStore<int64_t>> bracketForcedHeads{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int64_t>>::KeysView bracketForcedHeadsKeys{ &bracketForcedHeads };
+        // The brackets opened (D-881): each entry is
+        // `packInt32Pair(bracket text id, scope)`, the bracket text an
+        // `lbStateInterner` text (`bracketText`: the lemma, then its values
+        // with each addition bracket's inputs in byte order) and the scope
+        // the NameMap id of `main`. A firing whose bracket is here is not
+        // forced, so a bracket and its commuted twin are one opening. Leave
+        // with their scope (`wipeSubtrees`). Dischargeable.
+        ColdHashSet<PodKeyStore<int64_t>> bracketsOpened{ &manager, &dirty };
+        ColdHashSet<PodKeyStore<int64_t>>::KeysView bracketsOpenedKeys{ &bracketsOpened };
+        // The original integration goal each integration rule serves
+        // (D-777): key the rule owner
+        // (`packRuleOwner` of the rule text's ruleInterner id and the install
+        // scope's NameMap id), value the goal's `valueInterner` id. Written
+        // when an instruction installs the rule
+        // (`CompactRuleProcessor::installExpandedIntegrationCompact`; a rule
+        // two carriers expand to keeps its first installer's goal), carried
+        // to the canonical rule of a class-merge re-form, erased when the
+        // rule's last carrier leaves (`removeCompactExpansion`) or its scope
+        // closes (`wipeSubtrees`). A marker firing of one of the rule's copies
+        // prepares its missing premise under this goal. Dischargeable.
+        TypedColdMap<int64_t, int32_t> integrationRuleGoals{ &manager, &dirty };
+        TypedColdMap<int64_t, int32_t>::KeysView integrationRuleGoalsKeys{ &integrationRuleGoals.inner() };
+        TypedColdMap<int64_t, int32_t>::ValuesView integrationRuleGoalsValues{ &integrationRuleGoals.inner() };
+        // The join engine's rules of this block: every rule pool in one store
+        // (JoinRuleStore), written by the install doors in every batch.
+        JoinRuleStore joinRules{ &manager, &dirty };
+        // The statement keys (`packStatementKey`) of the rows the block's last
+        // shared-fact intake read, sorted: a row whose key is not among them
+        // is new to the next intake (D-869).
+        PagedVector<int64_t> sharedIntakeRowKeys{ &manager, &dirty };
         // Contradiction-scope demand (D-560): every
         // open `contradiction_` scope a negated compound's reductio pushed
         // (`prepareNegatedCompoundContradiction`), keyed by its scope id, with
@@ -1359,24 +1608,17 @@ namespace gl {
                   equivalenceClassesMapBlobStarts);
             visit(ContainerTag::EquivalenceClassesBlobPool,
                   equivalenceClassesMapBlobPool);
-            // The four HashMemory instances (D-147): enumerate
-            // each at its reserved 100-tag base (51 / 151 / 251 / 351), bridging
-            // HashMemory's uint32 base+offset tag into a ContainerTag so the
-            // deload directory records 51..450 exactly as the former extra-column
-            // path did (byte-identical on disk).
+            // The overall HashMemory (D-147): enumerate
+            // it at its reserved 100-tag base 51, bridging HashMemory's uint32
+            // base+offset tag into a ContainerTag so the deload directory
+            // records 51..150 exactly as the former extra-column path did.
             auto visitHashMemory = [&visit](uint32_t t, auto& facet) {
                 visit(static_cast<ContainerTag>(t), facet);
             };
             overallHashMemory.visitContainers(kOverallHashMemoryDeloadBase,
                                               visitHashMemory);
-            localHashMemory.visitContainers(kLocalHashMemoryDeloadBase,
-                                            visitHashMemory);
-            localHashMemoryDelta.visitContainers(kLocalHashMemoryDeltaDeloadBase,
-                                                 visitHashMemory);
-            workingMemory.visitContainers(kWorkingMemoryDeloadBase,
-                                          visitHashMemory);
             // Batch 5: exprOriginMap (tags 451..454) — after the HashMemory band
-            // (51..450) so the enumeration stays ascending.
+            // so the enumeration stays ascending.
             visit(ContainerTag::ExprOriginKeys, exprOriginMapKeys);
             visit(ContainerTag::ExprOriginRunStarts, exprOriginMapRunStarts);
             visit(ContainerTag::ExprOriginBlobStarts, exprOriginMapBlobStarts);
@@ -1461,11 +1703,17 @@ namespace gl {
             visit(ContainerTag::InductionSettledRoots, inductionSettledRootsKeys);
             visit(ContainerTag::PendingUnconditionalOrdis, pendingUnconditionalOrdisKeys);
             visit(ContainerTag::ForcedOrCohorts, forcedOrCohortsKeys);
-            visit(ContainerTag::ForcedProducts, forcedProductsKeys);
             visit(ContainerTag::ContradictionScopesKeys, contradictionScopesKeys);
             visit(ContainerTag::ContradictionScopesValues, contradictionScopesValues);
             visit(ContainerTag::HypothesisOrCohorts, hypothesisOrCohortsKeys);
             visit(ContainerTag::GoalDemandInstalls, goalDemandInstallsKeys);
+            visit(ContainerTag::GoalShots, goalShotsKeys);
+            visit(ContainerTag::CatchGateKeysKeys, catchGateKeysKeys);
+            visit(ContainerTag::CatchGateKeysRunStarts, catchGateKeysRunStarts);
+            visit(ContainerTag::CatchGateKeysValues, catchGateKeysValues);
+            visit(ContainerTag::CatchPermissionsKeys, catchPermissionsKeys);
+            visit(ContainerTag::CatchPermissionsRunStarts, catchPermissionsRunStarts);
+            visit(ContainerTag::CatchPermissionsValues, catchPermissionsValues);
             visit(ContainerTag::HypothesisShots, hypothesisShotsKeys);
             visit(ContainerTag::IntScopesKeys, intScopesKeys);
             visit(ContainerTag::IntScopesValues, intScopesValues);
@@ -1474,8 +1722,36 @@ namespace gl {
             visit(ContainerTag::IntScopeFirstFinishKeys, intScopeFirstFinishKeys);
             visit(ContainerTag::IntScopeFirstFinishValues, intScopeFirstFinishValues);
             visit(ContainerTag::SizeMarkers, sizeMarkersKeys);
+            visit(ContainerTag::CompoundInternalWitnesses, compoundInternalWitnessesKeys);
             visit(ContainerTag::OneWayWitnesses, oneWayWitnessesKeys);
             visit(ContainerTag::ExperimentOrCohorts, experimentOrCohortsKeys);
+            visit(ContainerTag::MarkedPremiseGroups, markedPremiseGroupsKeys);
+            visit(ContainerTag::MarkedPremiseGroupsWoken, markedPremiseGroupsWokenKeys);
+            visit(ContainerTag::BracketWitnesses, bracketWitnessesKeys);
+            visit(ContainerTag::BracketForcedHeads, bracketForcedHeadsKeys);
+            visit(ContainerTag::BracketsOpened, bracketsOpenedKeys);
+            visit(ContainerTag::IntegrationRuleGoalsKeys, integrationRuleGoalsKeys);
+            visit(ContainerTag::IntegrationRuleGoalsValues, integrationRuleGoalsValues);
+            visit(ContainerTag::JoinRules, joinRules.rules);
+            visit(ContainerTag::JoinAtoms, joinRules.atoms);
+            visit(ContainerTag::JoinRuleData, joinRules.data);
+            visit(ContainerTag::JoinOwnerKeys, joinRules.lastOfOwnerKeys);
+            visit(ContainerTag::JoinOwnerValues, joinRules.lastOfOwnerValues);
+            visit(ContainerTag::SharedIntakeRowKeys, sharedIntakeRowKeys);
+            visit(ContainerTag::LocalPremisePatternsLengths, localPremisePatternsLengths);
+            visit(ContainerTag::LocalPremisePatternsBytes, localPremisePatternsBytes);
+            visit(ContainerTag::LocalPremisePatternsRunStarts, localPremisePatternsRunStarts);
+            visit(ContainerTag::LocalPremisePatternsBlobStarts, localPremisePatternsBlobStarts);
+            visit(ContainerTag::LocalPremisePatternsBlobPool, localPremisePatternsBlobPool);
+            visit(ContainerTag::LocalDeltaPremisePatternsLengths,
+                  localDeltaPremisePatternsLengths);
+            visit(ContainerTag::LocalDeltaPremisePatternsBytes, localDeltaPremisePatternsBytes);
+            visit(ContainerTag::LocalDeltaPremisePatternsRunStarts,
+                  localDeltaPremisePatternsRunStarts);
+            visit(ContainerTag::LocalDeltaPremisePatternsBlobStarts,
+                  localDeltaPremisePatternsBlobStarts);
+            visit(ContainerTag::LocalDeltaPremisePatternsBlobPool,
+                  localDeltaPremisePatternsBlobPool);
         }
 
         /// @brief Whether a tag's content survives discharge (rides the
@@ -1498,7 +1774,7 @@ namespace gl {
             return (tag >= ContainerTag::TemplateStringLengths
                     && tag <= ContainerTag::ValidityNodes)
                 || tag == ContainerTag::IntLocalEncodedStatementsSet
-                // The four HashMemory instances (tags 51..450) survive discharge:
+                // The overall HashMemory (tags 51..150) survives discharge:
                 // a discharged LB stays resident with its hash engine intact so
                 // the post-prove chapter export reads its origin history, then the
                 // pending drain dumps the full image — matching the pre-fold
@@ -1506,7 +1782,7 @@ namespace gl {
                 // (D-147).
                 || (static_cast<uint32_t>(tag) >= kOverallHashMemoryDeloadBase
                     && static_cast<uint32_t>(tag)
-                           <= kWorkingMemoryDeloadBase + 99u)
+                           <= kOverallHashMemoryDeloadBase + 99u)
                 // Batch 5: exprOriginMap (tags 451..454) survives discharge — the
                 // post-prove chapter export reads origin history on discharged LBs
                 // (matching the pre-statification heap map, never wiped on teardown,
@@ -1529,7 +1805,15 @@ namespace gl {
                 // commit can reload and publish it.
                 || (static_cast<uint32_t>(tag) >= kMailOutDeloadBase
                     && static_cast<uint32_t>(tag)
-                           <= kMailOutDeloadBase + 49u);
+                           <= kMailOutDeloadBase + 49u)
+                // The join rule store survives discharge like the overall hash
+                // memory it stands beside.
+                || (tag >= ContainerTag::JoinRules
+                    && tag <= ContainerTag::JoinOwnerValues)
+                // The local and new local premise patterns survive discharge
+                // like the overall memory's premise patterns.
+                || (tag >= ContainerTag::LocalPremisePatternsLengths
+                    && tag <= ContainerTag::LocalDeltaPremisePatternsBlobPool);
         }
 
         /// @brief Empty every dischargeable container — the first act of the
@@ -1606,9 +1890,10 @@ namespace gl {
             visit("exprOriginMap", static_cast<int64_t>(peak_snapshot::measure("exprOriginMap", exprOriginMap, [&] { return exprOriginMap.liveBytes(); })));
             visit("sharedNativeKeys", peak_snapshot::measure("sharedNativeKeys", sharedNativeKeys, [&] { return sharedNativeKeys.liveBytes(); }));
             visit("overallHashMemory", static_cast<int64_t>(peak_snapshot::measure("overallHashMemory", overallHashMemory, [&] { return overallHashMemory.liveBytes(); })));
-            visit("localHashMemory", static_cast<int64_t>(peak_snapshot::measure("localHashMemory", localHashMemory, [&] { return localHashMemory.liveBytes(); })));
-            visit("localHashMemoryDelta", static_cast<int64_t>(peak_snapshot::measure("localHashMemoryDelta", localHashMemoryDelta, [&] { return localHashMemoryDelta.liveBytes(); })));
-            visit("workingMemory", static_cast<int64_t>(peak_snapshot::measure("workingMemory", workingMemory, [&] { return workingMemory.liveBytes(); })));
+            visit("localPremisePatterns", static_cast<int64_t>(peak_snapshot::measure("localPremisePatterns", localPremisePatterns, [&] { return localPremisePatterns.liveBytes(); })));
+            visit("localDeltaPremisePatterns", static_cast<int64_t>(peak_snapshot::measure("localDeltaPremisePatterns", localDeltaPremisePatterns, [&] { return localDeltaPremisePatterns.liveBytes(); })));
+            visit("joinRules", static_cast<int64_t>(peak_snapshot::measure("joinRules", joinRules, [&] { return joinRules.liveBytes(); })));
+            visit("sharedIntakeRowKeys", static_cast<int64_t>(peak_snapshot::measure("sharedIntakeRowKeys", sharedIntakeRowKeys, [&] { return sharedIntakeRowKeys.liveBytes(); })));
             visit("sameInternalMail", static_cast<int64_t>(peak_snapshot::measure("sameInternalMail", sameInternalMail, [&] { return sameInternalMail.liveBytes(); })));
             visit("nextInternalMail", static_cast<int64_t>(peak_snapshot::measure("nextInternalMail", nextInternalMail, [&] { return nextInternalMail.liveBytes(); })));
             visit("changedClassesThisStep", static_cast<int64_t>(peak_snapshot::measure("changedClassesThisStep", changedClassesThisStep, [&] { return changedClassesThisStep.liveBytes(); })));
@@ -1635,14 +1920,23 @@ namespace gl {
             visit("forcedOrCohorts", static_cast<int64_t>(peak_snapshot::measure("forcedOrCohorts", forcedOrCohorts, [&] { return forcedOrCohorts.liveBytes(); })));
             visit("hypothesisOrCohorts", static_cast<int64_t>(peak_snapshot::measure("hypothesisOrCohorts", hypothesisOrCohorts, [&] { return hypothesisOrCohorts.liveBytes(); })));
             visit("goalDemandInstalls", static_cast<int64_t>(peak_snapshot::measure("goalDemandInstalls", goalDemandInstalls, [&] { return goalDemandInstalls.liveBytes(); })));
+            visit("goalShots", static_cast<int64_t>(peak_snapshot::measure("goalShots", goalShots, [&] { return goalShots.liveBytes(); })));
+            visit("catchGateKeys", static_cast<int64_t>(peak_snapshot::measure("catchGateKeys", catchGateKeys, [&] { return catchGateKeys.liveBytes(); })));
+            visit("catchPermissions", static_cast<int64_t>(peak_snapshot::measure("catchPermissions", catchPermissions, [&] { return catchPermissions.liveBytes(); })));
             visit("hypothesisShots", static_cast<int64_t>(peak_snapshot::measure("hypothesisShots", hypothesisShots, [&] { return hypothesisShots.liveBytes(); })));
             visit("intScopes", static_cast<int64_t>(peak_snapshot::measure("intScopes", intScopes, [&] { return intScopes.liveBytes(); })
                 + peak_snapshot::measure("intScopeGroups", intScopeGroups, [&] { return intScopeGroups.liveBytes(); })
                 + peak_snapshot::measure("intScopeFirstFinish", intScopeFirstFinish, [&] { return intScopeFirstFinish.liveBytes(); })));
             visit("sizeMarkers", static_cast<int64_t>(peak_snapshot::measure("sizeMarkers", sizeMarkers, [&] { return sizeMarkers.liveBytes(); })));
+            visit("compoundInternalWitnesses", static_cast<int64_t>(peak_snapshot::measure("compoundInternalWitnesses", compoundInternalWitnesses, [&] { return compoundInternalWitnesses.liveBytes(); })));
             visit("oneWayWitnesses", static_cast<int64_t>(peak_snapshot::measure("oneWayWitnesses", oneWayWitnesses, [&] { return oneWayWitnesses.liveBytes(); })));
             visit("experimentOrCohorts", static_cast<int64_t>(peak_snapshot::measure("experimentOrCohorts", experimentOrCohorts, [&] { return experimentOrCohorts.liveBytes(); })));
-            visit("forcedProducts", static_cast<int64_t>(peak_snapshot::measure("forcedProducts", forcedProducts, [&] { return forcedProducts.liveBytes(); })));
+            visit("markedPremiseGroups", static_cast<int64_t>(peak_snapshot::measure("markedPremiseGroups", markedPremiseGroups, [&] { return markedPremiseGroups.liveBytes(); })));
+            visit("markedPremiseGroupsWoken", static_cast<int64_t>(peak_snapshot::measure("markedPremiseGroupsWoken", markedPremiseGroupsWoken, [&] { return markedPremiseGroupsWoken.liveBytes(); })));
+            visit("bracketWitnesses", static_cast<int64_t>(peak_snapshot::measure("bracketWitnesses", bracketWitnesses, [&] { return bracketWitnesses.liveBytes(); })));
+            visit("bracketForcedHeads", static_cast<int64_t>(peak_snapshot::measure("bracketForcedHeads", bracketForcedHeads, [&] { return bracketForcedHeads.liveBytes(); })));
+            visit("bracketsOpened", static_cast<int64_t>(peak_snapshot::measure("bracketsOpened", bracketsOpened, [&] { return bracketsOpened.liveBytes(); })));
+            visit("integrationRuleGoals", static_cast<int64_t>(peak_snapshot::measure("integrationRuleGoals", integrationRuleGoals, [&] { return integrationRuleGoals.liveBytes(); })));
             visit("contradictionScopes", static_cast<int64_t>(peak_snapshot::measure("contradictionScopes", contradictionScopes, [&] { return contradictionScopes.liveBytes(); })));
             visit("contradictionFacts", static_cast<int64_t>(peak_snapshot::measure("contradictionFacts", contradictionFacts, [&] { return contradictionFacts.liveBytes(); })));
         }

@@ -1,32 +1,14 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "goal_processor.hpp"
 namespace gl {
 /// @brief Bind inputs for goal processor.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
-/// @param contradictionTable Borrowed std::vector interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param inductionMemoryBlocks Borrowed std::vector interface or state; must outlive this component.
 /// @param inductionMemoryBlocksMutex Borrowed std::mutex interface or state; must outlive this component.
@@ -42,7 +24,7 @@ namespace gl {
 /// @param scopeLifecycle Borrowed ScopeLifecycle interface or state; must outlive this component.
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-GoalProcessor::GoalProcessor(Canonicalizer& canonicalizer, std::vector<ContradictionItem>& contradictionTable, const CompiledDefinitionRegistry& definitions, std::vector<Memory*>& inductionMemoryBlocks, std::mutex& inductionMemoryBlocksMutex, const ProverParameters& parameters, std::mutex& updateGlobalMutex, std::mutex& updateGlobalSingleChapterMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, BlockKeyReader& blockKeyReader, CaseProcessor& caseProcessor, ImplicationSubproofs& implicationSubproofs, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, StatementMemory& statementMemory) : canonicalizer(canonicalizer), contradictionTable(contradictionTable), definitions(definitions), inductionMemoryBlocks(inductionMemoryBlocks), inductionMemoryBlocksMutex(inductionMemoryBlocksMutex), parameters(parameters), updateGlobalMutex(updateGlobalMutex), updateGlobalSingleChapterMutex(updateGlobalSingleChapterMutex), updateGlobalSingleChapterPages(updateGlobalSingleChapterPages), updateGlobalTuples(updateGlobalTuples), blockKeyReader(blockKeyReader), caseProcessor(caseProcessor), implicationSubproofs(implicationSubproofs), proofHistory(proofHistory), scopeLifecycle(scopeLifecycle), statementMemory(statementMemory) {}
+GoalProcessor::GoalProcessor(Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, std::vector<Memory*>& inductionMemoryBlocks, std::mutex& inductionMemoryBlocksMutex, const ProverParameters& parameters, std::mutex& updateGlobalMutex, std::mutex& updateGlobalSingleChapterMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, BlockKeyReader& blockKeyReader, CaseProcessor& caseProcessor, ImplicationSubproofs& implicationSubproofs, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, StatementMemory& statementMemory) : canonicalizer(canonicalizer), definitions(definitions), inductionMemoryBlocks(inductionMemoryBlocks), inductionMemoryBlocksMutex(inductionMemoryBlocksMutex), parameters(parameters), updateGlobalMutex(updateGlobalMutex), updateGlobalSingleChapterMutex(updateGlobalSingleChapterMutex), updateGlobalSingleChapterPages(updateGlobalSingleChapterPages), updateGlobalTuples(updateGlobalTuples), blockKeyReader(blockKeyReader), caseProcessor(caseProcessor), implicationSubproofs(implicationSubproofs), proofHistory(proofHistory), scopeLifecycle(scopeLifecycle), statementMemory(statementMemory) {}
 
 /// @brief End-of-burst drain of the settled-goal inbox — close the
 ///        MAIN goal a contradiction twin settled: a disproved goal
@@ -95,7 +77,8 @@ GoalProcessor::GoalProcessor(Canonicalizer& canonicalizer, std::vector<Contradic
 ///    marker forms, or a goal-prefixed template) and
 ///    `integrationStartIntMap`;
 /// 4. `exprOriginMap` rows keyed in the wiped subtrees, plus MAIN rows
-///    whose key CONTAINS the goal text — excepting the disproof
+///    whose key CONTAINS the goal text other than as `!goal`
+///    (`containsUnnegatedSpan`) — excepting the disproof
 ///    products `negate(goal)` and the anchor-rooted theorem rows —
 ///    are erased (the maintainer-approved deviation from the
 ///    wipeSubtree I-44 preserve rule — the disproof's own record
@@ -347,7 +330,10 @@ void GoalProcessor::drainDisprovedGoals(Memory& body) {
         // history untouched.)
         // MAIN-keyed rows erase on GOAL-TEXT containment, with the products
         // excepted: the negated fact `gl::DefinitionExpansion::negate(goal)` and the anchor-rooted
-        // theorem rows stay. Rows citing a dead subproof's bare compact but
+        // theorem rows stay, and so does every row in which the goal occurs
+        // only negated, `!goal`: it states what the disproof establishes (the
+        // expansion `(&(p)!(goal))` of a premise is cited by the facts drawn
+        // from it). Rows citing a dead subproof's bare compact but
         // NOT the goal stay too — the same compact text can belong to a
         // CLOSED subproof of another goal (per-goal duplication), whose main
         // statement and history are load-bearing for the chapter walker.
@@ -357,7 +343,7 @@ void GoalProcessor::drainDisprovedGoals(Memory& body) {
             decodeOriginKeyCopy(k, body.originInterner, e, v, sArena);
             if (underWipedRoot(v)) return true;
             if (equalSpans(v, StrSpan("main", 4))
-                && containsSpan(e, seed)
+                && containsUnnegatedSpan(e, seed)
                 && !equalSpans(e, negSeed)
                 && !containsSpan(e, StrSpan("(Anchor", 7)))
                 return true;

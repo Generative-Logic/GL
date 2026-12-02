@@ -1,0 +1,23 @@
+(lcm[N,+,*,i1,a,b,m]) :=
+(&
+	(preorder[N,*,a,m])
+	(&
+		(preorder[N,*,b,m])
+		(&
+			(preorder[N,+,i1,m])
+			(>[c]
+				(in[c,N])
+				(>[]
+					(preorder[N,*,a,c])
+					(>[]
+						(preorder[N,*,b,c])
+						(>[]
+							(preorder[N,+,i1,c])
+							(preorder[N,+,m,c])
+						)
+					)
+				)
+			)
+		)
+	)
+)

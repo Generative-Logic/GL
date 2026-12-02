@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../compiler/compact_expression_syntax.hpp"
 #include "../project_paths.hpp"
@@ -39,9 +22,10 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
+#include "../logical_block/theorem_store.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
 #include "../logical_block/update_global_single_chapter_record.hpp"
 #include "../logical_block/or_implication_refuter.hpp"
@@ -103,6 +87,7 @@
 #include <utility>
 #include <vector>
 namespace gl {
+class BracketOpeningProcessor;
 class DisintegrationProcessor;
 class HashRuleInstaller;
 class RejectedSourceReplay;
@@ -122,8 +107,9 @@ public:
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @param integrationBuilder Borrowed IntegrationInstructionBuilder interface or state; must outlive this component.
 /// @param rejectedSourceReplay Borrowed RejectedSourceReplay (the demand-built rule decision); must outlive this component.
+/// @param bracketOpening Borrowed BracketOpeningProcessor (the bracket-lemma decision); must outlive this component.
 /// @return None; construction binds the supplied references.
-CompactRuleProcessor(Canonicalizer& canonicalizer, const ProverParameters& parameters, DisintegrationProcessor& disintegrationProcessor, HashRuleInstaller& hashRuleInstaller, StatementMemory& statementMemory, IntegrationInstructionBuilder& integrationBuilder, RejectedSourceReplay& rejectedSourceReplay);
+CompactRuleProcessor(Canonicalizer& canonicalizer, const ProverParameters& parameters, DisintegrationProcessor& disintegrationProcessor, HashRuleInstaller& hashRuleInstaller, StatementMemory& statementMemory, IntegrationInstructionBuilder& integrationBuilder, RejectedSourceReplay& rejectedSourceReplay, BracketOpeningProcessor& bracketOpening);
 
 public:
 /// @brief Install one filled integration compact at a scope: expand it,
@@ -142,15 +128,21 @@ public:
         /// with history tracked, the compact (`u_`-stripped) takes the row
         /// @p tag citing @p deps and both forms of its rule take an
         /// `expansion` row citing the compact, each also on the mail-out;
-        /// the rule is installed into the overall, local and delta instances
-        /// with justification `integration`, and the carrier index
+        /// the rule is installed into the pool of all rules, the local and
+        /// the new local pool with justification `integration`, and the
+        /// carrier index
         /// records `(compact, validity) → (rule, validity)` with install kind
         /// `Integration`. The compact itself is never a statement and never
-        /// mailed. Single-threaded seam only.
+        /// mailed. A new rule records @p goal as the goal it serves
+        /// (`LbMemory::integrationRuleGoals`,
+        /// D-777). Single-threaded seam only.
         ///
         /// @param mb         The LB.
         /// @param compact    The filled compact in `u_`-prefixed form.
         /// @param validity   The install scope (span stable across the call).
+        /// @param goal       The original integration goal of the instruction
+        ///                   that installs the compact (non-empty, asserted);
+        ///                   span stable across the call.
         /// @param tag        The compact's history tag.
         /// @param deps       The compact's history citations.
         /// @param depN       Their number.
@@ -170,7 +162,7 @@ public:
         /// @invariant 0% heap.
         /// @see expandIntegrationCompactScratch, appendCompactExpansion,
         ///      removeCompactExpansion, expandCanonicalIntegrationCompact.
-bool installIntegrationCompact(Memory& mb, StrSpan compact, StrSpan validity,
+bool installIntegrationCompact(Memory& mb, StrSpan compact, StrSpan validity, StrSpan goal,
                                        OriginTag tag, const OriginDep* deps, int32_t depN,
                                        ScratchArena& arena, StrSpan* premises, int32_t premiseCap,
                                        int32_t& premiseN, StrSpan& head,
@@ -192,6 +184,8 @@ public:
         /// @param mb        The LB.
         /// @param compact   The filled compact in `u_`-prefixed form.
         /// @param validity  The install scope (span stable across the call).
+        /// @param goal      The original integration goal of the installing
+        ///                  instruction, as for `installIntegrationCompact`.
         /// @param tag       The compact's history tag.
         /// @param deps      The compact's history citations.
         /// @param depN      Their number.
@@ -206,7 +200,7 @@ public:
         ///         was already expanded at @p validity.
         /// @invariant 0% heap.
         /// @see installIntegrationCompact.
-bool installExpandedIntegrationCompact(Memory& mb, StrSpan compact, StrSpan validity,
+bool installExpandedIntegrationCompact(Memory& mb, StrSpan compact, StrSpan validity, StrSpan goal,
                                                OriginTag tag, const OriginDep* deps, int32_t depN,
                                                ScratchArena& arena, const StrSpan* premises, int32_t premiseN,
                                                StrSpan head,
@@ -245,6 +239,27 @@ public:
         /// @see installIntegrationCompact, applyEquivalenceClassToCompactImplications,
         ///      expandCanonicalCompact.
 static CarrierKinds carrierKinds(Memory& mb, int64_t carrierKey);
+
+/// @brief The original integration goal the rule of an integration carrier
+        ///        serves (D-777).
+        ///
+        /// @details
+        /// The carrier's one integration record names its rule text and scope
+        /// (`lbStateInterner` ids); the rule owner is `packRuleOwner` of the
+        /// text's `ruleInterner` id and the scope's NameMap id, and its entry
+        /// in `LbMemory::integrationRuleGoals` holds the goal. Every
+        /// integration rule records the goal of the instruction that installed
+        /// it, so the entry is asserted present. Reads only: non-minting
+        /// lookups, record peeks on the per-slot gen-scratch arena (rewound).
+        ///
+        /// @param mb         The LB.
+        /// @param carrierKey The packed key of an integration carrier (one
+        ///                   whose `carrierKinds` reports `integration`,
+        ///                   asserted).
+        /// @return The goal's `valueInterner` id, never 0.
+        /// @see carrierKinds, installExpandedIntegrationCompact,
+        ///      applyEquivalenceClassToCompactImplications.
+static int32_t integrationCarrierGoal(Memory& mb, int64_t carrierKey);
 
 /// @brief `carrierKinds` of the carrier named by text and scope.
         ///
@@ -300,11 +315,13 @@ private:
         /// @param kind     K's install kind, `Integration` or `IntegrationFlat`:
         ///                 K* is installed with the same kind
         ///                 (D-574).
+        /// @param goal     The goal K's rule served: K*'s rule serves it too
+        ///                 (D-777); caller-stable.
         /// @see installCanonicalCompacts, installIntegrationCompact.
 void expandCanonicalIntegrationCompact(Memory& mb, StrSpan kstar, StrSpan carrier,
                                                StrSpan validity,
                                                const CompactCanonPair* pairs, int32_t pairN,
-                                               RuleInstallKind kind);
+                                               RuleInstallKind kind, StrSpan goal);
 
 private:
 /// @brief Record in the carrier index that @p carrier (a statement at
@@ -325,7 +342,7 @@ private:
         /// @param validity  Its scope.
         /// @param implText  The expanded implication text.
         /// @param implScope The expanded implication's scope.
-        /// @param kind      Which instances the install reached.
+        /// @param kind      Which rule pools the install reached.
         /// @see `CompactExpansionRec`, `removeCompactExpansion`.
 static void appendCompactExpansion(Memory& mb, StrSpan carrier, StrSpan validity,
                                            StrSpan implText, StrSpan implScope,
@@ -333,49 +350,45 @@ static void appendCompactExpansion(Memory& mb, StrSpan carrier, StrSpan validity
 
 private:
 /// @brief Remove every rule a carrier was expanded into — from every
-        ///        instance that still holds it — and stage the carrier's index
+        ///        pool that still holds it — and stage the carrier's index
         ///        entry for erasure.
         ///
         /// @details
-        /// Walks the carrier's records: the persistent instances by install
-        /// kind (`overallHashMemory` always, `localHashMemory` for a local
-        /// derivation — both asserted present), the transient pair
-        /// (`localHashMemoryDelta`, `workingMemory`) only when the per-burst
-        /// reset has not yet emptied them of the rule (`onlyIfPresent`); each
+        /// Walks the carrier's records: the persistent pools by install
+        /// kind (all rules always, local for a local derivation — both
+        /// asserted present), the transient pair (new local, mailed) only
+        /// when the per-burst reset has not yet emptied them of the rule
+        /// (`onlyIfPresent`); each
         /// `(text, scope)` pair leaves `expandedImplications` (the dump's
         /// source). An `Integration` record's rule leaves through the
-        /// integration route instead — overall and local, the delta instance
-        /// if still present, justification `integration`; it has no
+        /// integration route instead — all rules and local, the new local
+        /// pool if still present, justification `integration`; it has no
         /// `expandedImplications` pair
         /// (D-503). The carrier key is minted into @p removedCarriers;
         /// `finishCompactRemovals` erases the entries and finishes every
-        /// instance. The decoded text spans alias `lbStateInterner` cold
+        /// rule index. The decoded text spans alias `lbStateInterner` cold
         /// bytes, which nothing on this path mints. Single-threaded seam only.
         ///
         /// @param mb              The LB.
         /// @param carrierKey      The carrier's packed statement key (asserted present).
         /// @param visited         The per-removal visited-entry set (caller-owned arena).
-        /// @param dropSet         The apply's staged LMV drop set.
         /// @param removedCarriers The apply's staged carrier-key erasure set.
         /// @see `appendCompactExpansion`, `removeRuleFromHashMemory`,
         ///      `finishCompactRemovals`.
 void removeCompactExpansion(Memory& mb, int64_t carrierKey,
                                     ColdHashSet<BytesKeyStore>& visited,
-                                    ColdHashSet<PodKeyStore<int64_t>>& dropSet,
                                     ColdHashSet<PodKeyStore<int64_t>>& removedCarriers);
 
 public:
 /// @brief Finish an apply's compact removals: erase the removed
         ///        carriers' index entries in one pass and finish every
-        ///        hash-memory instance (LMV compaction + owner-less erasure).
+        ///        rule index (owner-less erasure).
         ///
         /// @param mb              The LB.
-        /// @param dropSet         The apply's staged LMV drop set.
         /// @param removedCarriers The apply's staged carrier keys.
         /// @param gArena          Per-slot gen-scratch arena.
         /// @see `removeCompactExpansion`, `finishRuleRemovals`.
 static void finishCompactRemovals(Memory& mb,
-                                          const ColdHashSet<PodKeyStore<int64_t>>& dropSet,
                                           const ColdHashSet<PodKeyStore<int64_t>>& removedCarriers,
                                           ScratchArena& gArena);
 
@@ -509,12 +522,13 @@ public:
         /// @param buckets         The per-apply compact index (built here on first use).
         /// @param compactKeys     The per-apply snapshot of compact statement keys.
         /// @param visited         The per-removal visited-entry set.
-        /// @param dropSet         The apply's staged LMV drop set.
         /// @param removedCarriers The apply's staged carrier keys.
         /// @param pendingCompacts Logical carrier keys to install after obsolete removals finish.
         /// @param pendingIntegrationCompacts Integration carrier keys, each with
-        ///        its install kind (`Integration` or `IntegrationFlat`, as a
-        ///        byte), installed after obsolete removals finish.
+        ///        `packInt32Pair(goal, kind)`: the `valueInterner` id of the
+        ///        goal the carrier's rule served (`integrationCarrierGoal`)
+        ///        and its install kind (`Integration` or `IntegrationFlat`),
+        ///        installed after obsolete removals finish.
         /// @param selected Optional complete-class dependency selection.
         /// @return The number of hits (removals + expansions).
         /// @see `installExpandedImplication` (the door-side gate),
@@ -526,10 +540,9 @@ template <class ClassT>
                 RejectedValidityBuckets& buckets,
                 PagedVector<int64_t>& compactKeys,
                 ColdHashSet<BytesKeyStore>& visited,
-                ColdHashSet<PodKeyStore<int64_t>>& dropSet,
                 ColdHashSet<PodKeyStore<int64_t>>& removedCarriers,
                 TypedColdSet<int64_t>& pendingCompacts,
-                TypedColdMap<int64_t, uint8_t>& pendingIntegrationCompacts,
+                TypedColdMap<int64_t, int64_t>& pendingIntegrationCompacts,
             const TypedColdSet<int64_t>* selected = nullptr);
 
 public:
@@ -541,15 +554,16 @@ public:
         /// `expandCanonicalIntegrationCompact` with its recorded install kind.
         /// @param mb Owning block with completed rule removals.
         /// @param pending Coalesced original carrier keys, emptied on completion.
-        /// @param pendingIntegration Integration carrier keys with their install
-        ///        kinds, emptied on completion.
+        /// @param pendingIntegration Integration carrier keys with
+        ///        `packInt32Pair(goal, kind)`, the goal their rule served and
+        ///        their install kind; emptied on completion.
         /// @return Nothing.
-        /// @invariant All hash memories have finished owner-less erasure before entry.
+        /// @invariant All rule indexes have finished owner-less erasure before entry.
 inline void installCanonicalCompacts(Memory& mb,TypedColdSet<int64_t>& pending,
-                                     TypedColdMap<int64_t, uint8_t>& pendingIntegration);
+                                     TypedColdMap<int64_t, int64_t>& pendingIntegration);
 
 public:
-/// @brief Install one expanded implication into the instances its
+/// @brief Install one expanded implication into the rule pools its
         ///        status selects, record it in the two indexes — after the
         ///        canonical gate: a rule whose carrier is a non-canonical
         ///        compact is NOT installed; its canonical form is expanded
@@ -562,13 +576,31 @@ public:
         /// of the non-canonical K is skipped and `expandCanonicalCompact`
         /// installs K*'s rules (if hash memory lacks them) — "only the
         /// canonical form of a compact enters hash memory". Otherwise the
-        /// rule is installed as before: `overallHashMemory` always,
-        /// `workingMemory` for an external-mail carrier (status 3), else
-        /// `localHashMemory` + `localHashMemoryDelta` (D-176); the D-274
+        /// rule is installed as before: into the pool of all rules always,
+        /// the mailed pool for an external-mail carrier (status 3), else the
+        /// local and the new local pool (D-176); the D-274
         /// `expansion` row for a status-3 recovery; the `expandedImplications`
-        /// pair (the dump's source) and the carrier index record. Skipped
+        /// pair (the dump's source) and the carrier index record. A
+        /// demand-built rule (`deferDemandBuiltRule`) gets its history and
+        /// its `expandedImplications` pair but stays out of hash memory; a
+        /// strong step block installs its strong-step copies instead
+        /// (`RejectedSourceReplay::strongStepCopies`), each as written
+        /// (no multiplied copies), with its own pair and a `StrongCopyLocal`
+        /// / `StrongCopyExternal` record under the original's carrier
+        /// (D-628). A bracket lemma (`BracketOpeningProcessor::
+        /// recordBracketLemma`) is installed as an ordinary rule only in a
+        /// block of a direct proof (`BracketOpeningProcessor::
+        /// directProofChain`) and is never a store arrival; every other
+        /// block, the theorem store's included, holds it (its history and its
+        /// pair) without installing it (D-881, D-778).
+        /// Skipped
         /// entirely under `skip_eq_classes` (the incubator batches, no
         /// classes) — the gate, not the install.
+        /// A mailed closed theorem the block's stream store holds
+        /// in shared mode is a store arrival: `addToHashMemory` runs
+        /// under `RuleIndexOp::Kind::Arrival` (per-block effects, no index
+        /// write) and the carrier record is `StoreArrival`; its segment must
+        /// lie in the block's arrival window (D-663).
         ///
         /// @param mb                 The LB.
         /// @param impStr             The expanded implication text (channel span, stable).
@@ -594,8 +626,10 @@ HashRuleInstaller& hashRuleInstaller;
 StatementMemory& statementMemory;
 IntegrationInstructionBuilder& integrationBuilder;
 RejectedSourceReplay& rejectedSourceReplay;
+BracketOpeningProcessor& bracketOpening;
 };
 }
+#include "../logical_block/bracket_opening_processor.hpp"
 #include "../logical_block/disintegration_processor.hpp"
 #include "../inference/hash_rule_installer.hpp"
 #include "../logical_block/statement_memory.hpp"
@@ -620,7 +654,7 @@ namespace gl {
         /// @param validity  Its scope.
         /// @param implText  The expanded implication text.
         /// @param implScope The expanded implication's scope.
-        /// @param kind      Which instances the install reached.
+        /// @param kind      Which rule pools the install reached.
         /// @see `CompactExpansionRec`, `removeCompactExpansion`.
 inline void CompactRuleProcessor::appendCompactExpansion(Memory& mb, StrSpan carrier, StrSpan validity,
                                            StrSpan implText, StrSpan implScope,
@@ -667,35 +701,33 @@ inline void CompactRuleProcessor::appendCompactExpansion(Memory& mb, StrSpan car
         }
 
 /// @brief Remove every rule a carrier was expanded into — from every
-        ///        instance that still holds it — and stage the carrier's index
+        ///        pool that still holds it — and stage the carrier's index
         ///        entry for erasure.
         ///
         /// @details
-        /// Walks the carrier's records: the persistent instances by install
-        /// kind (`overallHashMemory` always, `localHashMemory` for a local
-        /// derivation — both asserted present), the transient pair
-        /// (`localHashMemoryDelta`, `workingMemory`) only when the per-burst
-        /// reset has not yet emptied them of the rule (`onlyIfPresent`); each
+        /// Walks the carrier's records: the persistent pools by install
+        /// kind (all rules always, local for a local derivation — both
+        /// asserted present), the transient pair (new local, mailed) only
+        /// when the per-burst reset has not yet emptied them of the rule
+        /// (`onlyIfPresent`); each
         /// `(text, scope)` pair leaves `expandedImplications` (the dump's
         /// source). An `Integration` record's rule leaves through the
-        /// integration route instead — overall and local, the delta instance
-        /// if still present, justification `integration`; it has no
+        /// integration route instead — all rules and local, the new local
+        /// pool if still present, justification `integration`; it has no
         /// `expandedImplications` pair
         /// (D-503). The carrier key is minted into @p removedCarriers;
         /// `finishCompactRemovals` erases the entries and finishes every
-        /// instance. The decoded text spans alias `lbStateInterner` cold
+        /// rule index. The decoded text spans alias `lbStateInterner` cold
         /// bytes, which nothing on this path mints. Single-threaded seam only.
         ///
         /// @param mb              The LB.
         /// @param carrierKey      The carrier's packed statement key (asserted present).
         /// @param visited         The per-removal visited-entry set (caller-owned arena).
-        /// @param dropSet         The apply's staged LMV drop set.
         /// @param removedCarriers The apply's staged carrier-key erasure set.
         /// @see `appendCompactExpansion`, `removeRuleFromHashMemory`,
         ///      `finishCompactRemovals`.
 inline void CompactRuleProcessor::removeCompactExpansion(Memory& mb, int64_t carrierKey,
                                     ColdHashSet<BytesKeyStore>& visited,
-                                    ColdHashSet<PodKeyStore<int64_t>>& dropSet,
                                     ColdHashSet<PodKeyStore<int64_t>>& removedCarriers) {
             const int32_t id = mb.compactExpansions.lookup(carrierKey);
             assert(id != 0 && "removeCompactExpansion: the carrier has no expansion");
@@ -713,6 +745,10 @@ inline void CompactRuleProcessor::removeCompactExpansion(Memory& mb, int64_t car
                 std::memcpy(&rec.scopeId, bp + 4, 4);
                 rec.kind = static_cast<RuleInstallKind>(static_cast<uint8_t>(bp[8]));
                 gArena.popTo(mark);
+                // A closed compact has no argument a class can change, so a
+                // store arrival's carrier never leaves (D-663).
+                assert(rec.kind != RuleInstallKind::StoreArrival
+                    && "removeCompactExpansion: a store arrival's carrier is never removed");
                 // The rule leaves only with its last carrier.
                 const int64_t ruleKey = packInt32Pair(rec.implTextId, rec.scopeId);
                 const int32_t cid = mb.expansionCarrierCount.lookup(ruleKey);
@@ -725,29 +761,41 @@ inline void CompactRuleProcessor::removeCompactExpansion(Memory& mb, int64_t car
                 const StrSpan scope = mb.lbStateInterner.decodeView(rec.scopeId);
                 if (isIntegrationInstallKind(rec.kind)) {
                     RT_SCOPE_HERE("RCE_REMOVE_INTEGRATION_RULE");
+                    // The rule's goal leaves with the rule
+                    // (D-777).
+                    const bool goalErased = mb.lbMemory.integrationRuleGoals.erase(
+                        packRuleOwner(mb.ruleInterner.lookup(text), mb.nameMap.lookup(scope)));
+                    assert(goalErased && "removeCompactExpansion: an integration rule without its goal");
+                    (void)goalErased;
                     // The integration route, replayed exactly as installed:
                     // a flat root rule takes its near-miss variants along.
                     const bool flat = rec.kind == RuleInstallKind::IntegrationFlat;
-                    hashRuleInstaller.removeRuleFromHashMemory(mb, mb.overallHashMemory, text, scope,
-                        visited, dropSet, /*onlyIfPresent=*/false, RuleJustification::integration, flat);
-                    hashRuleInstaller.removeRuleFromHashMemory(mb, mb.localHashMemory, text, scope,
-                        visited, dropSet, /*onlyIfPresent=*/false, RuleJustification::integration, flat);
-                    hashRuleInstaller.removeRuleFromHashMemory(mb, mb.localHashMemoryDelta, text, scope,
-                        visited, dropSet, /*onlyIfPresent=*/true, RuleJustification::integration, flat);
+                    hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolAll, text, scope,
+                        visited, /*onlyIfPresent=*/false, RuleJustification::integration, flat);
+                    hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolLocal, text, scope,
+                        visited, /*onlyIfPresent=*/false, RuleJustification::integration, flat);
+                    hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolNewLocal, text,
+                        scope, visited, /*onlyIfPresent=*/true, RuleJustification::integration, flat);
                     continue;
                 }
                 {
                     RT_SCOPE_HERE("RCE_REMOVE_RULES");
-                    hashRuleInstaller.removeRuleFromHashMemory(mb, mb.overallHashMemory, text, scope,
-                                             visited, dropSet);
-                    if (rec.kind == RuleInstallKind::Local) {
-                        hashRuleInstaller.removeRuleFromHashMemory(mb, mb.localHashMemory, text, scope,
-                                                 visited, dropSet);
-                        hashRuleInstaller.removeRuleFromHashMemory(mb, mb.localHashMemoryDelta, text, scope,
-                                                 visited, dropSet, /*onlyIfPresent=*/true);
+                    // A strong-step copy was installed without multiplied
+                    // copies; its removal replays it the same way.
+                    const bool multiply = installKindMultiplies(rec.kind);
+                    const RuleJustification route = RuleJustification::implication;
+                    hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolAll, text, scope,
+                                             visited, false, route, false, multiply);
+                    if (installKindIsLocal(rec.kind)) {
+                        hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolLocal, text,
+                                                 scope, visited, false, route, false, multiply);
+                        hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolNewLocal, text,
+                                                 scope, visited, /*onlyIfPresent=*/true, route, false,
+                                                 multiply);
                     } else {
-                        hashRuleInstaller.removeRuleFromHashMemory(mb, mb.workingMemory, text, scope,
-                                                 visited, dropSet, /*onlyIfPresent=*/true);
+                        hashRuleInstaller.removeRuleFromHashMemory(mb, JoinRuleStore::kPoolMailed, text,
+                                                 scope, visited, /*onlyIfPresent=*/true, route, false,
+                                                 multiply);
                     }
                 }
                 {
@@ -771,15 +819,13 @@ inline void CompactRuleProcessor::removeCompactExpansion(Memory& mb, int64_t car
 
 /// @brief Finish an apply's compact removals: erase the removed
         ///        carriers' index entries in one pass and finish every
-        ///        hash-memory instance (LMV compaction + owner-less erasure).
+        ///        rule index (owner-less erasure).
         ///
         /// @param mb              The LB.
-        /// @param dropSet         The apply's staged LMV drop set.
         /// @param removedCarriers The apply's staged carrier keys.
         /// @param gArena          Per-slot gen-scratch arena.
         /// @see `removeCompactExpansion`, `finishRuleRemovals`.
 inline void CompactRuleProcessor::finishCompactRemovals(Memory& mb,
-                                          const ColdHashSet<PodKeyStore<int64_t>>& dropSet,
                                           const ColdHashSet<PodKeyStore<int64_t>>& removedCarriers,
                                           ScratchArena& gArena) {
             if (removedCarriers.count() > 0) {
@@ -801,10 +847,7 @@ inline void CompactRuleProcessor::finishCompactRemovals(Memory& mb,
                 deferred->pending.resetToFresh();
                 deferred->revived.resetToFresh();
             }
-            gl::HashRuleInstaller::finishRuleRemovals(mb.overallHashMemory, dropSet, gArena);
-            gl::HashRuleInstaller::finishRuleRemovals(mb.localHashMemory, dropSet, gArena);
-            gl::HashRuleInstaller::finishRuleRemovals(mb.localHashMemoryDelta, dropSet, gArena);
-            gl::HashRuleInstaller::finishRuleRemovals(mb.workingMemory, dropSet, gArena);
+            gl::HashRuleInstaller::finishRuleRemovals(mb, gArena);
         }
 
 /// @brief The record kinds of the carrier `(text, validity)`.
@@ -863,6 +906,57 @@ inline CompactRuleProcessor::CarrierKinds CompactRuleProcessor::carrierKinds(Mem
             return carrierKinds(mb, packStatementKey(oid, vid));
         }
 
+/// @brief The original integration goal the rule of an integration carrier
+        ///        serves (D-777).
+        ///
+        /// @details
+        /// The carrier's one integration record names its rule text and scope
+        /// (`lbStateInterner` ids); the rule owner is `packRuleOwner` of the
+        /// text's `ruleInterner` id and the scope's NameMap id, and its entry
+        /// in `LbMemory::integrationRuleGoals` holds the goal. Every
+        /// integration rule records the goal of the instruction that installed
+        /// it, so the entry is asserted present. Reads only: non-minting
+        /// lookups, record peeks on the per-slot gen-scratch arena (rewound).
+        ///
+        /// @param mb         The LB.
+        /// @param carrierKey The packed key of an integration carrier (one
+        ///                   whose `carrierKinds` reports `integration`,
+        ///                   asserted).
+        /// @return The goal's `valueInterner` id, never 0.
+        /// @see carrierKinds, installExpandedIntegrationCompact,
+        ///      applyEquivalenceClassToCompactImplications.
+inline int32_t CompactRuleProcessor::integrationCarrierGoal(Memory& mb, int64_t carrierKey) {
+            const int32_t id = mb.compactExpansions.lookup(carrierKey);
+            assert(id != 0 && "integrationCarrierGoal: the carrier has no expansion");
+            const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+                ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                : genScratchArenas().slotCount() - 1;
+            ScratchArena& gArena = genScratchArenas().forSlot(slot);
+            for (int32_t j = 0; j < mb.compactExpansions.runLen(id); ++j) {
+                const ArenaOffset mark = gArena.cursor();
+                int32_t bl = 0;
+                const char* bp = mb.compactExpansions.peekRecordBytes(id, j, bl, gArena);
+                assert(bl == Codec<CompactExpansionRec>::kBytes
+                    && "integrationCarrierGoal: a carrier record of the wrong size");
+                int32_t implTextId = 0;
+                int32_t scopeId = 0;
+                std::memcpy(&implTextId, bp, 4);
+                std::memcpy(&scopeId, bp + 4, 4);
+                const RuleInstallKind kind = static_cast<RuleInstallKind>(static_cast<uint8_t>(bp[8]));
+                gArena.popTo(mark);
+                if (!isIntegrationInstallKind(kind)) continue;
+                const int32_t ruleId = mb.ruleInterner.lookup(mb.lbStateInterner.decodeView(implTextId));
+                const NameId vid = mb.nameMap.lookup(mb.lbStateInterner.decodeView(scopeId));
+                assert(ruleId != 0 && vid != 0 && "integrationCarrierGoal: an installed rule has minted names");
+                const int32_t* goal = mb.lbMemory.integrationRuleGoals.find(packRuleOwner(ruleId, vid));
+                assert(goal != nullptr && *goal != 0
+                    && "integrationCarrierGoal: an integration rule without its goal");
+                return *goal;
+            }
+            assert(false && "integrationCarrierGoal: the carrier holds no integration record");
+            return 0;
+        }
+
 /// @brief Install one filled integration compact at a scope: expand it,
         ///        install its rule through the integration route and record
         ///        the compact as the rule's carrier
@@ -879,15 +973,21 @@ inline CompactRuleProcessor::CarrierKinds CompactRuleProcessor::carrierKinds(Mem
         /// with history tracked, the compact (`u_`-stripped) takes the row
         /// @p tag citing @p deps and both forms of its rule take an
         /// `expansion` row citing the compact, each also on the mail-out;
-        /// the rule is installed into the overall, local and delta instances
-        /// with justification `integration`, and the carrier index
+        /// the rule is installed into the pool of all rules, the local and
+        /// the new local pool with justification `integration`, and the
+        /// carrier index
         /// records `(compact, validity) → (rule, validity)` with install kind
         /// `Integration`. The compact itself is never a statement and never
-        /// mailed. Single-threaded seam only.
+        /// mailed. A new rule records @p goal as the goal it serves
+        /// (`LbMemory::integrationRuleGoals`,
+        /// D-777). Single-threaded seam only.
         ///
         /// @param mb         The LB.
         /// @param compact    The filled compact in `u_`-prefixed form.
         /// @param validity   The install scope (span stable across the call).
+        /// @param goal       The original integration goal of the instruction
+        ///                   that installs the compact (non-empty, asserted);
+        ///                   span stable across the call.
         /// @param tag        The compact's history tag.
         /// @param deps       The compact's history citations.
         /// @param depN       Their number.
@@ -907,13 +1007,13 @@ inline CompactRuleProcessor::CarrierKinds CompactRuleProcessor::carrierKinds(Mem
         /// @invariant 0% heap.
         /// @see expandIntegrationCompactScratch, appendCompactExpansion,
         ///      removeCompactExpansion, expandCanonicalIntegrationCompact.
-inline bool CompactRuleProcessor::installIntegrationCompact(Memory& mb, StrSpan compact, StrSpan validity,
+inline bool CompactRuleProcessor::installIntegrationCompact(Memory& mb, StrSpan compact, StrSpan validity, StrSpan goal,
                                        OriginTag tag, const OriginDep* deps, int32_t depN,
                                        ScratchArena& arena, StrSpan* premises, int32_t premiseCap,
                                        int32_t& premiseN, StrSpan& head, RuleInstallKind kind) {
             premiseN = integrationBuilder.expandIntegrationCompactScratch(arena, compact, mb,
                 premises, premiseCap, head);
-            return installExpandedIntegrationCompact(mb, compact, validity, tag, deps, depN, arena,
+            return installExpandedIntegrationCompact(mb, compact, validity, goal, tag, deps, depN, arena,
                 premises, premiseN, head, kind);
         }
 
@@ -932,6 +1032,8 @@ inline bool CompactRuleProcessor::installIntegrationCompact(Memory& mb, StrSpan 
         /// @param mb        The LB.
         /// @param compact   The filled compact in `u_`-prefixed form.
         /// @param validity  The install scope (span stable across the call).
+        /// @param goal      The original integration goal of the installing
+        ///                  instruction, as for `installIntegrationCompact`.
         /// @param tag       The compact's history tag.
         /// @param deps      The compact's history citations.
         /// @param depN      Their number.
@@ -945,12 +1047,14 @@ inline bool CompactRuleProcessor::installIntegrationCompact(Memory& mb, StrSpan 
         ///         was already expanded at @p validity.
         /// @invariant 0% heap.
         /// @see installIntegrationCompact.
-inline bool CompactRuleProcessor::installExpandedIntegrationCompact(Memory& mb, StrSpan compact, StrSpan validity,
+inline bool CompactRuleProcessor::installExpandedIntegrationCompact(Memory& mb, StrSpan compact, StrSpan validity, StrSpan goal,
                                        OriginTag tag, const OriginDep* deps, int32_t depN,
                                        ScratchArena& arena, const StrSpan* premises, int32_t premiseN,
                                        StrSpan head, RuleInstallKind kind) {
             assert(isIntegrationInstallKind(kind)
                 && "installExpandedIntegrationCompact: an integration compact installs as an integration kind");
+            assert(goal.len > 0
+                && "installExpandedIntegrationCompact: every integration rule serves an original goal");
             const ScratchString clean = gl::DefinitionExpansion::removeUPrefixScratch(arena, compact);
             if (carrierKinds(mb, StrSpan(clean), validity).integration) return false;
             ScratchString historyS;
@@ -973,24 +1077,30 @@ inline bool CompactRuleProcessor::installExpandedIntegrationCompact(Memory& mb, 
             StrSpan unchangeables[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
             const int32_t unchangeableN = integrationBuilder.collectUnchangeables(head, premises, premiseN,
                 unchangeables, ExecutionParameters::MAX_ADMISSION_REM_ARGS);
-            HashMemory* const targets[3] = {
-                &mb.overallHashMemory, &mb.localHashMemory, &mb.localHashMemoryDelta };
-            for (HashMemory* target : targets) {
-                hashRuleInstaller.addToHashMemory(premises, premiseN,
-                    head,
-                    unchangeables, unchangeableN,
-                    mb,
-                    *target,
-                    nullptr, 0,
-                    StrSpan(hashS),
-                    0, 0, false, 0,
-                    StrSpan("integration", 11),
-                    false,
-                    StrSpan(historyS),
-                    validity, RuleIndexOp{}, nullptr,
-                    kind == RuleInstallKind::IntegrationFlat);
-            }
+            // One build for the three local pools
+            // (D-653).
+            hashRuleInstaller.addToHashMemory(premises, premiseN,
+                head,
+                unchangeables, unchangeableN,
+                mb,
+                JoinRuleStore::kPoolAll | JoinRuleStore::kPoolLocal | JoinRuleStore::kPoolNewLocal,
+                nullptr, 0,
+                StrSpan(hashS),
+                0, 0, false, 0,
+                StrSpan("integration", 11),
+                false,
+                StrSpan(historyS),
+                validity, RuleIndexOp{},
+                kind == RuleInstallKind::IntegrationFlat, false, true);
             appendCompactExpansion(mb, StrSpan(clean), validity, StrSpan(hashS), validity, kind);
+            // The rule serves the original goal of the instruction that
+            // installed it; a rule two carriers expand to keeps its first
+            // installer's goal (D-777).
+            const NameId installVid = mb.nameMap.lookup(validity);
+            assert(installVid != 0 && "installExpandedIntegrationCompact: the install scope is a minted name");
+            const RuleOwner ruleOwner = packRuleOwner(mb.ruleInterner.encode(StrSpan(hashS)), installVid);
+            if (!mb.lbMemory.integrationRuleGoals.contains(ruleOwner))
+                mb.lbMemory.integrationRuleGoals.insert(ruleOwner, mb.valueInterner.encode(goal));
             return true;
         }
 
@@ -1083,11 +1193,13 @@ inline int32_t CompactRuleProcessor::canonicalEqualityDeps(Memory& mb, StrSpan c
         /// @param kind     K's install kind, `Integration` or `IntegrationFlat`:
         ///                 K* is installed with the same kind
         ///                 (D-574).
+        /// @param goal     The goal K's rule served: K*'s rule serves it too
+        ///                 (D-777); caller-stable.
         /// @see installCanonicalCompacts, installIntegrationCompact.
 inline void CompactRuleProcessor::expandCanonicalIntegrationCompact(Memory& mb, StrSpan kstar, StrSpan carrier,
                                                StrSpan validity,
                                                const CompactCanonPair* pairs, int32_t pairN,
-                                               RuleInstallKind kind) {
+                                               RuleInstallKind kind, StrSpan goal) {
             if (carrierKinds(mb, kstar, validity).integration) return;
             const unsigned strSlot = (gl::WorkerContext::coreId() >= 0)
                 ? static_cast<unsigned>(gl::WorkerContext::coreId())
@@ -1095,12 +1207,15 @@ inline void CompactRuleProcessor::expandCanonicalIntegrationCompact(Memory& mb, 
             ScratchArena& strArena = scratchArenas().forSlot(strSlot);
             ScratchScope strScope(strArena);
             OriginDep deps[1 + ExecutionParameters::MAX_ARITY];
-            const int32_t depN = canonicalEqualityDeps(mb, carrier, validity, pairs, pairN, strArena, deps);
+            // The dependencies cite the history rows of the fired pairs; a
+            // block proving without history has none and writes no row.
+            const int32_t depN = parameters.trackHistory
+                ? canonicalEqualityDeps(mb, carrier, validity, pairs, pairN, strArena, deps) : 0;
             const ScratchString kstarU = gl::DefinitionExpansion::prefixArgumentsWithUScratch(strArena, kstar);
             StrSpan premises[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
             int32_t premiseN = 0;
             StrSpan head;
-            const bool installed = installIntegrationCompact(mb, StrSpan(kstarU), validity, OriginTag::equality1,
+            const bool installed = installIntegrationCompact(mb, StrSpan(kstarU), validity, goal, OriginTag::equality1,
                 deps, depN, strArena, premises, ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head,
                 kind);
             assert(installed && "expandCanonicalIntegrationCompact: K* is not expanded here, yet nothing was installed");
@@ -1287,7 +1402,10 @@ inline void CompactRuleProcessor::expandCanonicalCompact(Memory& mb, StrSpan kst
             int32_t depN = 0;
             {
             RT_SCOPE_HERE("CANON_EXPAND_DEPS");
-            depN = canonicalEqualityDeps(mb, carrier, validity, pairs, pairN, strArena, deps);
+            // The dependencies cite the history rows of the fired pairs; a
+            // block proving without history has none and writes no row.
+            if (parameters.trackHistory)
+                depN = canonicalEqualityDeps(mb, carrier, validity, pairs, pairN, strArena, deps);
             } // RT_SCOPE CANON_EXPAND_DEPS
 
             // K*'s own disintegration: the compact's rule(s).
@@ -1391,12 +1509,13 @@ inline void CompactRuleProcessor::expandCanonicalCompact(Memory& mb, StrSpan kst
         /// @param buckets         The per-apply compact index (built here on first use).
         /// @param compactKeys     The per-apply snapshot of compact statement keys.
         /// @param visited         The per-removal visited-entry set.
-        /// @param dropSet         The apply's staged LMV drop set.
         /// @param removedCarriers The apply's staged carrier keys.
         /// @param pendingCompacts Logical carrier keys to install after obsolete removals finish.
         /// @param pendingIntegrationCompacts Integration carrier keys, each with
-        ///        its install kind (`Integration` or `IntegrationFlat`, as a
-        ///        byte), installed after obsolete removals finish.
+        ///        `packInt32Pair(goal, kind)`: the `valueInterner` id of the
+        ///        goal the carrier's rule served (`integrationCarrierGoal`)
+        ///        and its install kind (`Integration` or `IntegrationFlat`),
+        ///        installed after obsolete removals finish.
         /// @param selected Optional complete-class dependency selection.
         /// @return The number of hits (removals + expansions).
         /// @see `installExpandedImplication` (the door-side gate),
@@ -1408,10 +1527,9 @@ inline int32_t CompactRuleProcessor::applyEquivalenceClassToCompactImplications(
                 RejectedValidityBuckets& buckets,
                 PagedVector<int64_t>& compactKeys,
                 ColdHashSet<BytesKeyStore>& visited,
-                ColdHashSet<PodKeyStore<int64_t>>& dropSet,
                 ColdHashSet<PodKeyStore<int64_t>>& removedCarriers,
                 TypedColdSet<int64_t>& pendingCompacts,
-                TypedColdMap<int64_t, uint8_t>& pendingIntegrationCompacts,
+                TypedColdMap<int64_t, int64_t>& pendingIntegrationCompacts,
             const TypedColdSet<int64_t>* selected) {
             if (selected == nullptr && memoryBlock.intEncodedStatements.empty()) return 0;
             const NameId canonId = canonicalizer.chooseCanonicalId(clss, memoryBlock, validityName);
@@ -1522,15 +1640,20 @@ inline int32_t CompactRuleProcessor::applyEquivalenceClassToCompactImplications(
                         strArena, gArena, kstar, pairs, pairN, levelRun, levelN, 256);
                 }
                 if (changed) {
+                    // K* serves the goal K's rule served; it is read before
+                    // the removal erases it (D-777).
+                    const int32_t carrierGoal = kinds.integration ? integrationCarrierGoal(memoryBlock, pk) : 0;
                     if (expandedHere) {
                         RT_SCOPE_HERE("HOOK_REMOVE_EXPANSION");
-                        removeCompactExpansion(memoryBlock, pk, visited, dropSet, removedCarriers);
+                        removeCompactExpansion(memoryBlock, pk, visited, removedCarriers);
                         ++hits;
                     }
                     if (kinds.integration) {
-                        // K* keeps K's install kind: a flat root rule stays flat.
-                        pendingIntegrationCompacts.upsert(pk, static_cast<uint8_t>(kinds.integrationFlat
-                            ? RuleInstallKind::IntegrationFlat : RuleInstallKind::Integration));
+                        // K* keeps K's install kind (a flat root rule stays
+                        // flat) and K's goal.
+                        pendingIntegrationCompacts.upsert(pk, packInt32Pair(carrierGoal,
+                            static_cast<int32_t>(kinds.integrationFlat
+                                ? RuleInstallKind::IntegrationFlat : RuleInstallKind::Integration)));
                     }
                     if (statementCompact) pendingCompacts.mint(pk);
                     ++hits;
@@ -1551,15 +1674,17 @@ inline int32_t CompactRuleProcessor::applyEquivalenceClassToCompactImplications(
         /// `expandCanonicalIntegrationCompact` with its recorded install kind.
         /// @param mb Owning block with completed rule removals.
         /// @param pending Coalesced original carrier keys, emptied on completion.
-        /// @param pendingIntegration Integration carrier keys with their install
-        ///        kinds, emptied on completion.
+        /// @param pendingIntegration Integration carrier keys with
+        ///        `packInt32Pair(goal, kind)`, the goal their rule served and
+        ///        their install kind; emptied on completion.
         /// @return Nothing.
-        /// @invariant All hash memories have finished owner-less erasure before entry.
+        /// @invariant All rule indexes have finished owner-less erasure before entry.
 inline void CompactRuleProcessor::installCanonicalCompacts(Memory& mb,TypedColdSet<int64_t>& pending,
-                                     TypedColdMap<int64_t, uint8_t>& pendingIntegration) {
+                                     TypedColdMap<int64_t, int64_t>& pendingIntegration) {
             if (!pending.empty()) {
-                assert(!mb.overallHashMemory.ownerlessPending && !mb.localHashMemory.ownerlessPending
-                    && !mb.localHashMemoryDelta.ownerlessPending && !mb.workingMemory.ownerlessPending);
+                assert(!mb.overallHashMemory.ownerlessPending
+                    && !mb.lbMemory.localPremisePatternsOwnerlessPending
+                    && !mb.lbMemory.localDeltaPremisePatternsOwnerlessPending);
                 const unsigned slot=gl::WorkerContext::coreId()>=0 ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount()-1;
                 ScratchArena& arena=genScratchArenas().forSlot(slot);
                 ScratchArena& strings=scratchArenas().forSlot(slot);
@@ -1597,8 +1722,9 @@ inline void CompactRuleProcessor::installCanonicalCompacts(Memory& mb,TypedColdS
                 pending.resetToFresh();
             }
             if (pendingIntegration.empty()) return;
-            assert(!mb.overallHashMemory.ownerlessPending && !mb.localHashMemory.ownerlessPending
-                && !mb.localHashMemoryDelta.ownerlessPending && !mb.workingMemory.ownerlessPending);
+            assert(!mb.overallHashMemory.ownerlessPending
+                && !mb.lbMemory.localPremisePatternsOwnerlessPending
+                && !mb.lbMemory.localDeltaPremisePatternsOwnerlessPending);
             const unsigned slot = gl::WorkerContext::coreId() >= 0
                 ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
             ScratchArena& arena = genScratchArenas().forSlot(slot);
@@ -1629,16 +1755,22 @@ inline void CompactRuleProcessor::installCanonicalCompacts(Memory& mb,TypedColdS
                 assert(changed && "installCanonicalCompacts: an integration carrier queued while canonical");
                 (void)changed;
                 RT_SCOPE_HERE("HOOK_EXPAND_CANONICAL_INTEGRATION");
-                const RuleInstallKind kind = static_cast<RuleInstallKind>(pendingIntegration.valueAt(id));
+                const uint64_t reform = static_cast<uint64_t>(pendingIntegration.valueAt(id));
+                const RuleInstallKind kind = static_cast<RuleInstallKind>(static_cast<uint32_t>(reform));
                 assert(isIntegrationInstallKind(kind)
                     && "installCanonicalCompacts: an integration carrier queued with another kind");
+                const int32_t goalId = static_cast<int32_t>(reform >> 32);
+                assert(goalId != 0 && "installCanonicalCompacts: an integration carrier queued without its goal");
+                // Owned copy: the install mints the value interner (I-3).
+                const StrSpan goalView = mb.valueInterner.decodeView(goalId);
+                const ScratchString goal = ScratchString::copyFrom(strings, goalView.ptr, goalView.len);
                 expandCanonicalIntegrationCompact(mb, StrSpan(canonical), StrSpan(carrier), StrSpan(scope),
-                    pairs, pairCount, kind);
+                    pairs, pairCount, kind, StrSpan(goal));
             }
             pendingIntegration.resetToFresh();
         }
 
-/// @brief Install one expanded implication into the instances its
+/// @brief Install one expanded implication into the rule pools its
         ///        status selects, record it in the two indexes — after the
         ///        canonical gate: a rule whose carrier is a non-canonical
         ///        compact is NOT installed; its canonical form is expanded
@@ -1651,13 +1783,31 @@ inline void CompactRuleProcessor::installCanonicalCompacts(Memory& mb,TypedColdS
         /// of the non-canonical K is skipped and `expandCanonicalCompact`
         /// installs K*'s rules (if hash memory lacks them) — "only the
         /// canonical form of a compact enters hash memory". Otherwise the
-        /// rule is installed as before: `overallHashMemory` always,
-        /// `workingMemory` for an external-mail carrier (status 3), else
-        /// `localHashMemory` + `localHashMemoryDelta` (D-176); the D-274
+        /// rule is installed as before: into the pool of all rules always,
+        /// the mailed pool for an external-mail carrier (status 3), else the
+        /// local and the new local pool (D-176); the D-274
         /// `expansion` row for a status-3 recovery; the `expandedImplications`
-        /// pair (the dump's source) and the carrier index record. Skipped
+        /// pair (the dump's source) and the carrier index record. A
+        /// demand-built rule (`deferDemandBuiltRule`) gets its history and
+        /// its `expandedImplications` pair but stays out of hash memory; a
+        /// strong step block installs its strong-step copies instead
+        /// (`RejectedSourceReplay::strongStepCopies`), each as written
+        /// (no multiplied copies), with its own pair and a `StrongCopyLocal`
+        /// / `StrongCopyExternal` record under the original's carrier
+        /// (D-628). A bracket lemma (`BracketOpeningProcessor::
+        /// recordBracketLemma`) is installed as an ordinary rule only in a
+        /// block of a direct proof (`BracketOpeningProcessor::
+        /// directProofChain`) and is never a store arrival; every other
+        /// block, the theorem store's included, holds it (its history and its
+        /// pair) without installing it (D-881, D-778).
+        /// Skipped
         /// entirely under `skip_eq_classes` (the incubator batches, no
         /// classes) — the gate, not the install.
+        /// A mailed closed theorem the block's stream store holds
+        /// in shared mode is a store arrival: `addToHashMemory` runs
+        /// under `RuleIndexOp::Kind::Arrival` (per-block effects, no index
+        /// write) and the carrier record is `StoreArrival`; its segment must
+        /// lie in the block's arrival window (D-663).
         ///
         /// @param mb                 The LB.
         /// @param impStr             The expanded implication text (channel span, stable).
@@ -1710,14 +1860,65 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
                 }
             }
 
-            // A demand-built rule (an anchor operator's totality rule) is not
+            // A demand-built rule (an operator totality, a typed OR head, a
+            // defined-witness existence or an equality introduction) is not
             // installed: the block records that it holds the rule, and an
-            // instance is built when a demand for its witness appears
+            // instance is built when a demand for it appears
             // (RejectedSourceReplay::buildDemandedInstances,
-            // D-596). Its history row and
-            // its installed-rule index entry are written as for any rule.
+            // drainDeferredOrEvents; D-596, D-597, D-660,
+            // D-815). Its history row
+            // and its installed-rule index entry are written as for any rule.
+            // A strong step block installs an operator totality's strong-step
+            // copies in its place: the rule with one result variable fixed to
+            // the induction variable, each installed as written, without
+            // multiplied copies (D-628).
             const bool demandBuilt = rejectedSourceReplay.deferDemandBuiltRule(mb, impStr, carrier);
-            if (!demandBuilt) {
+            // D-728: an
+            // eager OR-headed theorem rule with a fact premise is recorded but
+            // never written into hash memory; its gated copies, one per
+            // disjunct with the disjunct's complement as an extra premise,
+            // are installed in its place, each as an ordinary rule of the
+            // block (never a store arrival: the store holds the original).
+            const bool orHeadGated = !demandBuilt && rejectedSourceReplay.gatesOrHeadedRule(impStr);
+            // A bracket lemma is an ordinary rule of the blocks of a direct
+            // proof: a premise block or a goal block whose whole chain was
+            // created for a conjecture's direct proof. An induction block, a
+            // contradiction block, every block below one, the theorem store and
+            // every other block hold it without installing it, and it is never
+            // a store arrival: a reader of the store would hold it outside a
+            // direct proof (D-881, D-778).
+            const bool bracketLemma = !demandBuilt && !orHeadGated
+                && bracketOpening.recordBracketLemma(impStr) >= 0;
+            const bool bracketOutside = bracketLemma && !BracketOpeningProcessor::directProofChain(mb);
+            char gatedCopies[kGatedOrDisjunctCap][kDemandBuiltTextCap];
+            int32_t gatedCopyLengths[kGatedOrDisjunctCap];
+            const int32_t gatedCopyN = orHeadGated
+                ? rejectedSourceReplay.gatedOrCopies(mb, impStr, carrier, gatedCopies, gatedCopyLengths,
+                      kGatedOrDisjunctCap)
+                : 0;
+            char strongCopies[kDemandBuiltBoundCap][kDemandBuiltTextCap];
+            int32_t strongCopyLengths[kDemandBuiltBoundCap];
+            const int32_t strongCopyN = (demandBuilt && mb.strongStepBlock)
+                ? rejectedSourceReplay.strongStepCopies(mb, impStr, strongCopies, strongCopyLengths,
+                      kDemandBuiltBoundCap)
+                : 0;
+            // A closed theorem the block's stream store holds arrives without
+            // index writes: the store holds its rules once, and the block's
+            // readers union the store (D-663). Mode 2
+            // (shadow) installs it fully, the readers asserting agreement.
+            const bool storeArrival = theoremStoreMode() == 1 && status == 3
+                && mb.theoremStore != nullptr && !demandBuilt && !bracketLemma
+                && gl::CompactExpressionSyntax::isCompactImplicationSpan(carrier)
+                && mb.theoremStore->holds(*mb.theoremStoreStream, carrier);
+            if (storeArrival) {
+                assert(equalSpans(impValidity, StrSpan("main", 4))
+                    && "installExpandedImplication: a store arrival installs at main");
+                const int32_t segment = mb.theoremStore->segmentOf(*mb.theoremStoreStream, carrier);
+                assert(segment > mb.theoremStoreCursorBefore && segment <= mb.theoremStoreCursor
+                    && "installExpandedImplication: a store theorem arrived outside the block's window");
+                (void)segment;
+            }
+            const auto installRule = [&](StrSpan rule, bool multiply, bool arrival) {
             const unsigned kvSlot = (gl::WorkerContext::coreId() >= 0)
                 ? static_cast<unsigned>(gl::WorkerContext::coreId())
                 : scratchArenas().slotCount() - 1;
@@ -1730,44 +1931,41 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
             StrSpan headSpan;
             {
             RT_SCOPE_HERE("INSTALL_DECOMPOSE");
-            hashRuleInstaller.decomposeImplicationForInstall(impStr, kvArena,
+            hashRuleInstaller.decomposeImplicationForInstall(rule, kvArena,
                 chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
             }
 
-            // Distribute the rule by status (ASIC 0.1 reshuffle): overall
-            // always; an external-mail absorb (status 3) is not a local
-            // derivation and goes to the per-burst workingMemory instead of
-            // the local pair (D-176) — as the second target of the SAME
-            // build (one copy / permutation / key computation, every record
-            // staged to both instances).
+            // Distribute the rule by status (ASIC 0.1 reshuffle): the pool
+            // of all rules always; an external-mail absorb (status 3) is not
+            // a local derivation and goes to the per-burst mailed pool
+            // instead of the local pair (D-176). Every pool is fed by the
+            // SAME build (one copy / permutation / key computation, every
+            // record written to each pool): the mailed pool
+            // (D-333), or the local pair
+            // (D-653).
             {
-            RT_SCOPE_HERE("INSTALL_HASHMEM_OVERALL");
+            RT_SCOPE_HERE("INSTALL_HASHMEM");
+            RuleIndexOp policy;
+            if (arrival) {
+                policy.kind = RuleIndexOp::Kind::Arrival;
+                policy.registrationOnly = mb.theoremStore->isWithdrawn(*mb.theoremStoreStream, carrier);
+            }
             hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-                mb, mb.overallHashMemory,
-                involvedLevels, involvedLevelCount, impStr,
+                mb,
+                JoinRuleStore::kPoolAll | ((status == 3)
+                    ? JoinRuleStore::kPoolMailed
+                    : (JoinRuleStore::kPoolLocal | JoinRuleStore::kPoolNewLocal)),
+                involvedLevels, involvedLevelCount, rule,
                 parameters.maxIterationNumberVariable, parameters.standardMaxSecondaryNumber, false,
-                parameters.minNumOperatorsKey, StrSpan("implication", 11), true, impStr, impValidity,
-                RuleIndexOp{}, (status == 3) ? &mb.workingMemory : nullptr);
+                parameters.minNumOperatorsKey, StrSpan("implication", 11), true, rule, impValidity,
+                policy, false, false, multiply);
             }
-            if (status != 3) {
-                {
-                RT_SCOPE_HERE("INSTALL_HASHMEM_LOCAL");
-                hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-                    mb, mb.localHashMemory,
-                    involvedLevels, involvedLevelCount, impStr,
-                    parameters.maxIterationNumberVariable, parameters.standardMaxSecondaryNumber, false,
-                    parameters.minNumOperatorsKey, StrSpan("implication", 11), true, impStr, impValidity);
-                }
-                {
-                RT_SCOPE_HERE("INSTALL_HASHMEM_DELTA");
-                hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-                    mb, mb.localHashMemoryDelta,
-                    involvedLevels, involvedLevelCount, impStr,
-                    parameters.maxIterationNumberVariable, parameters.standardMaxSecondaryNumber, false,
-                    parameters.minNumOperatorsKey, StrSpan("implication", 11), true, impStr, impValidity);
-                }
-            }
-            }
+            };
+            if (!demandBuilt && !orHeadGated && !bracketOutside) installRule(impStr, true, storeArrival);
+            for (int32_t k = 0; k < strongCopyN; ++k)
+                installRule(StrSpan(strongCopies[k], strongCopyLengths[k]), false, false);
+            for (int32_t k = 0; k < gatedCopyN; ++k)
+                installRule(StrSpan(gatedCopies[k], gatedCopyLengths[k]), true, false);
 
             // Rule-16 origin maintenance at the mailed-carrier install
             // (D-274): a rule recovered from an external-mail carrier
@@ -1776,6 +1974,21 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
             // disintegration-path history writes.
             if (status == 3 && parameters.trackHistory) {
                 RT_SCOPE_HERE("INSTALL_ORIGIN_ROW");
+                // D-750: a circulated theorem's
+                // rule is grounded as its publication recorded it, as if this
+                // block had read the publication's mail. The carrier's own row
+                // (`compilation`, citing the rule) travels with statement mail;
+                // without this row the rule's only line here would be the
+                // expansion below, a cycle no chapter walk can settle.
+                if (mb.theoremStore != nullptr
+                    && gl::CompactExpressionSyntax::isCompactImplicationSpan(carrier)
+                    && mb.theoremStore->holds(*mb.theoremStoreStream, carrier)) {
+                    addOriginEncoded(mb.exprOriginMap, mb.originInterner, impStr, impValidity,
+                        mb.theoremStore->publicationTag(*mb.theoremStoreStream, carrier), nullptr, 0,
+                        (parameters.compressor_mode
+                             ? parameters.compressor_max_origins_per_expr
+                             : parameters.max_origin_per_expr));
+                }
                 // Attached implication products expand their own compact,
                 // including those reached through an inherited source family.
                 // Preserve that intermediate statement in the proof chain.
@@ -1794,9 +2007,9 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
             // The dump's index of installed implications (Rule 14 section
             // source) and the carrier index the canonicalization removes
             // rules through.
-            {
+            const auto holdPair = [&](StrSpan rule) -> bool {
             RT_SCOPE_HERE("INSTALL_INDEX_PAIR");
-            const int32_t pairTextId = mb.lbStateInterner.encode(impStr);
+            const int32_t pairTextId = mb.lbStateInterner.encode(rule);
             const int32_t pairScopeId = mb.lbStateInterner.encode(impValidity);
             const LbStatePairKey pairKey{ pairTextId, pairScopeId };
             // A pair the running apply retired but has not erased yet: erase the
@@ -1813,17 +2026,43 @@ inline void CompactRuleProcessor::installExpandedImplication(Memory& mb, StrSpan
             }
             const bool newlyHeld = mb.expandedImplications.lookup(pairKey) == 0;
             mb.expandedImplications.mint(pairKey);
-            // A deferred OR head newly held here: the facts that refuted a
-            // disjunct before it arrived become events now
-            // (D-597).
-            if (demandBuilt && newlyHeld) rejectedSourceReplay.stageExistingDeferredOrEvents(mb, impStr);
+            return newlyHeld;
+            };
+            const bool newlyHeld = holdPair(impStr);
+            // A demand-built rule newly held here. An equality introduction
+            // records the levels it is installed with, the rule levels of its
+            // builds (D-815); the events
+            // that arrived before the rule (facts that refuted a disjunct,
+            // known negations, goals, variable-copy requests) become events
+            // now (D-597).
+            if (demandBuilt && newlyHeld) {
+                rejectedSourceReplay.recordEqualityIntroductionLevels(mb, impStr, impValidity,
+                    involvedLevels, involvedLevelCount);
+                rejectedSourceReplay.stageExistingDeferredOrEvents(mb, impStr);
             }
             // The carrier index removes installed rules from hash memory; a
-            // demand-built rule has none.
-            if (!demandBuilt) {
+            // demand-built rule has none. A strong-step copy is recorded under
+            // the original's carrier: it leaves hash memory with the carrier.
+            // A bracket lemma a block holds without installing it has none.
+            if (!demandBuilt && !orHeadGated && !bracketOutside) {
             RT_SCOPE_HERE("INSTALL_INDEX_COMPACT");
             appendCompactExpansion(mb, carrier, impValidity, impStr, impValidity,
-                status == 3 ? RuleInstallKind::External : RuleInstallKind::Local);
+                storeArrival ? RuleInstallKind::StoreArrival
+                    : (status == 3 ? RuleInstallKind::External : RuleInstallKind::Local));
+            }
+            for (int32_t k = 0; k < strongCopyN; ++k) {
+                const StrSpan copy(strongCopies[k], strongCopyLengths[k]);
+                holdPair(copy);
+                RT_SCOPE_HERE("INSTALL_INDEX_COMPACT");
+                appendCompactExpansion(mb, carrier, impValidity, copy, impValidity,
+                    status == 3 ? RuleInstallKind::StrongCopyExternal : RuleInstallKind::StrongCopyLocal);
+            }
+            for (int32_t k = 0; k < gatedCopyN; ++k) {
+                const StrSpan copy(gatedCopies[k], gatedCopyLengths[k]);
+                holdPair(copy);
+                RT_SCOPE_HERE("INSTALL_INDEX_COMPACT");
+                appendCompactExpansion(mb, carrier, impValidity, copy, impValidity,
+                    status == 3 ? RuleInstallKind::External : RuleInstallKind::Local);
             }
         }
 }
@@ -1838,6 +2077,7 @@ namespace gl {
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @param integrationBuilder Borrowed IntegrationInstructionBuilder interface or state; must outlive this component.
 /// @param rejectedSourceReplay Borrowed RejectedSourceReplay (the demand-built rule decision); must outlive this component.
+/// @param bracketOpening Borrowed BracketOpeningProcessor (the bracket-lemma decision); must outlive this component.
 /// @return None; construction binds the supplied references.
-inline CompactRuleProcessor::CompactRuleProcessor(Canonicalizer& canonicalizer, const ProverParameters& parameters, DisintegrationProcessor& disintegrationProcessor, HashRuleInstaller& hashRuleInstaller, StatementMemory& statementMemory, IntegrationInstructionBuilder& integrationBuilder, RejectedSourceReplay& rejectedSourceReplay) : canonicalizer(canonicalizer), parameters(parameters), disintegrationProcessor(disintegrationProcessor), hashRuleInstaller(hashRuleInstaller), statementMemory(statementMemory), integrationBuilder(integrationBuilder), rejectedSourceReplay(rejectedSourceReplay) {}
+inline CompactRuleProcessor::CompactRuleProcessor(Canonicalizer& canonicalizer, const ProverParameters& parameters, DisintegrationProcessor& disintegrationProcessor, HashRuleInstaller& hashRuleInstaller, StatementMemory& statementMemory, IntegrationInstructionBuilder& integrationBuilder, RejectedSourceReplay& rejectedSourceReplay, BracketOpeningProcessor& bracketOpening) : canonicalizer(canonicalizer), parameters(parameters), disintegrationProcessor(disintegrationProcessor), hashRuleInstaller(hashRuleInstaller), statementMemory(statementMemory), integrationBuilder(integrationBuilder), rejectedSourceReplay(rejectedSourceReplay), bracketOpening(bracketOpening) {}
 } // namespace gl

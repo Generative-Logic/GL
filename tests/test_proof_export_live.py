@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Tests for the live Lean export (``proof_export.live``): anchor blocks of a
@@ -10,6 +10,7 @@ search, and content-based resolution of external citations."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 from proof_export import live  # noqa: E402
 from proof_export.certificate import (  # noqa: E402
@@ -273,6 +275,11 @@ class KernelLaunchTests(unittest.TestCase):
             live.skip_export(root, "Development shortcut")
             self.assertFalse(stale.exists())
             self.assertEqual((root / "index.html").read_text(), "graph")
+            # A tree book's other branch has its own folder; only that one goes.
+            for folder in ("lean_export", "lean_export_HWD1"):
+                (root / folder).mkdir()
+            live.skip_export(root, "Development shortcut", "lean_export_HWD1")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["index.html", "lean_export"])
 
     def test_default_elan_home_is_explicit_and_parent_environment_unchanged(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -354,6 +361,12 @@ class KernelLaunchTests(unittest.TestCase):
                 self.assertFalse((export / "selection_fta.json").exists())
                 for relative in live.PROJECT_SKELETON:
                     self.assertTrue((export / relative).is_file(), relative)
+            # A tree book's other branch keeps its export, and its Lake build folder, in its own folder.
+            branch = out / "lean_export_HWD1"
+            (branch / live.LAKE_BUILD_FOLDER).mkdir(parents=True)
+            self.assertEqual(live._fresh_export_directory(out, False, "lean_export_HWD1"), branch)
+            self.assertTrue((branch / live.LAKE_BUILD_FOLDER).is_dir())
+            self.assertTrue(all((branch / relative).is_file() for relative in live.PROJECT_SKELETON))
 
     def test_main_export_is_written_without_running_the_kernel_check(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -370,23 +383,36 @@ class KernelLaunchTests(unittest.TestCase):
                     mock.patch.object(live, "canonical_sources", return_value=[]), \
                     mock.patch.object(live, "parsed_sources", return_value={}), \
                     mock.patch.object(live, "imports_outside_sources", return_value=[]), \
-                    mock.patch.object(live, "build_certificate", return_value=certificate), \
+                    mock.patch.object(live, "build_certificate", return_value=certificate) as build, \
                     mock.patch.object(live, "write_certificate", side_effect=lambda _, path: written.append(path.parent.name)), \
                     mock.patch.object(live, "write_lean"), \
                     mock.patch("proof_export.nat.write_nat_model") as nat, \
                     mock.patch("subprocess.Popen") as popen, mock.patch("subprocess.run") as run, \
                     mock.patch("sys.stdout"):
+                with self.assertRaisesRegex(AssertionError, "missing selected"):
+                    live.write_main_export(proc, out, root / "config", root / "binaries", anchor_batches={})
                 export = live.write_main_export(proc, out, root / "config", root / "binaries")
+                self.assertEqual(build.call_args.args[2:],
+                                 (root / "config/ConfigFTA.json", root / "binaries/GL_binary_FTA.json"))
+                selected = {"AnchorPeano": "Peano", "AnchorGauss": "Gauss", "AnchorFTA": "FTA2"}
+                export = live.write_main_export(proc, out, root / "config", root / "binaries",
+                                                anchor_batches=selected)
+                self.assertEqual(build.call_args.args[2:],
+                                 (root / "config/ConfigFTA2.json", root / "binaries/GL_binary_FTA2.json"))
             self.assertEqual(export, out / live.EXPORT_FOLDER)
-            self.assertEqual(written, ["peano", "gauss", "fta"])
-            nat.assert_called_once()
+            self.assertEqual(written, ["peano", "gauss", "fta"] * 2)
+            self.assertEqual(nat.call_count, 2)
             popen.assert_not_called()
             run.assert_not_called()
             selection = (export / "selection_fta.json").read_text(encoding="utf-8")
             self.assertTrue(selection.startswith('{"schema_version":3,"id":"fta_live_1",'))
             with mock.patch.object(live, "find_lake", return_value=None), mock.patch("sys.stdout"):
                 self.assertIsNone(live.write_main_export(proc, out, root / "config", root / "binaries"))
+                (out / "lean_export_HWD1").mkdir()
+                self.assertIsNone(live.write_main_export(proc, out, root / "config", root / "binaries",
+                                                         folder="lean_export_HWD1"))
             self.assertFalse(export.exists())
+            self.assertFalse((out / "lean_export_HWD1").exists())
 
     def test_kernel_failure_fails_under_optimized_python(self) -> None:
         """`python -O` removes every `assert`; a failed build must still raise."""
@@ -399,7 +425,7 @@ class KernelLaunchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             completed = subprocess.run(
                 [sys.executable, "-O", "-c", code, temporary],
-                cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True)
+                cwd=Path(__file__).resolve().parent.parent / "python", capture_output=True, text=True)
             self.assertNotEqual(completed.returncode, 0)
             self.assertIn("Lean kernel check failed", completed.stderr)
             self.assertNotIn("kernel check passed", completed.stdout)
@@ -631,7 +657,18 @@ class ConstructedOrDefinitionTests(unittest.TestCase):
         return TheoremRecord(index, parse_mpl(theorem), "or theorem", "-1",
                              (Chapter(path, index, "or_theorem", ()),))
 
-    def _overrides(self, theorems):
+    # GL stores this or0 with its disjuncts the other way round, so a theorem
+    # constructing (=[a,b]) first names the head or0[c,d,a,b] (the shape of
+    # FTA's or13 met while the Peano certificate is built).
+    OR_D = "(>[a,b,c,d](in[a,S])(or0[c,d,a,b]))"
+    STORED_OR0 = {
+        "arity": 4,
+        "category": "or",
+        "elements": ["!(=[u_1,u_2])", "(=[u_3,u_4])"],
+        "signature": "(or0[u_1,u_2,u_3,u_4])",
+    }
+
+    def _overrides(self, theorems, shared=None):
         from proof_export.certificate import binary_entries_with_overrides
         with tempfile.TemporaryDirectory(prefix="or_definitions_") as directory:
             root = Path(directory)
@@ -639,9 +676,22 @@ class ConstructedOrDefinitionTests(unittest.TestCase):
                 self._or_record(root, index, theorem, parents)
                 for index, (theorem, parents) in enumerate(theorems)
             )
-            binary_path = root / "GL_binary.json"
+            binary_path = root / "GL_binary_Peano.json"
             binary_path.write_text("{}", encoding="utf-8")
+            if shared is not None:
+                (root / "GL_binary_shared.json").write_text(json.dumps(shared), encoding="utf-8")
             return binary_entries_with_overrides(records, [], binary_path)
+
+    def test_shared_binary_beside_the_batch_binary_keeps_gl_order(self) -> None:
+        constructed, _, binary_entries = self._overrides(
+            [(self.OR_D, self.OR_A_PARENTS)], shared={"or0": self.STORED_OR0})
+        self.assertEqual(constructed["or0"]["elements"], self.STORED_OR0["elements"])
+        self.assertEqual(constructed["or0"]["arguments"], ["c", "d", "a", "b"])
+        self.assertEqual(binary_entries["or0"]["signature"], "(or0[u_1,u_2,u_3,u_4])")
+
+    def test_without_a_shared_binary_a_reordered_head_asserts(self) -> None:
+        with self.assertRaises(AssertionError):
+            self._overrides([(self.OR_D, self.OR_A_PARENTS)])
 
     def test_shared_head_with_different_variable_names_is_one_operator(self) -> None:
         constructed, overrides, binary_entries = self._overrides(

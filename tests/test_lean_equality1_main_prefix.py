@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """An equality1 row at main whose statement has a free variable.
@@ -66,7 +66,13 @@ class MainEquality1PrefixTests(unittest.TestCase):
                       "    intro V\n"
                       "    have equality_source := row_1 V\n"
                       "    have equality_step_1 := row_2\n"
+                      "    revert equality_source\n"
+                      "    revert equality_step_1\n"
+                      "    generalize A = equality_name_1\n"
+                      "    generalize B = equality_name_2\n"
+                      "    intro equality_step_1\n"
                       "    cases equality_step_1\n"
+                      "    intro equality_source\n"
                       "    exact equality_source", rendered)
 
     def test_kernel_accepts_the_chapter(self):

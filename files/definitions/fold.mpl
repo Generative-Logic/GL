@@ -1,3 +1,4 @@
+(fold[N,s,+,op,f,n,m,p]) :=
 !(>[M]
 	(interval[N,+,n,m,M])
 	(>[g]

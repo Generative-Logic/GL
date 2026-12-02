@@ -1,0 +1,4656 @@
+{
+  "description": "",
+  "mpl_folder": "files/definitions",
+  "compiled_configs": "files/runs/main/configs",
+  "configs": [
+    {
+      "name": "IncubatorPeano1",
+      "anchor": "AnchorIncubator15",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 1
+        },
+        {
+          "name": "=",
+          "count": 1
+        },
+        {
+          "name": "in2",
+          "count": 2
+        },
+        {
+          "name": "in3",
+          "count": 5
+        },
+        {
+          "name": "fXY",
+          "count": 1
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0
+        },
+        {
+          "name": "fXYZ",
+          "count": 0
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0
+        },
+        {
+          "name": "residual",
+          "count": 0
+        },
+        {
+          "name": "interval",
+          "count": 0
+        },
+        {
+          "name": "split",
+          "count": 0
+        },
+        {
+          "name": "limitSequence",
+          "count": 0
+        },
+        {
+          "name": "fold",
+          "count": 0
+        },
+        {
+          "name": "preorder",
+          "count": 0
+        },
+        {
+          "name": "identity",
+          "count": 0
+        },
+        {
+          "name": "sequence",
+          "count": 0
+        },
+        {
+          "name": "limitSet",
+          "count": 0
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0
+        },
+        {
+          "name": "nonSequence",
+          "count": 0
+        },
+        {
+          "name": "nonInterval",
+          "count": 0
+        },
+        {
+          "name": "constSeq",
+          "count": 0
+        },
+        {
+          "name": "inSequence",
+          "count": 1
+        },
+        {
+          "name": "AnchorIncubator15",
+          "count": 0
+        }
+      ],
+      "filters": {
+        "slots": {
+          "fXY": {
+            "Y": {
+              "differs": [
+                "X"
+              ]
+            }
+          },
+          "in2": {
+            "3": {
+              "never": [
+                "id"
+              ]
+            }
+          },
+          "inSequence": {
+            "P": {
+              "never": [
+                "id"
+              ]
+            }
+          }
+        },
+        "never_conclusion": [
+          "fXY"
+        ],
+        "only_conclusion": [
+          "="
+        ],
+        "forbidden_pairs": [
+          [
+            "=",
+            "fXY"
+          ],
+          [
+            "in",
+            "fXY"
+          ],
+          [
+            "in2",
+            "fXY"
+          ],
+          [
+            "in3",
+            "fXY"
+          ]
+        ]
+      },
+      "conjecturer": {
+        "fact_variable_kinds": [
+          "i"
+        ],
+        "incubator_mode": true,
+        "max_number_args_expr": 1,
+        "max_number_simple_expressions": 1,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 10,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 2,
+          "P(1)": 2,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 3
+        },
+        "min_number_simple_expressions": 1,
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          5,
+          6
+        ],
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            10,
+            100
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        }
+      },
+      "prover": {
+        "allow_multiplication": false,
+        "ban_disintegration": true,
+        "incubator_mode": true,
+        "maxIterationNumberProof": 50,
+        "maxSizeTargetSetMapping": 16,
+        "max_origin_per_expr": 30,
+        "sizeAllBinariesAna": 14,
+        "skip_ce_filter": true,
+        "try_contradiction": true,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "disable_lb_split": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "lb_split": true,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "max_or_depth": 1,
+        "max_partition_size": 5,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllPermutationsAna": 7,
+        "skip_eq_classes": false,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": false,
+        "axed_anchor_exception": true
+      },
+      "theorems_folder": "incubator/theorems",
+      "raw_proof_graph_folder": "incubator/raw_proof_graph"
+    },
+    {
+      "name": "IncubatorPeano2",
+      "anchor": "AnchorIncubator3",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 1
+        },
+        {
+          "name": "=",
+          "count": 1
+        },
+        {
+          "name": "in2",
+          "count": 2
+        },
+        {
+          "name": "in3",
+          "count": 5
+        },
+        {
+          "name": "fXY",
+          "count": 1
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0
+        },
+        {
+          "name": "fXYZ",
+          "count": 0
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0
+        },
+        {
+          "name": "residual",
+          "count": 0
+        },
+        {
+          "name": "interval",
+          "count": 0
+        },
+        {
+          "name": "split",
+          "count": 0
+        },
+        {
+          "name": "limitSequence",
+          "count": 0
+        },
+        {
+          "name": "fold",
+          "count": 0
+        },
+        {
+          "name": "preorder",
+          "count": 0
+        },
+        {
+          "name": "identity",
+          "count": 0
+        },
+        {
+          "name": "sequence",
+          "count": 0
+        },
+        {
+          "name": "limitSet",
+          "count": 0
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0
+        },
+        {
+          "name": "AnchorIncubator3",
+          "count": 0
+        },
+        {
+          "name": "nonSequence",
+          "count": 0
+        },
+        {
+          "name": "nonInterval",
+          "count": 0
+        },
+        {
+          "name": "constSeq",
+          "count": 0
+        },
+        {
+          "name": "inSequence",
+          "count": 1
+        }
+      ],
+      "filters": {
+        "slots": {
+          "fXY": {
+            "Y": {
+              "differs": [
+                "X"
+              ]
+            }
+          },
+          "in2": {
+            "3": {
+              "never": [
+                "id"
+              ]
+            }
+          },
+          "inSequence": {
+            "P": {
+              "never": [
+                "id"
+              ]
+            }
+          }
+        },
+        "never_conclusion": [
+          "fXY"
+        ],
+        "only_conclusion": [
+          "="
+        ],
+        "forbidden_pairs": [
+          [
+            "=",
+            "fXY"
+          ],
+          [
+            "in",
+            "fXY"
+          ],
+          [
+            "in2",
+            "fXY"
+          ],
+          [
+            "in3",
+            "fXY"
+          ]
+        ]
+      },
+      "conjecturer": {
+        "fact_variable_kinds": [
+          "i"
+        ],
+        "incubator_mode": true,
+        "max_number_args_expr": 1,
+        "max_number_simple_expressions": 1,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 10,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 2,
+          "P(1)": 2,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 3
+        },
+        "min_number_simple_expressions": 1,
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          5,
+          6
+        ],
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            10,
+            100
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        }
+      },
+      "prover": {
+        "allow_multiplication": false,
+        "ban_disintegration": true,
+        "incubator_mode": true,
+        "maxIterationNumberProof": 50,
+        "maxSizeTargetSetMapping": 16,
+        "max_origin_per_expr": 30,
+        "sizeAllBinariesAna": 14,
+        "skip_ce_filter": true,
+        "try_contradiction": true,
+        "try_contradiction_negated_head": true,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "disable_lb_split": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "lb_split": true,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "max_or_depth": 1,
+        "max_partition_size": 5,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllPermutationsAna": 7,
+        "skip_eq_classes": false,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": false,
+        "axed_anchor_exception": true
+      },
+      "theorems_folder": "incubator/theorems",
+      "raw_proof_graph_folder": "incubator/raw_proof_graph"
+    },
+    {
+      "name": "Peano",
+      "anchor": "AnchorPeano",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 0,
+          "combinable": {
+            "2": false
+          },
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "=",
+          "count": 2,
+          "min_size": 2,
+          "negation": true,
+          "max_size_building": 5,
+          "max_size_finished": 3
+        },
+        {
+          "name": "in2",
+          "count": 2,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "in3",
+          "count": 5,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "preorder",
+          "count": 2,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "fXY",
+          "combinable": {
+            "X": false
+          },
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fXYZ",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "inSequence",
+          "count": 1,
+          "negation": true,
+          "max_size_building": 2,
+          "max_size_finished": 2
+        }
+      ],
+      "filters": {
+        "slots": {
+          "preorder": {
+            "+": {
+              "never": [
+                "*"
+              ]
+            },
+            "m": {
+              "never": [
+                "i0",
+                "i1"
+              ]
+            },
+            "n": {
+              "never": [
+                "i0",
+                "i1"
+              ]
+            }
+          }
+        },
+        "equalities": {
+          "forbid": [
+            "in",
+            "in2",
+            "preorder"
+          ],
+          "first_avoids": [
+            "i0",
+            "i1"
+          ],
+          "conclusion_first": [
+            "i0"
+          ]
+        },
+        "never_conclusion": [
+          "in",
+          "preorder",
+          "inSequence"
+        ],
+        "forbidden_pairs": [
+          [
+            "in",
+            "preorder"
+          ],
+          [
+            "in2",
+            "preorder"
+          ],
+          [
+            "in3",
+            "preorder"
+          ]
+        ]
+      },
+      "conjecturer": {
+        "max_distinct_anchor_values_per_type": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 1,
+          "P(x(1)(x(1)(1)))": 2
+        },
+        "max_number_args_expr": 2,
+        "max_number_simple_expressions": 5,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 2,
+          "P(1)": 0,
+          "P(x(1)(1))": 1,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 0,
+          "P(x(1)(1))": 1,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 0,
+          "P(1)": 2,
+          "P(x(1)(1))": 2,
+          "P(x(1)(x(1)(1)))": 5
+        },
+        "operator_threshold": 5,
+        "min_number_simple_expressions": 2,
+        "max_complexity_if_anchor_parameter_connected_building": {
+          "(1)": 4,
+          "P(1)": 10,
+          "P(x(1)(1))": 10,
+          "P(x(1)(x(1)(1)))": 10
+        },
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            2,
+            8
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        }
+      },
+      "prover": {
+        "maxIterationNumberProof": 22,
+        "max_origin_per_expr": 30,
+        "max_partition_size": 1,
+        "try_contradiction": true,
+        "try_contradiction_negated_head": true,
+        "allow_multiplication": false,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "maxSizeTargetSetMapping": 12,
+        "max_or_depth": 1,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "mirror_refutation": true,
+        "sizeAllBinariesAna": 10,
+        "sizeAllPermutationsAna": 7,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": true
+      },
+      "supplied_conjectures": "peano"
+    },
+    {
+      "name": "IncubatorGauss1",
+      "anchor": "AnchorIncubator15",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 0
+        },
+        {
+          "name": "=",
+          "count": 0
+        },
+        {
+          "name": "in2",
+          "count": 2
+        },
+        {
+          "name": "in3",
+          "count": 0
+        },
+        {
+          "name": "fXY",
+          "count": 0
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0
+        },
+        {
+          "name": "fXYZ",
+          "count": 0
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0
+        },
+        {
+          "name": "residual",
+          "count": 0
+        },
+        {
+          "name": "interval",
+          "count": 0
+        },
+        {
+          "name": "split",
+          "count": 0
+        },
+        {
+          "name": "limitSequence",
+          "count": 0
+        },
+        {
+          "name": "fold",
+          "count": 1
+        },
+        {
+          "name": "preorder",
+          "count": 1
+        },
+        {
+          "name": "identity",
+          "count": 0
+        },
+        {
+          "name": "sequence",
+          "count": 0
+        },
+        {
+          "name": "limitSet",
+          "count": 0
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0
+        },
+        {
+          "name": "nonSequence",
+          "count": 0
+        },
+        {
+          "name": "nonInterval",
+          "count": 0
+        },
+        {
+          "name": "constSeq",
+          "count": 0
+        },
+        {
+          "name": "EnumerationSet3",
+          "count": 0
+        },
+        {
+          "name": "AnchorIncubator15",
+          "count": 0
+        }
+      ],
+      "filters": {
+        "slots": {
+          "fold": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            },
+            "f": {
+              "only": [
+                "id"
+              ]
+            },
+            "n": {
+              "only": [
+                "i0"
+              ]
+            },
+            "op": {
+              "only": [
+                "+"
+              ]
+            },
+            "s": {
+              "never": [
+                "id"
+              ]
+            }
+          },
+          "in2": {
+            "3": {
+              "never": [
+                "s"
+              ]
+            }
+          },
+          "preorder": {
+            "+": {
+              "never": [
+                "*"
+              ]
+            }
+          }
+        },
+        "forbidden_pairs": [
+          [
+            "fold",
+            "preorder"
+          ]
+        ]
+      },
+      "conjecturer": {
+        "fact_variable_kinds": [
+          "i"
+        ],
+        "incubator_mode": true,
+        "max_number_args_expr": 1,
+        "max_number_simple_expressions": 1,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 2,
+          "P(1)": 2,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 3
+        },
+        "min_number_simple_expressions": 1,
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          5
+        ],
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            10,
+            100
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        }
+      },
+      "prover": {
+        "allow_multiplication": false,
+        "ban_disintegration": true,
+        "incubator_mode": true,
+        "maxIterationNumberProof": 50,
+        "maxSizeTargetSetMapping": 16,
+        "max_origin_per_expr": 30,
+        "sizeAllBinariesAna": 14,
+        "skip_ce_filter": true,
+        "try_contradiction": true,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "lb_split": true,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "max_or_depth": 1,
+        "max_partition_size": 5,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllPermutationsAna": 7,
+        "skip_eq_classes": false,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": false,
+        "axed_anchor_exception": true
+      },
+      "theorems_folder": "incubator/theorems",
+      "raw_proof_graph_folder": "incubator/raw_proof_graph"
+    },
+    {
+      "name": "IncubatorGauss2",
+      "anchor": "AnchorIncubator3",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 0
+        },
+        {
+          "name": "=",
+          "count": 0
+        },
+        {
+          "name": "in2",
+          "count": 2
+        },
+        {
+          "name": "in3",
+          "count": 0
+        },
+        {
+          "name": "fXY",
+          "count": 0
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0
+        },
+        {
+          "name": "fXYZ",
+          "count": 0
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0
+        },
+        {
+          "name": "residual",
+          "count": 0
+        },
+        {
+          "name": "interval",
+          "count": 0
+        },
+        {
+          "name": "split",
+          "count": 0
+        },
+        {
+          "name": "limitSequence",
+          "count": 0
+        },
+        {
+          "name": "fold",
+          "count": 1
+        },
+        {
+          "name": "preorder",
+          "count": 1
+        },
+        {
+          "name": "identity",
+          "count": 0
+        },
+        {
+          "name": "sequence",
+          "count": 0
+        },
+        {
+          "name": "limitSet",
+          "count": 0
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0
+        },
+        {
+          "name": "AnchorIncubator3",
+          "count": 0
+        },
+        {
+          "name": "nonSequence",
+          "count": 0
+        },
+        {
+          "name": "nonInterval",
+          "count": 0
+        },
+        {
+          "name": "constSeq",
+          "count": 0
+        },
+        {
+          "name": "EnumerationSet3",
+          "count": 0
+        }
+      ],
+      "filters": {
+        "slots": {
+          "fold": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            },
+            "f": {
+              "only": [
+                "id"
+              ]
+            },
+            "n": {
+              "only": [
+                "i0"
+              ]
+            },
+            "op": {
+              "only": [
+                "+"
+              ]
+            },
+            "s": {
+              "never": [
+                "id"
+              ]
+            }
+          },
+          "in2": {
+            "3": {
+              "never": [
+                "s"
+              ]
+            }
+          },
+          "preorder": {
+            "+": {
+              "never": [
+                "*"
+              ]
+            }
+          }
+        },
+        "forbidden_pairs": [
+          [
+            "fold",
+            "preorder"
+          ]
+        ]
+      },
+      "conjecturer": {
+        "fact_variable_kinds": [
+          "i"
+        ],
+        "incubator_mode": true,
+        "max_number_args_expr": 1,
+        "max_number_simple_expressions": 1,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 2,
+          "P(1)": 2,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 3
+        },
+        "min_number_simple_expressions": 1,
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          5
+        ],
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            10,
+            100
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        }
+      },
+      "prover": {
+        "allow_multiplication": false,
+        "ban_disintegration": true,
+        "incubator_mode": true,
+        "maxIterationNumberProof": 50,
+        "maxSizeTargetSetMapping": 16,
+        "max_origin_per_expr": 30,
+        "sizeAllBinariesAna": 14,
+        "skip_ce_filter": true,
+        "try_contradiction": true,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "lb_split": true,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "max_or_depth": 1,
+        "max_partition_size": 5,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllPermutationsAna": 7,
+        "skip_eq_classes": false,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": false,
+        "axed_anchor_exception": true
+      },
+      "theorems_folder": "incubator/theorems",
+      "raw_proof_graph_folder": "incubator/raw_proof_graph"
+    },
+    {
+      "name": "IncubatorGauss3",
+      "anchor": "AnchorIncubator3",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 0
+        },
+        {
+          "name": "=",
+          "count": 0
+        },
+        {
+          "name": "in2",
+          "count": 0
+        },
+        {
+          "name": "in3",
+          "count": 0
+        },
+        {
+          "name": "fXY",
+          "count": 0
+        },
+        {
+          "name": "fXYZ",
+          "count": 0
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0
+        },
+        {
+          "name": "identity",
+          "count": 0
+        },
+        {
+          "name": "preorder",
+          "count": 0
+        },
+        {
+          "name": "interval",
+          "count": 1,
+          "combinable": {
+            "n": true
+          }
+        },
+        {
+          "name": "EnumerationSet2",
+          "count": 1
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0
+        },
+        {
+          "name": "AnchorIncubator3",
+          "count": 0
+        },
+        {
+          "name": "fold",
+          "count": 0
+        },
+        {
+          "name": "residual",
+          "count": 0
+        },
+        {
+          "name": "sequence",
+          "count": 0
+        },
+        {
+          "name": "split",
+          "count": 0
+        },
+        {
+          "name": "limitSequence",
+          "count": 0
+        },
+        {
+          "name": "limitSet",
+          "count": 0
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0
+        },
+        {
+          "name": "EnumerationSet3",
+          "count": 1
+        },
+        {
+          "name": "nonSequence",
+          "count": 0
+        },
+        {
+          "name": "nonInterval",
+          "count": 0
+        },
+        {
+          "name": "constSeq",
+          "count": 0
+        }
+      ],
+      "filters": {
+        "slots": {
+          "EnumerationSet2": {
+            "a": {
+              "only": [
+                "i0"
+              ]
+            },
+            "b": {
+              "only": [
+                "i1"
+              ]
+            }
+          },
+          "EnumerationSet3": {
+            "a": {
+              "only": [
+                "i0"
+              ]
+            },
+            "b": {
+              "only": [
+                "i1"
+              ]
+            },
+            "c": {
+              "only": [
+                "i2"
+              ]
+            }
+          },
+          "interval": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            },
+            "M": {
+              "differs": [
+                "N"
+              ]
+            },
+            "N": {
+              "only": [
+                "N"
+              ]
+            },
+            "m": {
+              "only": [
+                "i1",
+                "i2"
+              ]
+            },
+            "n": {
+              "only": [
+                "i0"
+              ]
+            }
+          }
+        },
+        "never_conclusion": [
+          "EnumerationSet2",
+          "EnumerationSet3"
+        ],
+        "forbidden_pairs": [
+          [
+            "EnumerationSet2",
+            "EnumerationSet3"
+          ]
+        ]
+      },
+      "conjecturer": {
+        "fact_variable_kinds": [
+          "i"
+        ],
+        "incubator_mode": true,
+        "max_number_args_expr": 3,
+        "max_number_simple_expressions": 2,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 3,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 0,
+          "P(1)": 2,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 3
+        },
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          5
+        ],
+        "min_number_simple_expressions": 2,
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            10,
+            100
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        }
+      },
+      "prover": {
+        "axed_anchor_exception": true,
+        "incubator_mode": true,
+        "maxIterationNumberProof": 17,
+        "maxIterationNumberVariable": 2,
+        "maxNumberSecondaryVariablesOrint": 3,
+        "maxSizeTargetSetMapping": 16,
+        "max_origin_per_expr": 30,
+        "sizeAllBinariesAna": 14,
+        "skip_ce_filter": true,
+        "try_contradiction": true,
+        "allow_multiplication": false,
+        "ban_disintegration": false,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "lb_split": true,
+        "maxLenHypoKey": 2,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "max_or_depth": 1,
+        "max_partition_size": 5,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllPermutationsAna": 7,
+        "skip_eq_classes": false,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": false
+      },
+      "theorems_folder": "incubator/theorems",
+      "raw_proof_graph_folder": "incubator/raw_proof_graph"
+    },
+    {
+      "name": "Gauss",
+      "anchor": "AnchorGauss",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 1,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "=",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "in2",
+          "count": 1,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "in3",
+          "count": 2,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fXY",
+          "count": 1,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0,
+          "max_size_building": 1,
+          "max_size_finished": 1
+        },
+        {
+          "name": "fXYZ",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "residual",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "interval",
+          "count": 2,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "split",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSequence",
+          "count": 1,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fold",
+          "count": 1,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "preorder",
+          "count": 3,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "identity",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "sequence",
+          "count": 2,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "limitSet",
+          "count": 1,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        }
+      ],
+      "filters": {
+        "slots": {
+          "fXY": {
+            "Y": {
+              "only": [
+                "N"
+              ],
+              "differs": [
+                "X"
+              ]
+            }
+          },
+          "fold": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            },
+            "f": {
+              "only": [
+                "id"
+              ]
+            },
+            "m": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "n": {
+              "only": [
+                "i0"
+              ]
+            },
+            "op": {
+              "only": [
+                "+"
+              ]
+            },
+            "p": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "s": {
+              "never": [
+                "id"
+              ]
+            }
+          },
+          "in": {
+            "2": {
+              "never": [
+                "N"
+              ]
+            }
+          },
+          "in2": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "3": {
+              "never": [
+                "id"
+              ]
+            }
+          },
+          "in3": {
+            "1": {
+              "never": [
+                "i0",
+                "i1"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "3": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            }
+          },
+          "interval": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            },
+            "M": {
+              "differs": [
+                "N"
+              ]
+            },
+            "N": {
+              "only": [
+                "N"
+              ]
+            },
+            "m": {
+              "never": [
+                "i0",
+                "i2"
+              ]
+            },
+            "n": {
+              "only": [
+                "i0"
+              ]
+            }
+          },
+          "limitSequence": {
+            "+": {
+              "never": [
+                "*"
+              ]
+            }
+          },
+          "limitSet": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            },
+            "L": {
+              "differs": [
+                "N",
+                "M"
+              ]
+            },
+            "M": {
+              "differs": [
+                "N"
+              ]
+            },
+            "N": {
+              "only": [
+                "N"
+              ]
+            }
+          },
+          "preorder": {
+            "+": {
+              "never": [
+                "*"
+              ]
+            },
+            "m": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "n": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            }
+          },
+          "sequence": {
+            "+": {
+              "never": [
+                "*"
+              ]
+            },
+            "m": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "n": {
+              "only": [
+                "i0"
+              ]
+            },
+            "seq": {
+              "never": [
+                "s",
+                "id"
+              ]
+            }
+          }
+        },
+        "group_limits": [
+          {
+            "max": 3,
+            "mpls": [
+              "in3",
+              "interval",
+              "limitSequence",
+              "fold",
+              "preorder",
+              "sequence",
+              "limitSet"
+            ]
+          }
+        ],
+        "restated": [
+          "interval",
+          "sequence"
+        ],
+        "never_conclusion": [
+          "limitSequence",
+          "limitSet"
+        ],
+        "forbidden_pairs": [
+          [
+            "fXY",
+            "fold"
+          ],
+          [
+            "in",
+            "fXY"
+          ],
+          [
+            "in2",
+            "fXY"
+          ],
+          [
+            "in3",
+            "fXY"
+          ],
+          [
+            "fXY",
+            "limitSequence"
+          ],
+          [
+            "fXY",
+            "limitSet"
+          ],
+          [
+            "fXY",
+            "preorder"
+          ],
+          [
+            "in",
+            "fold"
+          ],
+          [
+            "interval",
+            "fold"
+          ],
+          [
+            "fold",
+            "limitSet"
+          ],
+          [
+            "fold",
+            "preorder"
+          ],
+          [
+            "fold",
+            "sequence"
+          ],
+          [
+            "in",
+            "in2"
+          ],
+          [
+            "in",
+            "in3"
+          ],
+          [
+            "in",
+            "limitSequence"
+          ],
+          [
+            "in",
+            "limitSet"
+          ],
+          [
+            "in",
+            "preorder"
+          ],
+          [
+            "in",
+            "sequence"
+          ],
+          [
+            "in3",
+            "interval"
+          ],
+          [
+            "in3",
+            "limitSet"
+          ],
+          [
+            "in3",
+            "preorder"
+          ],
+          [
+            "in3",
+            "sequence"
+          ],
+          [
+            "interval",
+            "preorder"
+          ],
+          [
+            "sequence",
+            "limitSet"
+          ],
+          [
+            "preorder",
+            "sequence"
+          ]
+        ]
+      },
+      "conjecturer": {
+        "max_distinct_anchor_values_per_type": {
+          "(1)": 2,
+          "P(1)": 1,
+          "P(x(1)(1))": 2,
+          "P(x(1)(x(1)(1)))": 2
+        },
+        "max_number_args_expr": 1,
+        "max_number_simple_expressions": 4,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 3,
+          "P(1)": 3,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 4
+        },
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          6
+        ],
+        "min_number_simple_expressions": 2,
+        "max_complexity_if_anchor_parameter_connected_building": {
+          "(1)": 4,
+          "P(1)": 10,
+          "P(x(1)(1))": 10,
+          "P(x(1)(x(1)(1)))": 10
+        },
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            4,
+            100
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        }
+      },
+      "prover": {
+        "maxIterationNumberProof": 35,
+        "max_origin_per_expr": 30,
+        "max_partition_size": 1,
+        "try_contradiction": true,
+        "try_contradiction_negated_head": true,
+        "allow_multiplication": false,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "maxSizeTargetSetMapping": 12,
+        "max_or_depth": 1,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "mirror_refutation": true,
+        "sizeAllBinariesAna": 10,
+        "sizeAllPermutationsAna": 7,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": true,
+        "redundancy_filter_hash_bursts": 3
+      }
+    },
+    {
+      "name": "IncubatorFTA1",
+      "anchor": "AnchorIncubator15",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 0
+        },
+        {
+          "name": "=",
+          "count": 0
+        },
+        {
+          "name": "in2",
+          "count": 0
+        },
+        {
+          "name": "in3",
+          "count": 0
+        },
+        {
+          "name": "fXY",
+          "count": 0
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0
+        },
+        {
+          "name": "fXYZ",
+          "count": 0
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0
+        },
+        {
+          "name": "residual",
+          "count": 0
+        },
+        {
+          "name": "interval",
+          "count": 0
+        },
+        {
+          "name": "split",
+          "count": 0
+        },
+        {
+          "name": "limitSequence",
+          "count": 0
+        },
+        {
+          "name": "fold",
+          "count": 0
+        },
+        {
+          "name": "preorder",
+          "count": 1
+        },
+        {
+          "name": "identity",
+          "count": 0
+        },
+        {
+          "name": "sequence",
+          "count": 0
+        },
+        {
+          "name": "limitSet",
+          "count": 0
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0
+        },
+        {
+          "name": "nonSequence",
+          "count": 0
+        },
+        {
+          "name": "nonInterval",
+          "count": 0
+        },
+        {
+          "name": "constSeq",
+          "count": 0
+        },
+        {
+          "name": "EnumerationSet3",
+          "count": 0
+        },
+        {
+          "name": "strictOrder",
+          "count": 1
+        },
+        {
+          "name": "AnchorIncubator15",
+          "count": 0
+        }
+      ],
+      "filters": {
+        "slots": {
+          "fold": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            },
+            "f": {
+              "only": [
+                "id"
+              ]
+            },
+            "n": {
+              "only": [
+                "i0"
+              ]
+            },
+            "op": {
+              "only": [
+                "+"
+              ]
+            },
+            "s": {
+              "never": [
+                "id"
+              ]
+            }
+          },
+          "in2": {
+            "3": {
+              "never": [
+                "s"
+              ]
+            }
+          },
+          "preorder": {
+            "+": {
+              "only": [
+                "*"
+              ]
+            }
+          }
+        },
+        "forbidden_pairs": [
+          [
+            "fold",
+            "preorder"
+          ]
+        ]
+      },
+      "conjecturer": {
+        "fact_variable_kinds": [
+          "i"
+        ],
+        "incubator_mode": true,
+        "max_number_args_expr": 1,
+        "max_number_simple_expressions": 1,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 2,
+          "P(1)": 2,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 3
+        },
+        "min_number_simple_expressions": 1,
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          15
+        ],
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            10,
+            100
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        },
+        "anchor_fact_letter": false
+      },
+      "prover": {
+        "allow_multiplication": false,
+        "ban_disintegration": true,
+        "incubator_mode": true,
+        "maxIterationNumberProof": 50,
+        "maxSizeTargetSetMapping": 16,
+        "max_origin_per_expr": 30,
+        "sizeAllBinariesAna": 14,
+        "skip_ce_filter": true,
+        "try_contradiction": true,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "lb_split": true,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "max_or_depth": 1,
+        "max_partition_size": 5,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllPermutationsAna": 7,
+        "skip_eq_classes": false,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": false,
+        "axed_anchor_exception": true
+      },
+      "theorems_folder": "incubator/theorems",
+      "raw_proof_graph_folder": "incubator/raw_proof_graph"
+    },
+    {
+      "name": "FTA1",
+      "anchor": "AnchorFTA",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 1,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "=",
+          "count": 1,
+          "max_size_building": 3,
+          "max_size_finished": 3,
+          "min_size": 3,
+          "negated_conclusion": true,
+          "negation": true,
+          "positive_premise": false
+        },
+        {
+          "name": "in2",
+          "count": 1,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "in3",
+          "count": 2,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationRelationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fXY",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0,
+          "max_size_building": 1,
+          "max_size_finished": 1
+        },
+        {
+          "name": "fXYZ",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "residual",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "interval",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "split",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "addToSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "appendToSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fold",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "preorder",
+          "count": 2,
+          "max_size_building": 4,
+          "max_size_finished": 4,
+          "negation": true
+        },
+        {
+          "name": "strictOrder",
+          "count": 1,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "remainder",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "nontrivialFactor",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "bezEq",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "bez1",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "coprime",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "prime",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "inSequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeseq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "ordered",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "subset",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "empty",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "minimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasMinimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "divisorSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "quotient",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "identity",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "sequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeFactorSeq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasPrimeFactorization",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        },
+        {
+          "name": "AnchorFTA",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        }
+      ],
+      "filters": {
+        "never_conclusion": [
+          "in",
+          "in2",
+          "in3"
+        ],
+        "slots": {
+          "preorder": {
+            "+": {
+              "only": [
+                "+",
+                "*"
+              ]
+            },
+            "m": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "n": {
+              "never_negated": [
+                "i0",
+                "i1",
+                "i2"
+              ],
+              "conclusion_from_in": [
+                "i0"
+              ]
+            }
+          },
+          "=": {
+            "1": {
+              "never": [
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            }
+          },
+          "in3": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "3": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "4": {
+              "uniform": true
+            }
+          },
+          "in2": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "3": {
+              "only": [
+                "s"
+              ]
+            }
+          },
+          "strictOrder": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            },
+            "n": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "m": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            }
+          }
+        },
+        "forbidden_pairs": [
+          [
+            "in",
+            "in3"
+          ],
+          [
+            "in",
+            "in2"
+          ],
+          [
+            "in2",
+            "in3"
+          ],
+          [
+            "in",
+            "strictOrder"
+          ]
+        ],
+        "restated": [
+          "preorder"
+        ],
+        "unnested": [
+          "in3"
+        ],
+        "group_limits": [
+          {
+            "max": 2,
+            "mpls": [
+              "in",
+              "preorder"
+            ]
+          }
+        ]
+      },
+      "conjecturer": {
+        "max_distinct_anchor_values_per_type": {
+          "(1)": 2,
+          "P(1)": 1,
+          "P(x(1)(1))": 2,
+          "P(x(1)(x(1)(1)))": 2
+        },
+        "max_number_args_expr": 3,
+        "max_number_simple_expressions": 4,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 2,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 3,
+          "P(1)": 3,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 4
+        },
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          6
+        ],
+        "min_number_simple_expressions": 2,
+        "max_complexity_if_anchor_parameter_connected_building": {
+          "(1)": 4,
+          "P(1)": 10,
+          "P(x(1)(1))": 10,
+          "P(x(1)(x(1)(1)))": 10
+        },
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            4,
+            10
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        },
+        "commutative_operators": [
+          "+",
+          "*"
+        ],
+        "cancellative_operators": [
+          "+"
+        ],
+        "operator_units": [
+          "+=i0",
+          "*=i1"
+        ],
+        "operator_zeros": [
+          "*=i0"
+        ],
+        "equivalence_round": true
+      },
+      "prover": {
+        "maxIterationNumberProof": 200,
+        "max_origin_per_expr": 30,
+        "max_partition_size": 1,
+        "mirror_refutation": true,
+        "sizeAllPermutationsAna": 8,
+        "strong_induction": true,
+        "try_contradiction_negated_head": true,
+        "allow_multiplication": false,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberFilteredStatements": 16384,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "maxSizeTargetSetMapping": 12,
+        "max_or_depth": 1,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllBinariesAna": 10,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": true,
+        "try_contradiction": false,
+        "weak_induction": true,
+        "skip_compression": false,
+        "never_fired_definition_sets": [
+          "(1)"
+        ],
+        "redundancy_filter_hash_bursts": 3
+      },
+      "theorems_folder": "theorems",
+      "raw_proof_graph_folder": "raw_proof_graph"
+    },
+    {
+      "name": "FTA2",
+      "anchor": "AnchorFTA",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 1,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "=",
+          "count": 1,
+          "max_size_building": 4,
+          "max_size_finished": 4,
+          "min_size": 3,
+          "negated_conclusion": true
+        },
+        {
+          "name": "in2",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "in3",
+          "count": 2,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationRelationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fXY",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0,
+          "max_size_building": 1,
+          "max_size_finished": 1
+        },
+        {
+          "name": "fXYZ",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "residual",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "interval",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "split",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "addToSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "appendToSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fold",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "preorder",
+          "count": 2,
+          "max_size_building": 4,
+          "max_size_finished": 4,
+          "negation": true
+        },
+        {
+          "name": "strictOrder",
+          "count": 0,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "remainder",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "nontrivialFactor",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "bezEq",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "bez1",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "coprime",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "prime",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "inSequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeseq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "ordered",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "subset",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "empty",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "minimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasMinimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "divisorSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "quotient",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "identity",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "sequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeFactorSeq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasPrimeFactorization",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        },
+        {
+          "name": "AnchorFTA",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        }
+      ],
+      "filters": {
+        "never_conclusion": [
+          "in",
+          "in3"
+        ],
+        "slots": {
+          "preorder": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            }
+          },
+          "=": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            }
+          },
+          "in3": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "3": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "4": {
+              "only": [
+                "+"
+              ]
+            }
+          }
+        },
+        "forbidden_pairs": [
+          [
+            "in",
+            "in3"
+          ],
+          [
+            "=",
+            "in3"
+          ]
+        ],
+        "group_limits": [
+          {
+            "max": 2,
+            "mpls": [
+              "in",
+              "preorder"
+            ]
+          }
+        ],
+        "restated": [
+          "preorder"
+        ]
+      },
+      "conjecturer": {
+        "max_distinct_anchor_values_per_type": {
+          "(1)": 2,
+          "P(1)": 1,
+          "P(x(1)(1))": 2,
+          "P(x(1)(x(1)(1)))": 2
+        },
+        "max_number_args_expr": 2,
+        "max_number_simple_expressions": 4,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 3,
+          "P(1)": 3,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 4
+        },
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          6
+        ],
+        "min_number_simple_expressions": 2,
+        "max_complexity_if_anchor_parameter_connected_building": {
+          "(1)": 4,
+          "P(1)": 10,
+          "P(x(1)(1))": 10,
+          "P(x(1)(x(1)(1)))": 10
+        },
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            1,
+            6
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        },
+        "commutative_operators": [
+          "+",
+          "*"
+        ],
+        "cancellative_operators": [
+          "+"
+        ]
+      },
+      "prover": {
+        "maxIterationNumberProof": 200,
+        "max_origin_per_expr": 30,
+        "max_partition_size": 1,
+        "mirror_refutation": true,
+        "sizeAllPermutationsAna": 8,
+        "strong_induction": true,
+        "try_contradiction_negated_head": true,
+        "allow_multiplication": false,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberFilteredStatements": 16384,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "maxSizeTargetSetMapping": 12,
+        "max_or_depth": 1,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllBinariesAna": 10,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": true,
+        "try_contradiction": false,
+        "weak_induction": true,
+        "skip_compression": true,
+        "skip_ce_filter": true,
+        "redundancy_filter_hash_bursts": 3
+      },
+      "supplied_conjectures": "fta",
+      "theorems_folder": "theorems",
+      "raw_proof_graph_folder": "raw_proof_graph",
+      "generate_conjectures": false
+    },
+    {
+      "name": "ENT1",
+      "anchor": "AnchorFTA",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 1,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "=",
+          "count": 1,
+          "max_size_building": 4,
+          "max_size_finished": 4,
+          "min_size": 3,
+          "negated_conclusion": true
+        },
+        {
+          "name": "in2",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "in3",
+          "count": 2,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationRelationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fXY",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0,
+          "max_size_building": 1,
+          "max_size_finished": 1
+        },
+        {
+          "name": "fXYZ",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "residual",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "interval",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "split",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "addToSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "appendToSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fold",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "preorder",
+          "count": 2,
+          "max_size_building": 4,
+          "max_size_finished": 4,
+          "negation": true
+        },
+        {
+          "name": "strictOrder",
+          "count": 0,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "remainder",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "nontrivialFactor",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "bezEq",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "bez1",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "coprime",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "prime",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "inSequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeseq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "ordered",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "subset",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "empty",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "minimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasMinimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "divisorSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "quotient",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "identity",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "sequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeFactorSeq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasPrimeFactorization",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        },
+        {
+          "name": "AnchorFTA",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        },
+        {
+          "name": "gcd",
+          "count": 0
+        },
+        {
+          "name": "linSol",
+          "count": 0
+        },
+        {
+          "name": "lcm",
+          "count": 0
+        },
+        {
+          "name": "cd",
+          "count": 0
+        },
+        {
+          "name": "bezCd",
+          "count": 0
+        },
+        {
+          "name": "bezGcd",
+          "count": 0
+        }
+      ],
+      "filters": {
+        "never_conclusion": [
+          "in",
+          "in3"
+        ],
+        "slots": {
+          "preorder": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            }
+          },
+          "=": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            }
+          },
+          "in3": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "3": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "4": {
+              "only": [
+                "+"
+              ]
+            }
+          }
+        },
+        "forbidden_pairs": [
+          [
+            "in",
+            "in3"
+          ],
+          [
+            "=",
+            "in3"
+          ]
+        ],
+        "group_limits": [
+          {
+            "max": 2,
+            "mpls": [
+              "in",
+              "preorder"
+            ]
+          }
+        ],
+        "restated": [
+          "preorder"
+        ]
+      },
+      "conjecturer": {
+        "max_distinct_anchor_values_per_type": {
+          "(1)": 2,
+          "P(1)": 1,
+          "P(x(1)(1))": 2,
+          "P(x(1)(x(1)(1)))": 2
+        },
+        "max_number_args_expr": 2,
+        "max_number_simple_expressions": 4,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 3,
+          "P(1)": 3,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 4
+        },
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          6
+        ],
+        "min_number_simple_expressions": 2,
+        "max_complexity_if_anchor_parameter_connected_building": {
+          "(1)": 4,
+          "P(1)": 10,
+          "P(x(1)(1))": 10,
+          "P(x(1)(x(1)(1)))": 10
+        },
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            1,
+            6
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        },
+        "commutative_operators": [
+          "+",
+          "*"
+        ],
+        "cancellative_operators": [
+          "+"
+        ]
+      },
+      "prover": {
+        "maxIterationNumberProof": 200,
+        "max_origin_per_expr": 30,
+        "max_partition_size": 1,
+        "mirror_refutation": true,
+        "sizeAllPermutationsAna": 8,
+        "strong_induction": true,
+        "try_contradiction_negated_head": true,
+        "allow_multiplication": false,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberFilteredStatements": 16384,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "maxSizeTargetSetMapping": 12,
+        "max_or_depth": 1,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllBinariesAna": 10,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": true,
+        "try_contradiction": false,
+        "weak_induction": true,
+        "skip_compression": true,
+        "skip_ce_filter": true
+      },
+      "supplied_conjectures": "ent1",
+      "theorems_folder": "theorems",
+      "raw_proof_graph_folder": "raw_proof_graph",
+      "generate_conjectures": false
+    },
+    {
+      "name": "ENT2",
+      "anchor": "AnchorFTA",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 1,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "=",
+          "count": 1,
+          "max_size_building": 4,
+          "max_size_finished": 4,
+          "min_size": 3,
+          "negated_conclusion": true
+        },
+        {
+          "name": "in2",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "in3",
+          "count": 2,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationRelationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fXY",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0,
+          "max_size_building": 1,
+          "max_size_finished": 1
+        },
+        {
+          "name": "fXYZ",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "residual",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "interval",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "split",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "addToSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "appendToSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fold",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "preorder",
+          "count": 2,
+          "max_size_building": 4,
+          "max_size_finished": 4,
+          "negation": true
+        },
+        {
+          "name": "strictOrder",
+          "count": 0,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "remainder",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "nontrivialFactor",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "bezEq",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "bez1",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "coprime",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "prime",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "inSequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeseq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "ordered",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "subset",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "empty",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "minimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasMinimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "divisorSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "quotient",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "identity",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "sequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeFactorSeq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasPrimeFactorization",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        },
+        {
+          "name": "AnchorFTA",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        },
+        {
+          "name": "gcd",
+          "count": 0
+        },
+        {
+          "name": "linSol",
+          "count": 0
+        },
+        {
+          "name": "lcm",
+          "count": 0
+        },
+        {
+          "name": "cd",
+          "count": 0
+        },
+        {
+          "name": "bezCd",
+          "count": 0
+        },
+        {
+          "name": "bezGcd",
+          "count": 0
+        },
+        {
+          "name": "powSeq",
+          "count": 0
+        },
+        {
+          "name": "power",
+          "count": 0
+        }
+      ],
+      "filters": {
+        "never_conclusion": [
+          "in",
+          "in3"
+        ],
+        "slots": {
+          "preorder": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            }
+          },
+          "=": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            }
+          },
+          "in3": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "3": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "4": {
+              "only": [
+                "+"
+              ]
+            }
+          }
+        },
+        "forbidden_pairs": [
+          [
+            "in",
+            "in3"
+          ],
+          [
+            "=",
+            "in3"
+          ]
+        ],
+        "group_limits": [
+          {
+            "max": 2,
+            "mpls": [
+              "in",
+              "preorder"
+            ]
+          }
+        ],
+        "restated": [
+          "preorder"
+        ]
+      },
+      "conjecturer": {
+        "max_distinct_anchor_values_per_type": {
+          "(1)": 2,
+          "P(1)": 1,
+          "P(x(1)(1))": 2,
+          "P(x(1)(x(1)(1)))": 2
+        },
+        "max_number_args_expr": 2,
+        "max_number_simple_expressions": 4,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 3,
+          "P(1)": 3,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 4
+        },
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          6
+        ],
+        "min_number_simple_expressions": 2,
+        "max_complexity_if_anchor_parameter_connected_building": {
+          "(1)": 4,
+          "P(1)": 10,
+          "P(x(1)(1))": 10,
+          "P(x(1)(x(1)(1)))": 10
+        },
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            1,
+            6
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        },
+        "commutative_operators": [
+          "+",
+          "*"
+        ],
+        "cancellative_operators": [
+          "+"
+        ]
+      },
+      "prover": {
+        "maxIterationNumberProof": 200,
+        "max_origin_per_expr": 30,
+        "max_partition_size": 1,
+        "mirror_refutation": true,
+        "sizeAllPermutationsAna": 8,
+        "strong_induction": true,
+        "try_contradiction_negated_head": true,
+        "allow_multiplication": false,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberFilteredStatements": 16384,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "maxSizeTargetSetMapping": 12,
+        "max_or_depth": 1,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllBinariesAna": 10,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": true,
+        "try_contradiction": false,
+        "weak_induction": true,
+        "skip_compression": true,
+        "skip_ce_filter": true
+      },
+      "supplied_conjectures": "ent2",
+      "theorems_folder": "theorems",
+      "raw_proof_graph_folder": "raw_proof_graph",
+      "generate_conjectures": false
+    },
+    {
+      "name": "HWD1",
+      "anchor": "AnchorFTA",
+      "mpls": [
+        {
+          "name": "in",
+          "count": 1,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "=",
+          "count": 1,
+          "max_size_building": 4,
+          "max_size_finished": 4,
+          "min_size": 3,
+          "negated_conclusion": true
+        },
+        {
+          "name": "in2",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "in3",
+          "count": 2,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "EnumerationRelationSet1",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fXY",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "infiniteSequence",
+          "count": 0,
+          "max_size_building": 1,
+          "max_size_finished": 1
+        },
+        {
+          "name": "fXYZ",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "NaturalNumbers",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "residual",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "interval",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "split",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "addToSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "appendToSequence",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "fold",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "preorder",
+          "count": 2,
+          "max_size_building": 4,
+          "max_size_finished": 4,
+          "negation": true
+        },
+        {
+          "name": "strictOrder",
+          "count": 0,
+          "max_size_building": 3,
+          "max_size_finished": 3
+        },
+        {
+          "name": "remainder",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "nontrivialFactor",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "bezEq",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "bez1",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "coprime",
+          "count": 0,
+          "max_size_building": 7,
+          "max_size_finished": 7
+        },
+        {
+          "name": "prime",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "inSequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeseq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "ordered",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "subset",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "empty",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "minimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasMinimum",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "divisorSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "quotient",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "identity",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "sequence",
+          "count": 0,
+          "max_size_building": 4,
+          "max_size_finished": 4
+        },
+        {
+          "name": "primeFactorSeq",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "hasPrimeFactorization",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "limitSet",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorPeano",
+          "count": 0,
+          "max_size_building": 5,
+          "max_size_finished": 5
+        },
+        {
+          "name": "AnchorGauss",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        },
+        {
+          "name": "AnchorFTA",
+          "count": 0,
+          "max_size_building": 6,
+          "max_size_finished": 6
+        },
+        {
+          "name": "xorGate",
+          "count": 1
+        },
+        {
+          "name": "andGate",
+          "count": 1
+        },
+        {
+          "name": "orGate",
+          "count": 1
+        },
+        {
+          "name": "fullAdder",
+          "count": 1
+        },
+        {
+          "name": "mac",
+          "count": 1
+        },
+        {
+          "name": "adderEq",
+          "count": 1
+        },
+        {
+          "name": "placeVal",
+          "count": 1
+        },
+        {
+          "name": "pow2Seq",
+          "count": 1
+        },
+        {
+          "name": "rippleCarry",
+          "count": 1
+        },
+        {
+          "name": "adderSpec",
+          "count": 1
+        }
+      ],
+      "filters": {
+        "never_conclusion": [
+          "in",
+          "in3"
+        ],
+        "slots": {
+          "preorder": {
+            "+": {
+              "only": [
+                "+"
+              ]
+            }
+          },
+          "=": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            }
+          },
+          "in3": {
+            "1": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "2": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "3": {
+              "never": [
+                "i0",
+                "i1",
+                "i2"
+              ]
+            },
+            "4": {
+              "only": [
+                "+"
+              ]
+            }
+          }
+        },
+        "forbidden_pairs": [
+          [
+            "in",
+            "in3"
+          ],
+          [
+            "=",
+            "in3"
+          ]
+        ],
+        "group_limits": [
+          {
+            "max": 2,
+            "mpls": [
+              "in",
+              "preorder"
+            ]
+          }
+        ],
+        "restated": [
+          "preorder"
+        ]
+      },
+      "conjecturer": {
+        "max_distinct_anchor_values_per_type": {
+          "(1)": 2,
+          "P(1)": 1,
+          "P(x(1)(1))": 2,
+          "P(x(1)(x(1)(1)))": 2
+        },
+        "max_number_args_expr": 2,
+        "max_number_simple_expressions": 4,
+        "max_size_binary_list": 8,
+        "max_size_mapping_def_set": 7,
+        "max_values_for_def_sets": {
+          "(1)": 1,
+          "P(1)": 1,
+          "P(x(1)(1))": 0,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_def_sets_prior_connection": {
+          "(1)": 7,
+          "P(1)": 3,
+          "P(x(1)(1))": 4,
+          "P(x(1)(x(1)(1)))": 0
+        },
+        "max_values_for_uncomb_def_sets": {
+          "(1)": 3,
+          "P(1)": 3,
+          "P(x(1)(1))": 3,
+          "P(x(1)(x(1)(1)))": 4
+        },
+        "operator_threshold": 5,
+        "simple_facts_parameters": [
+          6
+        ],
+        "min_number_simple_expressions": 2,
+        "max_complexity_if_anchor_parameter_connected_building": {
+          "(1)": 4,
+          "P(1)": 10,
+          "P(x(1)(1))": 10,
+          "P(x(1)(x(1)(1)))": 10
+        },
+        "max_complexity_if_anchor_parameter_connected_finished": {
+          "(1)": [
+            1,
+            6
+          ],
+          "P(1)": [
+            10,
+            100
+          ],
+          "P(x(1)(1))": [
+            10,
+            100
+          ],
+          "P(x(1)(x(1)(1)))": [
+            10,
+            100
+          ]
+        },
+        "commutative_operators": [
+          "+",
+          "*"
+        ],
+        "cancellative_operators": [
+          "+"
+        ]
+      },
+      "prover": {
+        "maxIterationNumberProof": 200,
+        "max_origin_per_expr": 30,
+        "max_partition_size": 1,
+        "mirror_refutation": true,
+        "sizeAllPermutationsAna": 8,
+        "strong_induction": false,
+        "try_contradiction_negated_head": true,
+        "allow_multiplication": false,
+        "compressor_max_origins_per_expr": 30,
+        "debug": false,
+        "inductionMaxAdmissionDepth": 1,
+        "inductionMaxSecondaryNumber": 2,
+        "maxIterationNumberVariable": 1,
+        "maxLenHypoKey": 2,
+        "maxNumberFilteredStatements": 16384,
+        "maxNumberSecondaryVariables": 2,
+        "maxSizeDefSetMapping": 5,
+        "maxSizeTargetSetMapping": 12,
+        "max_or_depth": 1,
+        "minLenLongKey": 5,
+        "minNumOperatorsKey": 2,
+        "sizeAllBinariesAna": 10,
+        "standardMaxSecondaryNumber": 1,
+        "trackHistory": true,
+        "try_contradiction": false,
+        "weak_induction": true,
+        "skip_compression": true
+      },
+      "supplied_conjectures": "hwd1",
+      "theorems_folder": "theorems",
+      "raw_proof_graph_folder": "raw_proof_graph",
+      "generate_conjectures": false
+    }
+  ],
+  "batches": [
+    {
+      "name": "IncubatorPeano1",
+      "config": "IncubatorPeano1"
+    },
+    {
+      "name": "IncubatorPeano2",
+      "config": "IncubatorPeano2",
+      "parent": "IncubatorPeano1"
+    },
+    {
+      "name": "Peano",
+      "config": "Peano",
+      "parent": "IncubatorPeano2"
+    },
+    {
+      "name": "IncubatorGauss1",
+      "config": "IncubatorGauss1",
+      "parent": "Peano"
+    },
+    {
+      "name": "IncubatorGauss2",
+      "config": "IncubatorGauss2",
+      "parent": "IncubatorGauss1"
+    },
+    {
+      "name": "IncubatorGauss3",
+      "config": "IncubatorGauss3",
+      "parent": "IncubatorGauss2"
+    },
+    {
+      "name": "Gauss",
+      "config": "Gauss",
+      "parent": "IncubatorGauss3"
+    },
+    {
+      "name": "IncubatorFTA1",
+      "config": "IncubatorFTA1",
+      "parent": "Gauss"
+    },
+    {
+      "name": "FTA1",
+      "config": "FTA1",
+      "parent": "IncubatorFTA1"
+    },
+    {
+      "name": "FTA2",
+      "config": "FTA2",
+      "parent": "FTA1"
+    },
+    {
+      "name": "ENT1",
+      "config": "ENT1",
+      "parent": "FTA2"
+    },
+    {
+      "name": "ENT2",
+      "config": "ENT2",
+      "parent": "ENT1",
+      "shortcut_batches": 2
+    },
+    {
+      "name": "HWD1",
+      "config": "HWD1",
+      "parent": "FTA2"
+    }
+  ],
+  "format": "gl-run-5",
+  "name": "main"
+}

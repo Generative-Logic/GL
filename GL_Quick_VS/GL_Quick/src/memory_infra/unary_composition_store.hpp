@@ -1,25 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "typed_cold_map.hpp"
 
@@ -29,7 +13,11 @@ namespace gl {
     /// are stored in the matching key blob, so every support variant is distinct.
     /// Premise stores the newline-separated ordered atoms; premiseCount is exact.
     struct UnaryRuleInfo {
+        static constexpr uint32_t kLocal = 1u;
+        static constexpr uint32_t kSharedOnly = 2u;
         int32_t premise, head, proof, scope;
+        // Storage flags: local routing and support supplied only by a shared
+        // source. An independent install clears the shared-only bit.
         uint32_t local;
         int32_t premiseCount = 1;
     };

@@ -1,0 +1,26 @@
+!(=[9,10])	main	equality1	!(=[10,10])	main	(=[10,9])	main
+!(=[10,10])	main	implication	(>[]!(preorder[u_1,u_5,u_10,u_10])!(=[u_10,u_10]))	main	!(preorder[1,5,10,10])	main
+(>[]!(preorder[u_1,u_5,u_10,u_10])!(=[u_10,u_10]))	main	expansion	(implication7163[1,5,10,10])	main
+(implication7163[1,5,10,10])	main	disintegration	!(&!(preorder[1,5,10,10])(=[10,10]))	main
+!(&!(preorder[1,5,10,10])(=[10,10]))	main	expansion	(or16[1,5,10,10])	main
+(or16[1,5,10,10])	main	equality1	(or16[1,5,10,9])	main	(=[9,10])	main
+(or16[1,5,10,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or16[1,5,10,9])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,9,10])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or16[1,5,10,9])))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(preorder[1,4,9,10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](strictOrder[1,4,9,11])(preorder[1,4,10,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[force_lev_2_0,9,3])	main	(strictOrder[1,4,force_lev_2_0,10])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](strictOrder[1,4,9,11])(preorder[1,4,10,11]))))	main	theorem
+(in2[force_lev_2_0,9,3])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,6,8,4])(in2[7,8,3])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[force_lev_2_0,6,9,4])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in3[force_lev_2_0,6,9,4])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[6,7,8,4])(in3[7,6,8,4])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[6,force_lev_2_0,9,4])	main
+(in3[6,force_lev_2_0,9,4])	main	disintegration	!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[6,force_lev_2_0,9,4]))	main
+!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[6,force_lev_2_0,9,4]))	main	expansion	(preorder[1,4,6,9])	main
+(preorder[1,4,6,9])	main	task formulation
+(strictOrder[1,4,force_lev_2_0,10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[force_lev_2_0,10,3])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	theorem
+(in2[force_lev_2_0,10,3])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,6,8,4])(in2[7,8,3])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[force_lev_2_0,6,10,4])	main
+(in3[force_lev_2_0,6,10,4])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[6,7,8,4])(in3[7,6,8,4])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[6,force_lev_2_0,10,4])	main
+(in3[6,force_lev_2_0,10,4])	main	equality1	(in3[6,force_lev_2_0,9,4])	main	(=[9,10])	main
+(=[9,10])	main	task formulation
+!(preorder[1,5,10,10])	main	equality1	!(preorder[1,5,9,10])	main	(=[9,10])	main
+!(preorder[1,5,9,10])	main	task formulation
+(=[10,9])	main	symmetry of equality	(=[9,10])	main

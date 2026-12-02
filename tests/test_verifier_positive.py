@@ -1,26 +1,9 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
-#
-# ------------------------------------------------------------------------------
-#
-# This software is also available under a commercial license. For details,
-# see: https://generative-logic.com/license
-#
-# Contributions to this project must be made under the terms of the
-# Contributor License Agreement (CLA). See the project's CONTRIBUTING.md file.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 """Positive sanity tests — well-formed inputs that MUST pass each checker.
 
@@ -37,6 +20,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 from tests.test_harness import (  # noqa: E402
     register, make_state_with_binaries, make_state_with_globals,
@@ -68,10 +52,22 @@ from verifier import (  # noqa: E402
 
 @register
 def test_pos_or_theorem_minimal():
-    state = make_state_with_binaries(("Peano",))
+    # x ∈ N, x ≠ 0 ⇒ 1 ≤ x, proved, gives x ∈ N ⇒ x = 0 ∨ 1 ≤ x.
+    anchor = "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])"
+    source = anchor + "(>[x](in[x,N])(>[]!(=[i0,x])(preorder[N,+,i1,x]))))"
+    state = make_state_with_globals([(source, "single chapter proof", "-1")])
+    state.gl_binaries = dict(state.gl_binaries)
+    state.gl_binaries["Peano"] = dict(state.gl_binaries["Peano"])
+    state.gl_binaries["Peano"]["or76"] = {
+        "category": "or",
+        "signature": "(or76[u_1,u_2,u_3,u_4,u_5])",
+        "arity": 5,
+        "elements": ["(=[u_1,u_2])", "(preorder[u_3,u_4,u_5,u_2])"],
+    }
+    state.current_gl_binary = state.gl_binaries["Peano"]
     line = make_proof_line(
-        "(or2[a,b,c,d])", "main", "or theorem",
-        "(some_existence)", "main",
+        anchor + "(>[x](in[x,N])(or76[i0,x,N,+,i1])))", "main", "or theorem",
+        source, "main",
     )
     assert_pass(check_or_theorem, line, [line], state)
 
@@ -763,6 +759,25 @@ def test_pos_recursion_strong_induction_hypothesis():
     assert_pass(check_recursion, line, [seed, line], state)
 
 
+# The step's multiplication catcher on b (v2) (D-566): the theorem at a fresh
+# m with x*m = b, m the second factor, and m != b.
+_G3_STRONG_CATCHER = (
+    "(>[w1,w2](in3[w1,w2,v2,*])(>[]!(=[w2,v2])(>[w3](in[w3,N])"
+    "(>[](in[w2,N])(>[](coprime[N,i0,s,*,w3,w2])(bez1[N,+,*,i1,w3,w2]))))))")
+
+
+@register
+def test_pos_recursion_strong_multiplication_catcher():
+    """A strong-induction step chapter may assert the multiplication catcher
+    beside the sum form: x*m = b and m != b bound m below the successor b."""
+    state = make_state_with_binaries(("Peano",))
+    set_chapter_context(state, thm=(_G3_PROCESSED, "strong induction", "v2"),
+                        chapter_type="check_induction_condition")
+    seed = make_proof_line("(in2[rec,v2,s])", "main", "recursion")
+    line = make_proof_line(_G3_STRONG_CATCHER, "main", "recursion")
+    assert_pass(check_recursion, line, [seed, line], state)
+
+
 # FTA2's full I5 (two prime factorizations of one n are equal; lengths v1
 # and v4 may differ), processed form: twin primeFactorSeq premises, v4 the
 # partner of v1 (D-587).
@@ -824,6 +839,16 @@ def test_pos_strong_induction_hypothesis_text():
         "(>[v3,v4](in3[v3,v4,v2,+])(>[]!(=[v3,v2])(>[v1](in[v1,N])"
         "(>[](in[v3,N])(>[](coprime[N,i0,s,*,v1,v3])(bez1[N,+,*,i1,v1,v3]))))))")
     assert _strong_induction_hypothesis(_G3_PROCESSED, "v2") == expected
+
+
+@register
+def test_pos_strong_induction_catcher_text():
+    """_strong_induction_hypothesis with product rebuilds the multiplication
+    catcher: the fresh multiplier first, the fresh bound name second."""
+    expected = (
+        "(>[v4,v3](in3[v4,v3,v2,*])(>[]!(=[v3,v2])(>[v1](in[v1,N])"
+        "(>[](in[v3,N])(>[](coprime[N,i0,s,*,v1,v3])(bez1[N,+,*,i1,v1,v3]))))))")
+    assert _strong_induction_hypothesis(_G3_PROCESSED, "v2", True) == expected
 
 
 # ===========================================================================

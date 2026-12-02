@@ -1,0 +1,5 @@
+(preorder[1,4,12,13])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])(>[12,13](in3[12,10,13,5])(>[](preorder[1,4,9,12])(preorder[1,4,11,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[10,11,13,5])	main	(in3[9,11,12,5])	main	(preorder[1,4,9,10])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[10,11,13,5])	main	task formulation
+(in3[9,11,12,5])	main	task formulation
+(preorder[1,4,9,10])	main	task formulation

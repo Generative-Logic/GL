@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "../memory_infra/temporary_witness_store.hpp"
@@ -46,6 +29,9 @@ class Prover;
         /// dedup/sort is needed. Strings are copied into the arena once on
         /// insert (@ref dup); the spans stay valid for the whole
         /// `disintegrateExpr2` call (the scratch arena never compacts mid-use).
+        /// Each key's records are also chained in insertion order (`keyRecs`,
+        /// `nextOfKey`), so a lookup by key walks only that key's records and
+        /// the distinct-key walk is linear in the record count.
         ///
         /// @invariant Lives within a single `disintegrateExpr2` call; every span
         ///            it returns points into the `arena` it was constructed on.
@@ -62,6 +48,49 @@ friend struct tests::RuntimeSupportFixture;
             PagedVector<CollectedRec> recs;       ///< id records (page tier)
             TypedColdSet<int32_t> orSourceKeyIds;
             TypedColdSet<int32_t> unconditionalOrdisKeyIds;
+            /// Per key id: its first and last record index, packed
+            /// (`packInt32Pair(first, last)`).
+            TypedColdMap<int32_t, int64_t> keyRecs;
+            /// Per record: the index of the next record of the same key, or -1.
+            PagedVector<int32_t> nextOfKey;
+
+            /// @brief Append one record and link it at the end of its key's
+            ///        chain.
+            ///
+            /// @details Every record enters through here, so each key's chain
+            /// lists exactly that key's records in ascending record index:
+            /// a per-key walk visits the same records in the same order as a
+            /// scan of all records filtered by key.
+            /// @param rec The record (ids already minted by the caller).
+            /// @return Nothing.
+            /// @invariant `nextOfKey.size() == recs.size()` (asserted).
+            void appendRec(const CollectedRec& rec) {
+                const int32_t r = recs.size();
+                assert(nextOfKey.size() == r && "CollectedArena::appendRec: one chain link per record");
+                recs.push_back(rec);
+                nextOfKey.push_back(-1);
+                const int64_t* span = keyRecs.find(rec.keyId);
+                if (span == nullptr) {
+                    keyRecs.upsert(rec.keyId, packInt32Pair(r, r));
+                    return;
+                }
+                const int32_t first = static_cast<int32_t>(static_cast<uint64_t>(*span) >> 32);
+                const int32_t last = static_cast<int32_t>(static_cast<uint32_t>(*span));
+                nextOfKey.setAt(last, r);
+                keyRecs.upsert(rec.keyId, packInt32Pair(first, r));
+            }
+
+            /// @brief The first record index of a key id, or -1.
+            ///
+            /// @details The head of the key's chain in `keyRecs`; the id 0 that
+            /// `strings.lookup` returns for a never-minted key has no records.
+            /// @param keyId A key id of `strings` (0 for an absent key).
+            /// @return The index of the key's first record, or -1 without one.
+            int32_t firstRecOf(int32_t keyId) const {
+                if (keyId == 0) return -1;
+                const int64_t* span = keyRecs.find(keyId);
+                return span == nullptr ? -1 : static_cast<int32_t>(static_cast<uint64_t>(*span) >> 32);
+            }
 
 public:
 
@@ -71,7 +100,8 @@ public:
             /// @param a The arena; outlives this accumulator.
             explicit CollectedArena(LbArena* a)
                 : arena(a), strings(a, &dirty), recs(a, &dirty),
-                  orSourceKeyIds(a, &dirty), unconditionalOrdisKeyIds(a, &dirty) {}
+                  orSourceKeyIds(a, &dirty), unconditionalOrdisKeyIds(a, &dirty),
+                  keyRecs(a, &dirty), nextOfKey(a, &dirty) {}
             CollectedArena(const CollectedArena&) = delete;
             CollectedArena& operator=(const CollectedArena&) = delete;
 
@@ -80,18 +110,45 @@ public:
             /// @param validity Implication validity name.
             void insertImpl(const StrSpan& key, const StrSpan& original,
                             const StrSpan& validity) {
-                recs.push_back(CollectedRec{ strings.mint(key), strings.mint(original),
-                                             strings.mint(validity), 0 });
+                appendRec(CollectedRec{ strings.mint(key), strings.mint(original),
+                                        strings.mint(validity), 0 });
             }
             /// @brief Append a child statement under @p key.
             /// @param key Statement key. @param child Child statement bytes.
             void insertChild(const StrSpan& key, const StrSpan& child) {
-                recs.push_back(CollectedRec{ strings.mint(key), strings.mint(child), 0, 1 });
+                appendRec(CollectedRec{ strings.mint(key), strings.mint(child), 0, 1 });
             }
             /// @brief Record that @p key exists even with no impls/children.
             /// @param key Statement key (the `collected[K];` ensure-exists).
             void ensureKey(const StrSpan& key) {
-                recs.push_back(CollectedRec{ strings.mint(key), 0, 0, 2 });
+                appendRec(CollectedRec{ strings.mint(key), 0, 0, 2 });
+            }
+
+            /// @brief Whether `ensureKey` recorded a key.
+            ///
+            /// @details Walks the key's own chain for an ensure record, in place
+            /// of a scan of every record.
+            /// @param key Statement key bytes.
+            /// @return True exactly when an ensure record of @p key exists.
+            bool isEnsured(const StrSpan& key) const {
+                for (int32_t r = firstRecOf(strings.lookup(key)); r >= 0; r = nextOfKey[r])
+                    if (recs[r].kind == 2) return true;
+                return false;
+            }
+
+            /// @brief Append the scratch intent of an OR met before its
+            ///        enclosing existence passed admission (record kind 3).
+            ///
+            /// @details The ids are minted in the order key, signature, parent
+            /// witness (the parent only when present).
+            /// @param key The current statement.
+            /// @param signature The OR's signature.
+            /// @param parentWitness The enclosing witness, or an empty span.
+            /// @return Nothing.
+            void insertOrIntent(const StrSpan& key, const StrSpan& signature,
+                                const StrSpan& parentWitness) {
+                appendRec(CollectedRec{ strings.mint(key), strings.mint(signature),
+                                        parentWitness.empty() ? 0 : strings.mint(parentWitness), 3 });
             }
 
             /// @brief Mark a collected positive OR for final source admission.
@@ -141,36 +198,27 @@ public:
             /// @brief Invoke @p fn(original, validity) for each impl under @p key.
             /// @param key Statement key. @param fn Callback `(StrSpan, StrSpan)`.
             template <typename Fn> void forImpls(const StrSpan& key, Fn fn) const {
-                const int32_t qid = strings.lookup(key);
-                if (qid == 0) return;
                 const int32_t n = recs.size();
-                for (int32_t i = 0; i < n; ++i) {
+                for (int32_t i = firstRecOf(strings.lookup(key)); i >= 0 && i < n; i = nextOfKey[i]) {
                     const CollectedRec& r = recs[i];
-                    if (r.kind == 0 && r.keyId == qid)
-                        fn(strings.decode(r.aId), strings.decode(r.bId));
+                    if (r.kind == 0) fn(strings.decode(r.aId), strings.decode(r.bId));
                 }
             }
             /// @brief Invoke @p fn(child) for each child under @p key.
             /// @param key Statement key. @param fn Callback `(StrSpan)`.
             template <typename Fn> void forChildren(const StrSpan& key, Fn fn) const {
-                const int32_t qid = strings.lookup(key);
-                if (qid == 0) return;
                 const int32_t n = recs.size();
-                for (int32_t i = 0; i < n; ++i) {
+                for (int32_t i = firstRecOf(strings.lookup(key)); i >= 0 && i < n; i = nextOfKey[i]) {
                     const CollectedRec& r = recs[i];
-                    if (r.kind == 1 && r.keyId == qid) fn(strings.decode(r.aId));
+                    if (r.kind == 1) fn(strings.decode(r.aId));
                 }
             }
             /// @brief Invoke @p fn(key) once per DISTINCT key (any kind).
             /// @param fn Callback `(StrSpan)`; keys arrive in first-seen order.
             template <typename Fn> void forEachKey(Fn fn) const {
                 const int32_t n = recs.size();
-                for (int32_t i = 0; i < n; ++i) {
-                    bool seen = false;
-                    for (int32_t j = 0; j < i; ++j)
-                        if (recs[j].keyId == recs[i].keyId) { seen = true; break; }
-                    if (!seen) fn(strings.decode(recs[i].keyId));
-                }
+                for (int32_t i = 0; i < n; ++i)
+                    if (firstRecOf(recs[i].keyId) == i) fn(strings.decode(recs[i].keyId));
             }
         };
 }

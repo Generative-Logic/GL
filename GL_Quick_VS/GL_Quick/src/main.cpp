@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschr�nkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include <iostream>
 #include <chrono>
@@ -30,6 +13,7 @@
 #include <ctime>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <cstring>
 #include <fstream>
@@ -51,6 +35,7 @@
 #include <mimalloc.h>
 #endif
 #include "project_paths.hpp"
+#include "hardware/hardware_compiler.hpp"
 #include "run_modes.hpp"
 #include "conjecturer.hpp"
 #include "prover.hpp"
@@ -137,10 +122,18 @@ int main(int argc, char* argv[]) {
     // link; only the version printout is silenced.
     const bool isUnitTests =
         (argc >= 2 && std::strcmp(argv[1], "--unit-tests") == 0);
+    // The hardware compiler's output is its one result line, which the MPL
+    // editor reads; the banner stays silent for it too.
+    const bool isCompileHardware =
+        (argc >= 2 && std::strcmp(argv[1], "--compile-hardware") == 0);
+    // The reverse compiler's naming step writes its result to a report file;
+    // the banner stays silent for it too.
+    const bool isReverseNames =
+        (argc >= 2 && std::strcmp(argv[1], "--reverse-names") == 0);
 
 #ifdef USE_MIMALLOC
     int v = mi_version();  // ensure mimalloc override DLL is loaded
-    if (!isUnitTests) {
+    if (!isUnitTests && !isCompileHardware && !isReverseNames) {
         std::cout << "mimalloc version: " << v << std::endl;
     }
 #endif
@@ -265,6 +258,56 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
+    // --merge-conjectures <Tag>: keep one conjecture per statement up to the
+    // literal classes the batch's equivalence round proved
+    // (conj::Conjecturer::mergeEquivalentConjectures,
+    // D-763). The pipeline calls it after the round's
+    // prover process and before the supplied conjectures join the list.
+    if (argc >= 2 && std::strcmp(argv[1], "--merge-conjectures") == 0) {
+        assert(argc == 3 && "--merge-conjectures takes a batch tag");
+        std::cout << "Running the equivalence merge for: " << argv[2] << "\n";
+        conj::Conjecturer c(argv[2]);
+        c.mergeEquivalentConjectures(c.theoremsFolder());
+        return 0;
+    }
+
+    // --check-conjectures <Tag> <rowsFile>: compile supplied conjectures as
+    // batch <Tag> compiles them, one line per compiled conjecture
+    // (run_modes::checkConjecturesRun); a conjecture the compiler cannot
+    // compile stops the process at the compiler's assertion. The MPL editor's
+    // Compile and the start of every run call it.
+    if (argc >= 2 && std::strcmp(argv[1], "--check-conjectures") == 0) {
+        assert(argc == 4 && "--check-conjectures takes a batch tag and a rows file");
+        run_modes::checkConjecturesRun(argv[2], argv[3], std::cout);
+        return 0;
+    }
+
+    // --compile-hardware <MPL folder> <Name> <output folder>: translate the
+    // definition <Name> of the MPL folder, and every definition it applies,
+    // into <output>/<Name>.sv and <output>/<Name>.hw.json
+    // (gl::hardware::compileHardwareRun). Prints one result line; exit code 0,
+    // or 2 with one error line and no file when a construction is unsupported.
+    if (isCompileHardware) {
+        assert(argc == 5 && "--compile-hardware takes an MPL folder, a definition name and an output folder");
+        return gl::hardware::compileHardwareRun(argv[2], argv[3], argv[4], std::cout);
+    }
+
+    // --reverse-names <Tag> <GL binary> <bodies file> <report file> [<export folder>]:
+    // name the anonymous definition bodies of the bodies file, one per line,
+    // through batch <Tag>'s compiler, its registry seeded from the GL binary
+    // (`-`: from the configuration alone); the report file gets one line
+    // `<k>\t<existing|new>\t<compact>` per body, and with an export folder the
+    // resulting registry is written there as GL_binary_<Tag>.json with its
+    // compilation state (run_modes::reverseNamesRun). A body the compiler
+    // cannot compile stops the process at the compiler's assertion.
+    if (isReverseNames) {
+        assert((argc == 6 || argc == 7)
+            && "--reverse-names takes a batch tag, a GL binary or -, a bodies file, a report file and an optional export folder");
+        run_modes::reverseNamesRun(argv[2], argv[3], argv[4], argv[5],
+            argc == 7 ? std::optional<std::string>(argv[6]) : std::nullopt);
+        return 0;
+    }
+
     // --ce-only <anchorId>: run only the counterexample filter on the
     // existing conjectures.txt, write filtered_conjectures.txt, exit. No main
     // prover, no compression, no proof graph. Fast iteration loop used to
@@ -285,27 +328,16 @@ int main(int argc, char* argv[]) {
     // such as `gl_quick.exe Peano` do NOT trigger this gate; the harness
     // is opt-in via flag for them.
     //
-    // `--unit-tests` alone or with `--phase2-backend cuda` runs every
-    // compiled test. `--phase2-backend cpu` is the processor-route gate
-    // main.py runs without `--GPU`: it leaves out the CUDA-route tests, so a
-    // processor run needs no CUDA device. Anything else after the flag is a
-    // caller bug.
+    // `--unit-tests` takes no further argument: anything after the flag is
+    // a caller bug.
     //
     // Unit fixtures use relative paths inside the deployed project tree.
     if (isUnitTests) {
-        bool includeCudaRoute = true;
-        if (argc > 2) {
-            assert(argc == 4 && std::strcmp(argv[2], "--phase2-backend") == 0
-                   && "--unit-tests accepts only --phase2-backend cpu|cuda");
-            const bool cpu = std::strcmp(argv[3], "cpu") == 0;
-            assert((cpu || std::strcmp(argv[3], "cuda") == 0)
-                   && "--phase2-backend requires cpu or cuda");
-            includeCudaRoute = !cpu;
-        }
+        assert(argc == 2 && "--unit-tests takes no further argument");
         std::error_code ec;
         std::filesystem::current_path(gl::projectRoot(), ec);
         assert(!ec && "chdir to runtime project root failed");
-        return gl::tests::runAllTests(includeCudaRoute);
+        return gl::tests::runAllTests();
     }
 
     // Grab anchor id if provided (e.g., "Peano" or "Gauss")
@@ -314,49 +346,42 @@ int main(int argc, char* argv[]) {
     gl::Phase2TraceScope phase2BatchTrace(anchor_id.c_str());
     gl::peak_snapshot::initialize(anchor_id.c_str());
 
-    // Optional batch-path file overrides (shortcut mode):
+    // Optional batch-path file overrides (the shortcut's first batch):
     //   gl_quick.exe <Tag> [--conjectures-file <path>] [--externals-file <path>]
+    //                      [--equivalence-round]
     // --conjectures-file replaces the conjecture-list file, --externals-file
     // the file external theorems are loaded from. Relative paths resolve
-    // against the project root inside fullRun. Anything else after the tag
-    // is a caller bug and asserts.
+    // against the project root inside fullRun. --equivalence-round runs the
+    // batch's equivalence round on the list --conjectures-file names
+    // (D-763). Every output goes below the
+    // output root `GL_OUTPUT_DIR` (gl::outputDirectory), which the pipeline
+    // points at the run's folder or its shortcut folder. Anything else after
+    // the tag is a caller bug and asserts.
     std::string conjecturesFile;
     std::string externalsFile;
-    std::string phase2Backend;
-    bool shortcutMode = false;
-    bool phase2BackendSeen = false;
+    bool equivalenceRound = false;
     for (int i = 2; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--shortcut") == 0) {
-            assert(!shortcutMode && "--shortcut must be supplied at most once");
-            shortcutMode = true;
+        if (std::strcmp(argv[i], "--equivalence-round") == 0) {
+            assert(!equivalenceRound && "--equivalence-round must be supplied at most once");
+            equivalenceRound = true;
             continue;
         }
         const bool isConjectures =
             std::strcmp(argv[i], "--conjectures-file") == 0;
         const bool isExternals =
             std::strcmp(argv[i], "--externals-file") == 0;
-        const bool isPhase2Backend =
-            std::strcmp(argv[i], "--phase2-backend") == 0;
-        assert((isConjectures || isExternals || isPhase2Backend)
+        assert((isConjectures || isExternals)
                && "unknown argument after the batch tag");
         assert(i + 1 < argc && "batch-path flag missing its <path> value");
         if (isConjectures) {
             conjecturesFile = argv[++i];
-        } else if (isExternals) {
-            externalsFile = argv[++i];
         } else {
-            assert(!phase2BackendSeen
-                   && "--phase2-backend must be supplied at most once");
-            phase2BackendSeen = true;
-            phase2Backend = argv[++i];
-            assert((phase2Backend == "cpu" || phase2Backend == "cuda")
-                   && "--phase2-backend requires cpu or cuda");
+            externalsFile = argv[++i];
         }
     }
 
     // run_modes::quickRun();
-    run_modes::fullRun(
-        anchor_id, conjecturesFile, externalsFile, phase2Backend, shortcutMode);
+    run_modes::fullRun(anchor_id, conjecturesFile, externalsFile, equivalenceRound);
 
 #if RT_MEASUREMENT
     // Cross-burst RT aggregate for this batch process (one batch per

@@ -1,3 +1,4 @@
+(NaturalNumbers[N,i0,s,+,*]) :=
 (&
     (&
 		(in[i0,N])

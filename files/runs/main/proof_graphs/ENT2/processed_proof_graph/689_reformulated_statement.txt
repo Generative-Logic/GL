@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,n,P](powSeq[N,s,+,i0,i1,a,n,P])(>[y](in2[n,y,s])(existence57[y,a,P,N,s,+,i0,i1]))))	main	reformulated from	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,ñ,P̃](powSeq[N,s,+,i0,i1,ã,ñ,P̃])(>[ỹ](in2[ñ,ỹ,s])(>[g̃](appendToSequence[ỹ,ã,P̃,g̃])(powSeq[N,s,+,i0,i1,ã,ỹ,g̃])))))	main

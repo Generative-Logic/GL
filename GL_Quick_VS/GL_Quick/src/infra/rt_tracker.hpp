@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -38,11 +21,12 @@ namespace gl {
     /// @brief Permanent off-by-default runtime-measurement infrastructure.
     ///
     /// @details
-    /// Owns one stack-local `RTTracker` per `RT_TRACKER_DECL` scope. After the LB
-    /// split removed the single-LB orchestrator, the tracker is homed in
-    /// `performElem2` (the hashburst executor), so one tracker measures one
-    /// hashburst. It records only with `disable_lb_split` set (one part per LB),
-    /// where that call is the LB's whole hashburst on one thread — see
+    /// Owns one stack-local `RTTracker` per `RT_TRACKER_DECL` scope. The
+    /// tracker homes are the phase helpers `performElemPhase1` and
+    /// `performElemPhase3` (one logical block each), the processor executor
+    /// `performElem2` (one executor part) and the finalize
+    /// `Phase2Executor::performElemPhase2` (one logical block; root section
+    /// `PH2_FINALIZE`), so one tracker measures one call — see
     /// `docs/agentic_swdd/_meta/rt_measurement.md`.
     /// The tracker walks the LB chain to the root sentinel in its
     /// constructor, records `t_start`, and from that point on attributes
@@ -139,9 +123,13 @@ namespace gl {
         /// in-flight call even when no scope is closing.
         ///
         /// @par Storage
-        /// Fixed `Section sections_[RT_MAX_SECTIONS]` array — no heap.
-        /// Matches the `ChunkPool` static-`char[]` convention pinned
-        /// by `I-13`.
+        /// The tracker allocates on the heap per call: the row block of
+        /// `RT_MAX_SECTIONS` rows, the row cache and the chain strings at
+        /// construction, the path strings and aggregate rows of the fold at
+        /// destruction, and the streams of the triggered snapshot and the
+        /// audit rows. It is debug infrastructure, exempt from Rule 28
+        /// (maintainer, 2026-11-21); with `RT_MEASUREMENT` at 0 no home
+        /// constructs one.
         ///
         /// @par Filename
         /// The constructor walks `body.parentMemory` to the root
@@ -219,12 +207,17 @@ namespace gl {
 
             /// @brief Refresh the on-disk table if the trigger has fired.
             ///
-            /// Called automatically on every scope close. Also called
-            /// manually inside long inner loops every N iterations so
-            /// the on-disk table tracks an in-flight call even when no
-            /// scope is closing. A no-op if the call has not yet been
-            /// running longer than the trigger threshold.
-            void refreshIfTriggered();
+            /// Called automatically on every scope close with the close's
+            /// own timestamp, so a scope costs two clock reads (open and
+            /// close). Also called manually inside long inner loops every N
+            /// iterations so the on-disk table tracks an in-flight call even
+            /// when no scope is closing. A no-op if the call has not yet been
+            /// running longer than the trigger threshold at @p now.
+            ///
+            /// @param now The time to test against the trigger; the default
+            ///        reads the clock.
+            /// @return Nothing.
+            void refreshIfTriggered(Clock::time_point now = Clock::now());
 
             /// @brief Human-readable LB chain (root → leaf).
             ///
@@ -260,23 +253,55 @@ namespace gl {
             bool chain_audit_{false};
             friend class RTScope;
             friend class RTScopeHere;
+            friend class RTRecordKinds;
 
             /// Push a new open scope onto the stack; return the section
             /// index. Allocates the row at the array's tail if no
             /// prior row carries the same `label` pointer (label
             /// pointer equality, not string equality — the macro
             /// guarantees identical string literals share an address).
+            /// One clock read (`chargeElapsedToTop_` then `pushSection_`).
             int  openSection_(const char* label);
 
             /// Pop the top-of-stack open scope, attributing remaining
             /// self-time to the section at `sectionIndex`. Asserts on
-            /// stack mismatch (per Rule 19).
+            /// stack mismatch (per Rule 19). One clock read, shared with
+            /// the trigger check.
             void closeSection_(int sectionIndex);
 
-            /// Add the wall-clock delta since the last event to the
-            /// top-of-stack section's `self_ns`. Called from every
-            /// `openSection_` / `closeSection_` boundary.
-            void chargeElapsedToTop_();
+            /// @brief Close the open section @p openIndex and open @p label
+            ///        in its place, sharing one clock read.
+            ///
+            /// @details
+            /// The record-loop accumulator (`RTRecordKinds`) calls this at
+            /// every record boundary: the time since the last event goes to
+            /// the closing section, the trigger is checked with the same
+            /// timestamp, and @p label opens under the same parent.
+            ///
+            /// @param openIndex The innermost open section (asserted), -1 for
+            ///        a depth-saturated one, or -2 when nothing is open yet.
+            /// @param label String literal of the section to open.
+            /// @return The opened section's index, -1 when depth-saturated.
+            int  switchSection_(int openIndex, const char* label);
+
+            /// @brief Find or create the row (@p label, innermost open
+            ///        section) and push it, without reading the clock.
+            ///
+            /// @details
+            /// The push half of `openSection_` and `switchSection_`: depth
+            /// saturation (a virtual scope beyond `RT_MAX_OPEN_DEPTH`),
+            /// recursion collapsing onto a live section of the same label,
+            /// the row cache, the row allocation and the hit count.
+            ///
+            /// @param label String literal of the section.
+            /// @return The pushed section's index, -1 when depth-saturated.
+            int  pushSection_(const char* label);
+
+            /// Add the wall-clock delta from the last event to @p now to the
+            /// top-of-stack section's `self_ns`, then start the next window
+            /// at @p now. Called from every open / close / switch boundary
+            /// with that boundary's single clock read.
+            void chargeElapsedToTop_(Clock::time_point now);
 
             /// Write the latest table to `.rt/<chain>.log.tmp`, then
             /// `std::filesystem::rename` over the live file. Creates
@@ -389,6 +414,71 @@ namespace gl {
             int        section_index_;
         };
 
+        /// @brief Per-kind accumulator over a record loop on the thread's
+        ///        tracker: one clock read per record boundary.
+        ///
+        /// @details
+        /// A loop over many small records would pay two clock reads per
+        /// scope per record with `RT_SCOPE_HERE` leaf scopes. Instead, each
+        /// record calls `next` with the label of its kind once, where its
+        /// kind is known: the time since the previous boundary goes to the
+        /// previous record's kind section and the new kind's section opens
+        /// under the same parent, sharing one clock read. The kind sections
+        /// are ordinary rows (hits = records of the kind, `iter` as noted
+        /// while the kind is innermost), and scopes opened during a record
+        /// nest under its kind. The destructor closes the last kind. Without
+        /// a tracker on the thread every call is a no-op.
+        ///
+        /// @par Lifetime
+        /// Stack-only, inside the scope that holds the loop, and destroyed
+        /// before that scope closes (declare it after that scope).
+        ///
+        /// @see RT_RECORD_KINDS, RT_RECORD_KIND, RTTracker
+        class RTRecordKinds {
+        public:
+            /// @brief Bind the thread's tracker; no kind is open yet.
+            ///
+            /// @details
+            /// Reads `g_currentThreadTracker` once and reads no clock; the
+            /// first `next` opens the first kind. With no tracker on the
+            /// thread the accumulator stays inert.
+            ///
+            /// @return The accumulator, before its first record.
+            RTRecordKinds();
+
+            /// @brief Close the open kind section, if any.
+            ///
+            /// @details
+            /// One clock read when a kind is open: the last record's time
+            /// goes to its kind, then the section pops, so the enclosing
+            /// loop scope can close in order.
+            ///
+            /// @return Nothing.
+            ~RTRecordKinds();
+
+            RTRecordKinds(const RTRecordKinds&) = delete;
+            RTRecordKinds& operator=(const RTRecordKinds&) = delete;
+
+            /// @brief Record boundary: close the open kind (if any) and open
+            ///        @p label, with one clock read.
+            ///
+            /// @details
+            /// Calls `RTTracker::switchSection_`: the time since the last
+            /// event goes to the open kind (or, before the first record, to
+            /// the enclosing section), the trigger is checked, and @p label
+            /// opens under the enclosing section with one more hit.
+            ///
+            /// @param label String literal naming the record's kind.
+            /// @return Nothing.
+            void next(const char* label);
+
+        private:
+            RTTracker* tracker_;
+            /// Open kind's section index, -1 when depth-saturated, -2 before
+            /// the first `next`.
+            int        open_;
+        };
+
         /// @brief Reset the process-wide RT aggregate to empty.
         ///
         /// @details
@@ -415,7 +505,10 @@ namespace gl {
         /// hits, and iteration counts, sorted by descending seconds,
         /// plus a header carrying the number of contributing tracker
         /// calls (bursts) and their summed lifetimes ("burst-seconds" —
-        /// bursts run in parallel, so the sum exceeds wall-clock).
+        /// bursts run in parallel, so the sum exceeds wall-clock), and one
+        /// attributed / wall line per tree — phase 1, phase 3, phase 2 and
+        /// the finalize (root section `PH2_FINALIZE`; see
+        /// `addRtFinalizeWallSeconds`).
         /// Percentages are of total attributed nanoseconds. Atomic
         /// write-to-tmp + rename like the per-call snapshot; failures
         /// retry then return silently (instrumentation never crashes
@@ -435,12 +528,52 @@ namespace gl {
         /// parallelism, so the table defines exactly what its seconds
         /// mean against the run's single timeline.
         ///
-        /// @param phase   1, 2 or 3 — the three barriered phases; phase 2
-        ///                registers on both routes (the CUDA route attributes
-        ///                nothing to its tree, so the line reads as device wall).
+        /// @param phase   1, 2 or 3 — the three barriered phases.
         /// @param seconds Wall-clock seconds of that phase's sweep this
         ///                iteration.
         void addRtPhaseWallSeconds(int phase, double seconds);
+
+        /// @brief Accumulate one finalize pool's elapsed time into the
+        ///        aggregate (single-timeline seconds, NOT worker-seconds).
+        ///
+        /// @details
+        /// The finalize tree of the aggregate holds every finalize call (the
+        /// trackers of `Phase2Executor::performElemPhase2`, root section
+        /// `PH2_FINALIZE`). Its wall is the summed elapsed time of the
+        /// finalize pools: `Phase2Executor::execute` calls this once per pool
+        /// with the time from starting the pool's threads to joining them.
+        /// `dumpRtAggregate` divides the attributed worker-seconds of the
+        /// finalize calls run on pool threads (`setRtFinalizePoolThread`) by
+        /// this sum to print the pools' effective parallelism, and scales the
+        /// finalize rows' `wall~s` column by it. A join batch finalizes each
+        /// block beside its firing; it has no pool, so it registers no
+        /// wall.
+        ///
+        /// @param seconds Elapsed seconds of one finalize pool (>= 0).
+        /// @return Nothing.
+        /// @see setRtFinalizePoolThread, dumpRtAggregate, addRtPhaseWallSeconds.
+        void addRtFinalizeWallSeconds(double seconds);
+
+        /// @brief Mark whether the calling thread is a worker of a finalize
+        ///        pool whose elapsed time is registered as the finalize wall.
+        ///
+        /// @details
+        /// Thread-local. A finalize tracker (root section `PH2_FINALIZE`)
+        /// destroyed on an unmarked thread ran outside every finalize pool:
+        /// its sections still count in the finalize tree, and the aggregate
+        /// also reports their sum apart, outside the pools' parallelism ratio,
+        /// because no wall covers them. The pool worker of
+        /// `Phase2Executor::execute` sets the mark before its first finalize
+        /// call and clears it after its last; every other thread keeps the
+        /// default, unmarked.
+        ///
+        /// @param inPool True on entry to a finalize-pool worker, false on
+        ///        its exit.
+        /// @return Nothing.
+        /// @invariant Each call changes the mark (asserted): marked once on
+        ///            entry, cleared once on exit.
+        /// @see addRtFinalizeWallSeconds, dumpRtAggregate.
+        void setRtFinalizePoolThread(bool inPool);
 
         /// @brief Refresh the on-disk snapshot via the thread tracker.
         ///
@@ -491,8 +624,9 @@ namespace gl {
 #if RT_MEASUREMENT
 
     /// Declare the per-call tracker. Place once at the top of the instrumented
-    /// function (now `performElem2`, the hashburst executor; records under
-    /// `disable_lb_split` — see `docs/agentic_swdd/_meta/rt_measurement.md`).
+    /// function (the tracker homes `performElemPhase1`, `performElem2`,
+    /// `performElemPhase2` and `performElemPhase3` — see
+    /// `docs/agentic_swdd/_meta/rt_measurement.md`).
     /// Subsequent `RT_SCOPE` / `RT_REFRESH` /
     /// `RT_NOTE_ITERATIONS` references resolve to this variable.
     #define RT_TRACKER_DECL(body) \
@@ -529,6 +663,14 @@ namespace gl {
     /// `RT_NOTE_ITERATIONS` for phase helpers that don't own `_rtTracker_`.
     #define RT_NOTE_ITERATIONS_HERE(n) ::gl::rt_tracker::rtNoteIterationsHere((n))
 
+    /// Declare a per-kind record-loop accumulator on the thread's tracker
+    /// (`RTRecordKinds`), after the scope that holds the loop.
+    #define RT_RECORD_KINDS(name) ::gl::rt_tracker::RTRecordKinds name
+
+    /// Record boundary of an `RT_RECORD_KINDS` accumulator: the record is of
+    /// kind `label` (a string literal); one clock read.
+    #define RT_RECORD_KIND(name, label) (name).next((label))
+
 #else
 
     #define RT_TRACKER_DECL(body) ((void)0)
@@ -538,5 +680,7 @@ namespace gl {
     #define RT_SCOPE_HERE(label)  ((void)0)
     #define RT_REFRESH_HERE()     ((void)0)
     #define RT_NOTE_ITERATIONS_HERE(n) ((void)0)
+    #define RT_RECORD_KINDS(name)      ((void)0)
+    #define RT_RECORD_KIND(name, label) ((void)0)
 
 #endif

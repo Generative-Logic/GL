@@ -1,0 +1,58 @@
+<!doctype html>
+<!--
+Generative Logic: A deterministic reasoning and knowledge generation engine.
+Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GL MPL editor</title>
+<link rel="icon" href="gl-logo.png">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="readable.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="mpl-editor">
+<header class="topbar">
+  <div class="brand"><img src="gl-logo.png" alt=""><span>Generative Logic</span></div>
+  <nav class="views" aria-label="Views">
+    <button id="view-run" class="view" title="The run: its batches, MPLs and parameters, and Run">Run</button>
+    <button id="view-mpls" class="view active" aria-current="page" title="The run's MPL folder: definitions, interfaces, notations, Compile">MPL editor</button>
+  </nav>
+  <div class="menu-wrap">
+    <button id="menu-button" class="small" aria-haspopup="true" aria-expanded="false" aria-controls="menu">&#9776; Menu</button>
+    <div id="menu" class="menu" role="menu" hidden>
+      <button id="new-mpl" role="menuitem">New MPL…</button>
+      <button id="new-conjectures" role="menuitem">New conjectures file…</button>
+      <button id="open-folder" role="menuitem">Open folder…</button>
+      <button id="open-file" role="menuitem">Open MPL file…</button>
+      <button id="save-as" role="menuitem">Save MPL as…</button>
+      <button id="rename-mpl" role="menuitem" title="Rename the MPL or conjectures file shown">Rename…</button>
+      <button id="delete-mpl" role="menuitem" title="Delete the MPL or conjectures file shown">Delete…</button>
+    </div>
+  </div>
+  <span class="muted folder-label">Folder <code id="folder-name"></code></span>
+  <button id="save-button" class="small" disabled title="Save every change since the last save (Ctrl+S)">Saved</button>
+  <button id="undo-button" class="small" disabled title="Undo the last change, one at a time (Ctrl+Z)">&#8630; Undo</button>
+  <button id="redo-button" class="small" disabled title="Redo the change Undo took back (Ctrl+Y or Ctrl+Shift+Z)">&#8631; Redo</button>
+  <button id="undo-all-button" class="small" disabled title="Undo every change since the last save">Undo all</button>
+  <span id="status" class="status"></span>
+  <span class="spacer"></span>
+  <button id="layout-button" class="small" title="Lay the shown file out as the MPL files are: each (&gt;[…] and (&amp; opens a line, its two parts one tab further in, its ) on a line of its own (Undo takes it back)">Lay out</button>
+  <button id="compile-button" class="compile" title="Save the changes, then check every MPL of the folder; the problems are listed below">&#10003; Compile</button>
+</header>
+<div class="layout">
+  <nav class="side" id="side" aria-label="MPLs of the folder"></nav>
+  <main id="main"></main>
+</div>
+<section id="panel" class="panel" aria-label="Problems and console"></section>
+<dialog id="dialog"></dialog>
+<script src="common.js"></script>
+<script src="hardware.js"></script>
+<script src="mpl.js"></script>
+</body>
+</html>

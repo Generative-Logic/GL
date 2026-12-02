@@ -1,0 +1,18 @@
+!(=[6,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10]!(preorder[1,5,9,10])(>[](preorder[1,4,6,10])!(=[6,9]))))	main	!(preorder[1,5,9,10])	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,6,10])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10]!(preorder[1,5,9,10])(>[](preorder[1,4,6,10])!(=[6,9]))))	main	theorem
+!(preorder[1,5,9,10])	main	task formulation
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(preorder[1,4,6,10])	main	implication	(>[]!(=[u_10,u_9])(preorder[u_1,u_4,u_6,u_10]))	main	!(=[10,9])	main
+(>[]!(=[u_10,u_9])(preorder[u_1,u_4,u_6,u_10]))	main	expansion	(implication5241[10,9,1,4,6])	main
+(implication5241[10,9,1,4,6])	main	disintegration	!(&!(=[10,9])!(preorder[1,4,6,10]))	main
+!(&!(=[10,9])!(preorder[1,4,6,10]))	main	expansion	(or9[10,9,1,4,6])	main
+(or9[10,9,1,4,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or9[10,9,1,4,6])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,9,10])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or9[10,9,1,4,6])))	main	theorem
+(preorder[1,4,9,10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(preorder[1,4,9,10])))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(in2[9,10,3])	main
+(AnchorGauss[1,2,3,4,5,6,7,8])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorGauss[1,2,3,4,5,6,7,8]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in2[9,10,3])	main	task formulation
+!(=[10,9])	main	symmetry of inequality	!(=[9,10])	main
+!(=[9,10])	main	disintegration	(&(preorder[1,4,9,10])!(=[9,10]))	main
+(&(preorder[1,4,9,10])!(=[9,10]))	main	expansion	(strictOrder[1,4,9,10])	main
+(strictOrder[1,4,9,10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[9,10,3])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(strictOrder[1,4,9,10])))	main	theorem

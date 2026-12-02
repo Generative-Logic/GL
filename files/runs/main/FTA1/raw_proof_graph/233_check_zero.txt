@@ -1,0 +1,12 @@
+(preorder[1,4,9,11])	main	implication	(>[]!(=[u_11,u_2])(preorder[u_1,u_4,u_9,u_11]))	main	!(=[11,2])	main
+(>[]!(=[u_11,u_2])(preorder[u_1,u_4,u_9,u_11]))	main	expansion	(implication5241[11,2,1,4,9])	main
+(implication5241[11,2,1,4,9])	main	disintegration	!(&!(=[11,2])!(preorder[1,4,9,11]))	main
+!(&!(=[11,2])!(preorder[1,4,9,11]))	main	expansion	(or9[11,2,1,4,9])	main
+(or9[11,2,1,4,9])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(or9[9,2,1,4,7])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[9,10,11,5])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[9,10,11,5])	main	task formulation
+!(=[11,2])	main	symmetry of inequality	!(=[2,11])	main
+!(=[2,11])	main	equality1	!(=[10,11])	main	(=[10,2])	main
+!(=[10,11])	main	task formulation
+(=[10,2])	main	recursion

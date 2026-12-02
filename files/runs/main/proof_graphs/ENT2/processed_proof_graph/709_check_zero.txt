@@ -1,0 +1,40 @@
+(=[p,q])	main	equality2	(=[p,y])	main	(=[y,q])	main
+(=[y,q])	main	symmetry of equality	(=[q,y])	main
+(=[q,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f̃,p̃](fold[N,s,+,*,f̃,i0,i0,p̃])(>[ỹ](in2[i0,ỹ,f̃])(=[p̃,ỹ]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(fold[N,s,+,*,f,i0,i0,q])	main	(in2[i0,y,f])	main
+(fold[N,s,+,*,f,i0,i0,q])	main	equality1	(fold[N,s,+,*,f,i0,m,q])	main	(=[m,i0])	main
+(=[p,y])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f̃,p̃](fold[N,s,+,*,f̃,i0,i0,p̃])(>[ỹ](in2[i0,ỹ,f̃])(=[p̃,ỹ]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(fold[N,s,+,*,f,i0,i0,p])	main	(in2[i0,y,f])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f,p](fold[N,s,+,*,f,i0,i0,p])(>[y](in2[i0,y,f])(=[p,y]))))	main	theorem
+(fold[N,s,+,*,f,i0,i0,p])	main	equality1	(fold[N,s,+,*,f,i0,m,p])	main	(=[m,i0])	main
+(in2[i0,y,f])	main	disintegration	!(>[y](in[y,N])!(in2[i0,y,f]))	main
+!(>[y](in[y,N])!(in2[i0,y,f]))	main	expansion	(existence0[N,i0,f])	main
+(existence0[N,i0,f])	main	equality1	(existence0[N,m,f])	main	(=[m,i0])	main
+(existence0[N,m,f])	main	implication	(>[x̃](in[x̃,X])(existence0[N,x̃,f]))	main	(in[m,X])	main
+(in[m,X])	main	equality1	(in[m,Y])	main	(=[Y,X])	main
+(in[m,Y])	main	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(in[x̃,Y]))	main	(in2[m,p,g])	main
+(=[Y,X])	main	equality2	(=[Y,z])	main	(=[z,X])	main
+(=[Y,z])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[L̃](interval[N,+,i0,m̃,L̃])(=[M̃,L̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,m,Y])	main	(interval[N,+,i0,m,z])	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(in[x̃,Y]))	main	expansion	(implication0[g,Y])	main
+(implication0[g,Y])	main	disintegration	(&(&(&(implication0[g,Y])(implication1[g,N]))(implication6[Y,N,g]))(implication7[Y,g]))	main
+(&(&(&(implication0[g,Y])(implication1[g,N]))(implication6[Y,N,g]))(implication7[Y,g]))	main	expansion	(fXY[g,Y,N])	main
+(fXY[g,Y,N])	main	disintegration	!(>[g](fXY[g,Y,N])!(and0[i0,f,g,m,p,Y,s,*]))	main
+(in2[m,p,g])	main	disintegration	(&(&(implication58[i0,f,g])(in2[m,p,g]))(implication59[Y,s,g,f,*]))	main
+(&(&(implication58[i0,f,g])(in2[m,p,g]))(implication59[Y,s,g,f,*]))	main	expansion	(and0[i0,f,g,m,p,Y,s,*])	main
+(and0[i0,f,g,m,p,Y,s,*])	main	disintegration	!(>[g](fXY[g,Y,N])!(and0[i0,f,g,m,p,Y,s,*]))	main
+!(>[g](fXY[g,Y,N])!(and0[i0,f,g,m,p,Y,s,*]))	main	expansion	(existence2[Y,N,i0,f,m,p,s,*])	main
+(existence2[Y,N,i0,f,m,p,s,*])	main	disintegration	!(>[Y](interval[N,+,i0,m,Y])!(existence2[Y,N,i0,f,m,p,s,*]))	main
+(interval[N,+,i0,m,Y])	main	disintegration	!(>[Y](interval[N,+,i0,m,Y])!(existence2[Y,N,i0,f,m,p,s,*]))	main
+!(>[Y](interval[N,+,i0,m,Y])!(existence2[Y,N,i0,f,m,p,s,*]))	main	expansion	(fold[N,s,+,*,f,i0,m,p])	main
+(=[z,X])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[L̃](interval[N,+,i0,m̃,L̃])(=[M̃,L̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,m,X])	main	(interval[N,+,i0,m,z])	main
+(interval[N,+,i0,m,z])	main	disintegration	!(>[z](interval[N,+,i0,m,z])!(existence2[z,N,i0,f,m,q,s,*]))	main
+!(>[z](interval[N,+,i0,m,z])!(existence2[z,N,i0,f,m,q,s,*]))	main	expansion	(fold[N,s,+,*,f,i0,m,q])	main
+(>[x̃](in[x̃,X])(existence0[N,x̃,f]))	main	expansion	(implication6[X,N,f])	main
+(implication6[X,N,f])	main	disintegration	(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main
+(&(&(&(implication0[f,X])(implication1[f,N]))(implication6[X,N,f]))(implication7[X,f]))	main	expansion	(fXY[f,X,N])	main
+(fXY[f,X,N])	main	disintegration	!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main
+(interval[N,+,i0,m,X])	main	disintegration	!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main
+!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main	expansion	(sequence[N,+,i0,m,f])	main
+(=[m,i0])	main	recursion
+(fold[N,s,+,*,f,i0,m,q])	main	task formulation
+(fold[N,s,+,*,f,i0,m,p])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

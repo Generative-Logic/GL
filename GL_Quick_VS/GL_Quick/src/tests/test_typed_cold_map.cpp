@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the `TypedCold*` typed-façade layer + the `Codec<K>`
@@ -193,37 +176,6 @@ TEST(typed_cold_map, pack_int32_pair) {
     ASSERT_TRUE(packInt32Pair(5, 7) != packInt32Pair(7, 5));
 }
 
-TEST(typed_cold_map, codec_normkey_round_trip) {
-    using gl::NormKey;
-    const std::vector<std::vector<gl::NameId>> dataSets = {
-        {}, { 5 }, { -3, 7, 1000 }, { 0, 1, 2, 3, 4 }, { 70000, 1000000 } };
-    for (int32_t ne : { 0, 1, 7, 32000, 1000000 }) {
-        for (const auto& data : dataSets) {
-            const NormKey k{ ne, data };
-            const std::string enc = gl::Codec<NormKey>::encode(k);
-            ASSERT_EQ(static_cast<int>(enc.size()),
-                      static_cast<int>(sizeof(gl::NameId) * (data.size() + 2)));
-            const NormKey back = gl::Codec<NormKey>::decode(gl::StrSpan(enc));
-            ASSERT_TRUE(back == k);
-        }
-    }
-}
-
-TEST(typed_cold_map, codec_int16setkey_round_trip) {
-    using gl::Int16SetKey;
-    const std::vector<std::vector<gl::NameId>> idSets = {
-        {}, { 1 }, { -5, 0, 5 }, { -32000, 0, 32000 }, { 0, 70000, 1000000 } };
-    for (const auto& ids : idSets) {
-        const Int16SetKey k{ ids };
-        const std::string enc = gl::Codec<Int16SetKey>::encode(k);
-        ASSERT_EQ(static_cast<int>(enc.size()),
-                  static_cast<int>(sizeof(gl::NameId) * (ids.size() + 1)));
-        const Int16SetKey back =
-            gl::Codec<Int16SetKey>::decode(gl::StrSpan(enc));
-        ASSERT_TRUE(back == k);
-    }
-}
-
 TEST(typed_cold_map, codec_idveckey_round_trip) {
     using gl::IdVecKey;
     const std::vector<std::vector<int32_t>> idSets = {
@@ -249,7 +201,8 @@ TEST(typed_cold_map, nameid_is_32bit_signed) {
                       std::remove_const_t<decltype(gl::ExecutionParameters::MAX_NAME_IDS)>,
                       gl::NameId>,
                   "MAX_NAME_IDS must be a NameId");
-    ASSERT_EQ(static_cast<int>(gl::ExecutionParameters::MAX_NAME_IDS), 1000000);
+    // The ceiling leaves bit 30 free for the canonical-member record packing.
+    ASSERT_EQ(static_cast<int>(gl::ExecutionParameters::MAX_NAME_IDS), (1 << 30) - 1);
 }
 
 // ---- 2. Byte-identity: typed wrapper vs the raw engine map -----------------
@@ -508,7 +461,7 @@ TEST(typed_cold_map, int64_key_identity_and_blob_map) {
 }
 
 TEST(typed_cold_map, blob_append_record_matches_assignrun) {
-    // appendRecord(k, r) (the encodedMap RMW fast path) must leave the store
+    // appendRecord(k, r) (the one-record append fast path) must leave the store
     // BYTE-IDENTICAL to building the same run with one assignRun(k, initial+[r]).
     // Covers the existing-key splice (HashMap::appendBlobToRun, incl. the
     // later-key run-start rebase + byte-tail shift when the grown key is NOT the

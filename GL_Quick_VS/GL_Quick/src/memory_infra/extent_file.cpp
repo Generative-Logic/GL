@@ -1,28 +1,12 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "extent_file.hpp"
+#include "deload_disk_budget.hpp"
 
 #include <atomic>
 #include <cassert>
@@ -59,51 +43,6 @@ namespace gl {
             return counter.fetch_add(1, std::memory_order_relaxed) + 1;
         }
 
-        /// The process's open positioned-file bytes (`openDeloadBytes`).
-        std::atomic<int64_t> g_openDeloadBytes{ 0 };
-    }
-
-    /// @brief Whether a summed deload size stays within the ceiling.
-    ///
-    /// @details
-    /// Compares @p bytes with `kMaxDeloadBytes`. Pure; no file is touched.
-    ///
-    /// @param bytes A summed logical size in bytes; >= 0.
-    /// @return True iff @p bytes is at most `kMaxDeloadBytes`.
-    bool PositionedFile::deloadWithinCeiling(int64_t bytes) {
-        assert(bytes >= 0);
-        return bytes <= kMaxDeloadBytes;
-    }
-
-    /// @brief The summed logical size of every open `PositionedFile` of the
-    ///        process.
-    ///
-    /// @details
-    /// Reads the process total that `accountDeloadResize` maintains.
-    ///
-    /// @return Bytes; >= 0.
-    int64_t PositionedFile::openDeloadBytes() {
-        return g_openDeloadBytes.load(std::memory_order_relaxed);
-    }
-
-    /// @brief Move the process's open deload total by one file's resize.
-    ///
-    /// @details
-    /// Adds `newSize - oldSize`; a growth asserts the new total stays within
-    /// `kMaxDeloadBytes`, a shrink never asserts.
-    ///
-    /// @param oldSize The file's logical size before; >= 0.
-    /// @param newSize The file's logical size after; >= 0.
-    /// @return The process total after the move.
-    int64_t PositionedFile::accountDeloadResize(int64_t oldSize, int64_t newSize) {
-        assert(oldSize >= 0 && newSize >= 0);
-        const int64_t delta = newSize - oldSize;
-        const int64_t total = g_openDeloadBytes.fetch_add(delta, std::memory_order_relaxed) + delta;
-        assert(total >= 0);
-        assert((delta <= 0 || deloadWithinCeiling(total))
-            && "SSD deload passes PositionedFile::kMaxDeloadBytes (50 GiB): a runaway's "
-               "request frontier or extent file");
-        return total;
     }
 
 #ifdef _WIN32
@@ -180,11 +119,22 @@ namespace gl {
             (void)ok;
         }
         allHandles_.clear();
+        // Truncate to zero: the transient contents leave no uncounted disk
+        // space behind (DeloadDiskBudget counts a closed file as zero bytes).
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        const BOOL zk = SetFilePointerEx(
+            static_cast<HANDLE>(primaryHandle_), zero, nullptr, FILE_BEGIN);
+        assert(zk && "extent SetFilePointerEx failed");
+        const BOOL tk = SetEndOfFile(static_cast<HANDLE>(primaryHandle_));
+        assert(tk && "extent truncation at close failed");
+        (void)zk;
+        (void)tk;
         const BOOL ok = CloseHandle(static_cast<HANDLE>(primaryHandle_));
         assert(ok && "extent primary CloseHandle failed");
         (void)ok;
         primaryHandle_ = nullptr;
-        accountDeloadResize(fileSize_, 0);
+        deloadDiskBudget().accountResize(fileSize_, 0);
         fileSize_ = 0;
         // Leave openGeneration_ as-is: the next open draws a fresh global id,
         // so no stale thread-local (this, generation) entry can match.
@@ -195,7 +145,7 @@ namespace gl {
         assert(bytes >= 0);
         std::lock_guard<std::mutex> guard(mutex_);
         assert(open_ && "preallocate on a closed extent file");
-        accountDeloadResize(fileSize_, bytes);
+        deloadDiskBudget().accountResize(fileSize_, bytes);
         LARGE_INTEGER li;
         li.QuadPart = bytes;
         const BOOL sk = SetFilePointerEx(
@@ -203,8 +153,8 @@ namespace gl {
         assert(sk && "extent SetFilePointerEx failed");
         (void)sk;
         const BOOL ek = SetEndOfFile(static_cast<HANDLE>(primaryHandle_));
-        assert(ek && "extent preallocate SetEndOfFile failed — free disk or "
-                     "lower kExtentInitialBytes");
+        assert(ek && "extent preallocate SetEndOfFile failed — free disk space "
+                     "on the project drive");
         (void)ek;
         fileSize_ = bytes;
     }
@@ -213,7 +163,7 @@ namespace gl {
         std::lock_guard<std::mutex> guard(mutex_);
         assert(open_ && "grow on a closed extent file");
         assert(newSize >= fileSize_ && "extent grow must not shrink");
-        accountDeloadResize(fileSize_, newSize);
+        deloadDiskBudget().accountResize(fileSize_, newSize);
         LARGE_INTEGER li;
         li.QuadPart = newSize;
         const BOOL sk = SetFilePointerEx(
@@ -221,8 +171,8 @@ namespace gl {
         assert(sk && "extent SetFilePointerEx failed");
         (void)sk;
         const BOOL ek = SetEndOfFile(static_cast<HANDLE>(primaryHandle_));
-        assert(ek && "extent growth failed — free disk, add a .deload "
-                     "Defender exclusion, or raise kExtentInitialBytes");
+        assert(ek && "extent growth failed — free disk space or add a .deload "
+                     "Defender exclusion");
         (void)ek;
         fileSize_ = newSize;
     }
@@ -230,6 +180,7 @@ namespace gl {
     void PositionedFile::writeAt(int64_t offset, const void* buf, int64_t len) {
         assert(offset >= 0);
         assert(len >= 0);
+        if (len > 0) deloadDiskBudget().markDataWritten();
         HANDLE h = static_cast<HANDLE>(threadHandle());
         const char* p = static_cast<const char*>(buf);
         int64_t pos = offset;
@@ -307,11 +258,16 @@ namespace gl {
     void PositionedFile::close() {
         std::lock_guard<std::mutex> guard(mutex_);
         if (!open_) return;
+        // Truncate to zero: the transient contents leave no uncounted disk
+        // space behind (DeloadDiskBudget counts a closed file as zero bytes).
+        const int t = ::ftruncate(fd_, 0);
+        assert(t == 0 && "extent truncation at close failed");
+        (void)t;
         const int r = ::close(fd_);
         assert(r == 0 && "extent close() failed");
         (void)r;
         fd_ = -1;
-        accountDeloadResize(fileSize_, 0);
+        deloadDiskBudget().accountResize(fileSize_, 0);
         fileSize_ = 0;
         // Next open draws a fresh global id; no stale TLS entry can match.
         open_ = false;
@@ -321,10 +277,10 @@ namespace gl {
         assert(bytes >= 0);
         std::lock_guard<std::mutex> guard(mutex_);
         assert(open_ && "preallocate on a closed extent file");
-        accountDeloadResize(fileSize_, bytes);
+        deloadDiskBudget().accountResize(fileSize_, bytes);
         const int r = ::ftruncate(fd_, static_cast<off_t>(bytes));
-        assert(r == 0 && "extent preallocate ftruncate failed — free disk or "
-                         "lower kExtentInitialBytes");
+        assert(r == 0 && "extent preallocate ftruncate failed — free disk space "
+                         "on the project drive");
         (void)r;
         fileSize_ = bytes;
     }
@@ -333,10 +289,10 @@ namespace gl {
         std::lock_guard<std::mutex> guard(mutex_);
         assert(open_ && "grow on a closed extent file");
         assert(newSize >= fileSize_ && "extent grow must not shrink");
-        accountDeloadResize(fileSize_, newSize);
+        deloadDiskBudget().accountResize(fileSize_, newSize);
         const int r = ::ftruncate(fd_, static_cast<off_t>(newSize));
-        assert(r == 0 && "extent growth ftruncate failed — free disk, add a "
-                         ".deload exclusion, or raise kExtentInitialBytes");
+        assert(r == 0 && "extent growth ftruncate failed — free disk space or add "
+                         "a .deload exclusion");
         (void)r;
         fileSize_ = newSize;
     }
@@ -344,6 +300,7 @@ namespace gl {
     void PositionedFile::writeAt(int64_t offset, const void* buf, int64_t len) {
         assert(offset >= 0);
         assert(len >= 0);
+        if (len > 0) deloadDiskBudget().markDataWritten();
         const int fd = threadHandle();
         const char* p = static_cast<const char*>(buf);
         int64_t pos = offset;

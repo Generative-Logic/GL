@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -11,7 +12,9 @@ and a commercial license — see https://generative-logic.com/license.
 
 # FTA conjectures — what GL is given to prove the Fundamental Theorem of Arithmetic
 
-GL's input for the Fundamental Theorem of Arithmetic is the Peano axioms with the definitions built on them, plus the 160 conjectures of [`fta_conjectures.txt`](fta_conjectures.txt), one per line in GL's input form. GL proves every one of them, ending with I4 (every n ≥ 2 is a product of primes in descending order) and I5 (two such factorizations of the same number are equal). No external theorem enters any proof, and the Lean 4 kernel checks every proof. The FTA conjectures of the list are exactly the rows of GL's supplied conjecture files.
+> **Status.** This list records GL's input of 2026-10-26; its FTA rows are the supplied file of 2026-11-03. Since then the FTA discovery campaign removes these rows from the supplied file one step at a time, each either conjectured by FTA1 or shown not to be needed (the A18 helper, step 13; A18, step 14; eight F and H lemmas together, F6 row 61 and A19, step 15; A20 row 17, step 16; A20 row 18, step 17; A20 row 19, step 18; A20 row 20, step 19; A20 row 21, step 20; A22, step 23; B2 row 23, step 24; B2 row 24, step 25; B6, step 27; B5, step 26; B7, step 28; B8, step 29; B9, step 30; A21, the C2 helper, C2 and F1 row 62 together, step 31; B10, step 32); the *Conjectured* column of [`fta_discovery_full_list.md`](fta_discovery_full_list.md) is the live state.
+
+GL's input for the Fundamental Theorem of Arithmetic is the Peano axioms with the definitions built on them, plus the 160 conjectures of [`fta_conjectures.txt`](fta_conjectures.txt), one per line in GL's input form. GL proves every one of them, ending with I4 (every n ≥ 2 is a product of primes in descending order) and I5 (two such factorizations of the same number are equal). No external theorem enters any proof, and the Lean 4 kernel checks every proof. The 103 FTA conjectures of the list are exactly the rows of the supplied conjecture file the proof of v0.13.0 was given: 101 lemmas and the two anchor bridges. Today's supplied lists are shorter: [`fta_discovery_full_list.md`](fta_discovery_full_list.md) shows which lemmas FTA1 now conjectures itself and which proved unnecessary, and [`fta_discovery_not_conjectured.md`](fta_discovery_not_conjectured.md) lists the lemmas FTA1 does not conjecture yet.
 
 | Corpus | Conjectures |
 |---|---|
@@ -24,7 +27,7 @@ How the list was made, from the proof graph of the full run of 2026-10-26 that p
 
 1. Start at I4 and I5 and add every theorem their proofs cite, then every theorem those proofs cite, down to the axioms: 181 theorems (51 Peano, 11 Gauss, 119 FTA).
 2. Leave out what GL writes by itself from a conjecture it is given: restated theorems and OR theorems (each replaced by the conjecture it comes from) and mirrored conjectures (contrapositives of another conjecture on the list). 158 remain.
-3. Write each in the form GL is given. FTA conjectures are exactly the rows of GL's supplied conjecture files; 8 of them appear in the proof graph in compiled form (a defined existence such as `inSequence`, or an operator such as `existence16`) and are listed as the row GL compiled them from. Peano and Gauss conjectures, which GL normally conjectures by itself, are written in the same numbered input form.
+3. Write each in the form GL is given. FTA conjectures are exactly the rows of the supplied conjecture file named above; 8 of them appear in the proof graph in compiled form (a defined existence such as `inSequence`, or an operator such as `existence16`) and are listed as the row GL compiled them from. Peano and Gauss conjectures, which GL normally conjectures by itself, are written in the same numbered input form.
 4. Add the two supplied conjectures no proof cites but GL's search depends on (marked below): GL proves a conjecture not only with the lemmas a proof cites — a lemma's facts can also make GL request the expansions another proof starts from, or show GL that two witnesses are one object, so that it does not work through both.
 
 Every other supplied conjecture was removed, and a full run confirmed that GL still proves I4 and I5. Order: proof order. Notation: v₁, v₂, … are numbers; V₁, V₂, … are sets, sequences or relations; s is the successor.
@@ -518,4 +521,4 @@ Every other supplied conjecture was removed, and a full run confirmed that GL st
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

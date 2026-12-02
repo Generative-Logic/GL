@@ -1,0 +1,13 @@
+(=[i0,m])	main	symmetry of equality	(=[m,i0])	main
+(=[m,i0])	main	implication	(>[]!(preorder[N,+,i2,m])(=[m,i0]))	main	!(preorder[N,+,i2,m])	main
+(>[]!(preorder[N,+,i2,m])(=[m,i0]))	main	expansion	(implication5240[N,+,i2,m,i0])	main
+(implication5240[N,+,i2,m,i0])	main	disintegration	!(&!(=[m,i0])!(preorder[N,+,i2,m]))	main
+!(&!(=[m,i0])!(preorder[N,+,i2,m]))	main	expansion	(or9[m,i0,N,+,i2])	main
+(or9[m,i0,N,+,i2])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(or9[c̃,i0,N,+,ã])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[i2,b,m,*])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,2_copy,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,2_copy,id])	main	anchor handling	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(in3[i2,b,m,*])	main	disintegration	!(>[b](in[b,N])!(in3[i2,b,m,*]))	main
+!(>[b](in[b,N])!(in3[i2,b,m,*]))	main	expansion	(preorder[N,*,i2,m])	main
+!(preorder[N,+,i2,m])	main	task formulation
+(preorder[N,*,i2,m])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

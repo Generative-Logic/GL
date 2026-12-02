@@ -1,27 +1,11 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "admission_policy.hpp"
+#include <algorithm>
 namespace gl {
 /// @brief Bind read-only definitions and the existing admission parameters.
 /// @details References outlive this policy; construction performs no classification.
@@ -341,6 +325,102 @@ bool AdmissionPolicy::goalNearMissSlotQualifies(const StrSpan* key, int32_t keyN
         return others >= ExecutionParameters::kGoalDemandMinPresentPremises;
     }
 
+/// @brief May premise slot @p index of a goal's flat integration rule be
+        ///        shot as a marked goal (D-892)?
+        ///
+        /// @details
+        /// A shot premise names one value the goal's integration still has to
+        /// build and nothing else that is open: a positive compound operator
+        /// premise (a configured operator whose compiled entity is not atomic;
+        /// never the anchor) whose one output slot holds a rule variable that
+        /// the configuration lists as uniquely definable, and whose every
+        /// other argument is a `u_` name, fixed by the goal. The flat rule's
+        /// premises that name no shot premise's output form the key of the
+        /// shot's marker variant; that minimum is the pass's business, not
+        /// this predicate's.
+        ///
+        /// @param key   The flat rule's premise run (anchor included).
+        /// @param keyN  The premise count.
+        /// @param index The candidate slot.
+        /// @return `true` iff the slot is a shot premise.
+        /// @invariant Read-only; mints nothing.
+        /// @see AdmissionMarkerBuilder::makeNormalizedKeysForAdmission — the
+        ///      goal-shot pass; goalNearMissSlotQualifies — the one-missing
+        ///      sibling.
+bool AdmissionPolicy::goalShotSlotQualifies(const StrSpan* key, int32_t keyN,
+            int32_t index) const {
+        assert(index >= 0 && index < keyN
+            && "goalShotSlotQualifies: slot outside the premise run");
+        const StrSpan elem = key[index];
+        if (elem.len >= 7 && equalSpans(StrSpan(elem.ptr, 7), StrSpan("(Anchor", 7))) return false;
+        if (elem.len < 1 || elem.ptr[0] != '(') return false;
+        const StrSpan core = extractExpressionSpan(elem);
+        if (definitions.operatorNames().find(std::string_view(core.ptr,
+                static_cast<std::size_t>(core.len))) == definitions.operatorNames().end()) return false;
+        const LogicalEntity* le = definitions.compiledEntity(core);
+        if (le == nullptr || le->category == "atomic") return false;
+        const ce::CoreExpressionConfig* cfg = definitions.coreConfig(core);
+        assert(cfg != nullptr && cfg->outputIndices.size() == 1
+            && "goalShotSlotQualifies: an operator has one output slot");
+        const int outIdx = cfg->outputIndices[0];
+        if (std::find(cfg->uniquelyDefinableIndices.begin(), cfg->uniquelyDefinableIndices.end(), outIdx)
+            == cfg->uniquelyDefinableIndices.end()) return false;
+        StrSpan args[ExecutionParameters::MAX_ARITY];
+        const int32_t argsN = getArgsSpans(elem, args, ExecutionParameters::MAX_ARITY);
+        assert(outIdx >= 0 && outIdx < argsN
+            && "goalShotSlotQualifies: output slot out of range");
+        for (int32_t a = 0; a < argsN; ++a) {
+            const bool fixed = startsWithSpan(args[a], "u_", 2);
+            if (a == outIdx ? fixed : !fixed) return false;
+        }
+        return true;
+    }
+
+/// @brief Is @p expression a compound operator with `marker` at its
+        ///        output and nowhere else?
+        ///
+        /// @details
+        /// A positive compound operator expression (a configured operator
+        /// whose compiled entity is not atomic; never the anchor) holding
+        /// exactly one `marker` argument, at its one output slot; the other
+        /// arguments may be anything. Two readers:
+        /// - the deferred integration drain: a fired goal shot has this form,
+        ///   and the drain runs the goal-driven rule search for such a record
+        ///   whose firing rule is a goal's integration rule
+        ///   (D-892);
+        /// - the route-3 commit: an integration instruction whose marked goal
+        ///   has this form is a compound operator's integration, whose inner
+        ///   witnesses share the root's integration depth
+        ///   (D-886).
+        ///
+        /// @param expression The marked expression (`u_` prefixes allowed).
+        /// @return `true` iff it has the form.
+        /// @invariant Read-only; mints nothing.
+        /// @see goalShotSlotQualifies — the shot slot it comes from;
+        ///      AdmissionMemory::drainDeferredIntegrationPreps,
+        ///      AdmissionMemory::isAdmittedIntegration — the callers.
+bool AdmissionPolicy::marksCompoundOutput(StrSpan expression) const {
+        if (expression.len < 1 || expression.ptr[0] != '(') return false;
+        if (expression.len >= 7 && equalSpans(StrSpan(expression.ptr, 7), StrSpan("(Anchor", 7))) return false;
+        const StrSpan core = extractExpressionSpan(expression);
+        if (definitions.operatorNames().find(std::string_view(core.ptr,
+                static_cast<std::size_t>(core.len))) == definitions.operatorNames().end()) return false;
+        const LogicalEntity* le = definitions.compiledEntity(core);
+        if (le == nullptr || le->category == "atomic") return false;
+        const ce::CoreExpressionConfig* cfg = definitions.coreConfig(core);
+        assert(cfg != nullptr && cfg->outputIndices.size() == 1
+            && "marksCompoundOutput: an operator has one output slot");
+        StrSpan args[ExecutionParameters::MAX_ARITY];
+        const int32_t argsN = getArgsSpans(expression, args, ExecutionParameters::MAX_ARITY);
+        int32_t markers = 0;
+        for (int32_t a = 0; a < argsN; ++a) {
+            if (!equalSpans(args[a], StrSpan("marker", 6))) continue;
+            if (a != cfg->outputIndices[0]) return false;
+            ++markers;
+        }
+        return markers == 1;
+    }
+
 /// @brief May input slot @p inputPos of premise @p index mint an
         ///        UNTAGGED input-slot demand key — the witness-release
         ///        analysis (D-288)?
@@ -516,7 +596,8 @@ bool AdmissionPolicy::inputSlotDemandSlotQualifies(const StrSpan* key,
         /// premise (anchor slots do not count) — the fan-out gate that keeps
         /// the successor-witness shapes out. The head is unconstrained
         /// (negated heads allowed). Output slots are not this route's
-        /// business: the regular pass already marks them.
+        /// business: the regular pass marks them for the rules its gate
+        /// qualifies.
         ///
         /// @param key      The rule's premise run (anchor included).
         /// @param keyN     The premise count.
@@ -644,6 +725,116 @@ bool AdmissionPolicy::theoremRelationDemandSlotQualifies(const StrSpan* key,
             return false;
         }
         return true;
+    }
+
+/// @brief Does a theorem, installed as a received rule, file an input-slot
+        ///        admission demand — is it a demand source the compressor
+        ///        keeps (D-689)?
+        ///
+        /// @details
+        /// Disintegrates @p theorem into its premise run (the anchor premise
+        /// included, as the theorem store installs it) and its head, then asks
+        /// for every (premise, input slot) pair the two predicates that decide
+        /// an untagged input-slot demand variant at install time: the fourth
+        /// pass's `inputSlotDemandSlotQualifies` (D-288) and the fifth pass's
+        /// `theoremRelationDemandSlotQualifies` (D-370), the latter for a
+        /// non-integration install. A pair that qualifies either predicate makes
+        /// the theorem a demand source: when its subkey matches live facts it
+        /// files the instantiated marker key that admits a parked witness. Such
+        /// a theorem does more than derive its head, so removing it as
+        /// redundant can leave a witness parked in a later batch (the FTA2
+        /// stall of row 37: `a + b = c, b < c ⇒ a ≠ 0` filed the demand for the
+        /// witness of `0 ≤ 10`). The domain filters (anchor, negated premise,
+        /// premise without a configuration) are the passes' own.
+        ///
+        /// @param theorem The theorem text, premises nested as `(>[…](P)…)`;
+        ///                spans alias it for the call only.
+        /// @return `true` iff some (premise, input slot) pair qualifies one of
+        ///         the two demand predicates.
+        /// @invariant Read-only; mints and allocates nothing. Asserts a theorem
+        ///            with at least one premise, a head, and no more premises
+        ///            than an installed key holds.
+        /// @see inputSlotDemandSlotQualifies, theoremRelationDemandSlotQualifies,
+        ///      AdmissionMarkerBuilder::makeNormalizedKeysForAdmission — the
+        ///      install-time passes; theoremInputSlotDemandSlots — the
+        ///      enumeration it reads.
+bool AdmissionPolicy::theoremFilesInputSlotDemand(StrSpan theorem) const {
+        StrSpan key[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+        int32_t keyN = 0;
+        StrSpan head;
+        constexpr int32_t kSlotCap =
+            ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS * ExecutionParameters::MAX_ARITY;
+        InputSlotDemandSlot slots[kSlotCap];
+        return theoremInputSlotDemandSlots(theorem, key, keyN, head, slots, kSlotCap) > 0;
+    }
+
+/// @brief Enumerate every (premise, input slot) pair through which a theorem,
+        ///        installed as a received rule, files an input-slot admission
+        ///        demand.
+        ///
+        /// @details
+        /// Disintegrates @p theorem into its premise run (the anchor premise
+        /// included, as the theorem store installs it) and its head, and asks
+        /// for every (premise, input slot) pair the two install-time predicates
+        /// of the untagged input-slot demand variant: the fourth pass's
+        /// `inputSlotDemandSlotQualifies` (D-288) and the fifth pass's
+        /// `theoremRelationDemandSlotQualifies` (D-370) for a non-integration
+        /// install. A pair that qualifies either is written once, in key order
+        /// and then input order, exactly the pairs for which
+        /// `makeNormalizedKeysForAdmission` installs a marker variant. The
+        /// domain filters (anchor, negated premise, premise without a
+        /// configuration) are the passes' own.
+        ///
+        /// @param theorem The theorem text, premises nested as `(>[…](P)…)`;
+        ///                the written spans alias it.
+        /// @param key     Receives the premise run; capacity
+        ///                `ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS`.
+        /// @param keyN    Receives the premise count.
+        /// @param head    Receives the head.
+        /// @param slots   Receives the qualifying pairs.
+        /// @param slotCap Capacity of @p slots; asserted never exceeded.
+        /// @return The number of pairs written.
+        /// @invariant Read-only; mints and allocates nothing. Asserts a theorem
+        ///            with at least one premise, a head, and no more premises
+        ///            than an installed key holds.
+        /// @see theoremFilesInputSlotDemand — the yes/no question;
+        ///      gl::theoremDemands — the compressor's reader.
+int32_t AdmissionPolicy::theoremInputSlotDemandSlots(StrSpan theorem, StrSpan* key,
+        int32_t& keyN, StrSpan& head, InputSlotDemandSlot* slots, int32_t slotCap) const {
+        constexpr int32_t kKeyCap = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS;
+        keyN = 0;
+        head = StrSpan();
+        ce::disintegrateImplicationSpans(theorem, head,
+            [&](StrSpan keySpan, const StrSpan*, int32_t) {
+                assert(keyN < kKeyCap
+                    && "theoremInputSlotDemandSlots: more premises than an installed key holds");
+                key[keyN++] = keySpan;
+            });
+        assert(keyN > 0 && head.len > 0
+            && "theoremInputSlotDemandSlots: a theorem has premises and a head");
+        int32_t slotN = 0;
+        for (int32_t index = 0; index < keyN; ++index) {
+            const StrSpan elem = key[index];
+            if (elem.len >= 7 && equalSpans(StrSpan(elem.ptr, 7), StrSpan("(Anchor", 7))) continue;
+            if (elem.ptr[0] == '!') continue;
+            const ce::CoreExpressionConfig* cfg =
+                definitions.coreConfig(extractExpressionSpan(elem));
+            if (cfg == nullptr) continue;
+            const int32_t inputN = static_cast<int32_t>(cfg->inputIndices.size());
+            for (int32_t ip = 0; ip < inputN; ++ip) {
+                if (!inputSlotDemandSlotQualifies(key, keyN, index, ip, head)
+                    && !theoremRelationDemandSlotQualifies(key, keyN, index, ip,
+                           /*integrationJustified=*/false)) {
+                    continue;
+                }
+                assert(slotN < slotCap
+                    && "theoremInputSlotDemandSlots: more demand slots than the caller holds");
+                slots[slotN].index = index;
+                slots[slotN].inputPos = ip;
+                ++slotN;
+            }
+        }
+        return slotN;
     }
 
 /// @brief Predicate: is @p elem a positive relation premise for the
@@ -892,5 +1083,59 @@ bool AdmissionPolicy::compoundOperatorSlotQualifies(const StrSpan* key,
             if (j != index && isMissingCompound(j)) return false;
         }
         return true;
+    }
+/// @brief Whether a derivative key types a value that nothing else in its
+        ///        request names: gate C of the regular pass
+        ///        (D-747).
+        ///
+        /// @details
+        /// A build request (an admission marker variant the regular pass of
+        /// `AdmissionMarkerBuilder::makeNormalizedKeysForAdmission` installs)
+        /// is matched element by element against the facts of a scope. A
+        /// positive typing `(in[v,s])` of the derivative key whose value v
+        /// occurs in no other element of the key and not in the marked premise
+        /// constrains v by its type alone: every typed value of the scope
+        /// matches it, so the request is filed once per typed value while the
+        /// value it asks for never depends on v. Rung 1.8's flattened goal
+        /// rules filed 266,712 admission entries this way by burst 5 (run
+        /// `t18_dump_01`, two such typings in most keys). A value written
+        /// `u_...` is not checked; the anchor is an element like any other, so
+        /// a value it names is named.
+        ///
+        /// @param subkey        The derivative key: the rule's premises without
+        ///                      the marked premise and without every premise
+        ///                      holding its output, the anchor kept.
+        /// @param subCount      Number of elements of @p subkey.
+        /// @param markedPremise The premise the request marks, unmarked.
+        /// @return `true` iff some element of @p subkey is such a typing.
+        /// @invariant Pure; allocates and mints nothing.
+        /// @see AdmissionMarkerBuilder::makeNormalizedKeysForAdmission — the
+        ///      regular pass, its only caller.
+bool AdmissionPolicy::holdsDanglingTyping(const StrSpan* subkey, int32_t subCount,
+            StrSpan markedPremise) {
+        const auto names = [](StrSpan expression, StrSpan value) -> bool {
+            StrSpan args[ExecutionParameters::MAX_ARITY];
+            const int32_t argsN = getArgsSpans(expression, args,
+                                               ExecutionParameters::MAX_ARITY);
+            for (int32_t a = 0; a < argsN; ++a) {
+                if (equalSpans(args[a], value)) return true;
+            }
+            return false;
+        };
+        for (int32_t i = 0; i < subCount; ++i) {
+            if (!startsWithSpan(subkey[i], "(in[", 4)) continue;
+            StrSpan args[ExecutionParameters::MAX_ARITY];
+            const int32_t argsN = getArgsSpans(subkey[i], args,
+                                               ExecutionParameters::MAX_ARITY);
+            assert(argsN == 2 && "holdsDanglingTyping: a typing names a value and a set");
+            const StrSpan typed = args[0];
+            if (startsWithSpan(typed, "u_", 2)) continue;
+            bool named = names(markedPremise, typed);
+            for (int32_t j = 0; j < subCount && !named; ++j) {
+                if (j != i) named = names(subkey[j], typed);
+            }
+            if (!named) return true;
+        }
+        return false;
     }
 } // namespace gl

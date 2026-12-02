@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the LB-split reference-baseline refactor (commit 1):
@@ -40,11 +23,10 @@
 #include <utility>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
-#include "hash_request_generator_fixture.hpp"
-#include "burst_sink_fixture.hpp"
 
 #include "../prover.hpp"
 #include "../infra/rt_tracker.hpp"
+#include "../logical_block/scope_syntax.hpp"
 
 #include <algorithm>
 #include <string>
@@ -117,11 +99,16 @@ namespace {
     gl::FiringRecord makeMarkerRecord(RecordRig& rig,
                                       const std::string& expr,
                                       const std::string& validity,
-                                      const std::string& keyElem) {
+                                      const std::string& keyElem,
+                                      int32_t copyId = 1) {
         gl::FiringRecord r;
         r.isMarker = true;
         r.rplExpr2 = rig.s(expr);
         r.validityName = rig.s(validity);
+        // The fired copy's rule id (D-777):
+        // one id for every record unless a test mints two, so the
+        // comparator decodes nothing.
+        r.demandSourceImplId = copyId;
         const gl::SealedString markerArgsArr[1] = { rig.s("a") };
         r.markerArgsSorted = gl::SealedSpan<gl::SealedString>::copyFrom(
             rig.pages, markerArgsArr, 1);
@@ -133,27 +120,37 @@ namespace {
         return r;
     }
 
-} // namespace
+    /// @brief A head record of an induction hypothesis firing: the rule and
+    ///        the matched premises (sorted, as both producers write them),
+    ///        all at `main`, as its dependencies.
+    gl::FiringRecord makeHypothesisRecord(RecordRig& rig,
+                                          const std::string& expr,
+                                          const std::string& validity,
+                                          const std::vector<std::string>& premises,
+                                          bool alreadyKnown) {
+        gl::FiringRecord r =
+            makeHeadRecord(rig, expr, validity, "implication", "(impH)", alreadyKnown);
+        std::vector<gl::SealedExpressionWithValidity> deps;
+        deps.push_back(gl::SealedExpressionWithValidity{ rig.s("(impH)"), rig.s("main") });
+        for (const std::string& premise : premises)
+            deps.push_back(gl::SealedExpressionWithValidity{ rig.s(premise), rig.s("main") });
+        r.originDeps =
+            gl::SealedSpan<gl::SealedExpressionWithValidity>::copyFrom(
+                rig.pages, deps.data(), static_cast<int32_t>(deps.size()));
+        r.recursionHead = true;
+        return r;
+    }
 
-TEST(lb_split, check_local_encoded_memory_static_symbol_signature) {
-    // Pins the record-chain capture signature. Compiles only if
-    // checkLocalEncodedMemoryStatic appends its firings to the task's sealed
-    // page set (no separate out-buffer parameter).
-    using ChkFn = void (gl::HashRuleEvaluator::*)(const gl::StaticRequest&,
-                                                   const gl::Memory&,
-                                                   unsigned,
-                                                   gl::SealedPageSet&);
-    ChkFn fn = &gl::HashRuleEvaluator::checkLocalEncodedMemoryStatic;
-    ASSERT_TRUE(fn != nullptr);
-}
+} // namespace
 
 TEST(lb_split, apply_firing_records_symbol_signature) {
     // Pins the parts-view consumer signature: the LB's sealed part sets in
-    // part order, records read off each set's chain.
+    // part order, records read off each set's chain, and the last chunk of
+    // the join's numbered work whose records are applied.
     using ApplyFn = void (gl::HashRuleEvaluator::*)(gl::Memory&,
                                                      gl::SealedPageSet* const*,
                                                      std::int32_t,
-                                                     bool);
+                                                     std::int32_t);
     ApplyFn fn = &gl::HashRuleEvaluator::applyFiringRecords;
     ASSERT_TRUE(fn != nullptr);
 }
@@ -169,7 +166,7 @@ TEST(lb_split, apply_firing_records_head_deposit) {
     rig.pages.appendRecord(
         makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impA)", false));
     gl::SealedPageSet* parts[1] = { &rig.pages };
-    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1, false);
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
 
     const gl::ExpressionWithValidity key("(in[2,1])", "main");
     bool found = false;
@@ -204,7 +201,7 @@ TEST(lb_split, apply_firing_records_carries_iteration_min_merged) {
     rig.pages.appendRecord(r3);
     rig.pages.appendRecord(r1);
     gl::SealedPageSet* parts[1] = { &rig.pages };
-    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1, false);
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
 
     const gl::Mail mailSnap = gl::makeHeapMail(((mb).sameIterationInternalMail),
                                                ((mb).nameMap), ((mb).originInterner));
@@ -246,21 +243,49 @@ TEST(lb_split, deposit_iteration_reaches_witness_mint) {
     ASSERT_TRUE(minted);
 }
 
-TEST(lb_split, apply_firing_records_already_known_skips_deposit) {
-    // An already-known head makes no statement, origin or name deposit.
+TEST(lb_split, apply_firing_records_already_known_records_history_only) {
+    // An already-known head makes no statement, no disintegration signal and
+    // no name deposit, but its firing records its history line (I-56).
     gl::tests::ProverFixture ana(std::string("Peano"));
     ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 30;
+    RecordRig rig;
+    gl::Memory mb;
+    rig.pages.appendRecord(
+        makeHeadRecord(rig, "(in[int_0_lev_1_2,1])", "main", "implication", "(impA)", /*alreadyKnown=*/true));
+    gl::SealedPageSet* parts[1] = { &rig.pages };
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+    ASSERT_TRUE(((mb).sameIterationInternalMail).statementsEmpty());
+    ASSERT_TRUE(((mb).sameIterationInternalMail).disintegrationSignalsEmpty());
+    const gl::NameId headId = ((mb).nameMap).lookup(std::string("(in[int_0_lev_1_2,1])"));
+    ASSERT_EQ(headId, 0);
+
+    const gl::Mail mailSnap = gl::makeHeapMail(((mb).sameIterationInternalMail),
+                                               ((mb).nameMap), ((mb).originInterner));
+    const auto line = mailSnap.exprOriginMap.find(
+        gl::ExpressionWithValidity("(in[int_0_lev_1_2,1])", "main"));
+    ASSERT_TRUE(line != mailSnap.exprOriginMap.end());
+    ASSERT_EQ(line->second.size(), 1u);
+    ASSERT_EQ(line->second.front().first, std::string("implication"));
+    ASSERT_EQ(line->second.front().second.size(), 1u);
+    ASSERT_EQ(line->second.front().second.front().original, std::string("(impA)"));
+}
+
+TEST(lb_split, apply_firing_records_already_known_without_history_writes_nothing) {
+    // With history tracking off, an already-known head writes nothing at all.
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = false;
     ana.parameters.compressor_mode = false;
     RecordRig rig;
     gl::Memory mb;
     rig.pages.appendRecord(
         makeHeadRecord(rig, "(in[int_0_lev_1_2,1])", "main", "implication", "(impA)", /*alreadyKnown=*/true));
     gl::SealedPageSet* parts[1] = { &rig.pages };
-    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1, false);
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
     ASSERT_TRUE(((mb).sameIterationInternalMail).statementsEmpty());
     ASSERT_TRUE(((mb).sameIterationInternalMail).exprOriginMapEmpty());
-    const gl::NameId headId = ((mb).nameMap).lookup(std::string("(in[int_0_lev_1_2,1])"));
-    ASSERT_EQ(headId, 0);
+    ASSERT_TRUE(((mb).sameIterationInternalMail).disintegrationSignalsEmpty());
 }
 
 TEST(lb_split, apply_firing_records_marker_deposit) {
@@ -271,30 +296,36 @@ TEST(lb_split, apply_firing_records_marker_deposit) {
     rig.pages.appendRecord(
         makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)"));
     gl::SealedPageSet* parts[1] = { &rig.pages };
-    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1, false);
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
     ASSERT_EQ((int)((mb).deferredIntegrationPreps).size(), 1);
     ASSERT_EQ((int)((mb).admissionKeysAlgebra).size(), 1);
     const gl::NameId markerId = ((mb).nameMap).lookup(std::string("(in3[1,marker,2,3])"));
     ASSERT_EQ(markerId, 0);
 }
 
-TEST(lb_split, apply_firing_records_canonical_input_bypasses_sort) {
-    // A deliberately noncanonical sentinel order makes the bypass observable:
-    // the true-path contract trusts the GPU adapter and deposits chain order
-    // directly. Production GPU input has already been canonically ordered.
-    gl::tests::ProverFixture ana(std::string("Peano"));
-    RecordRig rig;
-    gl::Memory mb;
-    rig.pages.appendRecord(
-        makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k2)"));
-    rig.pages.appendRecord(
-        makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)"));
-    gl::SealedPageSet* parts[1] = { &rig.pages };
-    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1, true);
-
-    ASSERT_EQ(static_cast<int>(((mb).admissionKeysAlgebra).size()), 2);
-    ASSERT_EQ(((mb).admissionKeysAlgebra)[0].value.key[0].toStdString(), "(k2)");
-    ASSERT_EQ(((mb).admissionKeysAlgebra)[1].value.key[0].toStdString(), "(k1)");
+// Two markers equal in content but fired by two copies are applied in the
+// decoded order of the copies' rule texts, whichever order they arrive in,
+// and each staged preparation carries its copy
+// (D-777).
+TEST(lb_split, apply_firing_records_orders_equal_markers_by_copy_text) {
+    for (const bool reversed : { false, true }) {
+        gl::tests::ProverFixture ana(std::string("Peano"));
+        RecordRig rig;
+        gl::Memory mb;
+        // Minted in the opposite of their text order.
+        const int32_t copyB = mb.ruleInterner.encode(std::string("(copyB)"));
+        const int32_t copyA = mb.ruleInterner.encode(std::string("(copyA)"));
+        ASSERT_TRUE(copyB < copyA);
+        const gl::FiringRecord first = makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)", copyB);
+        const gl::FiringRecord second = makeMarkerRecord(rig, "(in3[1,marker,2,3])", "main", "(k1)", copyA);
+        rig.pages.appendRecord(reversed ? second : first);
+        rig.pages.appendRecord(reversed ? first : second);
+        gl::SealedPageSet* parts[1] = { &rig.pages };
+        ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+        ASSERT_EQ(static_cast<int>(mb.deferredIntegrationPreps.size()), 2);
+        ASSERT_EQ(mb.deferredIntegrationPreps[0].ruleCopyId, copyA);
+        ASSERT_EQ(mb.deferredIntegrationPreps[1].ruleCopyId, copyB);
+    }
 }
 
 namespace {
@@ -368,8 +399,8 @@ TEST(lb_split, apply_firing_records_order_independent) {
     gl::Memory mbB;
     gl::SealedPageSet* partsA[1] = { &rigA.pages };
     gl::SealedPageSet* partsB[1] = { &rigB.pages };
-    ana.ruleEvaluator.applyFiringRecords(mbA, partsA, 1, false);
-    ana.ruleEvaluator.applyFiringRecords(mbB, partsB, 1, false);
+    ana.ruleEvaluator.applyFiringRecords(mbA, partsA, 1);
+    ana.ruleEvaluator.applyFiringRecords(mbB, partsB, 1);
     assertSameDeposits(mbA, mbB);
 
     // Two-part variant: the records split across TWO page sets handed in both
@@ -386,8 +417,8 @@ TEST(lb_split, apply_firing_records_order_independent) {
     gl::Memory mbD;
     gl::SealedPageSet* partsPQ[2] = { &rigP.pages, &rigQ.pages };
     gl::SealedPageSet* partsQP[2] = { &rigQ.pages, &rigP.pages };
-    ana.ruleEvaluator.applyFiringRecords(mbC, partsPQ, 2, false);
-    ana.ruleEvaluator.applyFiringRecords(mbD, partsQP, 2, false);
+    ana.ruleEvaluator.applyFiringRecords(mbC, partsPQ, 2);
+    ana.ruleEvaluator.applyFiringRecords(mbD, partsQP, 2);
     assertSameDeposits(mbC, mbD);
     // And the two-part merge equals the one-part merge of the same set.
     assertSameDeposits(mbA, mbC);
@@ -401,6 +432,9 @@ TEST(lb_split, pointer_index_sort_matches_vector_sort) {
     // different originDeps lengths; equal-content duplicates; marker vs head
     // on one key; duplicate marker records.
     RecordRig rig;
+    gl::Memory block;
+    const int32_t copyB = block.ruleInterner.encode(std::string("(copyB)"));
+    const int32_t copyA = block.ruleInterner.encode(std::string("(copyA)"));
     std::vector<gl::FiringRecord> recs;
     // Same expr, different validity.
     recs.push_back(makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impA)", false));
@@ -428,19 +462,22 @@ TEST(lb_split, pointer_index_sort_matches_vector_sort) {
         recs.push_back(r);
         recs.push_back(r);
     }
+    // Equal-content markers of two copies.
+    recs.push_back(makeMarkerRecord(rig, "(in3[8,marker,2,3])", "main", "(k8)", copyB));
+    recs.push_back(makeMarkerRecord(rig, "(in3[8,marker,2,3])", "main", "(k8)", copyA));
     // Two more for bulk (differing bools on one head key).
     {
         gl::FiringRecord r = makeHeadRecord(rig, "(in[5,1])", "main", "implication", "(impD)", false);
         recs.push_back(r);
         recs.push_back(r);
     }
-    ASSERT_EQ((int)recs.size(), 12);
+    ASSERT_EQ((int)recs.size(), 14);
 
     // VERBATIM replica of the production comparator (memory.cpp
     // applyFiringRecords `recordLess`) — the retained test oracle per the
     // house doctrine; a production comparator edit shows up as a divergence
     // against the full-pipeline gate, a replica edit as a review diff here.
-    const auto recordLess = [](const gl::FiringRecord& a, const gl::FiringRecord& b) -> bool {
+    const auto recordLess = [&block](const gl::FiringRecord& a, const gl::FiringRecord& b) -> bool {
         using gl::StrSpan;
         using gl::compareSpans;
         int c = compareSpans(StrSpan(a.rplExpr2), StrSpan(b.rplExpr2));
@@ -496,6 +533,9 @@ TEST(lb_split, pointer_index_sort_matches_vector_sort) {
         c = lexLess3(a.admv.remainingArgsSorted,
                      b.admv.remainingArgsSorted);
         if (c != 0) return c < 0;
+        if (a.demandSourceImplId != b.demandSourceImplId)
+            return compareSpans(block.ruleInterner.decodeView(a.demandSourceImplId),
+                                block.ruleInterner.decodeView(b.demandSourceImplId)) < 0;
         return false;
     };
 
@@ -545,6 +585,7 @@ TEST(lb_split, pointer_index_sort_matches_vector_sort) {
         for (std::int32_t i = 0; i < a.admv.remainingArgsSorted.size(); ++i)
             if (a.admv.remainingArgsSorted[i].toStdString()
                 != b.admv.remainingArgsSorted[i].toStdString()) return false;
+        if (a.demandSourceImplId != b.demandSourceImplId) return false;
         return true;
     };
     ASSERT_EQ((int)oracle.size(), (int)idx.size());
@@ -617,12 +658,6 @@ TEST(lb_split, disable_lb_split_defaults_false) {
     ASSERT_FALSE(ana.parameters.disable_lb_split);
     ana.parameters.disable_lb_split = true;
     ASSERT_TRUE(ana.parameters.disable_lb_split);
-    // split_growth_factor / max_number_splits / split_fallback_ratio /
-    // fixed_number_splits / the two caps are now UNUSED no-op fields (the split
-    // trigger is the statistics-driven isStraggler). Defaults pinned only to keep
-    // config-file parsing stable.
-    ASSERT_EQ(ana.parameters.split_growth_factor, 2);
-    ASSERT_EQ(ana.parameters.max_number_splits, 32);
 }
 
 TEST(lb_split, min_split_work_defaults_positive) {
@@ -663,11 +698,10 @@ TEST(lb_split, lb_split_config_wiring) {
 TEST(lb_split, max_split_parts_bounds_the_expression_split) {
     // The one split dimension is the expression/bucket split, fanned to logicalCores
     // buckets, so the machine core count must fit under kMaxSplitParts (the
-    // proveKernel entry assert). kStumpsPerBucketTarget is a positive balance factor.
+    // proveKernel entry assert).
     gl::tests::ProverFixture ana(std::string("Peano"));
     ASSERT_TRUE(static_cast<int>(ana.logicalCores)
                 <= gl::HashRequestGenerator::kMaxSplitParts);
-    ASSERT_TRUE(gl::Phase2Executor::kStumpsPerBucketTarget > 0);
 }
 
 TEST(lb_split, name_map_lookup_is_non_minting) {
@@ -831,37 +865,6 @@ TEST(lb_split, burst_deactivates_direct_lb_sole_goal) {
     ASSERT_TRUE(ana.ruleEvaluator.burstDeactivates(mb, fr));
 }
 
-TEST(lb_split, burst_deactivates_ce_filter) {
-    // CE-filter LB (contradictionIndex >= 0) + neg(head) a loaded fact -> the
-    // conjecture is refuted, so the burst is doomed and stops early.
-    gl::tests::ProverFixture ana(std::string("Peano"));
-    ana.parameters.compressor_mode = false;
-    RecordRig rig;
-    gl::Memory mb;
-    ((mb).contradictionIndex) = 5;          // CE LB under test; not primed, not recursion
-    const gl::NameId negId = ((mb).nameMap).encode("!(in[2,1])");
-    ((mb).intKnownStatements).insert(gl::StatementKey{ negId, gl::NameMap::MAIN_ID },
-                                 gl::StatementFlags{ true, false });
-
-    gl::FiringRecord fr =
-        makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impA)", false);
-    ASSERT_TRUE(ana.ruleEvaluator.burstDeactivates(mb, fr));
-}
-
-TEST(lb_split, burst_deactivates_ce_filter_requires_known_negation) {
-    // CE LB but neg(head) absent from intKnownStatements -> no refutation yet,
-    // the burst continues.
-    gl::tests::ProverFixture ana(std::string("Peano"));
-    ana.parameters.compressor_mode = false;
-    RecordRig rig;
-    gl::Memory mb;
-    ((mb).contradictionIndex) = 5;
-
-    gl::FiringRecord fr =
-        makeHeadRecord(rig, "(in[2,1])", "main", "implication", "(impA)", false);
-    ASSERT_FALSE(ana.ruleEvaluator.burstDeactivates(mb, fr));
-}
-
 TEST(lb_split, doom_line_packing_and_cas_min) {
     // packDoomLine orders (position, ordinal) pairs lexicographically as plain
     // integers; lowerDoomLine is an atomic CAS-min, so the final line is the
@@ -879,6 +882,11 @@ TEST(lb_split, doom_line_packing_and_cas_min) {
     // The sentinel's position sits above any reachable submatch count, so a
     // part comparing its counter against "no line" never stops.
     ASSERT_TRUE(gl::doomLinePosition(gl::kNoDoomLine) > (int64_t(1) << 40));
+    // The largest part ordinal round-trips beside a large position.
+    const int64_t last = gl::packDoomLine(int64_t(1) << 40,
+                                          gl::HashRequestGenerator::kMaxSplitParts - 1);
+    ASSERT_EQ(gl::doomLineOrdinal(last), gl::HashRequestGenerator::kMaxSplitParts - 1);
+    ASSERT_EQ(gl::doomLinePosition(last), int64_t(1) << 40);
 
     std::atomic<int64_t> line{ gl::kNoDoomLine };
     gl::lowerDoomLine(line, a);            // first trigger replaces the sentinel
@@ -891,118 +899,186 @@ TEST(lb_split, doom_line_packing_and_cas_min) {
     ASSERT_EQ(line.load(), gl::packDoomLine(4, 2));
 }
 
-TEST(lb_split, burst_sink_stops_on_the_doom_line_for_every_part) {
-    // BurstSink carries no cap -- a burst without a doom trigger runs to
-    // COMPLETION (a heavy LB is split preemptively next iteration, not
-    // truncated). consume still runs the dependency skip (a request element
-    // must be a known statement before firing). The doom line stops ANY part
-    // -- split or unsplit alike -- once the part's OWN submatch counter lies
-    // strictly past the line's position, so every part covers the identical
-    // deterministic prefix of its stream; a part AT the position keeps going
-    // (a position tie may still publish its own trigger, which an earlier
-    // invocation ordinal must win).
-    gl::tests::ProverFixture ana(std::string("Peano"));
-    gl::Memory mb;
-    RecordRig rig;
-    std::atomic<int64_t> doomLine{ gl::kNoDoomLine };
-    gl::BurstSink sink{ &ana.ruleEvaluator, &mb, 0, &rig.pages, &doomLine, 0,
-                        gl::SealedRecordCursor<gl::FiringRecord>(rig.pages) };
-
-    // No cap: canAccept stays true however high the submatch count climbs
-    // while no line is published.
-    gl::HashRequestGenerator::resetGrowthMatchCount();
-    ASSERT_TRUE(sink.canAccept());
-    gl::tests::HashRequestGeneratorFixture::setGrowthMatchCount(1 << 20);
-    ASSERT_TRUE(sink.canAccept());
-    gl::HashRequestGenerator::resetGrowthMatchCount();
-
-    // Dependency skip: a 1-element request whose element is absent from
-    // intKnownStatements is counted (produced) but not fired.
-    gl::IntEncodedExpr ie{};
-    ie.originalId = 7;
-    ie.validityId = gl::NameMap::MAIN_ID;
-    gl::StaticRequest req{};
-    req.count = 1;
-    req.intExprs[0] = &ie;
-    ASSERT_TRUE(sink.consume(req));        // dependency unmet -> skipped, keep going
-    ASSERT_EQ((int)sink.producedCount(), 1);
-    ASSERT_EQ(rig.pages.recordCount(), 0); // nothing fired
-
-    // With a line published at position 5, a part runs up to the line and
-    // stops strictly past it — regardless of how many parts the LB has.
-    gl::lowerDoomLine(doomLine, gl::packDoomLine(5, 0));
-    gl::tests::HashRequestGeneratorFixture::setGrowthMatchCount(5);
-    ASSERT_TRUE(sink.canAccept());
-    gl::tests::HashRequestGeneratorFixture::setGrowthMatchCount(6);
-    ASSERT_FALSE(sink.canAccept());
-
-    // A sibling part below the line keeps generating up to it (partOrdinal 3
-    // can no longer win against ordinal 0 at the same position, but its
-    // records before the line are not the merge's concern — the winner's
-    // chain alone is merged).
-    gl::BurstSink sibling{ &ana.ruleEvaluator, &mb, 0, &rig.pages, &doomLine, 3,
-                           gl::SealedRecordCursor<gl::FiringRecord>(rig.pages) };
-    gl::tests::HashRequestGeneratorFixture::setGrowthMatchCount(4);
-    ASSERT_TRUE(sibling.canAccept());
-    gl::tests::HashRequestGeneratorFixture::setGrowthMatchCount(6);
-    ASSERT_FALSE(sibling.canAccept());
-
-    // A part that fired its own doom trigger (consume returned false) never
-    // accepts again — its remaining request batches skip.
-    gl::BurstSink stopped{ &ana.ruleEvaluator, &mb, 0, &rig.pages, &doomLine, 0,
-                           gl::SealedRecordCursor<gl::FiringRecord>(rig.pages) };
-    gl::tests::BurstSinkFixture::stop(stopped);
-    gl::HashRequestGenerator::resetGrowthMatchCount();
-    ASSERT_FALSE(stopped.canAccept());
-
-    gl::HashRequestGenerator::resetGrowthMatchCount();  // reset for later tests
-}
-
-TEST(lb_split, phase2_finalize_merges_only_the_winner_on_a_doom_line) {
-    // With a doom line set, performElemPhase2 merges ONLY the winning part's
-    // chain (the part named by the line's ordinal); the losing parts' records
-    // are discarded unread. Without a line, every part merges as before.
+TEST(lb_split, apply_firing_records_hypothesis_head_lands_in_its_if_scope) {
+    // A new head of an induction hypothesis firing deposits its statement,
+    // history line and disintegration signal in the `_if_` scope of its
+    // matched premises below the firing scope, never in the firing scope
+    // (D-723).
     gl::tests::ProverFixture ana(std::string("Peano"));
     ana.parameters.trackHistory = true;
     ana.parameters.compressor_mode = false;
     ana.parameters.max_origin_per_expr = 1;
+    RecordRig rig;
+    gl::Memory mb;
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[5,1])", "main",
+        { "(in3[2,5,9,+])", "(in[2,1])" }, false));
+    gl::SealedPageSet* parts[1] = { &rig.pages };
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
 
-    const auto deposited = [](gl::Memory& mb, const std::string& expr) {
-        const gl::Mail mailSnap = gl::makeHeapMail(((mb).sameIterationInternalMail),
-                                                   ((mb).nameMap), ((mb).originInterner));
-        for (const auto& st : mailSnap.statements)
-            if (st.first.original == expr && st.first.validityName == "main")
-                return true;
-        return false;
+    const std::string fired = "main_boundary_if_(in3[2,5,9,+])(in[2,1])_shot_(in[5,1])";
+    const gl::NameId firedId = mb.nameMap.lookup(gl::StrSpan(fired));
+    ASSERT_TRUE(firedId != 0);
+    ASSERT_TRUE(gl::ScopeSyntax::isIfScope(mb.nameMap, firedId));
+    ASSERT_EQ(mb.nameMap.parentOf(firedId), gl::NameMap::MAIN_ID);
+    const gl::Mail mailSnap = gl::makeHeapMail(((mb).sameIterationInternalMail),
+                                               ((mb).nameMap), ((mb).originInterner));
+    std::set<std::string> scopes;
+    for (const auto& st : mailSnap.statements)
+        if (st.first.original == "(in[5,1])") scopes.insert(st.first.validityName);
+    ASSERT_TRUE(scopes == std::set<std::string>{ fired });
+    const gl::ExpressionWithValidity key("(in[5,1])", fired);
+    ASSERT_TRUE(mailSnap.exprOriginMap.find(key) != mailSnap.exprOriginMap.end());
+    ASSERT_TRUE(mailSnap.disintegrationSignals.find(key) != mailSnap.disintegrationSignals.end());
+    const gl::ExpressionWithValidity atMain("(in[5,1])", "main");
+    ASSERT_TRUE(mailSnap.exprOriginMap.find(atMain) == mailSnap.exprOriginMap.end());
+    ASSERT_TRUE(mailSnap.disintegrationSignals.find(atMain) == mailSnap.disintegrationSignals.end());
+}
+
+TEST(lb_split, apply_firing_records_drops_a_hypothesis_head_at_or_below_an_if_scope) {
+    // At or below an `_if_` scope the induction hypothesis does not fire: its
+    // head records leave no statement, history line, signal or further
+    // `_if_` scope, while an ordinary head there deposits as usual
+    // (D-723).
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 1;
+    RecordRig rig;
+    gl::Memory mb;
+    const gl::NameId root = mb.nameMap.encode(std::string("main"));
+    const gl::NameId fired = mb.nameMap.encodePush(root, std::string("if_(in[2,1])_shot_(in[4,1])"));
+    const std::string firedName = mb.nameMap.decode(fired);
+    const std::string below = mb.nameMap.decode(
+        mb.nameMap.encodePush(fired, std::string("ordis_(or9[a,6,9])_((=[a,9]))")));
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[5,1])", firedName, { "(in[2,1])" }, false));
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[6,1])", below, { "(in[2,1])" }, false));
+    rig.pages.appendRecord(makeHeadRecord(rig, "(in[7,1])", firedName, "implication", "(impA)", false));
+    gl::SealedPageSet* parts[1] = { &rig.pages };
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+
+    const gl::Mail mailSnap = gl::makeHeapMail(((mb).sameIterationInternalMail),
+                                               ((mb).nameMap), ((mb).originInterner));
+    std::set<std::string> deposited;
+    for (const auto& st : mailSnap.statements) deposited.insert(st.first.original);
+    ASSERT_TRUE(deposited == std::set<std::string>{ "(in[7,1])" });
+    for (const char* dropped : { "(in[5,1])", "(in[6,1])" }) {
+        for (const std::string& scope : { firedName, below }) {
+            const gl::ExpressionWithValidity key(dropped, scope);
+            ASSERT_TRUE(mailSnap.exprOriginMap.find(key) == mailSnap.exprOriginMap.end());
+            ASSERT_TRUE(mailSnap.disintegrationSignals.find(key) == mailSnap.disintegrationSignals.end());
+        }
+    }
+    ASSERT_TRUE(mailSnap.exprOriginMap.find(gl::ExpressionWithValidity("(in[7,1])", firedName))
+                != mailSnap.exprOriginMap.end());
+    ASSERT_TRUE(mb.nameMap.lookup(gl::StrSpan(firedName + "_boundary_if_(in[2,1])_shot_(in[5,1])")) == 0);
+    ASSERT_TRUE(mb.nameMap.lookup(gl::StrSpan(below + "_boundary_if_(in[2,1])_shot_(in[6,1])")) == 0);
+}
+
+TEST(lb_split, apply_firing_records_drops_a_hypothesis_head_on_a_seen_if_fact) {
+    // A contradiction scope sees the `_if_` scopes of its ancestors, but the
+    // induction hypothesis never fires on what they hold: a head whose
+    // premise lies in an `_if_` scope leaves no statement, history line or
+    // `_if_` scope, while a head on the contradiction scope's own facts lands
+    // in an `_if_` scope below it (D-732).
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 1;
+    RecordRig rig;
+    gl::Memory mb;
+    const gl::NameId root = mb.nameMap.encode(std::string("main"));
+    const std::string firedName = mb.nameMap.decode(
+        mb.nameMap.encodePush(root, std::string("if_(in[2,1])_shot_(in[4,1])")));
+    const std::string contraName = mb.nameMap.decode(
+        mb.nameMap.encodePush(root, std::string("contradiction_!(in[3,1])")));
+    const auto withPremiseScope = [&rig](gl::FiringRecord r, const std::string& scope) {
+        const gl::SealedExpressionWithValidity deps[2] = {
+            gl::SealedExpressionWithValidity{ rig.s("(impH)"), rig.s("main") },
+            gl::SealedExpressionWithValidity{ rig.s("(in[2,1])"), rig.s(scope) } };
+        r.originDeps = gl::SealedSpan<gl::SealedExpressionWithValidity>::copyFrom(
+            rig.pages, deps, 2);
+        return r;
     };
+    rig.pages.appendRecord(withPremiseScope(
+        makeHypothesisRecord(rig, "(in[5,1])", contraName, { "(in[2,1])" }, false), firedName));
+    rig.pages.appendRecord(withPremiseScope(
+        makeHypothesisRecord(rig, "(in[6,1])", contraName, { "(in[2,1])" }, false), contraName));
+    gl::SealedPageSet* parts[1] = { &rig.pages };
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
 
-    // Doom line naming part 1 as the winner: only part 1's record lands.
-    {
-        gl::Memory mb;
-        ((mb).isActive) = true;
-        RecordRig rigA, rigB;
-        rigA.pages.appendRecord(makeHeadRecord(
-            rigA, "(in[2,1])", "main", "implication", "(impA)", false));
-        rigB.pages.appendRecord(makeHeadRecord(
-            rigB, "(in[3,1])", "main", "implication", "(impB)", false));
-        gl::SealedPageSet* parts[2] = { &rigA.pages, &rigB.pages };
-        ana.phase2Executor.performElemPhase2(mb, parts, 2, gl::packDoomLine(7, 1));
-        ASSERT_FALSE(deposited(mb, "(in[2,1])"));
-        ASSERT_TRUE(deposited(mb, "(in[3,1])"));
+    const gl::Mail mailSnap = gl::makeHeapMail(((mb).sameIterationInternalMail),
+                                               ((mb).nameMap), ((mb).originInterner));
+    const std::string landed = contraName + "_boundary_if_(in[2,1])_shot_(in[6,1])";
+    std::set<std::pair<std::string, std::string>> deposited;
+    for (const auto& st : mailSnap.statements)
+        deposited.insert({ st.first.original, st.first.validityName });
+    ASSERT_TRUE((deposited == std::set<std::pair<std::string, std::string>>{ { "(in[6,1])", landed } }));
+    for (const std::string& scope : { contraName, landed }) {
+        const gl::ExpressionWithValidity key("(in[5,1])", scope);
+        ASSERT_TRUE(mailSnap.exprOriginMap.find(key) == mailSnap.exprOriginMap.end());
     }
+    ASSERT_TRUE(mailSnap.exprOriginMap.find(gl::ExpressionWithValidity("(in[6,1])", landed))
+                != mailSnap.exprOriginMap.end());
+}
 
-    // No line: both parts merge.
-    {
-        gl::Memory mb;
-        ((mb).isActive) = true;
-        RecordRig rigA, rigB;
-        rigA.pages.appendRecord(makeHeadRecord(
-            rigA, "(in[2,1])", "main", "implication", "(impA)", false));
-        rigB.pages.appendRecord(makeHeadRecord(
-            rigB, "(in[3,1])", "main", "implication", "(impB)", false));
-        gl::SealedPageSet* parts[2] = { &rigA.pages, &rigB.pages };
-        ana.phase2Executor.performElemPhase2(mb, parts, 2, gl::kNoDoomLine);
-        ASSERT_TRUE(deposited(mb, "(in[2,1])"));
-        ASSERT_TRUE(deposited(mb, "(in[3,1])"));
-    }
+TEST(lb_split, apply_firing_records_one_if_scope_per_hypothesis_instance) {
+    // Firings of one hypothesis instance under other spellings open one
+    // `_if_` scope: the first in canonical order deposits its head there, a
+    // repeat identical up to the firing scope's classes publishes nothing,
+    // and another head opens its own scope (D-724).
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 1;
+    gl::Memory mb;
+    mb.level = 2;
+    mb.nameMap.encode("main");
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "6", "7" }, mb.nameMap);
+    mb.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    ana.equivalenceProcessor.refreshCanonicalClasses(mb, gl::NameMap::MAIN_ID);
+    RecordRig rig;
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[5,1])", "main",
+        { "(in3[2,7,9,+])", "(in[2,1])" }, false));
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[5,1])", "main",
+        { "(in3[2,6,9,+])", "(in[2,1])" }, false));
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[8,1])", "main",
+        { "(in3[2,7,9,+])", "(in[2,1])" }, false));
+    gl::SealedPageSet* parts[1] = { &rig.pages };
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+
+    const gl::Mail mailSnap = gl::makeHeapMail(((mb).sameIterationInternalMail),
+                                               ((mb).nameMap), ((mb).originInterner));
+    std::multiset<std::pair<std::string, std::string>> deposited;
+    for (const auto& st : mailSnap.statements)
+        deposited.insert({ st.first.original, st.first.validityName });
+    ASSERT_TRUE((deposited == std::multiset<std::pair<std::string, std::string>>{
+        { "(in[5,1])", "main_boundary_if_(in3[2,6,9,+])(in[2,1])_shot_(in[5,1])" },
+        { "(in[8,1])", "main_boundary_if_(in3[2,7,9,+])(in[2,1])_shot_(in[8,1])" } }));
+    ASSERT_EQ(mailSnap.disintegrationSignals.size(), static_cast<std::size_t>(2));
+    ASSERT_TRUE(mb.nameMap.lookup(gl::StrSpan(std::string(
+        "main_boundary_if_(in3[2,7,9,+])(in[2,1])_shot_(in[5,1])"))) == 0);
+}
+
+TEST(lb_split, apply_firing_records_known_hypothesis_head_keeps_its_scope) {
+    // A hypothesis head already known at the firing scope or above adds no
+    // statement and opens no `_if_` scope; its history line stays at the
+    // firing scope (D-723).
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    ana.parameters.trackHistory = true;
+    ana.parameters.compressor_mode = false;
+    ana.parameters.max_origin_per_expr = 1;
+    RecordRig rig;
+    gl::Memory mb;
+    rig.pages.appendRecord(makeHypothesisRecord(rig, "(in[5,1])", "main", { "(in[2,1])" }, true));
+    gl::SealedPageSet* parts[1] = { &rig.pages };
+    ana.ruleEvaluator.applyFiringRecords(mb, parts, 1);
+
+    ASSERT_TRUE(mb.nameMap.lookup(gl::StrSpan(std::string("main_boundary_if_(in[2,1])_shot_(in[5,1])"))) == 0);
+    const gl::Mail mailSnap = gl::makeHeapMail(((mb).sameIterationInternalMail),
+                                               ((mb).nameMap), ((mb).originInterner));
+    ASSERT_TRUE(mailSnap.statements.empty());
+    ASSERT_TRUE(mailSnap.disintegrationSignals.empty());
+    ASSERT_TRUE(mailSnap.exprOriginMap.find(gl::ExpressionWithValidity("(in[5,1])", "main"))
+                != mailSnap.exprOriginMap.end());
 }

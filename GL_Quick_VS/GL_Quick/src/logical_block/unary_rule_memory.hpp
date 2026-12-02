@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
@@ -78,9 +61,22 @@ void wakeUnaryCompositionDemands(Memory& mb);
         /// @param levels Sorted supporting levels.
         /// @param levelCount Number of supporting levels.
         /// @param local Whether the installation belongs to the local rule instances.
+        /// @param sharedArrival Whether this support is an index-free shared-source arrival.
         /// @return Nothing.
 void rememberUnaryImplication(Memory& mb, const StrSpan* premises, int premiseCount, StrSpan head,
-            StrSpan proof, StrSpan parent, StrSpan scope, const int* levels, int32_t levelCount, bool local);
+            StrSpan proof, StrSpan parent, StrSpan scope, const int* levels, int32_t levelCount,
+            bool local, bool sharedArrival = false);
+
+/// @brief Decide whether a cached unary rule has a currently usable support.
+/// @details Independently installed and already composed rules remain available.
+/// A shared-only input requires a surviving shared copy, or another active source
+/// with the same normalized endpoints, scope and supporting levels. No history
+/// or source record is erased, and the existing proof citation remains stable.
+/// @param mb Resident owning block.
+/// @param ruleId Existing normalized unary rule ordinal.
+/// @return True for an available support; false for a withdrawn shared-only input.
+/// @invariant Reads installation ownership, never proof history.
+bool unaryRuleAvailable(const Memory& mb, int32_t ruleId) const;
 
 /// @brief Retire the roots owned by a removed implication.
         /// @details The next drain rebuilds derived closure from remaining roots.

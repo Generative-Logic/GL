@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "../memory.hpp"
 #include <cstddef>
@@ -844,55 +827,6 @@ TEST(routing_cold_mail_codec, statement_flag_unconditional_ordis_round_trip) {
         gl::mailInterner().intern(gl::StrSpan("(in[x,N])")),
         gl::mailInterner().intern(gl::StrSpan("main"))), code, iter);
     ASSERT_EQ(code, gl::kMailStatementFlagNone);
-}
-
-// From premise (D-522): the bit packs beside any flag
-// code and iteration, stays set through a merge from either side, and crosses
-// the wire.
-TEST(routing_cold_mail_codec, statement_flag_from_premise_round_trip) {
-    const int32_t premise = gl::packMailStatementFlag(gl::kMailStatementFlagNone, -1, true);
-    ASSERT_TRUE(gl::unpackMailStatementFromPremise(premise));
-    ASSERT_EQ(gl::unpackMailStatementFlagCode(premise), gl::kMailStatementFlagNone);
-    ASSERT_EQ(gl::unpackMailStatementFlagIteration(premise), -1);
-    const int32_t relay = gl::packMailStatementFlag(gl::kMailStatementFlagExternalDisintegrate, 7, true);
-    ASSERT_TRUE(gl::unpackMailStatementFromPremise(relay));
-    ASSERT_EQ(gl::unpackMailStatementFlagCode(relay), gl::kMailStatementFlagExternalDisintegrate);
-    ASSERT_EQ(gl::unpackMailStatementFlagIteration(relay), 7);
-    const int32_t top = gl::packMailStatementFlag(gl::kMailStatementFlagNone, (int32_t{1} << 27) - 2, true);
-    ASSERT_TRUE(gl::unpackMailStatementFromPremise(top));
-    ASSERT_EQ(gl::unpackMailStatementFlagIteration(top), (int32_t{1} << 27) - 2);
-    const int32_t plain = gl::packMailStatementFlag(gl::kMailStatementFlagExternalDisintegrate, 4);
-    ASSERT_FALSE(gl::unpackMailStatementFromPremise(plain));
-    const int32_t merged = gl::mergeMailStatementFlag(plain, premise);
-    ASSERT_TRUE(gl::unpackMailStatementFromPremise(merged));
-    ASSERT_EQ(gl::unpackMailStatementFlagCode(merged), gl::kMailStatementFlagExternalDisintegrate);
-    ASSERT_EQ(gl::unpackMailStatementFlagIteration(merged), 4);
-    ASSERT_EQ(gl::mergeMailStatementFlag(premise, plain), merged);
-    ASSERT_FALSE(gl::unpackMailStatementFromPremise(gl::mergeMailStatementFlag(plain, plain)));
-
-    gl::Memory mem;
-    mem.insertMailOutStatement(ev("(in[x,N])"), std::set<int>{ 1 });
-    mem.insertMailOutStatement(ev("(in[y,N])"), std::set<int>{ 1 });
-    mem.setMailOutStatementFlag(gl::StrSpan("(in[x,N])"), gl::StrSpan("main"),
-        gl::kMailStatementFlagNone, -1, true);
-    ASSERT_EQ(((mem).mailOut).statementFlags_.count(), 1);
-    const std::vector<char> blob =
-        gl::Codec<gl::Mail>::serialize(((mem).mailOut), ((mem).mailOutInterner));
-    gl::RoutingColdMail inbox;
-    gl::Codec<gl::Mail>::deserializeInto(
-        blob.data(), static_cast<int32_t>(blob.size()), inbox);
-    int32_t code = 0, iter = 0;
-    bool fromPremise = false;
-    inbox.getStatementFlag(gl::packOriginKey(
-        gl::mailInterner().intern(gl::StrSpan("(in[x,N])")),
-        gl::mailInterner().intern(gl::StrSpan("main"))), code, iter, &fromPremise);
-    ASSERT_TRUE(fromPremise);
-    ASSERT_EQ(code, gl::kMailStatementFlagNone);
-    ASSERT_EQ(iter, -1);
-    inbox.getStatementFlag(gl::packOriginKey(
-        gl::mailInterner().intern(gl::StrSpan("(in[y,N])")),
-        gl::mailInterner().intern(gl::StrSpan("main"))), code, iter, &fromPremise);
-    ASSERT_FALSE(fromPremise);
 }
 
 // Codec<Mail>::deserializeInto folds a blob STRAIGHT into a routing mailIn (GLOBAL

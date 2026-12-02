@@ -1,0 +1,19 @@
+(existence48[1,2,3,4,5,6,9,12,11])	main	contradiction	!(power[1,2,3,4,5,6,9,12,it_1_lev_3_12])	main	(power[1,2,3,4,5,6,9,12,it_1_lev_3_12])	main	!(existence48[1,2,3,4,5,6,9,12,11])	main
+!(power[1,2,3,4,5,6,9,12,it_1_lev_3_12])	main	implication	(>[1](in3[1,u_9,u_11,u_5])!(power[u_1,u_2,u_3,u_4,u_5,u_6,u_9,u_12,1]))	main	(in3[it_1_lev_3_12,9,11,5])	main
+(>[1](in3[1,u_9,u_11,u_5])!(power[u_1,u_2,u_3,u_4,u_5,u_6,u_9,u_12,1]))	main	contraposition	(>[1](power[u_1,u_2,u_3,u_4,u_5,u_6,u_9,u_12,1])!(in3[1,u_9,u_11,u_5]))	main
+(>[1](power[u_1,u_2,u_3,u_4,u_5,u_6,u_9,u_12,1])!(in3[1,u_9,u_11,u_5]))	main	expansion	(implication8165[1,2,3,4,5,6,9,12,11])	main
+(implication8165[1,2,3,4,5,6,9,12,11])	main	expansion	!(existence48[1,2,3,4,5,6,9,12,11])	main
+!(existence48[1,2,3,4,5,6,9,12,11])	main	task formulation
+(in3[it_1_lev_3_12,9,11,5])	main	disintegration	!(>[it_1_lev_3_12](fold[1,3,4,5,force_lev_1_0,2,12,it_1_lev_3_12])!(in3[it_1_lev_3_12,9,11,5]))	main
+!(>[it_1_lev_3_12](fold[1,3,4,5,force_lev_1_0,2,12,it_1_lev_3_12])!(in3[it_1_lev_3_12,9,11,5]))	main	expansion	(existence45[1,3,4,5,force_lev_1_0,2,12,9,11])	main
+(existence45[1,3,4,5,force_lev_1_0,2,12,9,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](powSeq[1,3,4,2,6,9,10,11])(>[12](in2[12,10,3])(>[13](fold[1,3,4,5,11,2,10,13])(existence45[1,3,4,5,11,2,12,9,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(fold[1,3,4,5,force_lev_1_0,2,10,11])	main	(in2[12,10,3])	main	(powSeq[1,3,4,2,6,9,10,force_lev_1_0])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](powSeq[1,3,4,2,6,9,10,11])(>[12](in2[12,10,3])(>[13](fold[1,3,4,5,11,2,10,13])(existence45[1,3,4,5,11,2,12,9,13])))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(fold[1,3,4,5,force_lev_1_0,2,10,11])	main	disintegration	!(>[force_lev_1_0](powSeq[1,3,4,2,6,9,10,force_lev_1_0])!(fold[1,3,4,5,force_lev_1_0,2,10,11]))	main
+!(>[force_lev_1_0](powSeq[1,3,4,2,6,9,10,force_lev_1_0])!(fold[1,3,4,5,force_lev_1_0,2,10,11]))	main	expansion	(power[1,2,3,4,5,6,9,10,11])	main
+(power[1,2,3,4,5,6,9,10,11])	main	task formulation
+(in2[12,10,3])	main	task formulation
+(powSeq[1,3,4,2,6,9,10,force_lev_1_0])	main	disintegration	!(>[force_lev_1_0](powSeq[1,3,4,2,6,9,10,force_lev_1_0])!(fold[1,3,4,5,force_lev_1_0,2,10,11]))	main
+(power[1,2,3,4,5,6,9,12,it_1_lev_3_12])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](powSeq[1,3,4,2,6,9,10,11])(>[12](in2[12,10,3])(>[13](fold[1,3,4,5,11,2,12,13])(power[1,2,3,4,5,6,9,12,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(fold[1,3,4,5,force_lev_1_0,2,12,it_1_lev_3_12])	main	(in2[12,10,3])	main	(powSeq[1,3,4,2,6,9,10,force_lev_1_0])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](powSeq[1,3,4,2,6,9,10,11])(>[12](in2[12,10,3])(>[13](fold[1,3,4,5,11,2,12,13])(power[1,2,3,4,5,6,9,12,13])))))	main	theorem
+(fold[1,3,4,5,force_lev_1_0,2,12,it_1_lev_3_12])	main	disintegration	!(>[it_1_lev_3_12](fold[1,3,4,5,force_lev_1_0,2,12,it_1_lev_3_12])!(in3[it_1_lev_3_12,9,11,5]))	main

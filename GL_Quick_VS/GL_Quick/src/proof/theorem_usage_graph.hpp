@@ -1,30 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 namespace gl {
 namespace tests { struct TheoremUsageGraphFixture; }
@@ -50,21 +35,21 @@ namespace tests { struct TheoremUsageGraphFixture; }
     /// theorem T cites theorem U — via a `theorem` row or a synthetic-chapter source citation
     /// (`reformulated from`, `incubator back reformulation`, `or theorem`).
     ///
-    /// `buildStack` consults the graph through `reaches` before accepting a
-    /// `theorem`-tagged origin candidate: citing U while building the chapter
-    /// of T is admissible only when U does not already reach T in the
-    /// committed graph (U == T included). An inadmissible candidate would
-    /// close a cross-chapter cycle that every per-chapter check misses —
-    /// within each chapter a cited theorem is a foundation leaf, so two
-    /// chapters can otherwise ground themselves in each other (the
-    /// `theorem usage termination` verifier check flags exactly this; see
+    /// The chapter walk consults the graph through `theoremsReaching` before
+    /// it reads a `theorem` line: citing U while building the chapter of T
+    /// is admissible only when U does not already reach T in the committed
+    /// graph (U == T included). An inadmissible line would close a
+    /// cross-chapter cycle that every per-chapter check misses — within each
+    /// chapter a cited theorem is a foundation leaf, so two chapters can
+    /// otherwise ground themselves in each other (the `theorem usage
+    /// termination` verifier check flags exactly this; see
     /// docs/agentic_swdd/10_pipeline/08_verifier.md).
     ///
     /// Fixed synthetic citations are seeded before any proof walk. Chosen
     /// proof edges commit after their chapter is written. Every edge starts
     /// at its own theorem, so a later fixed reformulation cannot silently
-    /// close a cycle behind the admissibility probe. Backtracking needs no
-    /// edge rollback.
+    /// close a cycle behind the admissibility probe. The walk itself adds
+    /// no edge.
     ///
     /// Post-prove export code on the sequential chapter-export loop:
     /// single-threaded by contract, heap containers are the norm here (the
@@ -72,7 +57,7 @@ namespace tests { struct TheoremUsageGraphFixture; }
     ///
     /// @invariant The committed graph is acyclic at every point in time.
     /// @invariant `cachedProofStacks` currently has no write site; if it is
-    ///            ever repopulated, cached stacks bypass the buildStack
+    ///            ever repopulated, cached stacks bypass the chapter walk's
     ///            admissibility probe — the cache fill must then re-run the
     ///            probe over the cached rows (edge commitment itself stays
     ///            correct: it operates on emitted rows, however built).
@@ -81,12 +66,18 @@ friend struct tests::TheoremUsageGraphFixture;
 private:
         /// Adjacency: theorem -> set of theorems its chapter cites.
         std::map<std::string, std::set<std::string>> edges;
+        /// Reverse adjacency: theorem -> set of theorems whose chapters cite
+        /// it; the same edges as `edges`, kept in step by every writer.
+        std::map<std::string, std::set<std::string>> citedBy;
+        /// Publication position of every theorem of the export's batch
+        /// (`setPublicationOrder`); empty when no batch order was given.
+        std::unordered_map<std::string, int64_t> publication;
 
         /// @brief Drop every edge — fresh graph for a new export run.
         ///
         /// @details
         /// Called once at `generateRawProofGraph` entry (next to
-        /// `clearBuildStackPath`) so consecutive exports (main batch after
+        /// `clearChapterGoals`) so consecutive exports (main batch after
         /// incubator batch in one process) never see stale cross-run edges.
     public:
         void clear();
@@ -112,20 +103,68 @@ private:
         void addEdgesFromStack(const std::string& theorem,
                                const std::vector<std::vector<std::string>>& stackRows);
 
-        /// @brief Reachability probe: does `from` reach `to` over committed edges?
+        /// @brief Every theorem that reaches `to` over committed edges, `to`
+        ///        itself included.
         ///
         /// @details
-        /// Iterative depth-first search over `edges`; `from == to` returns
-        /// true without a walk (a self-citation is a length-1 cycle).
-        /// Theorems without committed out-edges are leaves. Used by
-        /// `buildStack` as the cross-chapter admissibility probe: a
-        /// `theorem` origin citing U is rejected while building the chapter
-        /// of T iff `reaches(U, T)`.
+        /// Iterative search over the reverse adjacency `citedBy` from `to`:
+        /// U is in the result iff a chain of committed edges leads from U to
+        /// `to` (a self-citation is a length-1 cycle, so `to` is always in
+        /// it). The chapter walk reads it once per chapter as the
+        /// cross-chapter admissibility probe: a `theorem` line citing U is
+        /// rejected while building the chapter of T iff U is in
+        /// `theoremsReaching(T)`.
         ///
-        /// @param from  Candidate cited theorem (start node).
-        /// @param to    Theorem whose chapter is currently being built.
-        /// @return True iff `to` is reachable from `from` (including
-        ///         `from == to`).
-        bool reaches(const std::string& from, const std::string& to) const;
+        /// @param to  Theorem whose chapter is currently being built.
+        /// @return The theorems whose chapters already reach `to`, and `to`.
+        std::set<std::string> theoremsReaching(const std::string& to) const;
+
+        /// @brief Take the batch's publication order for the export.
+        ///
+        /// @details
+        /// The export's theorem list is sorted, so it no longer says which
+        /// theorem was available when; `TheoremPublisher::publicationPositions`
+        /// does. With the order in place, the chapter walk admits a
+        /// `theorem` line citing U in the chapter of T only when U was
+        /// published before T (`publishedBefore`): a chapter then shows a
+        /// derivation the prover could have made when it proved T, never a
+        /// later re-derivation through theorems proved afterwards, and the
+        /// usage graph is acyclic by construction
+        /// (D-769). `clear` drops it.
+        ///
+        /// @param order  Theorem string -> publication position, as the
+        ///               publisher recorded it.
+        /// @return No value.
+        /// @see publishedBefore, hasPublication.
+        void setPublicationOrder(const std::unordered_map<std::string, int64_t>& order);
+
+        /// @brief Whether a theorem has a publication position.
+        ///
+        /// @details
+        /// Every theorem the export walks a chapter for has one (the export
+        /// asserts it). A chapter without one — a debug probe, a walk of a
+        /// direct caller or a unit test that gave no order — keeps the
+        /// reachability check alone.
+        ///
+        /// @param theorem  Theorem string.
+        /// @return True iff `setPublicationOrder` gave the theorem a
+        ///         position.
+        /// @see setPublicationOrder, publishedBefore.
+        bool hasPublication(const std::string& theorem) const;
+
+        /// @brief Whether `cited` was published before `citing`.
+        ///
+        /// @details
+        /// Compares the two publication positions. A theorem is not
+        /// published before itself. Both theorems belong to the export's
+        /// batch: a `theorem` line cites a theorem the batch published
+        /// (asserted).
+        ///
+        /// @param cited   Theorem a `theorem` line cites.
+        /// @param citing  Theorem whose chapter is being built.
+        /// @return True iff `cited` has the smaller position.
+        /// @invariant Both theorems have a publication position (asserted).
+        /// @see setPublicationOrder, hasPublication.
+        bool publishedBefore(const std::string& cited, const std::string& citing) const;
     };
 }

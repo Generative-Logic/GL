@@ -1,0 +1,17 @@
+(bez1[N,+,*,d,m,b])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃](bez1[N,+,*,i1,ã,b̃])(>[c̃,d̃](in3[c̃,ã,d̃,*])(>[ẽ](in3[c̃,b̃,ẽ,*])(bez1[N,+,*,c̃,d̃,ẽ])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(bez1[N,+,*,i1,a,c])	main	(in3[d,a,m,*])	main	(in3[d,c,b,*])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b](bez1[N,+,*,i1,a,b])(>[c,d](in3[c,a,d,*])(>[e](in3[c,b,e,*])(bez1[N,+,*,c,d,e])))))	main	theorem
+(bez1[N,+,*,i1,a,c])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã](in[ã,N])(>[b̃](in[b̃,N])(>[](coprime[N,i0,s,*,ã,b̃])(bez1[N,+,*,i1,ã,b̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(coprime[N,i0,s,*,a,c])	main	(in[a,N])	main	(in[c,N])	main
+(coprime[N,i0,s,*,a,c])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃](preorder[N,+,i1,m̃])(>[b̃,d̃](gcd[N,+,*,m̃,b̃,d̃])(>[c̃](in3[d̃,c̃,m̃,*])(>[ẽ](in3[d̃,ẽ,b̃,*])(coprime[N,i0,s,*,c̃,ẽ]))))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(gcd[N,+,*,m,b,d])	main	(in3[d,a,m,*])	main	(in3[d,c,b,*])	main	(preorder[N,+,i1,m])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m](preorder[N,+,i1,m])(>[b,d](gcd[N,+,*,m,b,d])(>[c](in3[d,c,m,*])(>[e](in3[d,e,b,*])(coprime[N,i0,s,*,c,e]))))))	main	theorem
+(in[c,N])	main	disintegration	!(>[c](in[c,N])!(in3[d,c,b,*]))	main
+(in[a,N])	main	disintegration	!(>[a](in[a,N])!(in3[d,a,m,*]))	main
+(in3[d,a,m,*])	main	disintegration	!(>[a](in[a,N])!(in3[d,a,m,*]))	main
+!(>[a](in[a,N])!(in3[d,a,m,*]))	main	expansion	(preorder[N,*,d,m])	main
+(preorder[N,*,d,m])	main	disintegration	(&(&(preorder[N,*,d,m])(preorder[N,*,d,b]))(implication8013[N,*,m,b,+,d]))	main
+(in3[d,c,b,*])	main	disintegration	!(>[c](in[c,N])!(in3[d,c,b,*]))	main
+!(>[c](in[c,N])!(in3[d,c,b,*]))	main	expansion	(preorder[N,*,d,b])	main
+(preorder[N,*,d,b])	main	disintegration	(&(&(preorder[N,*,d,m])(preorder[N,*,d,b]))(implication8013[N,*,m,b,+,d]))	main
+(&(&(preorder[N,*,d,m])(preorder[N,*,d,b]))(implication8013[N,*,m,b,+,d]))	main	expansion	(gcd[N,+,*,m,b,d])	main
+(gcd[N,+,*,m,b,d])	main	task formulation
+(preorder[N,+,i1,m])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

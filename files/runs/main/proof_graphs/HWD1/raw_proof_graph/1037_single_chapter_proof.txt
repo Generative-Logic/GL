@@ -1,0 +1,6 @@
+!(=[10,11])	main	contradiction	!(preorder[1,5,9,10])	main	(preorder[1,5,9,10])	main	(=[10,11])	main
+!(preorder[1,5,9,10])	main	equality1	!(preorder[1,5,9,11])	main	(=[11,10])	main
+!(preorder[1,5,9,11])	main	task formulation
+(=[11,10])	main	symmetry of equality	(=[10,11])	main
+(=[10,11])	main	task formulation
+(preorder[1,5,9,10])	main	task formulation

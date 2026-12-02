@@ -1,0 +1,5 @@
+(preorder[1,5,10,9])	main	equality1	(preorder[1,5,10,10])	main	(=[10,9])	main
+(preorder[1,5,10,10])	main	equality1	(preorder[1,5,9,10])	main	(=[9,10])	main
+(preorder[1,5,9,10])	main	task formulation
+(=[9,10])	main	symmetry of equality	(=[10,9])	main
+(=[10,9])	main	task formulation

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for the per-rule `disintegrationAllowed` flag
@@ -35,23 +18,58 @@
 ///        theorem-relation demand route
 ///        (D-370): the
 ///        `theoremRelationDemandSlotQualifies` predicate matrix and the
-///        fifth qualification pass's untagged marker install.
+///        fifth qualification pass's untagged marker install. Plus a
+///        received value-equation theorem, which installs no output
+///        marker (D-749).
 
 #include "../memory.hpp"
+#include <algorithm>
 #include <cstddef>
+#include <set>
+#include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "rejected_source_replay_fixture.hpp"
 
 #include "../prover.hpp"
+#include "../compiler.hpp"
 
 namespace {
+
+    /// @brief The rule data blobs of the join records in a hash memory's pool
+    ///        of its block's store, in record order.
+    ///
+    /// @param hm The hash memory.
+    /// @return One blob per record the pool holds, read through
+    ///         `gl::LmvBlobView`.
+    std::vector<std::vector<char>> poolRuleData(const gl::HashMemory& hm) {
+        const gl::JoinRuleStore& store = *hm.joinRules;
+        std::vector<std::vector<char>> out;
+        for (int32_t i = 0; i < store.rules.size(); ++i) {
+            const gl::JoinRuleRecord r = store.rules[i];
+            if (!store.inPool(r, hm.joinPool)) continue;
+            std::vector<char> data(static_cast<std::size_t>(r.dataLength));
+            store.copyData(r, data.data());
+            out.push_back(data);
+        }
+        return out;
+    }
 
     /// @brief Deposit the ES3 description at @p ea's root LB, installing
     ///        the membership rules plus the per-leaf or-intro rules.
     ///
+    /// @details The intro rules' premises are equalities, which a run holds
+    /// as demand-built equality introductions
+    /// (D-815); these tests read the
+    /// install of an intro rule, so @p ea keeps them eager, the unit tests'
+    /// reference world.
+    ///
     /// @param ea The analyzer (IncubatorGauss3 config — the ES3 emitter).
     void depositEs3(gl::tests::ProverFixture& ea) {
+        gl::tests::RejectedSourceReplayFixture::keepEqualityIntroductionsEager(ea.rejectedSourceReplay);
         const std::string es3 = "(EnumerationSet3[2,6,7,10])";
         const int lv[1] = { 0 };
         const gl::TransientOrigin origin{
@@ -125,23 +143,20 @@ TEST(disintegration_allowed, intro_installs_false_elimination_true) {
     // disintegrationAllowed false; the elimination-direction install
     // (original `(>[1](in[1,u_10])(or…))`) derives true.
     int introSeen = 0, elimSeen = 0;
-    auto& m = ((((ea.body).overallHashMemory)).encodedMap);
-    for (int32_t id = 1; id <= m.count(); ++id) {
-        for (int32_t j = 0; j < m.runLen(id); ++j) {
-            const gl::LocalMemoryValue rec = m.recordAt(id, j);
-            if (rec.isMarker) continue;
-            const std::string orig = gl::decodeValueVector(
-                std::vector<int32_t>{ rec.originalImplicationId },
-                ((ea.body).ruleInterner))[0];
-            if (orig.rfind("(>[1](=[u_", 0) == 0
-                && orig.find("(or") != std::string::npos) {
-                ASSERT_FALSE(rec.disintegrationAllowed);
-                ++introSeen;
-            }
-            if (orig.rfind("(>[1](in[1,u_10])(or", 0) == 0) {
-                ASSERT_TRUE(rec.disintegrationAllowed);
-                ++elimSeen;
-            }
+    for (const std::vector<char>& data : poolRuleData((ea.body).overallHashMemory)) {
+        const gl::LmvBlobView rec(data.data(), static_cast<int32_t>(data.size()));
+        if (rec.isMarker()) continue;
+        const std::string orig = gl::decodeValueVector(
+            std::vector<int32_t>{ rec.originalImplicationId() },
+            ((ea.body).ruleInterner))[0];
+        if (orig.rfind("(>[1](=[u_", 0) == 0
+            && orig.find("(or") != std::string::npos) {
+            ASSERT_FALSE(rec.disintegrationAllowed());
+            ++introSeen;
+        }
+        if (orig.rfind("(>[1](in[1,u_10])(or", 0) == 0) {
+            ASSERT_TRUE(rec.disintegrationAllowed());
+            ++elimSeen;
         }
     }
     ASSERT_TRUE(introSeen >= 3);
@@ -160,31 +175,28 @@ TEST(disintegration_allowed, integration_justification_derives_false) {
 
     const gl::StrSpan chainRun[1] = { gl::StrSpan(chain0) };
     ea.hashRuleInstaller.addToHashMemory(chainRun, 1, gl::StrSpan(headInt), nullptr, 0,
-        ea.body, ((ea.body).overallHashMemory), lv, 1, gl::StrSpan(implInt),
+        ea.body, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(implInt),
         ea.parameters.maxIterationNumberVariable,
         ea.parameters.standardMaxSecondaryNumber, false,
         ea.parameters.minNumOperatorsKey, gl::StrSpan("integration", 11),
         false, gl::StrSpan(implInt));
     ea.hashRuleInstaller.addToHashMemory(chainRun, 1, gl::StrSpan(headImp), nullptr, 0,
-        ea.body, ((ea.body).overallHashMemory), lv, 1, gl::StrSpan(implImp),
+        ea.body, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(implImp),
         ea.parameters.maxIterationNumberVariable,
         ea.parameters.standardMaxSecondaryNumber, false,
         ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
         false, gl::StrSpan(implImp));
 
     int integrationSeen = 0, implicationSeen = 0;
-    auto& m = ((((ea.body).overallHashMemory)).encodedMap);
-    for (int32_t id = 1; id <= m.count(); ++id) {
-        for (int32_t j = 0; j < m.runLen(id); ++j) {
-            const gl::LocalMemoryValue rec = m.recordAt(id, j);
-            if (rec.justification == gl::RuleJustification::integration) {
-                ASSERT_FALSE(rec.disintegrationAllowed);
-                ++integrationSeen;
-            }
-            if (rec.justification == gl::RuleJustification::implication) {
-                ASSERT_TRUE(rec.disintegrationAllowed);
-                ++implicationSeen;
-            }
+    for (const std::vector<char>& data : poolRuleData((ea.body).overallHashMemory)) {
+        const gl::LmvBlobView rec(data.data(), static_cast<int32_t>(data.size()));
+        if (rec.justification() == gl::RuleJustification::integration) {
+            ASSERT_FALSE(rec.disintegrationAllowed());
+            ++integrationSeen;
+        }
+        if (rec.justification() == gl::RuleJustification::implication) {
+            ASSERT_TRUE(rec.disintegrationAllowed());
+            ++implicationSeen;
         }
     }
     ASSERT_TRUE(integrationSeen >= 1);
@@ -339,68 +351,62 @@ namespace {
         int32_t count() const { return static_cast<int32_t>(spans.size()); }
     };
 
-    /// @brief Count UNTAGGED marker LMVs whose decoded value is an `in3`
-    ///        invocation with the literal `marker` at argument position
+    /// @brief Count UNTAGGED marker join records whose decoded value is an
+    ///        `in3` invocation with the literal `marker` at argument position
     ///        @p argPos — the input-slot (1) vs output-slot (2)
     ///        discriminator for the demand-pass tests.
     ///
-    /// @param ea     The analyzer whose root-LB encodedMap is scanned.
+    /// @param ea     The analyzer whose root-LB all-rules pool is scanned.
     /// @param argPos The argument position the marker must occupy.
     /// @return The matching record count.
     int32_t countIn3MarkerAt(gl::tests::ProverFixture& ea, int32_t argPos) {
         int32_t hits = 0;
-        auto& m = ((((ea.body).overallHashMemory)).encodedMap);
-        for (int32_t id = 1; id <= m.count(); ++id) {
-            for (int32_t j = 0; j < m.runLen(id); ++j) {
-                const gl::LocalMemoryValue rec = m.recordAt(id, j);
-                if (!rec.isMarker || rec.ordisOnly) continue;
-                const std::string v = gl::decodeValueVector(
-                    std::vector<int32_t>{ rec.valueId },
-                    ((ea.body).ruleInterner))[0];
-                if (v.rfind("(in3[", 0) != 0 || v.back() != ')') continue;
-                const std::string inner =
-                    v.substr(5, v.size() - 7);   // strip "(in3[" and "])"
-                std::vector<std::string> args;
-                std::size_t pos = 0;
-                while (true) {
-                    const std::size_t c = inner.find(',', pos);
-                    if (c == std::string::npos) {
-                        args.push_back(inner.substr(pos));
-                        break;
-                    }
-                    args.push_back(inner.substr(pos, c - pos));
-                    pos = c + 1;
+        for (const std::vector<char>& data : poolRuleData((ea.body).overallHashMemory)) {
+            const gl::LmvBlobView rec(data.data(), static_cast<int32_t>(data.size()));
+            if (!rec.isMarker() || rec.ordisOnly()) continue;
+            const std::string v = gl::decodeValueVector(
+                std::vector<int32_t>{ rec.valueId() },
+                ((ea.body).ruleInterner))[0];
+            if (v.rfind("(in3[", 0) != 0 || v.back() != ')') continue;
+            const std::string inner =
+                v.substr(5, v.size() - 7);   // strip "(in3[" and "])"
+            std::vector<std::string> args;
+            std::size_t pos = 0;
+            while (true) {
+                const std::size_t c = inner.find(',', pos);
+                if (c == std::string::npos) {
+                    args.push_back(inner.substr(pos));
+                    break;
                 }
-                if (argPos < static_cast<int32_t>(args.size())
-                    && args[argPos] == "marker") {
-                    ++hits;
-                }
+                args.push_back(inner.substr(pos, c - pos));
+                pos = c + 1;
+            }
+            if (argPos < static_cast<int32_t>(args.size())
+                && args[argPos] == "marker") {
+                ++hits;
             }
         }
         return hits;
     }
 
-    /// @brief Count UNTAGGED marker LMVs whose decoded value applies @p core
-    ///        with the literal `marker` at argument position @p argPos.
+    /// @brief Count UNTAGGED marker join records whose decoded value applies
+    ///        @p core with the literal `marker` at argument position @p argPos.
     ///
-    /// @param ea     The analyzer whose root-LB encodedMap is scanned.
+    /// @param ea     The analyzer whose root-LB all-rules pool is scanned.
     /// @param core   The operator name of the marked premise.
     /// @param argPos The argument position the marker must occupy.
     /// @return The matching record count.
     int32_t countMarkerOf(gl::tests::ProverFixture& ea, const std::string& core, int32_t argPos) {
         int32_t hits = 0;
-        auto& m = ea.body.overallHashMemory.encodedMap;
         const std::string prefix = "(" + core + "[";
-        for (int32_t id = 1; id <= m.count(); ++id) {
-            for (int32_t j = 0; j < m.runLen(id); ++j) {
-                const gl::LocalMemoryValue rec = m.recordAt(id, j);
-                if (!rec.isMarker || rec.ordisOnly) continue;
-                const std::string v = gl::decodeValueVector(
-                    std::vector<int32_t>{ rec.valueId }, ea.body.ruleInterner)[0];
-                if (v.rfind(prefix, 0) != 0) continue;
-                const std::vector<std::string> args = ce::getArgs(v);
-                if (argPos < static_cast<int32_t>(args.size()) && args[argPos] == "marker") ++hits;
-            }
+        for (const std::vector<char>& data : poolRuleData(ea.body.overallHashMemory)) {
+            const gl::LmvBlobView rec(data.data(), static_cast<int32_t>(data.size()));
+            if (!rec.isMarker() || rec.ordisOnly()) continue;
+            const std::string v = gl::decodeValueVector(
+                std::vector<int32_t>{ rec.valueId() }, ea.body.ruleInterner)[0];
+            if (v.rfind(prefix, 0) != 0) continue;
+            const std::vector<std::string> args = ce::getArgs(v);
+            if (argPos < static_cast<int32_t>(args.size()) && args[argPos] == "marker") ++hits;
         }
         return hits;
     }
@@ -483,7 +489,7 @@ TEST(disintegration_allowed, input_slot_demand_pass_installs_untagged_marker) {
         "(in3[9,14,13,5])(in3[10,15,14,4])(in3[9,15,12,5]))";
 
     const int32_t inputBefore = countIn3MarkerAt(ea, 1);
-    ea.admissionMarkers.makeNormalizedKeysForAdmission(key56, ((ea.body).overallHashMemory),
+    ea.admissionMarkers.makeNormalizedKeysForAdmission(key56, ea.body.joinRules, gl::JoinRuleStore::kPoolAll,
         ((ea.body).nameMap), ((ea.body).ruleInterner), head56,
         ea.parameters.minNumOperatorsKey, impl56, "main", &ea.body);
     ASSERT_TRUE(countIn3MarkerAt(ea, 1) > inputBefore);
@@ -498,7 +504,7 @@ TEST(disintegration_allowed, input_slot_demand_pass_installs_untagged_marker) {
     const std::string impl55 =
         "(>[9,10,11](in3[9,10,11,4])(preorder[1,4,9,11]))";
     const int32_t ctrlBefore = countIn3MarkerAt(ea2, 1);
-    ea2.admissionMarkers.makeNormalizedKeysForAdmission(key55, ((ea2.body).overallHashMemory),
+    ea2.admissionMarkers.makeNormalizedKeysForAdmission(key55, ea2.body.joinRules, gl::JoinRuleStore::kPoolAll,
         ((ea2.body).nameMap), ((ea2.body).ruleInterner), head55,
         ea2.parameters.minNumOperatorsKey, impl55, "main", &ea2.body);
     ASSERT_TRUE(countIn3MarkerAt(ea2, 1) == ctrlBefore);
@@ -542,12 +548,9 @@ TEST(disintegration_allowed, recursion_block_records_auxy_implication_id) {
     ASSERT_TRUE(impl0.find("rec") != std::string::npos);
     // And it is exactly one of the installed rules' producer implications.
     bool found = false;
-    auto& m = ((((*(rec0)).overallHashMemory)).encodedMap);
-    for (int32_t id = 1; id <= m.count() && !found; ++id) {
-        for (int32_t j = 0; j < m.runLen(id); ++j) {
-            const gl::LocalMemoryValue rec = m.recordAt(id, j);
-            if (rec.originalImplicationId == ((*(rec0)).recursionAuxyImplId)) { found = true; break; }
-        }
+    for (const std::vector<char>& data : poolRuleData((*(rec0)).overallHashMemory)) {
+        const gl::LmvBlobView rec(data.data(), static_cast<int32_t>(data.size()));
+        if (rec.originalImplicationId() == ((*(rec0)).recursionAuxyImplId)) { found = true; break; }
     }
     ASSERT_TRUE(found);
 }
@@ -646,6 +649,51 @@ TEST(disintegration_allowed, theorem_relation_demand_slot_qualification_matrix) 
         keyNoAnchor.data(), keyNoAnchor.count(), 1, 1, false));
 }
 
+// The compressor's demand-source predicate
+// (D-689) on whole theorem texts: a
+// theorem whose premise run qualifies the theorem-relation route (D-370) or
+// the input-slot route (D-288) is a demand source; the successor-witness
+// shape, a theorem whose witness is not bound, and a theorem whose only
+// operator premise sits next to a typing atom are not.
+TEST(disintegration_allowed, theorem_files_input_slot_demand) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+
+    // a + b = c, b < c ⇒ a ≠ 0 (FTA1): the D-370 route through a, the
+    // input slot whose b and c the relation binds.
+    const std::string relationTheorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])"
+        "(>[](strictOrder[1,4,10,11])!(=[2,9]))))";
+    ASSERT_TRUE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(relationTheorem)));
+
+    // The C8 difference-transport shape: the D-288 route through z.
+    const std::string transportTheorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])"
+        "(>[12,13](in3[11,12,13,4])(>[14](in3[9,14,13,5])(>[15](in3[10,15,14,4])"
+        "(in3[9,15,12,5]))))))";
+    ASSERT_TRUE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(transportTheorem)));
+
+    // Successor-witness shape s(p) = x, x ≤ y ⇒ p ≤ y: one argument bound by
+    // the relation, below the bound-argument floor.
+    const std::string successorTheorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])"
+        "(>[11](preorder[1,4,10,11])(preorder[1,4,9,11]))))";
+    ASSERT_FALSE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(successorTheorem)));
+
+    // a + b = c, 1 ≤ b ⇒ a ≠ c: c appears in no other premise (only in the
+    // head), so concreteness refuses a; b is shared with the relation.
+    const std::string unboundTheorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])"
+        "(>[](preorder[1,4,6,10])!(=[9,11]))))";
+    ASSERT_FALSE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(unboundTheorem)));
+
+    // A typing atom next to the operator premise: no relation premise, and
+    // fewer premises than the D-288 floor.
+    const std::string atomTheorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])"
+        "(>[10,11](in3[9,10,11,4])(preorder[1,4,9,11]))))";
+    ASSERT_FALSE(ea.admissionPolicy.theoremFilesInputSlotDemand(gl::StrSpan(atomTheorem)));
+}
+
 // The fifth qualification pass installs an UNTAGGED in3 marker with the
 // marker at an INPUT slot for the row-20 shape, and installs none for the
 // successor-witness shape — D-370.
@@ -662,7 +710,7 @@ TEST(disintegration_allowed, theorem_relation_demand_pass_installs_untagged_mark
         "(>[11](in3[9,11,10,4])!(=[2,11]))))";
 
     const int32_t inputBefore = countIn3MarkerAt(ea, 1);
-    ea.admissionMarkers.makeNormalizedKeysForAdmission(key20, ((ea.body).overallHashMemory),
+    ea.admissionMarkers.makeNormalizedKeysForAdmission(key20, ea.body.joinRules, gl::JoinRuleStore::kPoolAll,
         ((ea.body).nameMap), ((ea.body).ruleInterner), head20,
         ea.parameters.minNumOperatorsKey, impl20, "main", &ea.body);
     ASSERT_TRUE(countIn3MarkerAt(ea, 1) > inputBefore);
@@ -682,7 +730,7 @@ TEST(disintegration_allowed, theorem_relation_demand_pass_installs_untagged_mark
         "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])"
         "(>[11](preorder[1,4,10,11])(preorder[1,4,9,11]))))";
     const int32_t ctrlBefore = countIn3MarkerAt(ea2, 1);
-    ea2.admissionMarkers.makeNormalizedKeysForAdmission(key13, ((ea2.body).overallHashMemory),
+    ea2.admissionMarkers.makeNormalizedKeysForAdmission(key13, ea2.body.joinRules, gl::JoinRuleStore::kPoolAll,
         ((ea2.body).nameMap), ((ea2.body).ruleInterner), head13,
         ea2.parameters.minNumOperatorsKey, impl13, "main", &ea2.body);
     ASSERT_TRUE(countIn3MarkerAt(ea2, 1) == ctrlBefore);
@@ -771,7 +819,7 @@ TEST(disintegration_allowed, operator_relation_rule_installs_output_marker) {
         "(>[12,13](in3[11,12,13,4])(>[15,14](bezEq[1,4,5,6,12,15,9,14])"
         "(>[16](in3[10,15,16,5])(existence26[16,14,4,1,5,6,13,15,9]))))))";
     const int32_t outputBefore = countIn3MarkerAt(ea, 2);
-    ea.admissionMarkers.makeNormalizedKeysForAdmission(key123, ((ea.body).overallHashMemory),
+    ea.admissionMarkers.makeNormalizedKeysForAdmission(key123, ea.body.joinRules, gl::JoinRuleStore::kPoolAll,
         ((ea.body).nameMap), ((ea.body).ruleInterner), head123, 2, impl123, "main",
         &ea.body);
     ASSERT_TRUE(countIn3MarkerAt(ea, 2) > outputBefore);
@@ -783,7 +831,7 @@ TEST(disintegration_allowed, operator_relation_rule_installs_output_marker) {
         "(>[12,13](in3[11,12,13,4])(>[15,14](bezEq[1,4,5,6,12,15,9,14])"
         "(>[16](in3[10,15,16,5])(existence26[17,14,4,1,5,6,18,15,9]))))))";
     const int32_t controlBefore = countIn3MarkerAt(ea2, 2);
-    ea2.admissionMarkers.makeNormalizedKeysForAdmission(key123, ((ea2.body).overallHashMemory),
+    ea2.admissionMarkers.makeNormalizedKeysForAdmission(key123, ea2.body.joinRules, gl::JoinRuleStore::kPoolAll,
         ((ea2.body).nameMap), ((ea2.body).ruleInterner), headControl, 2, implControl,
         "main", &ea2.body);
     ASSERT_TRUE(countIn3MarkerAt(ea2, 2) == controlBefore);
@@ -880,8 +928,156 @@ TEST(disintegration_allowed, compound_operator_rule_installs_output_marker) {
         "(>[11](sequence[1,4,2,9,11])(>[12,13](appendToSequence[10,12,11,13])"
         "(>[14](fold[1,3,4,5,11,2,9,14])(>[15](in3[14,12,15,5])(fold[1,3,4,5,13,2,10,15])))))))";
     const int32_t before = countMarkerOf(ea, "appendToSequence", 3);
-    ea.admissionMarkers.makeNormalizedKeysForAdmission(key16, ea.body.overallHashMemory,
+    ea.admissionMarkers.makeNormalizedKeysForAdmission(key16, ea.body.joinRules, gl::JoinRuleStore::kPoolAll,
         ea.body.nameMap, ea.body.ruleInterner, head16, ea.parameters.minNumOperatorsKey, impl16,
         "main", &ea.body);
     ASSERT_TRUE(countMarkerOf(ea, "appendToSequence", 3) > before);
+}
+
+// A received value-equation theorem (rung 1.25's shape, d ∣ c, 1 ≤ d,
+// c mod d = r ⟹ r = 0; the FTA fixture configures no lcm) meets no
+// admission route since the value-equation demand is removed
+// (D-749): no regular gate qualifies it, and its
+// install adds no output marker for the remainder premise, so nothing demands
+// c mod d on the theorem's account.
+TEST(disintegration_allowed, value_equation_theorem_installs_no_output_marker) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    const gl::AdmissionPolicy& policy = ea.admissionPolicy;
+    const std::vector<std::string> key = { "(AnchorFTA[1,2,3,4,5,6,7,8])",
+        "(preorder[1,5,11,12])", "(preorder[1,4,6,11])", "(remainder[1,4,5,12,11,13])" };
+    const std::string head = "(=[13,2])";
+    const std::string impl =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[11,12](preorder[1,5,11,12])"
+        "(>[](preorder[1,4,6,11])(>[13](remainder[1,4,5,12,11,13])(=[13,2])))))";
+    const KeyRun lemma(key);
+    for (const int minOperators : { 0, ea.parameters.minNumOperatorsKey })
+        ASSERT_FALSE(policy.implicationIsQualified(lemma.data(), lemma.count(),
+            gl::StrSpan(head), minOperators));
+    const int32_t before = countMarkerOf(ea, "remainder", 5);
+    ea.admissionMarkers.makeNormalizedKeysForAdmission(key, ea.body.joinRules, gl::JoinRuleStore::kPoolAll,
+        ea.body.nameMap, ea.body.ruleInterner, head, ea.parameters.minNumOperatorsKey, impl,
+        "main", &ea.body);
+    ASSERT_TRUE(countMarkerOf(ea, "remainder", 5) == before);
+}
+
+// A rule whose key holds an unnamed predicate of a supplied row reaches the
+// regular admission pass, which looks up every non-anchor premise's
+// configuration. The predicate (the compiled head of an existence over an OR,
+// D-643) has a compiled entity and no configuration; like every numbered
+// compact it has no output slot of its own (its parts carry the types,
+// I-267), so it is no missing-premise candidate, while route D still installs
+// the output marker of the rule's in3 (row 123's key, D-370), and every
+// installed variant keeps the unnamed premise in its key.
+TEST(disintegration_allowed, regular_admission_pass_takes_an_unnamed_premise_as_slotless) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    std::string row = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])"
+        "!(>[12](in[12,1])(>[13](in[13,1])(&!(bezEq[1,4,5,11,9,12,10,13])!(bezEq[1,4,5,11,9,13,10,12]))))))";
+    ea.structuralCompiler.compileConjecture(row);
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> links;
+    const std::string unnamed = ce::disintegrateImplication(row, links, ea.definitions.configurations());
+    const gl::StrSpan unnamedCore = gl::extractExpressionSpan(gl::StrSpan(unnamed));
+    ASSERT_TRUE(ea.definitions.compiledEntity(unnamedCore) != nullptr);
+    ASSERT_TRUE(ea.definitions.coreConfig(unnamedCore) == nullptr);
+
+    const std::string anchorFta = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string head123 = "(existence26[16,14,4,1,5,6,13,15,9])";
+    const std::vector<std::string> key = { anchorFta, "(in3[9,10,11,5])", "(in3[11,12,13,4])",
+        "(bezEq[1,4,5,6,12,15,9,14])", "(in3[10,15,16,5])", unnamed };
+    const KeyRun run(key);
+    ASSERT_TRUE(ea.admissionPolicy.implicationIsQualified(run.data(), run.count(), gl::StrSpan(head123), 2));
+    const std::string impl = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])"
+        "(>[12,13](in3[11,12,13,4])(>[14,15](bezEq[1,4,5,6,12,15,9,14])(>[16](in3[10,15,16,5])(>[]" + unnamed
+        + head123 + "))))))";
+    const int32_t before = countMarkerOf(ea, "in3", 2);
+    ea.admissionMarkers.makeNormalizedKeysForAdmission(key, ea.body.joinRules, gl::JoinRuleStore::kPoolAll,
+        ea.body.nameMap, ea.body.ruleInterner, head123, 2, impl, "main", &ea.body);
+    ASSERT_TRUE(countMarkerOf(ea, "in3", 2) > before);
+
+    // Every marker variant this rule installed keeps the unnamed premise.
+    const std::string unnamedName = unnamedCore.toStdString();
+    int32_t variants = 0;
+    for (const std::vector<char>& data : poolRuleData(ea.body.overallHashMemory)) {
+        const gl::LmvBlobView rec(data.data(), static_cast<int32_t>(data.size()));
+        if (!rec.isMarker()) continue;
+        if (gl::decodeValueVector(std::vector<int32_t>{ rec.originalImplicationId() },
+                ea.body.ruleInterner)[0] != impl) continue;
+        ++variants;
+        bool keepsUnnamed = false;
+        for (int32_t k = 0; k < rec.keyIdCount(); ++k) {
+            const std::string element = gl::decodeValueVector(
+                std::vector<int32_t>{ rec.keyIdAt(k) }, ea.body.ruleInterner)[0];
+            if (gl::extractExpressionSpan(gl::StrSpan(element)).toStdString() == unnamedName)
+                keepsUnnamed = true;
+        }
+        ASSERT_TRUE(keepsUnnamed);
+    }
+    ASSERT_TRUE(variants > 0);
+}
+
+// Gate C (D-747): the regular pass installs route D's
+// in3 output marker of row 123 when its added typing names a value another
+// premise names, and none when the typing's value occurs nowhere else in the
+// derivative key or the marked premise.
+TEST(disintegration_allowed, regular_pass_refuses_a_key_with_a_dangling_typing) {
+    const std::string anchor = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    const std::string head = "(existence26[16,14,4,1,5,6,13,15,9])";
+    for (const bool dangling : { false, true }) {
+        gl::tests::ProverFixture ea(std::string("FTA"));
+        const std::string typing = dangling ? "(in[17,1])" : "(in[9,1])";
+        const std::string bound = dangling ? "17" : "";
+        const std::vector<std::string> key = { anchor, "(in3[9,10,11,5])", typing,
+            "(in3[11,12,13,4])", "(bezEq[1,4,5,6,12,15,9,14])", "(in3[10,15,16,5])" };
+        const std::string impl =
+            "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])"
+            "(>[" + bound + "]" + typing + "(>[12,13](in3[11,12,13,4])(>[15,14](bezEq[1,4,5,6,12,15,9,14])"
+            "(>[16](in3[10,15,16,5])(existence26[16,14,4,1,5,6,13,15,9])))))))";
+        const int32_t before = countIn3MarkerAt(ea, 2);
+        ea.admissionMarkers.makeNormalizedKeysForAdmission(key, ea.body.joinRules, gl::JoinRuleStore::kPoolAll,
+            ea.body.nameMap, ea.body.ruleInterner, head, 2, impl, "main", &ea.body);
+        if (dangling) ASSERT_TRUE(countIn3MarkerAt(ea, 2) == before);
+        else ASSERT_TRUE(countIn3MarkerAt(ea, 2) > before);
+    }
+}
+
+// An incubator batch that bans disintegration never serves a marker's
+// request: the predicate holds for it alone
+// (D-867).
+TEST(disintegration_allowed, markers_are_lost_only_in_an_incubator_that_bans_disintegration) {
+    gl::ProverParameters p;
+    for (const bool incubator : { false, true })
+        for (const bool ban : { false, true }) {
+            p.incubator_mode = incubator;
+            p.ban_disintegration = ban;
+            ASSERT_EQ(gl::markersLost(p), incubator && ban);
+        }
+}
+
+// The rule of operator_relation_rule_installs_output_marker installs its
+// output marker in a batch that disintegrates and none in an incubator batch
+// that bans disintegration (D-867).
+TEST(disintegration_allowed, an_incubator_that_bans_disintegration_installs_no_marker) {
+    const std::vector<std::string> key123 = {
+        "(AnchorFTA[1,2,3,4,5,6,7,8])", "(in3[9,10,11,5])", "(in3[11,12,13,4])",
+        "(bezEq[1,4,5,6,12,15,9,14])", "(in3[10,15,16,5])" };
+    const std::string head123 = "(existence26[16,14,4,1,5,6,13,15,9])";
+    const std::string impl123 =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,5])"
+        "(>[12,13](in3[11,12,13,4])(>[15,14](bezEq[1,4,5,6,12,15,9,14])"
+        "(>[16](in3[10,15,16,5])(existence26[16,14,4,1,5,6,13,15,9]))))))";
+    for (const bool ban : { false, true }) {
+        gl::tests::ProverFixture ea(std::string("FTA"));
+        ea.parameters.incubator_mode = true;
+        ea.parameters.ban_disintegration = ban;
+        const std::size_t entriesBefore = poolRuleData((ea.body).overallHashMemory).size();
+        const int32_t before = countIn3MarkerAt(ea, 2);
+        ea.admissionMarkers.makeNormalizedKeysForAdmission(key123, ea.body.joinRules, gl::JoinRuleStore::kPoolAll,
+            ((ea.body).nameMap), ((ea.body).ruleInterner), head123, 2, impl123, "main",
+            &ea.body);
+        if (ban) {
+            ASSERT_EQ(countIn3MarkerAt(ea, 2), before);
+            ASSERT_EQ(poolRuleData((ea.body).overallHashMemory).size(), entriesBefore);
+        } else {
+            ASSERT_TRUE(countIn3MarkerAt(ea, 2) > before);
+        }
+    }
 }

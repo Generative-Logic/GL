@@ -1,0 +1,10 @@
+(inSequence[N,y,f])	main	implication	(>[x](in[x,N])(>[](in2[x,y,f])(inSequence[N,y,f])))	main	(in2[m,y,f])	main	(in[m,N])	main
+(>[x](in[x,N])(>[](in2[x,y,f])(inSequence[N,y,f])))	main	expansion	(implication70[N,y,f])	main
+(implication70[N,y,f])	main	reformulation for integration >[bound]	!(>[z](in[z,N])!(in2[z,y,f]))_integration_goal	main
+!(>[z](in[z,N])!(in2[z,y,f]))_integration_goal	main	expansion for integration	(inSequence[N,y,f])_integration_goal	main
+(in[m,N])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,m]))(implication43[N,+,i0,m,X]))(in[i0,N]))(in[m,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,m]))(implication43[N,+,i0,m,X]))(in[i0,N]))(in[m,N]))	main	expansion	(interval[N,+,i0,m,X])	main
+(interval[N,+,i0,m,X])	main	disintegration	!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main
+!(>[X](interval[N,+,i0,m,X])!(fXY[f,X,N]))	main	expansion	(sequence[N,+,i0,m,f])	main
+(in2[m,y,f])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation

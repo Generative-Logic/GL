@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for the induction scopes (D-519).
@@ -38,6 +21,7 @@
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include "canonical_test_helpers.hpp"
+#include "../logical_block/hypothesis_firing_gate.hpp"
 
 #include "../prover.hpp"
 
@@ -878,10 +862,11 @@ TEST(induction_scope, strong_catch_files_the_premise_its_scope_misses) {
 }
 
 // A forced disintegration in a strong step block records the forced witnesses
-// typed `(1)` with their minting scope for the successor demand: the end index
-// k of a shot `hasPrimeFactorization` (typed by `in[k,N]`), not the sequence P.
-// A block without the strong induction demand records nothing
-// (D-571).
+// typed `(1)` that index a structure of the expansion with their minting scope
+// for the successor demand: the end index k of a shot `hasPrimeFactorization`
+// (typed by `in[k,N]`, named by the sequence P's element `sequence(k,P)`), not
+// the sequence P. A block without the strong induction demand records nothing
+// (D-571, D-739).
 TEST(induction_scope, forced_witness_typed_one_records_its_successor_demand) {
     gl::tests::ProverFixture ea("FTA");
     const gl::StrSpan mainScope("main", 4);
@@ -924,6 +909,44 @@ TEST(induction_scope, forced_witness_typed_one_records_its_successor_demand) {
         mainScope, plainOutput, true, false, levels, 2, true);
     ASSERT_TRUE(plainOutput.statements.count() > 0);
     ASSERT_EQ(plainOutput.successorDemands.count(), 0);
+}
+
+// A forced number witness of a strong step block that indexes no structure of
+// its expansion demands no successor: the cofactor p of a shot `1 ∣ n`
+// (`preorder[N,*,i1,n]` = ∃p ∈ N: 1·p = n) is typed `(1)` and published, but
+// the expansion has no forced witness typed `P(...)` that could name it
+// (D-739).
+TEST(induction_scope, forced_number_witness_without_structure_demands_no_successor) {
+    gl::tests::ProverFixture ea("FTA");
+    const gl::StrSpan mainScope("main", 4);
+    const std::string source = "(preorder[1,5,6,9])";
+    int levels[2] = {0, 2};
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+
+    gl::Memory strong;
+    strong.level = 2;
+    strong.nameMap.encode(mainScope);
+    ASSERT_TRUE(ea.admissionMemory.updateAdmissionMapIntegrationDouble(strong,
+        span("(in3[11,12,u_9,u_4])"), mainScope, gl::InductionDemand::sum));
+    ASSERT_TRUE(strong.inductionDoubleKey != 0);
+    strong.inductionVariableDigits[0] = 9;
+    strong.inductionVariableDigitCount = 1;
+    gl::DisintProducts output(&arena);
+    ea.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(source), strong, 0, true,
+        mainScope, output, true, false, levels, 2, true);
+    std::string witness;
+    output.statements.forEachSorted([&](gl::StrSpan text, gl::StrSpan) {
+        const std::string t = text.toStdString();
+        if (t.rfind("(in[force_lev_2_", 0) == 0 && t.size() > 7 && t.compare(t.size() - 4, 4, ",1])") == 0)
+            witness = t.substr(4, t.size() - 8);
+    });
+    ASSERT_FALSE(witness.empty());
+    bool product = false;
+    output.statements.forEachSorted([&](gl::StrSpan text, gl::StrSpan) {
+        if (text.toStdString() == "(in3[6," + witness + ",9,5])") product = true;
+    });
+    ASSERT_TRUE(product);
+    ASSERT_EQ(output.successorDemands.count(), 0);
 }
 
 // The successor demand of a forced witness is `(in2[w,marker,s])`, s the
@@ -997,4 +1020,531 @@ TEST(induction_scope, forced_successor_demand_is_filed_at_a_scope_with_equalitie
     ASSERT_TRUE(gl::lookupTemplateKey(block.templateInterner, block.nameMap,
         "(in2[force_lev_2_5,marker,3])", mintedName, pk));
     ASSERT_TRUE(block.overallHashMemory.admissionMap.lookup(pk) != 0);
+}
+
+// The `_if_` scope of a hypothesis firing: `if_`, the firing's matched
+// premises in their order, `_shot_` and the fired head. Only a payload with
+// something after the prefix is an `_if_` payload, and no other scope kind is
+// one (D-723, D-724).
+TEST(induction_scope, if_scope_payload_names_the_matched_premises) {
+    gl::ScratchArena& arena = stringArena();
+    gl::ScratchScope frame(arena);
+    const gl::StrSpan premises[2] = { span("(in3[rec,5,9,+])"), span("(in[rec,1])") };
+    const gl::ScratchString payload =
+        gl::ScopeSyntax::ifScopePayloadScratch(arena, premises, 2, span("(p[rec])"));
+    ASSERT_TRUE(text(payload) == "if_(in3[rec,5,9,+])(in[rec,1])_shot_(p[rec])");
+    ASSERT_TRUE(gl::ScopeSyntax::isIfScopePayload(gl::StrSpan(payload)));
+    ASSERT_FALSE(gl::ScopeSyntax::isInductionScopePayload(gl::StrSpan(payload)));
+    ASSERT_FALSE(gl::ScopeSyntax::isIfScopePayload(span("if_")));
+    ASSERT_FALSE(gl::ScopeSyntax::isIfScopePayload(span("is_(in3[2,3,marker,4])_it_0_lev_2_7")));
+    ASSERT_FALSE(gl::ScopeSyntax::isIfScopePayload(span("ordis_(or9[a,6,9])_((=[a,9]))")));
+    ASSERT_FALSE(gl::ScopeSyntax::isIfScopePayload(span("(implication3[if_0,9])")));
+}
+
+// An `_if_` scope is a fence like an induction scope: a scope is at or below
+// one when its path holds one, and a scope's fence root is the first scope on
+// its path that is neither an induction scope nor an `_if_` scope
+// (D-723).
+// An `_if_` payload splits back into its premises and its shot head: a
+// negated premise, a premise with nested parentheses and the head each come
+// back verbatim (D-724).
+TEST(induction_scope, if_scope_payload_parts_split_premises_and_shot_head) {
+    gl::ScratchArena& arena = stringArena();
+    gl::ScratchScope frame(arena);
+    const gl::StrSpan premises[3] = { span("!(=[m,10])"), span("(in3[m,6,10,4])"),
+                                      span("(>[x](in[x,1])(in[m,1]))") };
+    const gl::ScratchString payload =
+        gl::ScopeSyntax::ifScopePayloadScratch(arena, premises, 3, span("(bezGcd[1,4,5,9,m])"));
+    gl::StrSpan parts[4];
+    gl::StrSpan head;
+    const int32_t n = gl::ScopeSyntax::ifScopePayloadParts(gl::StrSpan(payload), parts, 4, head);
+    ASSERT_EQ(n, 3);
+    for (int32_t i = 0; i < 3; ++i) ASSERT_TRUE(gl::equalSpans(parts[i], premises[i]));
+    ASSERT_TRUE(gl::equalSpans(head, span("(bezGcd[1,4,5,9,m])")));
+    // One premise and a negated head.
+    const gl::StrSpan one[1] = { span("(in[rec,1])") };
+    const gl::ScratchString single = gl::ScopeSyntax::ifScopePayloadScratch(arena, one, 1, span("!(p[rec])"));
+    ASSERT_EQ(gl::ScopeSyntax::ifScopePayloadParts(gl::StrSpan(single), parts, 1, head), 1);
+    ASSERT_TRUE(gl::equalSpans(parts[0], span("(in[rec,1])")));
+    ASSERT_TRUE(gl::equalSpans(head, span("!(p[rec])")));
+}
+
+// An atom over an operation the batch declares cancellative reports its two
+// inputs and its output; an undeclared operation, another shape and a batch
+// without a declaration report nothing (D-680, D-724).
+TEST(induction_scope, cancellative_operation_slots_of_a_declared_operation) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    const ce::CoreExpressionConfig* in3 = ana.definitions.coreConfig(span("in3"));
+    const ce::CoreExpressionConfig* in = ana.definitions.coreConfig(span("in"));
+    ASSERT_TRUE(in3 != nullptr && in != nullptr);
+    const gl::StrSpan anchor[6] = { span("1"), span("2"), span("3"), span("4"), span("5"), span("6") };
+    gl::StrSpan sum[4] = { span("a"), span("b"), span("c"), span("4") };
+    gl::StrSpan product[4] = { span("a"), span("b"), span("c"), span("5") };
+    gl::StrSpan typing[2] = { span("a"), span("1") };
+    int32_t first = -1;
+    int32_t second = -1;
+    int32_t output = -1;
+    ana.parameters.cancellativeAnchorPositionCount = 0;
+    ASSERT_FALSE(gl::cancellativeOperationSlots(*in3, sum, 4, anchor, 6, ana.parameters, first, second, output));
+    ana.parameters.cancellativeAnchorPositions[0] = 4;
+    ana.parameters.cancellativeAnchorPositionCount = 1;
+    ASSERT_TRUE(gl::cancellativeOperationSlots(*in3, sum, 4, anchor, 6, ana.parameters, first, second, output));
+    ASSERT_EQ(first, 0);
+    ASSERT_EQ(second, 1);
+    ASSERT_EQ(output, 2);
+    first = second = output = -1;
+    ASSERT_FALSE(gl::cancellativeOperationSlots(*in3, product, 4, anchor, 6, ana.parameters, first, second, output));
+    ASSERT_FALSE(gl::cancellativeOperationSlots(*in, typing, 2, anchor, 6, ana.parameters, first, second, output));
+    ASSERT_EQ(first, -1);
+    ASSERT_EQ(output, -1);
+}
+
+// An atom over an operation at a listed anchor position reports its two
+// inputs and its output; an unlisted operator, an operation argument that is
+// no anchor argument, a core with one input and an empty list report nothing
+// and leave the slots untouched (D-804).
+TEST(induction_scope, declared_operation_slots_at_listed_positions) {
+    gl::tests::ProverFixture ana(std::string("Peano"));
+    const ce::CoreExpressionConfig* in3 = ana.definitions.coreConfig(span("in3"));
+    const ce::CoreExpressionConfig* in2 = ana.definitions.coreConfig(span("in2"));
+    ASSERT_TRUE(in3 != nullptr && in2 != nullptr);
+    const gl::StrSpan anchor[6] = { span("1"), span("2"), span("3"), span("4"), span("5"), span("6") };
+    gl::StrSpan sum[4] = { span("a"), span("b"), span("c"), span("4") };
+    gl::StrSpan product[4] = { span("a"), span("b"), span("c"), span("5") };
+    gl::StrSpan foreign[4] = { span("a"), span("b"), span("c"), span("v") };
+    gl::StrSpan successor[3] = { span("a"), span("b"), span("3") };
+    const int16_t plusOnly[1] = { 4 };
+    const int16_t both[2] = { 4, 5 };
+    int32_t first = -1;
+    int32_t second = -1;
+    int32_t output = -1;
+    ASSERT_TRUE(gl::declaredOperationSlots(*in3, sum, 4, anchor, 6, plusOnly, 1, first, second, output));
+    ASSERT_EQ(first, 0);
+    ASSERT_EQ(second, 1);
+    ASSERT_EQ(output, 2);
+    first = second = output = -1;
+    ASSERT_TRUE(gl::declaredOperationSlots(*in3, product, 4, anchor, 6, both, 2, first, second, output));
+    ASSERT_EQ(first, 0);
+    ASSERT_EQ(second, 1);
+    ASSERT_EQ(output, 2);
+    first = second = output = -1;
+    ASSERT_FALSE(gl::declaredOperationSlots(*in3, product, 4, anchor, 6, plusOnly, 1, first, second, output));
+    ASSERT_FALSE(gl::declaredOperationSlots(*in3, foreign, 4, anchor, 6, both, 2, first, second, output));
+    ASSERT_FALSE(gl::declaredOperationSlots(*in2, successor, 3, anchor, 6, both, 2, first, second, output));
+    ASSERT_FALSE(gl::declaredOperationSlots(*in3, sum, 4, anchor, 6, both, 0, first, second, output));
+    ASSERT_EQ(first, -1);
+    ASSERT_EQ(second, -1);
+    ASSERT_EQ(output, -1);
+}
+
+namespace {
+    /// @brief A Peano analyzer and a block whose `main` holds the class {a, z}
+    ///        and whose anchor declares `+` (anchor position 4) cancellative.
+    struct IfIdentityFixture {
+        gl::tests::ProverFixture ana{ std::string("Peano") };
+        gl::Memory mb;
+        IfIdentityFixture() {
+            mb.level = 2;
+            mb.nameMap.encode("main");
+            mb.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+            gl::EquivalenceClass cls;
+            cls.setMembersFromNames({ "a", "z" }, mb.nameMap);
+            mb.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+            ana.equivalenceProcessor.refreshCanonicalClasses(mb, gl::NameMap::MAIN_ID);
+            ana.parameters.cancellativeAnchorPositions[0] = 4;
+            ana.parameters.cancellativeAnchorPositionCount = 1;
+        }
+        bool same(const char* a, const char* b) {
+            return ana.ifScopeIdentity.sameInstance(mb, gl::NameMap::MAIN_ID, span(a), span(b));
+        }
+    };
+}
+
+// Two `_if_` payloads name the same instance when premises and heads agree
+// up to the firing scope's classes; an equality reads in either orientation;
+// another head is another instance (D-724).
+TEST(induction_scope, if_scope_identity_up_to_classes) {
+    IfIdentityFixture f;
+    ASSERT_TRUE(f.same("if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])", "if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])"));
+    ASSERT_TRUE(f.same("if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])", "if_(in3[z,6,9,5])(in[z,1])_shot_(p[z])"));
+    ASSERT_TRUE(f.same("if_!(=[a,9])(in[a,1])_shot_(p[a])", "if_!(=[9,z])(in[z,1])_shot_(p[z])"));
+    ASSERT_FALSE(f.same("if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])", "if_(in3[b,6,9,5])(in[b,1])_shot_(p[b])"));
+    ASSERT_FALSE(f.same("if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])", "if_(in3[a,6,9,5])(in[a,1])_shot_(q[a])"));
+    ASSERT_FALSE(f.same("if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])", "if_(in3[a,6,9,5])(in[a,1])_shot_!(p[a])"));
+    ASSERT_FALSE(f.same("if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])", "if_(in3[a,7,9,5])(in[a,1])_shot_(p[a])"));
+}
+
+// A difference in one input of an atom over a declared cancellative
+// operation is no difference when the output and the other input agree: the
+// inputs are equal, and that equality holds for the rest of the comparison,
+// the head included. An operation the batch does not declare (anchor
+// position 5) keeps the difference, and two heads never make inputs equal
+// (D-724).
+TEST(induction_scope, if_scope_identity_reads_declared_cancellation) {
+    IfIdentityFixture f;
+    ASSERT_TRUE(f.same("if_(in3[a,6,9,4])(in[a,1])_shot_(p[a])", "if_(in3[a,k,9,4])(in[a,1])_shot_(p[a])"));
+    ASSERT_TRUE(f.same("if_(in3[a,6,9,4])(in[a,1])_shot_(p[a])", "if_(in3[b,6,9,4])(in[b,1])_shot_(p[b])"));
+    ASSERT_FALSE(f.same("if_(in3[a,6,9,4])(in[a,1])_shot_(p[a])", "if_(in3[b,6,8,4])(in[b,1])_shot_(p[b])"));
+    ASSERT_FALSE(f.same("if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])", "if_(in3[b,6,9,5])(in[b,1])_shot_(p[b])"));
+    ASSERT_FALSE(f.same("if_(in[a,1])_shot_(in3[a,6,9,4])", "if_(in[a,1])_shot_(in3[a,k,9,4])"));
+    f.ana.parameters.cancellativeAnchorPositionCount = 0;
+    ASSERT_FALSE(f.same("if_(in3[a,6,9,4])(in[a,1])_shot_(p[a])", "if_(in3[a,k,9,4])(in[a,1])_shot_(p[a])"));
+}
+
+// Of two open identical `_if_` scopes of one firing scope the one with more
+// statements stays and the other is queued for the wipe; a scope with no
+// twin, a twin under another firing scope and a block without an induction
+// hypothesis are left alone (D-724).
+TEST(induction_scope, retire_duplicate_if_scopes_keeps_the_bigger_twin) {
+    IfIdentityFixture f;
+    const auto open = [&](gl::NameId parent, const char* payload) {
+        const gl::NameId id = f.mb.nameMap.encodePush(parent, std::string(payload));
+        f.ana.canonicalizer.initializeCanonicalScope(f.mb, id);
+        return id;
+    };
+    const gl::NameId small = open(gl::NameMap::MAIN_ID, "if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])");
+    const gl::NameId big = open(gl::NameMap::MAIN_ID, "if_(in3[z,6,9,5])(in[z,1])_shot_(p[z])");
+    const gl::NameId alone = open(gl::NameMap::MAIN_ID, "if_(in3[b,6,9,5])(in[b,1])_shot_(p[b])");
+    const gl::NameId other = open(gl::NameMap::MAIN_ID, "contradiction_!(p[c])");
+    const gl::NameId elsewhere = open(other, "if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])");
+    const auto deposit = [&](const char* statement, gl::NameId scope) {
+        gl::DirtyState dirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> rows(&gl::genScratchArenas().forSlot(0), &dirty);
+        const gl::TransientOrigin origin{ true, gl::OriginTag::broadcast, nullptr, 0 };
+        int level = 2;
+        // Owned copy: the statement door mints into the name map (I-3).
+        const std::string scopeName = f.mb.nameMap.decode(scope);
+        f.ana.statementMemory.addStatement(span(statement), f.mb, true, &level, 1, origin,
+                                           gl::StrSpan(scopeName), rows);
+    };
+    deposit("(in[7,1])", small);
+    deposit("(in[7,1])", big);
+    deposit("(in[8,1])", big);
+    deposit("(in[7,1])", alone);
+    deposit("(in[7,1])", elsewhere);
+
+    // No installed hypothesis: nothing is swept.
+    f.ana.ifScopeIdentity.retireDuplicateIfScopes(f.mb);
+    ASSERT_EQ(f.mb.pendingWipeScopes.count(), 0);
+
+    f.mb.recursionAuxyImplId = 1;
+    f.ana.ifScopeIdentity.retireDuplicateIfScopes(f.mb);
+    ASSERT_EQ(f.mb.pendingWipeScopes.count(), 1);
+    ASSERT_TRUE(f.mb.pendingWipeScopes.contains(small));
+    ASSERT_FALSE(f.mb.pendingWipeScopes.contains(big));
+    ASSERT_FALSE(f.mb.pendingWipeScopes.contains(alone));
+    ASSERT_FALSE(f.mb.pendingWipeScopes.contains(elsewhere));
+}
+
+// A tie in statements keeps the byte-lex smaller scope name
+// (D-724).
+TEST(induction_scope, retire_duplicate_if_scopes_tie_keeps_the_smaller_name) {
+    IfIdentityFixture f;
+    f.mb.recursionAuxyImplId = 1;
+    const gl::NameId first = f.mb.nameMap.encodePush(gl::NameMap::MAIN_ID,
+        std::string("if_(in3[z,6,9,5])(in[z,1])_shot_(p[z])"));
+    const gl::NameId second = f.mb.nameMap.encodePush(gl::NameMap::MAIN_ID,
+        std::string("if_(in3[a,6,9,5])(in[a,1])_shot_(p[a])"));
+    f.ana.ifScopeIdentity.retireDuplicateIfScopes(f.mb);
+    ASSERT_EQ(f.mb.pendingWipeScopes.count(), 1);
+    ASSERT_TRUE(f.mb.pendingWipeScopes.contains(first));
+    ASSERT_FALSE(f.mb.pendingWipeScopes.contains(second));
+}
+
+TEST(induction_scope, if_scopes_are_fences_below_their_firing_scope) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId root = nm.encode(std::string("main"));
+    const gl::NameId branch = nm.encodePush(root, std::string("ordis_(or9[a,6,9])_((=[a,9]))"));
+    const gl::NameId leaf = nm.encodePush(branch, std::string("is_(in3[2,3,marker,4])_it_0_lev_2_7"));
+    const gl::NameId fired = nm.encodePush(leaf, std::string("if_(in3[2,3,it_0_lev_2_7,4])"));
+    const gl::NameId inner = nm.encodePush(fired, std::string("ordis_(or9[b,6,9])_((=[b,9]))"));
+    const gl::NameId atMain = nm.encodePush(root, std::string("if_(in[9,1])"));
+    ASSERT_TRUE(gl::ScopeSyntax::isIfScope(nm, fired));
+    ASSERT_TRUE(gl::ScopeSyntax::isIfScope(nm, atMain));
+    ASSERT_FALSE(gl::ScopeSyntax::isIfScope(nm, root));
+    ASSERT_FALSE(gl::ScopeSyntax::isIfScope(nm, leaf));
+    ASSERT_FALSE(gl::ScopeSyntax::isIfScope(nm, inner));
+    ASSERT_FALSE(gl::ScopeSyntax::isInductionScope(nm, fired));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowIfScope(nm, fired));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowIfScope(nm, inner));
+    ASSERT_TRUE(gl::ScopeSyntax::atOrBelowIfScope(nm, atMain));
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowIfScope(nm, leaf));
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowIfScope(nm, branch));
+    ASSERT_FALSE(gl::ScopeSyntax::atOrBelowIfScope(nm, root));
+    ASSERT_EQ(gl::ScopeSyntax::fenceRootOf(nm, fired), branch);
+    ASSERT_EQ(gl::ScopeSyntax::fenceRootOf(nm, leaf), branch);
+    ASSERT_EQ(gl::ScopeSyntax::fenceRootOf(nm, inner), inner);
+    ASSERT_EQ(gl::ScopeSyntax::fenceRootOf(nm, atMain), root);
+    ASSERT_EQ(gl::ScopeSyntax::fenceRootOf(nm, root), root);
+}
+
+// A contradiction scope sees the `_if_` scopes of itself and its ancestors:
+// a rule firing joins a fact there with the contradiction scope's facts at the
+// seeing scope, two `_if_` scopes of one contradiction scope at that scope; a
+// plain subproof, a scope below an `_if_` scope and a payload that only starts
+// like a contradiction scope see nothing (D-732).
+TEST(induction_scope, contradiction_scopes_join_the_if_scopes_they_see) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId root = nm.encode(std::string("main"));
+    const gl::NameId fired = nm.encodePush(root, std::string("if_(in[9,1])"));
+    const gl::NameId contra = nm.encodePush(root, std::string("contradiction_!(preorder[1,4,11,9])"));
+    const gl::NameId firedTwo = nm.encodePush(root, std::string("if_(in[8,1])"));
+    const gl::NameId inner = nm.encodePush(contra, std::string("if_(in[7,1])"));
+    const gl::NameId innerTwo = nm.encodePush(contra, std::string("if_(in[6,1])"));
+    const gl::NameId subproof = nm.encodePush(root, std::string("(implication1[a])"));
+    const gl::NameId belowContra = nm.encodePush(contra, std::string("(implication2[b])"));
+    const gl::NameId belowFired = nm.encodePush(fired, std::string("(implication3[c])"));
+    const gl::NameId lookalike = nm.encodePush(root, std::string("contradiction_xyz"));
+    ASSERT_TRUE(gl::ScopeSyntax::isContradictionScope(nm, contra));
+    ASSERT_FALSE(gl::ScopeSyntax::isContradictionScope(nm, lookalike));
+    ASSERT_FALSE(gl::ScopeSyntax::isContradictionScope(nm, root));
+    ASSERT_FALSE(gl::ScopeSyntax::isContradictionScope(nm, fired));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, contra, fired));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, contra, inner));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, belowContra, fired));
+    ASSERT_TRUE(gl::ScopeSyntax::contradictionViewSees(nm, inner, fired));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, fired, inner));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, root, fired));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, subproof, fired));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, firedTwo, fired));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, lookalike, fired));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, contra, belowFired));
+    ASSERT_FALSE(gl::ScopeSyntax::contradictionViewSees(nm, contra, subproof));
+
+    const auto join = [&nm](gl::NameId a, gl::NameId b) {
+        gl::NameId out = 0;
+        const bool joined = gl::ScopeSyntax::joinFactScopes(nm, a, b, out);
+        return joined ? out : gl::NameId(-1);
+    };
+    ASSERT_EQ(join(root, fired), fired);
+    ASSERT_EQ(join(fired, fired), fired);
+    ASSERT_EQ(join(contra, belowContra), belowContra);
+    ASSERT_EQ(join(fired, contra), contra);
+    ASSERT_EQ(join(contra, fired), contra);
+    ASSERT_EQ(join(contra, firedTwo), contra);
+    ASSERT_EQ(join(belowContra, fired), belowContra);
+    ASSERT_EQ(join(inner, fired), inner);
+    ASSERT_EQ(join(fired, inner), inner);
+    ASSERT_EQ(join(inner, innerTwo), contra);
+    ASSERT_EQ(join(innerTwo, inner), contra);
+    ASSERT_EQ(join(fired, firedTwo), gl::NameId(-1));
+    ASSERT_EQ(join(subproof, fired), gl::NameId(-1));
+    ASSERT_EQ(join(belowFired, contra), gl::NameId(-1));
+    ASSERT_EQ(join(lookalike, fired), gl::NameId(-1));
+    ASSERT_EQ(join(subproof, contra), gl::NameId(-1));
+}
+
+// A statement in an `_if_` scope leaves the fence like one in an induction
+// scope: an open goal at the fence root or above goes to the root, also from
+// an `_if_` scope inside an induction scope; a statement that is no goal
+// stays (D-723).
+TEST(induction_scope, goal_exit_leaves_an_if_scope_to_its_fence_root) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId root = nm.encode(std::string("main"));
+    const gl::NameId branch = nm.encodePush(root, std::string("ordis_(or9[a,6,9])_((=[a,9]))"));
+    const gl::NameId fired = nm.encodePush(branch, std::string("if_(in[9,1])"));
+    const gl::NameId leaf = nm.encodePush(branch, std::string("is_(in3[2,3,marker,4])_it_0_lev_2_7"));
+    const gl::NameId firedInLeaf = nm.encodePush(leaf, std::string("if_(in3[2,3,it_0_lev_2_7,4])"));
+    const gl::NameId goal = nm.encode(std::string("(=[a,X])"));
+    const gl::NameId other = nm.encode(std::string("(=[b,X])"));
+    m.intToBeProved.assignSet(gl::packStatementKey(goal, root), nullptr, 0);
+
+    gl::NameId exit = 0;
+    ASSERT_TRUE(gl::ScopeSyntax::inductionGoalExit(m, goal, fired, exit));
+    ASSERT_EQ(exit, branch);
+    exit = 0;
+    ASSERT_TRUE(gl::ScopeSyntax::inductionGoalExit(m, goal, firedInLeaf, exit));
+    ASSERT_EQ(exit, branch);
+    gl::NameId untouched = 0;
+    ASSERT_FALSE(gl::ScopeSyntax::inductionGoalExit(m, other, fired, untouched));
+    ASSERT_EQ(untouched, gl::NameId(0));
+}
+
+// A strong catch opens no induction scope at or below an `_if_` scope: the
+// disintegration that opens the product catch scope at `main`
+// (strong_catch_files_the_premise_its_scope_misses) opens none in an `_if_`
+// scope below `main` (D-723).
+TEST(induction_scope, strong_catch_opens_no_scope_in_an_if_scope) {
+    gl::tests::ProverFixture ea("FTA");
+    const std::string compiled =
+        ea.structuralCompiler.compileExpression("!(>[D](divisorSet[N,a,m,t,n,D])!(hasMinimum[N,a,D]))");
+    ea.supportingRuleCompiler.compileDisintegrationPackages();
+    const std::map<std::string, std::string> values{
+        {"N", "1"}, {"a", "4"}, {"m", "5"}, {"t", "7"}, {"n", "9"}};
+    const std::string source = ce::replaceKeysInString(compiled, values);
+    ea.parameters.trackHistory = true;
+    const gl::StrSpan productChain[4] = { span("(in3[12,11,u_9,u_5])"), span("!(=[11,u_9])"),
+        span("(preorder[u_1,u_5,12,u_9])"), span("(preorder[u_1,u_4,u_7,11])") };
+    const char* catcher = "(>[11,12](in3[12,11,u_9,u_5])(>[]!(=[11,u_9])(>[](preorder[u_1,u_5,12,u_9])"
+        "(>[](preorder[u_1,u_4,u_7,11])(hasPrimeFactorization[u_1,u_3,u_4,u_5,u_2,u_6,u_7,11])))))";
+    int levels[2] = {0, 2};
+
+    gl::Memory memory;
+    prepareStrongCatchBlock(ea, memory, productChain, 4, catcher);
+    const gl::NameId fired = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("if_(in[9,1])"));
+    ea.canonicalizer.initializeCanonicalScope(memory, fired);
+    const std::string firedName = memory.nameMap.decode(fired);
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::DisintProducts output(&arena);
+    ea.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(source), memory, 0, false,
+        gl::StrSpan(firedName), output, true, false, levels, 2, true);
+    for (gl::NameId id = 1; id <= memory.nameMap.nameCount(); ++id)
+        ASSERT_FALSE(gl::ScopeSyntax::isInductionScope(memory.nameMap, id));
+}
+
+// The strong hypothesis gate binds a firing's open variables from its
+// premises, in any order, and its head; a head that does not fit the rule
+// binds nothing.
+TEST(induction_scope, hypothesis_firing_gate_binds_the_rule_variables) {
+    using namespace gl::HypothesisFiringGate;
+    const std::string rule =
+        "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(>[9](in[9,u_1])(>[](in[11,u_1])(bezGcd[u_1,u_4,u_5,9,11])))))";
+    const std::string p0 = "!(=[r,10])", p1 = "(in3[r,d,10,4])", p2 = "(in[10_copy,1])", p3 = "(in[r,1])";
+    const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2), gl::StrSpan(p3) };
+    const std::string head = "(bezGcd[1,4,5,10_copy,r])", wrongHead = "(bezGcd[1,4,5,r,10_copy])";
+    Binding binding;
+    ASSERT_TRUE(bindFiring(gl::StrSpan(rule), premises, 4, gl::StrSpan(head), binding));
+    ASSERT_TRUE(gl::equalSpans(binding.valueOf(gl::StrSpan("11", 2)), gl::StrSpan("r", 1)));
+    ASSERT_TRUE(gl::equalSpans(binding.valueOf(gl::StrSpan("12", 2)), gl::StrSpan("d", 1)));
+    ASSERT_TRUE(gl::equalSpans(binding.valueOf(gl::StrSpan("9", 1)), gl::StrSpan("10_copy", 7)));
+    Binding other;
+    ASSERT_FALSE(bindFiring(gl::StrSpan(rule), premises, 4, gl::StrSpan(wrongHead), other));
+}
+
+// Typings alone and catches on the path: a variable a relation or a variable
+// set constrains is not typed only; a catch counts only with the block's
+// chain, its two names in marker order and a full name boundary after them.
+TEST(induction_scope, hypothesis_firing_gate_typings_and_catches) {
+    using namespace gl::HypothesisFiringGate;
+    const std::string euclid =
+        "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(>[9](in[9,u_1])(>[](in[11,u_1])(bezGcd[u_1,u_4,u_5,9,11])))))";
+    ASSERT_TRUE(typedOnly(gl::StrSpan(euclid), gl::StrSpan("9", 1)));
+    ASSERT_FALSE(typedOnly(gl::StrSpan(euclid), gl::StrSpan("11", 2)));
+    const std::string ordering =
+        "(>[12,13](in3[12,13,u_9,u_4])(>[]!(=[12,u_9])(>[](in[12,u_1])(>[10](subset[10,u_1])"
+        "(>[]!(hasMinimum[u_1,u_4,10])(>[11](in[11,10])!(preorder[u_1,u_4,11,12])))))))";
+    ASSERT_FALSE(typedOnly(gl::StrSpan(ordering), gl::StrSpan("10", 2)));
+    ASSERT_FALSE(typedOnly(gl::StrSpan(ordering), gl::StrSpan("11", 2)));
+    const std::string chain = "(in3[marker1,marker2,u_10,u_4])!(=[marker1,u_10])";
+    const std::string leaf = "main_boundary_is_" + chain + "_int_0_lev_3_5_int_0_lev_3_6";
+    const std::string below = leaf + "_boundary_if_(p[1])";
+    const std::string longer = leaf + "7";
+    const auto caught = [&](const std::string& scope, const char* first, const char* second) {
+        return caughtOnPath(gl::StrSpan(scope), gl::StrSpan(chain),
+            gl::StrSpan(first, static_cast<int32_t>(std::strlen(first))),
+            gl::StrSpan(second, static_cast<int32_t>(std::strlen(second))));
+    };
+    ASSERT_TRUE(caught(leaf, "int_0_lev_3_5", "int_0_lev_3_6"));
+    ASSERT_TRUE(caught(below, "int_0_lev_3_5", "int_0_lev_3_6"));
+    ASSERT_FALSE(caught(leaf, "int_0_lev_3_6", "int_0_lev_3_5"));
+    ASSERT_FALSE(caught(longer, "int_0_lev_3_5", "int_0_lev_3_6"));
+    ASSERT_FALSE(caught(std::string("main"), "int_0_lev_3_5", "int_0_lev_3_6"));
+}
+
+// A strong hypothesis firing stands at m = rec with a variable typed alone at
+// its own value, or at a caught pair, at or below its catch scope, with that
+// variable at the copy of n. Every other bound value, a caught pair outside its
+// catch scope or in the wrong slots, and every other value of a variable typed
+// alone are refused; a block that files no catch chain admits only rec.
+TEST(induction_scope, hypothesis_firing_gate_allowed_instances) {
+    using namespace gl::HypothesisFiringGate;
+    const std::string rule =
+        "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(>[9](in[9,u_1])(>[](in[11,u_1])(bezGcd[u_1,u_4,u_5,9,11])))))";
+    const std::string chain = "(in3[marker1,marker2,u_10,u_4])!(=[marker1,u_10])(in[9,u_1])(in[marker1,u_1])";
+    const std::string catchScope = "main_boundary_is_" + chain + "_r_d";
+    const auto decideWith = [&](const std::string& catchChain, const std::string& m, const std::string& x,
+                                const std::string& partner, const std::string& scope) {
+        const std::string p0 = "!(=[" + m + ",10])", p1 = "(in3[" + m + "," + x + ",10,4])",
+                          p2 = "(in[" + partner + ",1])", p3 = "(in[" + m + ",1])";
+        const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2), gl::StrSpan(p3) };
+        const std::string head = "(bezGcd[1,4,5," + partner + "," + m + "])";
+        return allowed(gl::StrSpan(rule), false, premises, 4, gl::StrSpan(head), gl::StrSpan(scope),
+                       gl::StrSpan(catchChain), false);
+    };
+    const auto decide = [&](const std::string& m, const std::string& x, const std::string& partner,
+                            const std::string& scope) {
+        return decideWith(chain, m, x, partner, scope);
+    };
+    ASSERT_TRUE(decide("rec", "6", "9", "main"));
+    ASSERT_TRUE(decide("rec", "6", "9", catchScope));
+    ASSERT_FALSE(decide("rec", "6", "10_copy", "main"));
+    ASSERT_FALSE(decide("rec", "6", "rec", "main"));
+    ASSERT_FALSE(decide("rec", "6", "it_0_lev_3_1", "main"));
+    ASSERT_TRUE(decide("r", "d", "10_copy", catchScope));
+    ASSERT_TRUE(decide("r", "d", "10_copy", catchScope + "_boundary_if_(p[1])"));
+    ASSERT_FALSE(decide("r", "d", "10_copy", "main"));
+    ASSERT_FALSE(decide("d", "r", "10_copy", catchScope));
+    ASSERT_FALSE(decide("r", "d", "9", catchScope));
+    ASSERT_FALSE(decide("r", "d", "rec", catchScope));
+    ASSERT_FALSE(decide("2", "10", "9", "main"));
+    ASSERT_FALSE(decide("it_0_lev_3_1", "6", "9", "main"));
+    ASSERT_TRUE(decideWith(std::string(), "rec", "6", "9", "main"));
+    ASSERT_FALSE(decideWith(std::string(), "r", "d", "10_copy", catchScope));
+}
+
+// The multiplication catcher reads m at the bound's second slot and its catch
+// in the same slot order; a variable a relation or a variable set constrains
+// binds freely, as the well-ordering lemma's element of X at a witness.
+TEST(induction_scope, hypothesis_firing_gate_product_and_free_variables) {
+    using namespace gl::HypothesisFiringGate;
+    const std::string product =
+        "(>[11,12](in3[12,11,u_10,u_5])(>[]!(=[11,u_10])(>[9](in[9,u_1])(>[](in[11,u_1])(bezGcd[u_1,u_4,u_5,9,11])))))";
+    const std::string productChain = "(in3[marker1,marker2,u_10,u_5])!(=[marker2,u_10])(in[9,u_1])(in[marker2,u_1])";
+    const std::string productScope = "main_boundary_is_" + productChain + "_d_r";
+    const auto decide = [&](const std::string& m, const std::string& x, const std::string& partner,
+                            const std::string& scope) {
+        const std::string p0 = "!(=[" + m + ",10])", p1 = "(in3[" + x + "," + m + ",10,5])",
+                          p2 = "(in[" + partner + ",1])", p3 = "(in[" + m + ",1])";
+        const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2), gl::StrSpan(p3) };
+        const std::string head = "(bezGcd[1,4,5," + partner + "," + m + "])";
+        return allowed(gl::StrSpan(product), true, premises, 4, gl::StrSpan(head), gl::StrSpan(scope),
+                       gl::StrSpan(productChain), false);
+    };
+    ASSERT_TRUE(decide("rec", "6", "9", "main"));
+    ASSERT_TRUE(decide("r", "d", "10_copy", productScope));
+    ASSERT_FALSE(decide("d", "r", "10_copy", productScope));
+    ASSERT_FALSE(decide("r", "d", "9", productScope));
+    const std::string ordering =
+        "(>[12,13](in3[12,13,u_9,u_4])(>[]!(=[12,u_9])(>[](in[12,u_1])(>[10](subset[10,u_1])"
+        "(>[]!(hasMinimum[u_1,u_4,10])(>[11](in[11,10])!(preorder[u_1,u_4,11,12])))))))";
+    const auto orderingFiring = [&](const std::string& m, const std::string& element) {
+        const std::string p0 = "(in3[" + m + ",6,9,4])", p1 = "!(=[" + m + ",9])", p2 = "(in[" + m + ",1])",
+                          p3 = "(subset[10,1])", p4 = "!(hasMinimum[1,4,10])", p5 = "(in[" + element + ",10])";
+        const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2),
+                                         gl::StrSpan(p3), gl::StrSpan(p4), gl::StrSpan(p5) };
+        const std::string head = "!(preorder[1,4," + element + "," + m + "])";
+        return allowed(gl::StrSpan(ordering), false, premises, 6, gl::StrSpan(head),
+                       gl::StrSpan("main", 4), gl::StrSpan(), false);
+    };
+    ASSERT_TRUE(orderingFiring("rec", "int_0_lev_5_21"));
+    ASSERT_TRUE(orderingFiring("rec", "11"));
+    ASSERT_FALSE(orderingFiring("it_0_lev_5_1", "int_0_lev_5_21"));
+}
+
+// A partner-merged hypothesis (the partner written as n) stands only at a
+// caught pair on the firing scope's path, never at m = rec
+// (D-737).
+TEST(induction_scope, hypothesis_firing_gate_partner_merged_only_at_a_caught_m) {
+    using namespace gl::HypothesisFiringGate;
+    const std::string merged =
+        "(>[11,12](in3[11,12,u_10,u_4])(>[]!(=[11,u_10])(>[](in[u_10,u_1])(>[](in[11,u_1])(bezGcd[u_1,u_4,u_5,u_10,11])))))";
+    const std::string chain = "(in3[marker1,marker2,u_10,u_4])!(=[marker1,u_10])(in[9,u_1])(in[marker1,u_1])";
+    const std::string catchScope = "main_boundary_is_" + chain + "_r_d";
+    const auto decide = [&](const std::string& m, const std::string& x, const std::string& scope) {
+        const std::string p0 = "!(=[" + m + ",10])", p1 = "(in3[" + m + "," + x + ",10,4])",
+                          p2 = "(in[10,1])", p3 = "(in[" + m + ",1])";
+        const gl::StrSpan premises[] = { gl::StrSpan(p0), gl::StrSpan(p1), gl::StrSpan(p2), gl::StrSpan(p3) };
+        const std::string head = "(bezGcd[1,4,5,10," + m + "])";
+        return allowed(gl::StrSpan(merged), false, premises, 4, gl::StrSpan(head), gl::StrSpan(scope),
+                       gl::StrSpan(chain), true);
+    };
+    ASSERT_TRUE(decide("r", "d", catchScope));
+    ASSERT_TRUE(decide("r", "d", catchScope + "_boundary_if_(p[1])"));
+    ASSERT_FALSE(decide("rec", "6", "main"));
+    ASSERT_FALSE(decide("rec", "6", catchScope));
+    ASSERT_FALSE(decide("r", "d", "main"));
+    ASSERT_FALSE(decide("d", "r", catchScope));
 }

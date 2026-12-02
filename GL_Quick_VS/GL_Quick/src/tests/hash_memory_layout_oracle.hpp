@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 namespace gl::tests {
@@ -28,34 +11,10 @@ namespace gl::tests {
 struct HashMemoryLayoutOracle {
 LbArena* arena_;
 DirtyState* dirty_;
-TypedColdBlobMap<NormKey, LocalMemoryValue> encodedMap;
-TypedColdBlobMap<NormKey, LocalMemoryValue>::LengthsView encodedMapLengths;
-TypedColdBlobMap<NormKey, LocalMemoryValue>::BytesView encodedMapBytes;
-TypedColdBlobMap<NormKey, LocalMemoryValue>::RunStartsView encodedMapRunStarts;
-TypedColdBlobMap<NormKey, LocalMemoryValue>::BlobStartsView encodedMapBlobStarts;
-TypedColdBlobMap<NormKey, LocalMemoryValue>::BlobPoolView encodedMapBlobPool;
-TypedColdBlobMap<Int16SetKey, NormKey> remainingArgsNormalizedEncodedMap;
-TypedColdBlobMap<Int16SetKey, NormKey>::LengthsView remainingArgsNormalizedEncodedMapLengths;
-TypedColdBlobMap<Int16SetKey, NormKey>::BytesView remainingArgsNormalizedEncodedMapBytes;
-TypedColdBlobMap<Int16SetKey, NormKey>::RunStartsView remainingArgsNormalizedEncodedMapRunStarts;
-TypedColdBlobMap<Int16SetKey, NormKey>::BlobStartsView remainingArgsNormalizedEncodedMapBlobStarts;
-TypedColdBlobMap<Int16SetKey, NormKey>::BlobPoolView remainingArgsNormalizedEncodedMapBlobPool;
-ReverseArgsIndex remainingArgsReverseIndex;
 OriginalsHeadIndex originalsHeadIndex;
-TypedColdBlobMap<NormKey, RuleOwnerRec> normalizedEncodedKeys;
-TypedColdBlobMap<NormKey, RuleOwnerRec>::LengthsView normalizedEncodedKeysLengths;
-TypedColdBlobMap<NormKey, RuleOwnerRec>::BytesView normalizedEncodedKeysBytes;
-TypedColdBlobMap<NormKey, RuleOwnerRec>::RunStartsView normalizedEncodedKeysRunStarts;
-TypedColdBlobMap<NormKey, RuleOwnerRec>::BlobStartsView normalizedEncodedKeysBlobStarts;
-TypedColdBlobMap<NormKey, RuleOwnerRec>::BlobPoolView normalizedEncodedKeysBlobPool;
-TypedColdBlobMap<NormKey, OwnerSet> normalizedEncodedSubkeys;
-TypedColdBlobMap<NormKey, OwnerSet>::LengthsView normalizedEncodedSubkeysLengths;
-TypedColdBlobMap<NormKey, OwnerSet>::BytesView normalizedEncodedSubkeysBytes;
-TypedColdBlobMap<NormKey, OwnerSet>::RunStartsView normalizedEncodedSubkeysRunStarts;
-TypedColdBlobMap<NormKey, OwnerSet>::BlobStartsView normalizedEncodedSubkeysBlobStarts;
-TypedColdBlobMap<NormKey, OwnerSet>::BlobPoolView normalizedEncodedSubkeysBlobPool;
-NameId maxKeyLength = 0;
 bool ownerlessPending = false;
+void* joinRules = nullptr;
+int32_t joinPool = 0;
 int32_t goalScanChainMark = 0;
 int32_t contradictionChainMark = 0;
 TypedColdBlobMap<IdVecKey, RuleOwnerRec> originals;
@@ -64,18 +23,6 @@ TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BytesView originalsBytes;
 TypedColdBlobMap<IdVecKey, RuleOwnerRec>::RunStartsView originalsRunStarts;
 TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobStartsView originalsBlobStarts;
 TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobPoolView originalsBlobPool;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec> remainingArgsOwners;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::LengthsView remainingArgsOwnersLengths;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BytesView remainingArgsOwnersBytes;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::RunStartsView remainingArgsOwnersRunStarts;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobStartsView remainingArgsOwnersBlobStarts;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobPoolView remainingArgsOwnersBlobPool;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec> copyOwners;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::LengthsView copyOwnersLengths;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BytesView copyOwnersBytes;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::RunStartsView copyOwnersRunStarts;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobStartsView copyOwnersBlobStarts;
-TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobPoolView copyOwnersBlobPool;
 TypedColdBlobMap<IdVecKey, RuleOwnerRec> premisePatterns;
 TypedColdBlobMap<IdVecKey, RuleOwnerRec>::LengthsView premisePatternsLengths;
 TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BytesView premisePatternsBytes;
@@ -114,8 +61,6 @@ TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::KeysView rejectedMapOrdisKeys;
 TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::RunStartsView rejectedMapOrdisRunStarts;
 TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::BlobStartsView rejectedMapOrdisBlobStarts;
 TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::BlobPoolView rejectedMapOrdisBlobPool;
-TypedColdSet<NameId> varsInRejectedMapIntegrationKeys;
-TypedColdSet<NameId>::KeysView varsInRejectedMapIntegrationKeysKeys;
 TypedColdSet<NameId> varsInAdmissionMapKeys;
 TypedColdSet<NameId>::KeysView varsInAdmissionMapKeysKeys;
 TypedColdSet<NameId> varsInAdmissionMapIntegrationKeys;
@@ -125,8 +70,6 @@ TypedColdMap<int64_t, uint8_t>::KeysView admissionStatusMapKeys;
 TypedColdMap<int64_t, uint8_t>::ValuesView admissionStatusMapValues;
 TypedColdSet<NameId> productsOfRecursionIds;
 TypedColdSet<NameId>::KeysView productsOfRecursionIdsKeys;
-TypedColdSet<int64_t> revisitInProgress;
-TypedColdSet<int64_t>::KeysView revisitInProgressKeys;
 TypedColdSet<int64_t> ordisRevisitInProgress;
 TypedColdSet<int64_t>::KeysView ordisRevisitInProgressKeys;
 TypedColdBlobMap<int64_t, AdmissionMapOrdis2Value> admissionMapOrdis2;

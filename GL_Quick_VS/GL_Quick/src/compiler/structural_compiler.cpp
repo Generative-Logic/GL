@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "structural_compiler.hpp"
 #include "integration_rule_compiler.hpp"
 #include "argument_analyzer.hpp"
@@ -30,7 +13,9 @@
 #include "compilation_reuse.hpp"
 #include "definition_expansion.hpp"
 #include "expression_parser.hpp"
+#include "implication_builder.hpp"
 #include "../compiler.hpp"
+#include "../logical_block/scope_type_resolver.hpp"
 #include <numeric>
 #include <fstream>
 
@@ -47,6 +32,75 @@ namespace gl {
 /// @return Constructed compilation component.
 StructuralCompiler::StructuralCompiler(CompiledDefinitionRegistry& definitions, CompilationReuse& compilationReuse, DefinitionExpansion& definitionExpansion, OrRuleCompiler& orRuleCompiler, ExistenceRuleCompiler& existenceRuleCompiler, SupportingRuleCompiler& supportingRuleCompiler, IntegrationRuleCompiler& integrationRuleCompiler)
     : definitions(definitions), compilationReuse(compilationReuse), definitionExpansion(definitionExpansion), orRuleCompiler(orRuleCompiler), existenceRuleCompiler(existenceRuleCompiler), supportingRuleCompiler(supportingRuleCompiler), integrationRuleCompiler(integrationRuleCompiler) {}
+/// @brief Compile a negated conjunction `!(&L R)` as the or of its negated conjuncts, with the or's K-rule compacts.
+///
+/// @details
+/// `!(&L R)` states that not every conjunct holds, so it is the disjunction
+/// of the conjuncts' negations. The conjuncts are collected left to right:
+/// a positive `&` child splits into its own conjuncts (associativity, so
+/// right- and left-nested chains give the same list), any other child, a
+/// negated conjunction `!(&A B)` included, is one conjunct
+/// (`DefinitionExpansion::collectConjuncts`). Each conjunct is negated with
+/// double-negation cancellation (`DefinitionExpansion::negate`), so every
+/// disjunct keeps its true polarity (I-175): `!(&!(&A B)!d)` is
+/// `(A and B) or d`. Each disjunct is compiled, every argument marked
+/// bound, and the or registered: under the public name when the negated
+/// conjunction is the whole body of a simple predicate, else as a numbered
+/// `or<N>`, an existing or with the same body reused (I-323). The or's
+/// K-rule compacts are compiled at once, the or mint hook (D-309,
+/// idempotent on a reuse); the subset-exclusion family follows at the
+/// `preMintReducedOrs` seam. This is the one compile of a negated
+/// conjunction: a definition body, a grouped part of a body and a
+/// non-simple expression (a raw structural or of theorems.txt) all come
+/// here.
+///
+/// @param negatedConjunction The expression `!(&L R)`.
+/// @param publicExpression The simple predicate instance whose whole body
+///        this is, such as `(andGate[i0,i1,a,b,c])`; empty for a numbered or.
+/// @return The or's compact: the public expression itself, or `(or<N>[args])`.
+/// @invariant At least two disjuncts; a public registration keeps the
+///            public expression (asserted).
+/// @see compileExpression, OrRuleCompiler::compileOrKRules,
+///      DefinitionExpansion::collectConjuncts
+std::string StructuralCompiler::compileNegatedConjunction(const std::string& negatedConjunction,
+                                                          const std::string& publicExpression) {
+    assert(startsWithSpan(StrSpan(negatedConjunction), "!(&", 3)
+        && "compileNegatedConjunction: not a negated conjunction");
+    const std::pair<std::string, std::string> lr =
+        gl::DefinitionExpansion::extractValues(negatedConjunction, definitions.coreExpressionMap);
+    std::vector<std::string> conjuncts;
+    gl::DefinitionExpansion::collectConjuncts(lr.first, definitions.coreExpressionMap, conjuncts);
+    gl::DefinitionExpansion::collectConjuncts(lr.second, definitions.coreExpressionMap, conjuncts);
+    assert(conjuncts.size() >= 2 && "compileNegatedConjunction: an or has at least two disjuncts");
+
+    std::vector<EncodedExpression> encodedChain;
+    encodedChain.reserve(conjuncts.size());
+    for (const std::string& conjunct : conjuncts) {
+        encodedChain.push_back(EncodedExpression(compileExpression(gl::DefinitionExpansion::negate(conjunct)), "main"));
+    }
+    for (EncodedExpression& ee : encodedChain) {
+        for (std::vector<std::string>& argumentDescription : ee.arguments) {
+            argumentDescription[0] = "True";
+        }
+    }
+
+    std::string orName;
+    if (!publicExpression.empty()) {
+        orName = compilationReuse.excludeRepetitions(encodedChain, {}, "", "or", true, publicExpression);
+        assert(orName == publicExpression && "compileNegatedConjunction: the public or keeps its name");
+    } else {
+        const std::string coreExprOr = "or" + std::to_string(definitions.orCounter);
+        definitions.orCounter++;
+        orName = compilationReuse.excludeRepetitions(encodedChain, {}, coreExprOr, "or", false, "");
+        if (coreExprOr != extractExpressionUniversalSpan(StrSpan(orName)).toStdString()) {
+            definitions.orCounter--;
+        }
+    }
+    // Or mint hook (idempotent on a registry reuse): the K-rule compacts ride the or's entry (D-309).
+    orRuleCompiler.compileOrKRules(extractExpressionUniversalSpan(StrSpan(orName)).toStdString());
+    return orName;
+}
+
 /// @brief Compile one source expression to its retained compact definition.
 ///
 /// @details Preserves expression order, binding and compiler name allocation.
@@ -100,7 +154,9 @@ std::string StructuralCompiler::compileExpression(const std::string& inputExpres
                     {
                         signature += "u_" + std::to_string(index) + ",";
                     }
-                    signature.pop_back(); // remove last comma
+                    // The trailing comma; a predicate without arguments
+                    // appended none and keeps its "[": "(name[])".
+                    if (numArgs > 0) signature.pop_back();
                     signature += "])";
 
                     LogicalEntity le("atomic", std::vector<std::string>(1, ""), signature, numArgs);
@@ -145,109 +201,17 @@ std::string StructuralCompiler::compileExpression(const std::string& inputExpres
                 return expression;
             }
 
-            // --- OR detection: nested !(&...!(&...)) pattern ---
+            // --- A negated conjunction is an or: !(&L R) states that not every
+            // conjunct holds, so it compiles as the or of the conjuncts'
+            // negations (compileNegatedConjunction). The whole body of a simple
+            // predicate keeps the predicate's public name; any other negated
+            // conjunction, a raw structural or from theorems.txt included, gets
+            // a numbered or. Both are handled before groomExpr/smoothenExpr.
             if (isSimple && startsWithSpan(StrSpan(expandedExpression), "!(&", 3)) {
-                std::vector<std::string> disjuncts;
-                std::string current = expandedExpression;
-                bool isOr = true;
-
-                while (startsWithSpan(StrSpan(current), "!(&", 3)) {
-                    auto lr = gl::DefinitionExpansion::extractValues(current, definitions.coreExpressionMap);
-                    std::string left = lr.first;
-                    std::string right = lr.second;
-
-                    if (right.empty() || right[0] != '!') {
-                        isOr = false;
-                        break;
-                    }
-                    disjuncts.push_back(right.substr(1)); // un-negate
-                    current = left;
-                }
-
-                if (isOr && !current.empty() && current[0] == '!') {
-                    disjuncts.push_back(current.substr(1)); // last leaf
-                    std::reverse(disjuncts.begin(), disjuncts.end());
-
-                    // Safety: no nested OR
-                    for (const auto& d : disjuncts) {
-                        assert(!startsWithSpan(StrSpan(d), "!(&", 3) && "Nested OR not supported");
-                    }
-
-                    // Compile each disjunct recursively
-                    std::vector<std::string> compiledDisjuncts;
-                    for (const auto& d : disjuncts) {
-                        compiledDisjuncts.push_back(
-                            compileExpression(d));
-                    }
-
-                    // Build encoded chain
-                    std::vector<EncodedExpression> encodedDisjuncts;
-                    for (const auto& d : compiledDisjuncts) {
-                        encodedDisjuncts.push_back(EncodedExpression(d, "main"));
-                    }
-
-                    // Mark all arguments as bound
-                    for (EncodedExpression& ee : encodedDisjuncts) {
-                        for (std::vector<std::string>& argumentDescription : ee.arguments) {
-                            argumentDescription[0] = "True";
-                        }
-                    }
-
-                    // Register as OR category
-                    std::string orName = compilationReuse.excludeRepetitions(encodedDisjuncts, {}, "", "or", true, expression);
-                    assert(orName == expression && "OR name should match expression");
-                    // Or mint hook: the K-rule compacts ride the or's entry
-                    // (D-309); the subset-exclusion
-                    // family follows at the preMintReducedOrs seam.
-                    orRuleCompiler.compileOrKRules(extractExpressionUniversalSpan(StrSpan(orName)).toStdString());
-                    return orName;
-                }
+                return compileNegatedConjunction(expandedExpression, expression);
             }
-
-            // --- Non-simple !(&...) handler: raw structural OR from theorems.txt ---
-            // These expressions are NOT simple (not (name[args])), so the isSimple OR handler
-            // above doesn't catch them. Handle before groomExpr/smoothenExpr which can't parse !(&...).
             if (!isSimple && startsWithSpan(StrSpan(expression), "!(&", 3)) {
-                // !(&left right): the conjuncts are the negated disjuncts. A
-                // conjunction has two children, so an or of three or more
-                // disjuncts nests, (&(&!A!B)!C) or (&!A(&!B!C)); a positive
-                // `&` child is associativity and is collected flat, a negated
-                // `&` child is one conjunct. Leaf order is the disjunct
-                // order, so a reloaded or with all its elements dedups onto
-                // the registered entity (I-23).
-                auto lr = gl::DefinitionExpansion::extractValues(expression, definitions.coreExpressionMap);
-                std::vector<std::string> conjuncts;
-                gl::DefinitionExpansion::collectConjuncts(lr.first, definitions.coreExpressionMap, conjuncts);
-                gl::DefinitionExpansion::collectConjuncts(lr.second, definitions.coreExpressionMap, conjuncts);
-
-                // Un-negate to get positive disjuncts
-                auto unneg = [](const std::string& s) -> std::string {
-                    return (!s.empty() && s[0] == '!') ? s.substr(1) : ("!" + s);
-                };
-
-                // Compile the positive disjuncts in disjunct order
-                std::vector<EncodedExpression> encodedChain;
-                encodedChain.reserve(conjuncts.size());
-                for (const std::string& conjunct : conjuncts) {
-                    encodedChain.push_back(EncodedExpression(compileExpression(unneg(conjunct)), "main"));
-                }
-
-                // Mark all arguments as bound
-                for (EncodedExpression& ee : encodedChain) {
-                    for (std::vector<std::string>& argumentDescription : ee.arguments) {
-                        argumentDescription[0] = "True";
-                    }
-                }
-
-                std::string coreExprOr = "or" + std::to_string(definitions.orCounter);
-                definitions.orCounter++;
-                std::string orName = compilationReuse.excludeRepetitions(encodedChain, {}, coreExprOr, "or", false, "");
-                std::string tempName = extractExpressionUniversalSpan(StrSpan(orName)).toStdString();
-                if (coreExprOr != tempName) { definitions.orCounter--; }
-                // Or mint hook (idempotent on a registry reuse): the K-rule
-                // compacts ride the or's entry (D-309).
-                orRuleCompiler.compileOrKRules(tempName);
-                return orName;
+                return compileNegatedConjunction(expression, "");
             }
 
             std::string coreExpr = extractExpressionUniversalSpan(StrSpan(expression)).toStdString();
@@ -265,6 +229,12 @@ std::string StructuralCompiler::compileExpression(const std::string& inputExpres
                 const std::string sm = gl::ExpressionParser::smoothenExpr(subexprsAfterGrooming[i]);
                 smoothenedSubexprsAfterGrooming.push_back(sm);
             }
+
+            // A negated implication that binds no variable states its premise
+            // and its negated conclusion: its parts join the list, so the
+            // conjunction below compiles it (an existence binds one witness).
+            smoothenedSubexprsAfterGrooming =
+                gl::ExpressionParser::splitNegatedImplicationsWithoutBinder(smoothenedSubexprsAfterGrooming);
 
             // 3) iterate
             for (std::size_t i = 0; i < smoothenedSubexprsAfterGrooming.size(); ++i)
@@ -478,72 +448,16 @@ std::string StructuralCompiler::compileExpression(const std::string& inputExpres
                 }
                 else if (startsWithSpan(StrSpan(subexpr), "!(&", 3))
                 {
-                    // Negated AND = OR (de Morgan). Compile following existence handler pattern:
-                    // !(&(left)(right)) -> (orN[args]) with elements = [compiled_left, compiled_right]
-                    std::string orName;
-
-                    ce::TreeNode1* root = ce::parseExpr(subexpr);
-
-                    // split into left/right (the AND conjuncts = negated disjuncts)
-                    std::pair<std::string, std::string> lr = gl::DefinitionExpansion::extractValues(subexpr, definitions.coreExpressionMap);
-                    std::string compiledLeftExpr = compileExpression(lr.first);
-                    std::string compiledRightExpr = compileExpression(lr.second);
-
-                    std::vector<EncodedExpression> simpleEncodedChain;
-                    simpleEncodedChain.reserve(2);
-                    simpleEncodedChain.push_back(EncodedExpression(compiledLeftExpr, "main"));
-                    simpleEncodedChain.push_back(EncodedExpression(compiledRightExpr, "main"));
-
-                    // Mark bound args
-                    for (EncodedExpression& ee : simpleEncodedChain)
+                    // A negated conjunction among the grouped parts is an or of
+                    // the negated conjuncts (compileNegatedConjunction): the
+                    // predicate's public name when it is the whole body, a
+                    // numbered or otherwise.
+                    const bool wholeBody = isSimple && smoothenedSubexprsAfterGrooming.size() == 1;
+                    const std::string orName = compileNegatedConjunction(subexpr, wholeBody ? expression : "");
+                    if (smoothenedSubexprsAfterGrooming.size() == 1)
                     {
-                        for (const std::string arg : root->arguments)
-                        {
-                            for (std::vector<std::string>& argumentDescription : ee.arguments)
-                            {
-                                if (arg == argumentDescription[1])
-                                {
-                                    argumentDescription[0] = "True";
-                                }
-                            }
-                        }
-                    }
-
-                    if (isSimple && smoothenedSubexprsAfterGrooming.size() == 1)
-                    {
-                        orName = compilationReuse.excludeRepetitions(std::vector<EncodedExpression>(simpleEncodedChain.begin(), simpleEncodedChain.end()),
-                            std::vector<EncodedExpression>(simpleEncodedChain.end(), simpleEncodedChain.end()),
-                            "",
-                            "or",
-                            true,
-                            expression);
-                        assert(orName == expression);
                         returnExpression = orName;
                     }
-                    else
-                    {
-                        std::string coreExprOr = "or" + std::to_string(definitions.orCounter);
-                        definitions.orCounter++;
-
-                        orName = compilationReuse.excludeRepetitions(std::vector<EncodedExpression>(simpleEncodedChain.begin(), simpleEncodedChain.end()),
-                            std::vector<EncodedExpression>(simpleEncodedChain.end(), simpleEncodedChain.end()),
-                            coreExprOr,
-                            "or",
-                            false,
-                            "");
-                        std::string tempName = extractExpressionUniversalSpan(StrSpan(orName)).toStdString();
-                        if (coreExprOr != tempName)
-                        {
-                            definitions.orCounter--;
-                        }
-
-                        if (smoothenedSubexprsAfterGrooming.size() == 1)
-                        {
-                            returnExpression = orName;
-                        }
-                    }
-
-                    ce::deleteTree(root);
                     overallChain.push_back(orName);
                 }
                 else if (ce::expressionIsSimple(subexpr))
@@ -739,38 +653,68 @@ void StructuralCompiler::compileCoreExpressionMap() {
             extendCoreExpressionMap();
         }
 
-/// @brief Register configuration metadata for generated logical definitions.
+/// @brief Configure every compiled compact that has no configuration yet.
 ///
-/// @details Preserves expression order, binding and compiler name allocation.
+/// @details
+/// A compact's configuration carries its arity, its signature (also as its
+/// definition) and a definition set on every slot. The definition sets come
+/// from the typing rule of `=` (I-267) through the routine the prover types
+/// with (`ScopeTypeResolver::typeLeafInto`): the compact's elements are typed
+/// together, a configured name fixes its arguments by its slots, `=` only
+/// joins its two arguments, and a compact without a configuration is typed
+/// through its own elements. Each formal takes its group's label, or `=`'s
+/// starting label `(1)` when nothing fixes the group
+/// (`ScopeTypeResolver::resolvedLabel`).
+///
+/// Every new configuration is computed from the configurations present when
+/// the step starts, and all are added at the end: no compact configured in
+/// this step types another one through its slots, so the result does not
+/// depend on the order of the compacts.
+///
+/// A compact with a formal the typing leaves unfixed (only `=` reaches it) is
+/// marked `typedThroughElements`. Its configured `(1)` slot for that formal
+/// stays the typing of the compact alone, which the readers of a single
+/// compact use; wherever it is typed together with other leaves it is typed
+/// through its elements (`ScopeTypeResolver::typesThroughElements`), because
+/// compilation reuse hands it to arguments of any type. A formal something
+/// fixes types the same through its slot and through the elements.
+///
 /// @return None.
+/// @invariant I-267. Every formal of a compact occurs in its elements
+///            (asserted).
+/// @see ScopeTypeResolver::typeLeafInto, ScopeTypeResolver::resolvedLabel,
+///      ScopeTypeResolver::typesThroughElements.
 void StructuralCompiler::extendCoreExpressionMap() {
+            std::vector<std::pair<std::string, ce::CoreExpressionConfig>> added;
             for (const auto& kv : definitions.compiledExpressions) {
                 const std::string& key = kv.first;
                 const LogicalEntity& le = kv.second;
+                if (definitions.coreExpressionMap.find(key) != definitions.coreExpressionMap.end()) continue;
 
-                // Only process if missing from coreExpressionMap
-                if (definitions.coreExpressionMap.find(key) == definitions.coreExpressionMap.end()) {
-                    ce::CoreExpressionConfig cfg;
-                    cfg.arity = le.arity;
+                ce::CoreExpressionConfig cfg;
+                cfg.arity = le.arity;
+                const std::string cleanSig = gl::DefinitionExpansion::removeUPrefixFromArguments(le.signature);
+                cfg.signature = cleanSig;
+                cfg.definition = cleanSig;
 
-
-                    const std::string cleanSig = gl::DefinitionExpansion::removeUPrefixFromArguments(le.signature);
-                    cfg.signature = cleanSig;
-                    cfg.definition = cleanSig; // As requested: fill definition same as signature
-
-                    // Populate definitionSets by tracing arguments
-                    std::vector<std::string> sigArgs = ce::getArgs(le.signature);
-                    for (size_t i = 0; i < sigArgs.size(); ++i) {
-                        std::string defSet = findDefinitionSetRecursive(sigArgs[i], le);
-                        if (!defSet.empty()) {
-                            // pair[0] = definitionSet, pair[1] = false
-                            cfg.definitionSets[std::to_string(i + 1)] = std::make_pair(defSet, false);
-                        }
-                    }
-
-                    definitions.coreExpressionMap[key] = cfg;
+                VarTypeTable table;
+                for (const std::string& element : le.elements) {
+                    if (element.empty()) continue;
+                    ScopeTypeResolver::typeLeafInto(definitions, StrSpan(element), table);
                 }
+                const std::vector<std::string> sigArgs = ce::getArgs(le.signature);
+                bool someFormalUnfixed = false;
+                for (size_t i = 0; i < sigArgs.size(); ++i) {
+                    const int32_t node = table.indexOf(StrSpan(sigArgs[i]));
+                    assert(node >= 0 && "extendCoreExpressionMap: every formal of a compact occurs in its elements");
+                    if (table.labelOf(node).len == 0) someFormalUnfixed = true;
+                    const StrSpan label = ScopeTypeResolver::resolvedLabel(definitions, table, node);
+                    cfg.definitionSets[std::to_string(i + 1)] = std::make_pair(label.toStdString(), false);
+                }
+                cfg.typedThroughElements = someFormalUnfixed;
+                added.emplace_back(key, std::move(cfg));
             }
+            for (auto& entry : added) definitions.coreExpressionMap[entry.first] = std::move(entry.second);
         }
 
 /// @brief Compile a mail-bound implication into its compact named
@@ -844,6 +788,200 @@ std::string StructuralCompiler::compileImplicationToCompact(const std::string& i
     return compact;
 }
 
+/// @brief Compute and compile the joined table of one group key.
+///
+/// @details
+/// Parses the key into its tables and anchor numbers, reads every table's
+/// rows from the compile registry as equalities between argument numbers,
+/// walks every combination of one row per table with a union-find, drops a
+/// combination that joins two anchor arguments, and turns every other
+/// combination into one row of equalities with the class representatives.
+/// The joined anchor pairs of a dropped combination that proves no kept row
+/// are recorded as needed. The joined table is marked a case table
+/// (`LogicalEntity::caseTable`). The rows are compiled as one negated
+/// conjunction over the placeholders `tj<number>`
+/// (D-807).
+///
+/// @param key The group key.
+/// @return The registry entry: the joined table's compact, the number of
+///         arguments and the needed pairs; an empty compact for "no join".
+/// @invariant Single-threaded seam only; every table of the key is a
+///            compiled finite table (asserted).
+/// @see compileRequestedTableJoins.
+CompiledDefinitionRegistry::TableJoinEntry StructuralCompiler::buildTableJoin(const std::string& key) {
+    using Row = std::vector<std::pair<int, int>>;
+    CompiledDefinitionRegistry::TableJoinEntry entry;
+    const std::size_t bar = key.rfind('|');
+    assert(bar != std::string::npos && "buildTableJoin: a key without its anchor part");
+    std::set<int> anchors;
+    for (std::size_t at = bar + 1; at < key.size();) {
+        const std::size_t comma = std::min(key.find(',', at), key.size());
+        anchors.insert(std::stoi(key.substr(at, comma - at)));
+        at = comma + 1;
+    }
+    std::vector<std::vector<Row>> rows;
+    int arity = 0;
+    for (std::size_t at = 0; at < bar;) {
+        const std::size_t end = key.find("])", at);
+        assert(end != std::string::npos && end < bar && "buildTableJoin: a malformed table in the key");
+        const std::string table = key.substr(at, end + 2 - at);
+        at = end + 2;
+        const auto found = definitions.compiledExpressions.find(extractExpressionUniversalSpan(StrSpan(table)).toStdString());
+        assert(found != definitions.compiledExpressions.end() && found->second.category == "or"
+            && "buildTableJoin: a table of the key is no compiled or");
+        const std::vector<std::string> formal = ce::getArgs(found->second.signature);
+        const std::vector<std::string> actual = ce::getArgs(table);
+        assert(formal.size() == actual.size() && "buildTableJoin: a table's arguments do not match its signature");
+        std::map<std::string, int> slot;
+        for (std::size_t i = 0; i < formal.size(); ++i) {
+            slot[formal[i]] = std::stoi(actual[i]);
+            arity = std::max(arity, slot[formal[i]]);
+        }
+        std::vector<Row> tableRows;
+        for (const std::string& alternative : found->second.elements) {
+            Row row;
+            if (startsWithSpan(StrSpan(alternative), "(=[", 3)) {
+                const std::vector<std::string> ends = ce::getArgs(alternative);
+                assert(ends.size() == 2 && "buildTableJoin: an equality has two sides");
+                row.emplace_back(slot.at(ends[0]), slot.at(ends[1]));
+            } else {
+                const auto conjunction = definitions.compiledExpressions.find(
+                    extractExpressionUniversalSpan(StrSpan(alternative)).toStdString());
+                assert(conjunction != definitions.compiledExpressions.end() && conjunction->second.category == "and"
+                    && "buildTableJoin: a table row is no compiled conjunction");
+                const std::vector<std::string> rowFormal = ce::getArgs(conjunction->second.signature);
+                const std::vector<std::string> rowActual = ce::getArgs(alternative);
+                assert(rowFormal.size() == rowActual.size() && "buildTableJoin: a row's arguments do not match its signature");
+                std::map<std::string, int> rowSlot;
+                for (std::size_t i = 0; i < rowFormal.size(); ++i) rowSlot[rowFormal[i]] = slot.at(rowActual[i]);
+                for (const std::string& member : conjunction->second.elements) {
+                    assert(startsWithSpan(StrSpan(member), "(=[", 3) && "buildTableJoin: a row member is no equality");
+                    const std::vector<std::string> ends = ce::getArgs(member);
+                    assert(ends.size() == 2 && "buildTableJoin: an equality has two sides");
+                    row.emplace_back(rowSlot.at(ends[0]), rowSlot.at(ends[1]));
+                }
+            }
+            tableRows.push_back(row);
+        }
+        rows.push_back(tableRows);
+    }
+    assert(rows.size() >= 2 && "buildTableJoin: a group has at least two tables");
+    entry.arity = arity;
+
+    std::size_t combinations = 1;
+    for (const std::vector<Row>& tableRows : rows) {
+        combinations *= tableRows.size();
+        if (combinations > kMaxTableJoinCombinations) return entry;
+    }
+    std::set<Row> joined;
+    // A dropped combination: the class root of every argument number and the
+    // pairs of anchor arguments it puts into one class.
+    struct Dropped { std::vector<int> roots; std::vector<std::pair<int, int>> pairs; };
+    std::vector<Dropped> droppedCombinations;
+    std::vector<std::size_t> pick(rows.size(), 0);
+    std::vector<int> parent(static_cast<std::size_t>(arity) + 1);
+    const auto root = [&](int i) { while (parent[static_cast<std::size_t>(i)] != i) i = parent[static_cast<std::size_t>(i)]; return i; };
+    for (std::size_t combination = 0; combination < combinations; ++combination) {
+        for (int i = 0; i <= arity; ++i) parent[static_cast<std::size_t>(i)] = i;
+        for (std::size_t t = 0; t < rows.size(); ++t)
+            for (const std::pair<int, int>& equality : rows[t][pick[t]])
+                parent[static_cast<std::size_t>(root(equality.first))] = root(equality.second);
+        std::vector<std::pair<int, int>> clashes;
+        for (const int a : anchors) for (const int b : anchors) {
+            if (a < b && a <= arity && b <= arity && root(a) == root(b)) clashes.emplace_back(a, b);
+        }
+        if (!clashes.empty()) {
+            Dropped combinationRoots;
+            combinationRoots.roots.resize(static_cast<std::size_t>(arity) + 1);
+            for (int i = 0; i <= arity; ++i) combinationRoots.roots[static_cast<std::size_t>(i)] = root(i);
+            combinationRoots.pairs = clashes;
+            droppedCombinations.push_back(combinationRoots);
+        } else {
+            std::vector<int> representative(static_cast<std::size_t>(arity) + 1, 0);
+            for (int i = 1; i <= arity; ++i) {
+                int& chosen = representative[static_cast<std::size_t>(root(i))];
+                if (chosen == 0 || (anchors.count(i) != 0 && anchors.count(chosen) == 0)) chosen = i;
+            }
+            Row row;
+            for (int i = 1; i <= arity; ++i) {
+                const int chosen = representative[static_cast<std::size_t>(root(i))];
+                if (chosen != i) row.emplace_back(i, chosen);
+            }
+            if (row.empty()) return entry;
+            joined.insert(row);
+        }
+        for (std::size_t t = 0; t < rows.size(); ++t) {
+            if (++pick[t] < rows[t].size()) break;
+            pick[t] = 0;
+        }
+    }
+    if (droppedCombinations.empty() || joined.size() < 2
+        || joined.size() > static_cast<std::size_t>(ExecutionParameters::kMaxReducedOrLeaves)) return entry;
+    // A dropped combination that already proves a kept row needs no
+    // inequality: the joined table holds in it as it stands. Only a dropped
+    // combination that proves no kept row must be impossible, and it is
+    // impossible exactly where its joined anchor arguments are different.
+    std::set<std::pair<int, int>> needed;
+    for (const Dropped& combination : droppedCombinations) {
+        bool provesRow = false;
+        for (const Row& row : joined) {
+            bool holds = true;
+            for (const std::pair<int, int>& equality : row) {
+                holds = holds && combination.roots[static_cast<std::size_t>(equality.first)]
+                    == combination.roots[static_cast<std::size_t>(equality.second)];
+            }
+            if (holds) { provesRow = true; break; }
+        }
+        if (!provesRow) needed.insert(combination.pairs.begin(), combination.pairs.end());
+    }
+
+    const auto name = [](int number) { return "tj" + std::to_string(number); };
+    std::string body;
+    for (auto row = joined.rbegin(); row != joined.rend(); ++row) {
+        std::string conjunction;
+        for (auto equality = row->rbegin(); equality != row->rend(); ++equality) {
+            const std::string text = "(=[" + name(equality->first) + "," + name(equality->second) + "])";
+            conjunction = conjunction.empty() ? text : "(&" + text + conjunction + ")";
+        }
+        const std::string negated = "!" + conjunction;
+        body = body.empty() ? negated : "(&" + negated + body + ")";
+    }
+    entry.compact = compileNegatedConjunction("!" + body, "");
+    entry.needed.assign(needed.begin(), needed.end());
+    assert(ce::expressionIsSimple(entry.compact) && "buildTableJoin: the joined table compiles to a compact");
+    // The joined table is split into cases only: it keeps the K-rules of its
+    // mint and gets no reduced ORs. An or that existed before with its
+    // complete rule list stays as it is.
+    const auto joinedTable = definitions.compiledExpressions.find(
+        extractExpressionUniversalSpan(StrSpan(entry.compact)).toStdString());
+    assert(joinedTable != definitions.compiledExpressions.end() && joinedTable->second.category == "or"
+        && "buildTableJoin: the joined table is a registered or");
+    if (joinedTable->second.implications.size() == joined.size()) joinedTable->second.caseTable = true;
+    return entry;
+}
+
+/// @brief Compile the joined table of every group key requested in the
+///        completed burst.
+///
+/// @details
+/// Keys arrive sorted, so the operator numbers a joined table mints are a
+/// function of the requested set. A key that already has an entry is left
+/// alone (D-807).
+///
+/// @return The number of keys that received an entry.
+/// @invariant Single-threaded seam only (I-137).
+/// @see buildTableJoin.
+int StructuralCompiler::compileRequestedTableJoins() {
+    int compiled = 0;
+    for (const std::string& key : definitions.takeTableJoinRequests()) {
+        if (definitions.tableJoins.find(key) != definitions.tableJoins.end()) continue;
+        CompiledDefinitionRegistry::TableJoinEntry entry = buildTableJoin(key);
+        definitions.tableJoins.emplace(key, std::move(entry));
+        ++compiled;
+    }
+    return compiled;
+}
+
 /// @brief Perform precompileStructuralOperators using the registered definitions.
 ///
 /// @details Preserves expression order, binding and compiler name allocation.
@@ -879,10 +1017,162 @@ void StructuralCompiler::precompileStructuralOperators(std::string& theorem) {
 
     // Pass 1: compile all !(&...) — these become (or<N>[...]).
     compileAtMarker("!(&");
-    // Pass 2: compile all !(>...) — these become (existence<N>[...]).
+    // Pass 2: compile all !(>...) — these become (existence<N>[...]); one
+    // that binds no variable states a conjunction and becomes (and<N>[...]).
     compileAtMarker("!(>");
+    compileSupportingFamilies();
+}
+
+/// @brief Prepare the supporting rule families of every compiled entity
+///        that does not carry them yet.
+///
+/// @details
+/// Runs the contraposition-family pass and then the disintegration-package
+/// pass of the bound `SupportingRuleCompiler` — the two passes that end
+/// every `precompileStructuralOperators` call. Both passes skip an entity
+/// that is already prepared, so a call after a compile prepares only what
+/// that compile minted. `compileConjecture` runs it again after compiling
+/// a compound chain element. Runs only on the single-threaded compile
+/// seams, because preparing mints auxiliary registry entries.
+///
+/// @return None.
+/// @invariant Afterwards every `and` and `implication` entity that is not a
+///            contraposition auxiliary has `contrapositionPrepared`, and
+///            every existence entity has `shotsPrepared`.
+/// @see precompileStructuralOperators,
+///      SupportingRuleCompiler::compileContrapositionFamilies,
+///      SupportingRuleCompiler::compileDisintegrationPackages.
+void StructuralCompiler::compileSupportingFamilies() {
     supportingRuleCompiler.compileContrapositionFamilies();
     supportingRuleCompiler.compileDisintegrationPackages();
+}
+
+/// @brief Compile a conjecture whole: every premise and the head of its
+///        implication chain becomes a simple, possibly negated, atom.
+///
+/// @details
+/// The grid builder takes compiled conjectures only (maintainer,
+/// 2026-11-03: "conjs must be compiled before they r given to grid
+/// builder"). A generated conjecture is a chain of atoms already; a supplied
+/// one may take any form past its anchor. `precompileStructuralOperators`
+/// first compiles every `!(&...)` (into `or<N>`) and `!(>...)` (into
+/// `existence<N>`; a negated implication that binds no variable states the
+/// conjunction of its premise and its negated conclusion and compiles into
+/// `and<N>`) anywhere in the text. Then every chain element that is
+/// still compound — a conjunction `(&...)` as a premise or as the head, an
+/// implication `(>...)` as a premise — compiles through `compileExpression`
+/// into its compact (`and<N>`, `implication<N>`, or the public predicate
+/// with that body, D-349), with the entity's integration rules; the
+/// supporting compilers then prepare the new entities. The chain is rebuilt
+/// with every variable bound at its first premise
+/// (`ImplicationBuilder::reconstructImplicationFullBind`), the spelling
+/// `ProofGridBuilder::canonicalConjecture` registers. A conjecture whose chain
+/// was simple already keeps its own text.
+///
+/// @param conjecture The conjecture text; replaced by its compiled form.
+/// @return None.
+/// @invariant Every chain element of the result is simple
+///            (`ce::expressionIsSimple`); an element that does not compile to
+///            a simple atom asserts.
+/// @see precompileStructuralOperators, compileExpression,
+///      ProofGridBuilder::prepareBatch, ProofGridBuilder::canonicalConjecture.
+void StructuralCompiler::compileConjecture(std::string& conjecture) {
+    precompileStructuralOperators(conjecture);
+
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> links;
+    std::string head = ce::disintegrateImplication(conjecture, links, definitions.configurations());
+    std::vector<std::string> premises;
+    premises.reserve(links.size());
+    for (const auto& link : links) premises.push_back(std::get<0>(link));
+
+    bool compound = false;
+    const auto compileElement = [&](std::string& element) {
+        if (ce::expressionIsSimple(element)) return;
+        compound = true;
+        element = compileExpression(element);
+        assert(ce::expressionIsSimple(element) && "compileConjecture: a chain element did not compile to a simple atom");
+    };
+    for (std::string& premise : premises) compileElement(premise);
+    compileElement(head);
+    if (!compound) return;   // a chain of atoms keeps its own text
+
+    compileSupportingFamilies();
+    conjecture = ImplicationBuilder::reconstructImplicationFullBind(premises, head);
+}
+
+/// @brief Compile the head of a loaded theorem to the compact its proving
+///        batch installed.
+///
+/// @details
+/// A theorem file stores a theorem in base form: every compiled compact
+/// expanded (`DefinitionExpansion::expandToBaseForm`). The batch that proved a
+/// theorem compiled its conjecture whole (`compileConjecture`), an AND
+/// conclusion to one `and<N>` compact, so its rule has that compact as its
+/// head. A batch that loads the theorem compiles the head back to it here:
+/// a positive conjunction `(&...)` goes through `compileExpression`, the
+/// conjecture path's compile entry, whose repetition map returns the existing
+/// compact for the same body (`and<N>`, or the public predicate with that
+/// body; I-323, I-226); the supporting compilers then prepare an entity the
+/// compile minted, as `compileConjecture` does. A negated implication
+/// `!(>...)`, an existence not yet compiled, goes through `compileExpression`
+/// to its `existence<N>`. Every other head is returned as it is. Runs only on
+/// the single-threaded load seams, because compiling mints registry entries
+/// (D-905).
+///
+/// @param head The head of a loaded theorem's implication chain
+///        (`ce::disintegrateImplication`).
+/// @return The compiled head: `existence<N>` for an `!(>` head, the and
+///         compact for a `(&` head, otherwise @p head.
+/// @invariant A conjunction head compiles to a simple atom of an `and`
+///            entity (asserted).
+/// @see compileLoadedTheorem, compileConjecture,
+///      BlockMailProcessor::broadcastTheorems.
+std::string StructuralCompiler::compileTheoremHead(const std::string& head) {
+    if (startsWithSpan(StrSpan(head), "!(>", 3)) return compileExpression(head);
+    if (!startsWithSpan(StrSpan(head), "(&", 2)) return head;
+    const std::string compiled = compileExpression(head);
+    assert(ce::expressionIsSimple(compiled)
+        && "compileTheoremHead: a conjunction head compiles to a simple atom");
+    const LogicalEntity* entity = definitions.compiledEntity(extractExpressionUniversalSpan(StrSpan(compiled)));
+    assert(entity != nullptr && entity->category == "and"
+        && "compileTheoremHead: a conjunction head compiles to an and entity");
+    compileSupportingFamilies();
+    return compiled;
+}
+
+/// @brief Compile a theorem read from a theorem file for loading: its
+///        structural operators, then its head.
+///
+/// @details
+/// The one compile of every theorem-load path (I-1): the proved theorems of
+/// the precursor batches and the external theorems, before they are installed
+/// (`Prover::analyzeExpressions`, `BlockMailProcessor::broadcastTheorems`), as
+/// rules of the conjecture filter's check blocks (`Prover::runCeFilterOnly`)
+/// and in the compression pools (`Prover::analyzeExpressions`,
+/// `run_modes::fullRun`). `precompileStructuralOperators` first compiles every
+/// `!(&...)` and `!(>...)`; then `compileTheoremHead` compiles the head, an
+/// AND conclusion to the `and<N>` compact its proving batch used. A theorem
+/// whose head changes is rebuilt with every variable bound at its first
+/// premise (`ImplicationBuilder::reconstructImplication`), the form
+/// `broadcastTheorems` rebuilds, so every load path holds one text per
+/// theorem: the theorem store matches the compression pool's text against the
+/// broadcast's original. A theorem whose head stays keeps the text
+/// `precompileStructuralOperators` gave. Premises are not compiled here.
+///
+/// @param theorem The theorem text in base form; replaced by its loaded form.
+/// @return None.
+/// @invariant Idempotent: a second call leaves the text as it is.
+/// @see compileTheoremHead, precompileStructuralOperators.
+void StructuralCompiler::compileLoadedTheorem(std::string& theorem) {
+    precompileStructuralOperators(theorem);
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> links;
+    const std::string head = ce::disintegrateImplication(theorem, links, definitions.configurations());
+    const std::string compiledHead = compileTheoremHead(head);
+    if (compiledHead == head) return;   // the head is the proving batch's already
+    std::vector<std::string> premises;
+    premises.reserve(links.size());
+    for (const auto& link : links) premises.push_back(std::get<0>(link));
+    theorem = ImplicationBuilder::reconstructImplication(premises, compiledHead);
 }
 
 /// @brief Compile, once, the extensionality entity of a non-digit
@@ -1039,43 +1329,6 @@ void StructuralCompiler::checkCompiledCoreExpressionMap() {
                     checker.check(le.elements.back());
                 }
             }
-        }
-
-/// @brief Resolve the definition set of a formal argument through compiled elements.
-///
-/// @details Preserves expression order, binding and compiler name allocation.
-/// @param var Formal argument to resolve.
-/// @param le Compiled logical entity to inspect.
-/// @return The result of the documented operation.
-std::string StructuralCompiler::findDefinitionSetRecursive(const std::string& var, const LogicalEntity& le) {
-            for (const std::string& elem : le.elements) {
-                std::string core = ce::extractExpression(elem);
-                std::vector<std::string> args = ce::getArgs(elem);
-
-                for (size_t i = 0; i < args.size(); ++i) {
-                    if (args[i] == var) {
-                        // Case 1: Element is in coreExpressionMap (atomic/base operator)
-                        if (definitions.coreExpressionMap.find(core) != definitions.coreExpressionMap.end()) {
-                            std::string idx = std::to_string(i + 1);
-                            const auto& ds = definitions.coreExpressionMap.at(core).definitionSets;
-                            if (ds.find(idx) != ds.end()) {
-                                return ds.at(idx).first;
-                            }
-                        }
-                        // Case 2: Element is in compiledExpressions (recurse into sub-macro)
-                        else if (definitions.compiledExpressions.find(core) != definitions.compiledExpressions.end()) {
-                            const LogicalEntity& subLe = definitions.compiledExpressions.at(core);
-                            std::vector<std::string> sigArgs = ce::getArgs(subLe.signature);
-                            if (i < sigArgs.size()) {
-                                std::string mappedVar = sigArgs[i];
-                                std::string res = findDefinitionSetRecursive(mappedVar, subLe);
-                                if (!res.empty()) return res;
-                            }
-                        }
-                    }
-                }
-            }
-            return "";
         }
 
 } // namespace gl

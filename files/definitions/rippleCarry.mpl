@@ -1,0 +1,35 @@
+(rippleCarry[N,s,+,i0,i1,n,A,B,C,S]) :=
+(&
+	(sequence[N,+,i0,n,A])
+	(&
+		(sequence[N,+,i0,n,B])
+		(&
+			(sequence[N,+,i0,n,S])
+			(&
+				(>[m]
+					(in2[n,m,s])
+					(sequence[N,+,i0,m,C])
+				)
+				(>[i,a]
+					(in2[i,a,A])
+					(>[b]
+						(in2[i,b,B])
+						(>[c]
+							(in2[i,c,C])
+							(>[x]
+								(in2[i,x,S])
+								(>[j]
+									(in2[i,j,s])
+									(>[y]
+										(in2[j,y,C])
+										(fullAdder[i0,i1,a,b,c,x,y])
+									)
+								)
+							)
+						)
+					)
+				)
+			)
+		)
+	)
+)

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the v4 raw arena-image deload datapath — the
@@ -1459,21 +1442,36 @@ TEST(raw_image, parked_source_and_pending_receipt_survive_eviction) {
 }
 
 
-TEST(raw_image, shared_rule_values_keep_private_large_payload_through_both_formats) {
+// One premise-pattern key in two premise-pattern indexes of a block: a run
+// of 800 owners (6400 bytes, more than one 2 KiB page) in the overall
+// memory's and one owner in the new local one, the key and record bytes
+// shared through the block's pool. The long run survives the raw image, the
+// new local index's reset with a collection of the pool, and the ordinary
+// deload format.
+TEST(raw_image, shared_rule_values_keep_a_long_owner_run_through_both_formats) {
     const std::string directory = freshRawDir("shared_rule_values_large");
     gl::GlobalMemoryManager manager;
     manager.init(gl::StaticMemoryConfig{8 << 20, 1 << 18, 2048});
     gl::LbMemory source(&manager), restored(&manager);
     gl::ScratchArena scratch(&manager);
-    gl::NormKey key{3, {1, 0, 2, 0, 3, 0}};
-    gl::OwnerSet large, small;
-    large.hasLooseOwner = true;
-    for (int32_t owner = 1; owner <= 800; ++owner)
-        large.owners.push_back({static_cast<gl::RuleOwner>(owner), -1});
-    const auto expected = gl::Codec<gl::OwnerSet>::serialize(large);
-    ASSERT_TRUE(expected.size() > 2048);
-    ((((source).overallHashMemory)).normalizedEncodedSubkeys).assignRun(key, {large});
-    ((((source).workingMemory)).normalizedEncodedSubkeys).assignRun(key, {small});
+    const gl::IdVecKey key{ { 1, 2, 3 } };
+    std::vector<gl::RuleOwnerRec> large;
+    std::vector<gl::RuleOwner> expected;
+    for (int32_t owner = 1; owner <= 800; ++owner) {
+        large.push_back({ static_cast<gl::RuleOwner>(owner) });
+        expected.push_back(static_cast<gl::RuleOwner>(owner));
+    }
+    ASSERT_TRUE(expected.size() * sizeof(gl::RuleOwner) > 2048);
+    const std::vector<gl::RuleOwnerRec> small{ { static_cast<gl::RuleOwner>(5) } };
+    ((((source).overallHashMemory)).premisePatterns).assignRun(key, large);
+    ((source).localDeltaPremisePatterns).assignRun(key, small);
+    const auto runOf = [&](const auto& map) {
+        std::vector<gl::RuleOwner> owners;
+        const int32_t id = map.lookup(key);
+        if (id == 0) return owners;
+        for (int32_t i = 0; i < map.runLen(id); ++i) owners.push_back(map.recordAt(id, i).owner);
+        return owners;
+    };
     source.sharedNativeKeys.collect(scratch);
     const std::string chain = "shared-rule-values";
     const int64_t ordinal = 900111;
@@ -1481,16 +1479,17 @@ TEST(raw_image, shared_rule_values_keep_private_large_payload_through_both_forma
     source.manager.releaseAllForRawImage(); source.manager.markDeloaded(); source.manager.markResident();
     gl::lbdeload::loadLbMemoryRaw(source, chain, ordinal,
         gl::lbdeload::rawFileName(ordinal), directory);
-    auto& map = ((((source).overallHashMemory)).normalizedEncodedSubkeys);
-    ASSERT_TRUE(gl::Codec<gl::OwnerSet>::serialize(map.recordAt(map.lookup(key), 0)) == expected);
-    ((source).workingMemory).resetToFresh();
+    const auto& map = ((((source).overallHashMemory)).premisePatterns);
+    ASSERT_TRUE(runOf(map) == expected);
+    ASSERT_TRUE(runOf(((source).localDeltaPremisePatterns))
+        == std::vector<gl::RuleOwner>{ static_cast<gl::RuleOwner>(5) });
+    ((source).localDeltaPremisePatterns).resetToFresh();
     source.sharedNativeKeys.collect(scratch);
-    ASSERT_TRUE(gl::Codec<gl::OwnerSet>::serialize(map.recordAt(map.lookup(key), 0)) == expected);
+    ASSERT_TRUE(runOf(map) == expected);
     const auto files = gl::lbdeload::dumpLbMemory(source, chain, ordinal + 1, directory, 1 << 18);
     gl::lbdeload::loadLbMemory(restored, chain, files, directory);
-    auto& result = ((((restored).overallHashMemory)).normalizedEncodedSubkeys);
-    ASSERT_TRUE(gl::Codec<gl::OwnerSet>::serialize(result.recordAt(result.lookup(key), 0)) == expected);
-    ASSERT_TRUE(((((restored).workingMemory)).normalizedEncodedSubkeys).empty());
+    ASSERT_TRUE(runOf(((((restored).overallHashMemory)).premisePatterns)) == expected);
+    ASSERT_TRUE(((restored).localDeltaPremisePatterns).empty());
 }
 
 

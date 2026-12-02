@@ -1,0 +1,3926 @@
+{
+  "definitions_dir": "files/definitions",
+  "external_anchors": [
+    "AnchorPeano",
+    "AnchorGauss",
+    "AnchorFTA"
+  ],
+  "in": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "(in[1,2])",
+    "short_mpl": "(in[1,2])",
+    "input_args": [
+      "1"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "preferred_names": {
+      "1": [
+        "x",
+        "y",
+        "z",
+        "t",
+        "u"
+      ],
+      "2": [
+        "X",
+        "Y",
+        "Z"
+      ]
+    }
+  },
+  "=": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "(=[1,2])",
+    "short_mpl": "(=[1,2])",
+    "input_args": [
+      "1",
+      "2"
+    ],
+    "output_args": [],
+    "symmetric": true,
+    "uniquely_definable": [],
+    "preferred_names": {
+      "1": [
+        "x",
+        "y",
+        "z",
+        "t",
+        "u"
+      ],
+      "2": [
+        "y",
+        "z",
+        "t",
+        "u",
+        "x"
+      ]
+    }
+  },
+  "in2": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        false
+      ]
+    },
+    "full_mpl": "(in2[1,2,3])",
+    "short_mpl": "(in2[1,2,3])",
+    "input_args": [
+      "1"
+    ],
+    "output_args": [
+      "2"
+    ],
+    "uniquely_definable": [
+      "2"
+    ],
+    "preferred_names": {
+      "1": [
+        "x",
+        "y",
+        "z",
+        "t",
+        "u"
+      ],
+      "2": [
+        "y",
+        "z",
+        "t",
+        "u",
+        "x"
+      ],
+      "3": [
+        "f",
+        "g",
+        "h"
+      ]
+    }
+  },
+  "in3": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ]
+    },
+    "full_mpl": "(in3[1,2,3,4])",
+    "short_mpl": "(in3[1,2,3,4])",
+    "input_args": [
+      "1",
+      "2"
+    ],
+    "output_args": [
+      "3"
+    ],
+    "uniquely_definable": [
+      "3"
+    ],
+    "preferred_names": {
+      "1": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "2": [
+        "b",
+        "c",
+        "d",
+        "e",
+        "a"
+      ],
+      "3": [
+        "c",
+        "d",
+        "e",
+        "a",
+        "b"
+      ]
+    }
+  },
+  "addToSet": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "addToSet.mpl",
+    "short_mpl": "(addToSet[M,a,L])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "L"
+    ],
+    "notation": {
+      "reads": "{L} = {M} \\cup \\{{a}\\}",
+      "negated": "{L} \\ne {M} \\cup \\{{a}\\}"
+    },
+    "preferred_names": {
+      "M": [
+        "M",
+        "L",
+        "K"
+      ],
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "L": [
+        "L",
+        "K",
+        "M"
+      ]
+    }
+  },
+  "AnchorFTA": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "AnchorFTA.mpl",
+    "short_mpl": "(AnchorFTA[N,i0,s,+,*,i1,i2,id])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\text{FTA anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id})"
+    }
+  },
+  "AnchorGauss": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "AnchorGauss.mpl",
+    "short_mpl": "(AnchorGauss[N,i0,s,+,*,i1,i2,id])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\text{Gauss anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id})"
+    }
+  },
+  "AnchorIncubator3": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "AnchorIncubator3.mpl",
+    "short_mpl": "(AnchorIncubator3[N,i0,s,+,*,i1,i2,id,i3])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\text{Incubator3 anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id}, {i3})"
+    }
+  },
+  "AnchorIncubator8": {
+    "arity": 14,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "(1)",
+        true
+      ],
+      "12": [
+        "(1)",
+        true
+      ],
+      "13": [
+        "(1)",
+        true
+      ],
+      "14": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "AnchorIncubator8.mpl",
+    "short_mpl": "(AnchorIncubator8[N,i0,s,+,*,i1,i2,id,i3,i4,i5,i6,i7,i8])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\text{Incubator8 anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id}, {i3}, {i4}, {i5}, {i6}, {i7}, {i8})"
+    }
+  },
+  "AnchorPeano": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "AnchorPeano.mpl",
+    "short_mpl": "(AnchorPeano[N,i0,s,+,*,i1])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\text{Peano anchor} ({N}, {i0}, {s}, {+}, {*}, {i1})"
+    }
+  },
+  "appendToSequence": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "appendToSequence.mpl",
+    "short_mpl": "(appendToSequence[n,a,f,g])",
+    "input_args": [
+      "n",
+      "a",
+      "f"
+    ],
+    "output_args": [
+      "g"
+    ],
+    "uniquely_definable": [
+      "g"
+    ],
+    "notation": {
+      "reads": "{g} = {f} \\cup \\{\\mbox{{n} \\mapsto {a}}\\}",
+      "negated": "{g} \\ne {f} \\cup \\{\\mbox{{n} \\mapsto {a}}\\}"
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "f": [
+        "f",
+        "g",
+        "h"
+      ],
+      "g": [
+        "g",
+        "h",
+        "f"
+      ]
+    }
+  },
+  "bez1": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bez1.mpl",
+    "short_mpl": "(bez1[N,+,*,i1,a,b])",
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [],
+    "symmetric": true,
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\exists m, n \\in {N}: {a} \\cdot m = {b} \\cdot n \\pm {i1}",
+      "negated": "\\nexists m, n \\in {N}: {a} \\cdot m = {b} \\cdot n \\pm {i1}"
+    },
+    "preferred_names": {
+      "i1": [
+        "d",
+        "c",
+        "k"
+      ],
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "b": [
+        "b",
+        "c",
+        "d",
+        "e",
+        "a"
+      ]
+    }
+  },
+  "bezEq": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bezEq.mpl",
+    "short_mpl": "(bezEq[N,+,*,i1,a,x,b,y])",
+    "input_args": [
+      "a",
+      "x",
+      "b",
+      "y"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{a} \\cdot {x} = {b} \\cdot {y} + {i1}",
+      "negated": "{a} \\cdot {x} \\ne {b} \\cdot {y} + {i1}"
+    },
+    "preferred_names": {
+      "i1": [
+        "c",
+        "n",
+        "k"
+      ],
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "x": [
+        "x",
+        "y",
+        "z",
+        "t",
+        "u"
+      ],
+      "b": [
+        "b",
+        "c",
+        "d",
+        "e",
+        "a"
+      ],
+      "y": [
+        "y",
+        "z",
+        "t",
+        "u",
+        "x"
+      ]
+    }
+  },
+  "constSeq": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "constSeq.mpl",
+    "short_mpl": "(constSeq[N,+,seq,n_start,n,I,c])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{I} = \\mbox{[{n_start}, {n}]} \\land {seq}: {I} \\to {N} \\land {seq} \\equiv {c}"
+    },
+    "preferred_names": {
+      "seq": [
+        "f",
+        "g",
+        "h"
+      ],
+      "n_start": [
+        "n",
+        "m",
+        "k"
+      ],
+      "n": [
+        "m",
+        "k",
+        "n"
+      ],
+      "I": [
+        "I",
+        "J",
+        "K"
+      ],
+      "c": [
+        "c",
+        "d",
+        "e"
+      ]
+    }
+  },
+  "coprime": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "coprime.mpl",
+    "short_mpl": "(coprime[N,i0,s,*,a,b])",
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [],
+    "symmetric": true,
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\gcd({a}, {b}) = 1",
+      "negated": "\\gcd({a}, {b}) \\ne 1"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "b": [
+        "b",
+        "c",
+        "d",
+        "e",
+        "a"
+      ]
+    }
+  },
+  "divisorSet": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "divisorSet.mpl",
+    "short_mpl": "(divisorSet[N,+,*,i2,k,D])",
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "D"
+    ],
+    "notation": {
+      "reads": "{D} = \\mbox{\\{d \\in {N} :} \\mbox{{i2} \\le d \\le {k},} \\mbox{d \\mid {k}\\}}",
+      "negated": "{D} \\ne \\mbox{\\{d \\in {N} :} \\mbox{{i2} \\le d \\le {k},} \\mbox{d \\mid {k}\\}}"
+    },
+    "preferred_names": {
+      "k": [
+        "k",
+        "m",
+        "n"
+      ],
+      "D": [
+        "D",
+        "E",
+        "A"
+      ]
+    }
+  },
+  "empty": {
+    "arity": 1,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "empty.mpl",
+    "short_mpl": "(empty[X])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{X} = \\emptyset",
+      "negated": "{X} \\ne \\emptyset"
+    },
+    "preferred_names": {
+      "X": [
+        "X",
+        "Y",
+        "Z"
+      ]
+    }
+  },
+  "EnumerationRelationSet1": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "EnumerationRelationSet1.mpl",
+    "short_mpl": "(EnumerationRelationSet1[a,b,X])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "X"
+    ],
+    "notation": {
+      "reads": "{X} = \\{\\mbox{{a} \\mapsto {b}}\\}",
+      "negated": "{X} \\ne \\{\\mbox{{a} \\mapsto {b}}\\}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "b": [
+        "b",
+        "c",
+        "d",
+        "e",
+        "a"
+      ],
+      "X": [
+        "f",
+        "g",
+        "h"
+      ]
+    }
+  },
+  "EnumerationSet1": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "EnumerationSet1.mpl",
+    "short_mpl": "(EnumerationSet1[a,M])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "M"
+    ],
+    "notation": {
+      "reads": "{M} = \\mbox{\\{{a}\\}}",
+      "negated": "{M} \\ne \\mbox{\\{{a}\\}}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "M": [
+        "M",
+        "L",
+        "K"
+      ]
+    }
+  },
+  "EnumerationSet2": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "EnumerationSet2.mpl",
+    "short_mpl": "(EnumerationSet2[a,b,M])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{M} = \\mbox{\\{{a}, {b}\\}}",
+      "negated": "{M} \\ne \\mbox{\\{{a}, {b}\\}}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "b": [
+        "b",
+        "c",
+        "d",
+        "e",
+        "a"
+      ],
+      "M": [
+        "M",
+        "L",
+        "K"
+      ]
+    }
+  },
+  "EnumerationSet3": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "EnumerationSet3.mpl",
+    "short_mpl": "(EnumerationSet3[a,b,c,M])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{M} = \\mbox{\\{{a}, {b}, {c}\\}}",
+      "negated": "{M} \\ne \\mbox{\\{{a}, {b}, {c}\\}}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "b": [
+        "b",
+        "c",
+        "d",
+        "e",
+        "a"
+      ],
+      "c": [
+        "c",
+        "d",
+        "e",
+        "a",
+        "b"
+      ],
+      "M": [
+        "M",
+        "L",
+        "K"
+      ]
+    }
+  },
+  "EnumerationSet5": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "EnumerationSet5.mpl",
+    "short_mpl": "(EnumerationSet5[a,b,c,d,e,M])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{M} = \\mbox{\\{{a}, {b}, {c}, {d}, {e}\\}}",
+      "negated": "{M} \\ne \\mbox{\\{{a}, {b}, {c}, {d}, {e}\\}}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "b": [
+        "b",
+        "c",
+        "d",
+        "e",
+        "a"
+      ],
+      "c": [
+        "c",
+        "d",
+        "e",
+        "a",
+        "b"
+      ],
+      "d": [
+        "d",
+        "e",
+        "a",
+        "b",
+        "c"
+      ],
+      "e": [
+        "e",
+        "a",
+        "b",
+        "c",
+        "d"
+      ],
+      "M": [
+        "M",
+        "L",
+        "K"
+      ]
+    }
+  },
+  "fold": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "P(x(1)(1))",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "fold.mpl",
+    "short_mpl": "(fold[N,s,+,op,f,n,m,p])",
+    "input_args": [
+      "m"
+    ],
+    "output_args": [
+      "p"
+    ],
+    "uniquely_definable": [
+      "p"
+    ],
+    "notation": {
+      "by": "op",
+      "cases": {
+        "+": {
+          "reads": "\\sum_{i={n}}^{{m}} {f}(i) = {p}",
+          "negated": "\\sum_{i={n}}^{{m}} {f}(i) \\ne {p}"
+        },
+        "*": {
+          "reads": "\\prod_{i={n}}^{{m}} {f}(i) = {p}",
+          "negated": "\\prod_{i={n}}^{{m}} {f}(i) \\ne {p}"
+        }
+      },
+      "otherwise": {
+        "reads": "\\mathrm{fold}({N}, {s}, {+}, {op}, {f}, {n}, {m}) = {p}",
+        "negated": "\\mathrm{fold}({N}, {s}, {+}, {op}, {f}, {n}, {m}) \\ne {p}"
+      }
+    },
+    "preferred_names": {
+      "f": [
+        "f",
+        "g",
+        "h"
+      ],
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "m": [
+        "m",
+        "n",
+        "k"
+      ],
+      "p": [
+        "p",
+        "q",
+        "r"
+      ]
+    }
+  },
+  "fXY": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(1))",
+        true
+      ],
+      "2": [
+        "P(1)",
+        true
+      ],
+      "3": [
+        "P(1)",
+        false
+      ]
+    },
+    "full_mpl": "fXY.mpl",
+    "short_mpl": "(fXY[f,X,Y])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{f}: {X} \\to {Y}"
+    },
+    "preferred_names": {
+      "f": [
+        "f",
+        "g",
+        "h"
+      ],
+      "X": [
+        "X",
+        "Y",
+        "Z"
+      ],
+      "Y": [
+        "Y",
+        "Z",
+        "X"
+      ]
+    }
+  },
+  "fXYZ": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(1)",
+        false
+      ],
+      "3": [
+        "P(1)",
+        false
+      ],
+      "4": [
+        "P(1)",
+        false
+      ]
+    },
+    "full_mpl": "fXYZ.mpl",
+    "short_mpl": "(fXYZ[f,X,Y,Z])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{f}: {X} \\times {Y} \\to {Z}"
+    },
+    "preferred_names": {
+      "f": [
+        "F",
+        "G",
+        "H"
+      ],
+      "X": [
+        "X",
+        "Y",
+        "Z"
+      ],
+      "Y": [
+        "Y",
+        "Z",
+        "X"
+      ],
+      "Z": [
+        "Z",
+        "X",
+        "Y"
+      ]
+    }
+  },
+  "gcd": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "gcd.mpl",
+    "short_mpl": "(gcd[N,+,*,a,b,g])",
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "g"
+    ],
+    "uniquely_definable": [
+      "g"
+    ],
+    "notation": {
+      "reads": "\\gcd({a}, {b}) = {g}",
+      "negated": "\\gcd({a}, {b}) \\ne {g}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c"
+      ],
+      "b": [
+        "b",
+        "c",
+        "a"
+      ],
+      "g": [
+        "d",
+        "e",
+        "c"
+      ]
+    }
+  },
+  "hasMinimum": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "hasMinimum.mpl",
+    "short_mpl": "(hasMinimum[N,+,M])",
+    "input_args": [
+      "M"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{M} \\text{ has a minimum}",
+      "negated": "{M} \\text{ has no minimum}"
+    },
+    "preferred_names": {
+      "M": [
+        "M",
+        "L",
+        "K"
+      ]
+    }
+  },
+  "hasPrimeFactorization": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "hasPrimeFactorization.mpl",
+    "short_mpl": "(hasPrimeFactorization[N,s,+,*,i0,i1,i2,n])",
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\exists \\text{ primes } p_0 \\ge p_1 \\ge \\ldots \\ge p_k: {n} = \\prod_{i=0}^{k} p_i",
+      "negated": "\\nexists \\text{ primes } p_0 \\ge p_1 \\ge \\ldots \\ge p_k: {n} = \\prod_{i=0}^{k} p_i"
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ]
+    }
+  },
+  "identity": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ]
+    },
+    "full_mpl": "identity.mpl",
+    "short_mpl": "(identity[X,id])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "id"
+    ],
+    "notation": {
+      "reads": "{id} \\text{ is the identity on } {X}",
+      "negated": "{id} \\text{ is not the identity on } {X}"
+    },
+    "preferred_names": {
+      "X": [
+        "X",
+        "Y",
+        "Z"
+      ],
+      "id": [
+        "f",
+        "g",
+        "h"
+      ]
+    }
+  },
+  "infiniteSequence": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(1))",
+        false
+      ],
+      "2": [
+        "P(1)",
+        false
+      ]
+    },
+    "full_mpl": "infiniteSequence.mpl",
+    "short_mpl": "(infiniteSequence[f,N])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{f}: {N} \\to {N}"
+    },
+    "preferred_names": {
+      "f": [
+        "f",
+        "g",
+        "h"
+      ]
+    }
+  },
+  "inSequence": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "inSequence.mpl",
+    "short_mpl": "(inSequence[N,p,P])",
+    "input_args": [
+      "p"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{p} \\text{ is a value of } {P}",
+      "negated": "{p} \\text{ is not a value of } {P}"
+    },
+    "preferred_names": {
+      "p": [
+        "p",
+        "q",
+        "r"
+      ],
+      "P": [
+        "P",
+        "Q",
+        "R"
+      ]
+    }
+  },
+  "interval": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "interval.mpl",
+    "short_mpl": "(interval[N,+,n,m,M])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "M"
+    ],
+    "notation": {
+      "reads": "{M} = \\mbox{[{n}, {m}]}",
+      "negated": "{M} \\ne \\mbox{[{n}, {m}]}"
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "m": [
+        "m",
+        "k",
+        "n"
+      ],
+      "M": [
+        "M",
+        "L",
+        "K"
+      ]
+    }
+  },
+  "limitSequence": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "limitSequence.mpl",
+    "short_mpl": "(limitSequence[N,+,n,f,g])",
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "g"
+    ],
+    "notation": {
+      "reads": "{g} = {f}|_{\\le {n}}",
+      "negated": "{g} \\ne {f}|_{\\le {n}}"
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "f": [
+        "f",
+        "g",
+        "h"
+      ],
+      "g": [
+        "g",
+        "h",
+        "f"
+      ]
+    }
+  },
+  "limitSet": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "limitSet.mpl",
+    "short_mpl": "(limitSet[N,+,M,n,L])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "L"
+    ],
+    "notation": {
+      "reads": "{L} = {M} \\cap \\mbox{[0, {n}]}",
+      "negated": "{L} \\ne {M} \\cap \\mbox{[0, {n}]}"
+    },
+    "preferred_names": {
+      "M": [
+        "M",
+        "L",
+        "K"
+      ],
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "L": [
+        "L",
+        "K",
+        "M"
+      ]
+    }
+  },
+  "minimum": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "minimum.mpl",
+    "short_mpl": "(minimum[N,+,M,m])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [
+      "m"
+    ],
+    "notation": {
+      "reads": "{m} = \\min {M}",
+      "negated": "{m} \\ne \\min {M}"
+    },
+    "preferred_names": {
+      "M": [
+        "M",
+        "L",
+        "K"
+      ],
+      "m": [
+        "m",
+        "n",
+        "k"
+      ]
+    }
+  },
+  "NaturalNumbers": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ]
+    },
+    "full_mpl": "NaturalNumbers.mpl",
+    "short_mpl": "(NaturalNumbers[N,i0,s,+,*])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\text{Peano axioms} ({N}, {i0}, {s}, {+}, {*})"
+    }
+  },
+  "nonInterval": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "nonInterval.mpl",
+    "short_mpl": "(nonInterval[N,s,+,ni,n,I,sn,ssn])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{I} = {ni} \\cap \\mbox{[0, {n}]} \\land {s}({n}) = {sn} \\notin {ni} \\land {s}({sn}) = {ssn} \\in {ni}"
+    },
+    "preferred_names": {
+      "ni": [
+        "A",
+        "B",
+        "C"
+      ],
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "I": [
+        "I",
+        "J",
+        "K"
+      ],
+      "sn": [
+        "m",
+        "k",
+        "n"
+      ],
+      "ssn": [
+        "k",
+        "n",
+        "m"
+      ]
+    }
+  },
+  "nonSequence": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(1))",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        false
+      ],
+      "9": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "nonSequence.mpl",
+    "short_mpl": "(nonSequence[N,s,+,ns,n,seq,z0,z1,sn])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{seq} = {ns}|_{\\le {n}} \\land {s}({n}) = {sn} \\land {ns}({sn}) = {z0}, {ns}({sn}) = {z1}"
+    },
+    "preferred_names": {
+      "ns": [
+        "f",
+        "g",
+        "h"
+      ],
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "seq": [
+        "g",
+        "h",
+        "f"
+      ],
+      "z0": [
+        "a",
+        "b",
+        "c"
+      ],
+      "z1": [
+        "b",
+        "c",
+        "a"
+      ],
+      "sn": [
+        "m",
+        "k",
+        "n"
+      ]
+    }
+  },
+  "nontrivialFactor": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "nontrivialFactor.mpl",
+    "short_mpl": "(nontrivialFactor[N,+,*,i2,n,a])",
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "a"
+    ],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{a} \\text{ is a nontrivial factor of } {n}",
+      "negated": "{a} \\text{ is not a nontrivial factor of } {n}"
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "a": [
+        "a",
+        "b",
+        "c"
+      ]
+    }
+  },
+  "ordered": {
+    "arity": 3,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "ordered.mpl",
+    "short_mpl": "(ordered[N,+,P])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{P} \\text{ is } \\mbox{\\text{non-increasing}}",
+      "negated": "{P} \\text{ is not } \\mbox{\\text{non-increasing}}"
+    },
+    "preferred_names": {
+      "P": [
+        "P",
+        "Q",
+        "R"
+      ]
+    }
+  },
+  "preorder": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "preorder.mpl",
+    "short_mpl": "(preorder[N,+,n,m])",
+    "input_args": [
+      "n",
+      "m"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": [],
+    "notation": {
+      "by": "+",
+      "cases": {
+        "+": {
+          "reads": "{n} \\le {m}",
+          "negated": "{n} \\nleq {m}"
+        },
+        "*": {
+          "reads": "{n} \\mid {m}",
+          "negated": "{n} \\nmid {m}"
+        }
+      }
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "m": [
+        "m",
+        "k",
+        "n"
+      ]
+    }
+  },
+  "prime": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "prime.mpl",
+    "short_mpl": "(prime[N,+,*,i1,i2,p])",
+    "input_args": [
+      "p"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{p} \\text{ is prime}",
+      "negated": "{p} \\text{ is not prime}"
+    },
+    "preferred_names": {
+      "p": [
+        "p",
+        "q",
+        "r"
+      ]
+    }
+  },
+  "primeFactorSeq": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "primeFactorSeq.mpl",
+    "short_mpl": "(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])",
+    "input_args": [
+      "k",
+      "P"
+    ],
+    "output_args": [
+      "n"
+    ],
+    "uniquely_definable": [
+      "P",
+      "n"
+    ],
+    "notation": {
+      "reads": "{n} = \\prod_{i=0}^{{k}} {P}(i) \\\\ \\text{with primes } {P}(0) \\ge {P}(1) \\ge \\ldots \\ge {P}({k})"
+    },
+    "preferred_names": {
+      "k": [
+        "k",
+        "m",
+        "n"
+      ],
+      "P": [
+        "P",
+        "Q",
+        "R"
+      ],
+      "n": [
+        "n",
+        "m",
+        "k"
+      ]
+    }
+  },
+  "primeseq": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "primeseq.mpl",
+    "short_mpl": "(primeseq[N,+,*,i1,i2,P])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\text{all values of } {P} \\text{ are prime}",
+      "negated": "\\text{not all values of } {P} \\text{ are prime}"
+    },
+    "preferred_names": {
+      "P": [
+        "P",
+        "Q",
+        "R"
+      ]
+    }
+  },
+  "quotient": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "quotient.mpl",
+    "short_mpl": "(quotient[N,+,*,a,d,q])",
+    "input_args": [
+      "a",
+      "d"
+    ],
+    "output_args": [
+      "q"
+    ],
+    "uniquely_definable": [
+      "q"
+    ],
+    "notation": {
+      "reads": "{a} \\operatorname{div} {d} = {q}",
+      "negated": "{a} \\operatorname{div} {d} \\ne {q}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c"
+      ],
+      "d": [
+        "d",
+        "e",
+        "b"
+      ],
+      "q": [
+        "q",
+        "r",
+        "c"
+      ]
+    }
+  },
+  "remainder": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "remainder.mpl",
+    "short_mpl": "(remainder[N,+,*,a,d,r])",
+    "input_args": [
+      "a",
+      "d"
+    ],
+    "output_args": [
+      "r"
+    ],
+    "uniquely_definable": [
+      "r"
+    ],
+    "notation": {
+      "reads": "{a} \\bmod {d} = {r}",
+      "negated": "{a} \\bmod {d} \\ne {r}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c"
+      ],
+      "d": [
+        "d",
+        "e",
+        "b"
+      ],
+      "r": [
+        "r",
+        "q",
+        "c"
+      ]
+    }
+  },
+  "residual": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ]
+    },
+    "full_mpl": "residual.mpl",
+    "short_mpl": "(residual[n,m,p,+])",
+    "input_args": [
+      "n",
+      "m"
+    ],
+    "output_args": [
+      "p"
+    ],
+    "uniquely_definable": [
+      "p"
+    ],
+    "notation": {
+      "reads": "{p} {+} {m} = {n}",
+      "negated": "{p} {+} {m} \\ne {n}"
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "m": [
+        "m",
+        "k",
+        "n"
+      ],
+      "p": [
+        "p",
+        "q",
+        "r"
+      ]
+    }
+  },
+  "sequence": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "sequence.mpl",
+    "short_mpl": "(sequence[N,+,n,m,seq])",
+    "input_args": [
+      "m"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{seq}: \\mbox{[{n}, {m}]} \\to {N}"
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "m": [
+        "m",
+        "k",
+        "n"
+      ],
+      "seq": [
+        "f",
+        "g",
+        "h"
+      ]
+    }
+  },
+  "split": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "P(x(1)(1))",
+        true
+      ],
+      "6": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "split.mpl",
+    "short_mpl": "(split[N,+,n,m,f,g])",
+    "input_args": [
+      "m"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "g"
+    ],
+    "notation": {
+      "reads": "{g} = {f}|_{[{n}, {m})}",
+      "negated": "{g} \\ne {f}|_{[{n}, {m})}"
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "m": [
+        "m",
+        "k",
+        "n"
+      ],
+      "f": [
+        "f",
+        "g",
+        "h"
+      ],
+      "g": [
+        "g",
+        "h",
+        "f"
+      ]
+    }
+  },
+  "strictOrder": {
+    "arity": 4,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "strictOrder.mpl",
+    "short_mpl": "(strictOrder[N,+,n,m])",
+    "input_args": [
+      "n",
+      "m"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": [],
+    "notation": {
+      "by": "+",
+      "cases": {
+        "+": {
+          "reads": "{n} < {m}",
+          "negated": "{n} \\nless {m}"
+        },
+        "*": {
+          "reads": "{n} \\mid {m} \\land {n} \\ne {m}"
+        }
+      }
+    },
+    "preferred_names": {
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "m": [
+        "m",
+        "k",
+        "n"
+      ]
+    }
+  },
+  "subset": {
+    "arity": 2,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "P(1)",
+        true
+      ]
+    },
+    "full_mpl": "subset.mpl",
+    "short_mpl": "(subset[X,Y])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{X} \\subseteq {Y}",
+      "negated": "{X} \\nsubseteq {Y}"
+    },
+    "preferred_names": {
+      "X": [
+        "X",
+        "Y",
+        "Z"
+      ],
+      "Y": [
+        "Y",
+        "Z",
+        "X"
+      ]
+    }
+  },
+  "linSol": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "linSol.mpl",
+    "short_mpl": "(linSol[N,+,*,c,a,b])",
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [],
+    "symmetric": false,
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\exists x, y \\in {N}: {a} \\cdot x = {b} \\cdot y + {c}",
+      "negated": "\\nexists x, y \\in {N}: {a} \\cdot x = {b} \\cdot y + {c}"
+    },
+    "preferred_names": {
+      "c": [
+        "c",
+        "n",
+        "k"
+      ],
+      "a": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "b": [
+        "b",
+        "c",
+        "d",
+        "e",
+        "a"
+      ]
+    }
+  },
+  "lcm": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "lcm.mpl",
+    "short_mpl": "(lcm[N,+,*,i1,a,b,m])",
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "m"
+    ],
+    "uniquely_definable": [
+      "m"
+    ],
+    "notation": {
+      "reads": "\\operatorname{lcm}({a}, {b}) = {m}",
+      "negated": "\\operatorname{lcm}({a}, {b}) \\ne {m}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c"
+      ],
+      "b": [
+        "b",
+        "c",
+        "a"
+      ],
+      "m": [
+        "m",
+        "n",
+        "k"
+      ]
+    }
+  },
+  "cd": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "cd.mpl",
+    "short_mpl": "(cd[N,*,g,a,b])",
+    "input_args": [
+      "g",
+      "a",
+      "b"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{g} \\mid {a} \\land {g} \\mid {b}",
+      "negated": "{g} \\nmid {a} \\lor {g} \\nmid {b}"
+    },
+    "preferred_names": {
+      "g": [
+        "d",
+        "e",
+        "c"
+      ],
+      "a": [
+        "a",
+        "b",
+        "c"
+      ],
+      "b": [
+        "b",
+        "c",
+        "a"
+      ]
+    }
+  },
+  "bezCd": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bezCd.mpl",
+    "short_mpl": "(bezCd[N,+,*,g,a,b])",
+    "input_args": [
+      "g",
+      "a",
+      "b"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{g} \\mid {a}, {g} \\mid {b}, {a} \\cdot m = {b} \\cdot n \\pm {g}",
+      "negated": "\\neg({g} \\mid {a}, {g} \\mid {b}, {a} \\cdot m = {b} \\cdot n \\pm {g})"
+    },
+    "preferred_names": {
+      "g": [
+        "d",
+        "e",
+        "c"
+      ],
+      "a": [
+        "a",
+        "b",
+        "c"
+      ],
+      "b": [
+        "b",
+        "c",
+        "a"
+      ]
+    }
+  },
+  "bezGcd": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "bezGcd.mpl",
+    "short_mpl": "(bezGcd[N,+,*,a,b])",
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [],
+    "symmetric": true,
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\exists g: g \\mid {a}, g \\mid {b}, {a} \\cdot m = {b} \\cdot n \\pm g",
+      "negated": "\\nexists g: g \\mid {a}, g \\mid {b}, {a} \\cdot m = {b} \\cdot n \\pm g"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c"
+      ],
+      "b": [
+        "b",
+        "c",
+        "a"
+      ]
+    }
+  },
+  "xorGate": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "xorGate.mpl",
+    "short_mpl": "(xorGate[i0,i1,a,b,c])",
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "c"
+    ],
+    "uniquely_definable": [
+      "c"
+    ],
+    "notation": {
+      "reads": "{c} = {a} \\operatorname{xor} {b}",
+      "negated": "{c} \\ne {a} \\operatorname{xor} {b}"
+    },
+    "preferred_names": {
+      "a": [
+        "a"
+      ],
+      "b": [
+        "b"
+      ],
+      "c": [
+        "c"
+      ]
+    }
+  },
+  "andGate": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "andGate.mpl",
+    "short_mpl": "(andGate[i0,i1,a,b,c])",
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "c"
+    ],
+    "uniquely_definable": [
+      "c"
+    ],
+    "notation": {
+      "reads": "{c} = {a} \\operatorname{and} {b}",
+      "negated": "{c} \\ne {a} \\operatorname{and} {b}"
+    },
+    "preferred_names": {
+      "a": [
+        "a"
+      ],
+      "b": [
+        "b"
+      ],
+      "c": [
+        "c"
+      ]
+    }
+  },
+  "orGate": {
+    "arity": 5,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "orGate.mpl",
+    "short_mpl": "(orGate[i0,i1,a,b,c])",
+    "input_args": [
+      "a",
+      "b"
+    ],
+    "output_args": [
+      "c"
+    ],
+    "uniquely_definable": [
+      "c"
+    ],
+    "notation": {
+      "reads": "{c} = {a} \\operatorname{or} {b}",
+      "negated": "{c} \\ne {a} \\operatorname{or} {b}"
+    },
+    "preferred_names": {
+      "a": [
+        "a"
+      ],
+      "b": [
+        "b"
+      ],
+      "c": [
+        "c"
+      ]
+    }
+  },
+  "fullAdder": {
+    "arity": 7,
+    "definition_sets": {
+      "1": [
+        "(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "fullAdder.mpl",
+    "short_mpl": "(fullAdder[i0,i1,a,b,c,x,y])",
+    "input_args": [
+      "a",
+      "b",
+      "c"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "x",
+      "y"
+    ],
+    "notation": {
+      "reads": "\\operatorname{FA}({a}, {b}, {c}) = ({x}, {y})",
+      "negated": "\\operatorname{FA}({a}, {b}, {c}) \\ne ({x}, {y})"
+    },
+    "preferred_names": {
+      "a": [
+        "a"
+      ],
+      "b": [
+        "b"
+      ],
+      "c": [
+        "c"
+      ],
+      "x": [
+        "x"
+      ],
+      "y": [
+        "y"
+      ]
+    }
+  },
+  "mac": {
+    "arity": 6,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "mac.mpl",
+    "short_mpl": "(mac[+,*,p,d,w,e])",
+    "input_args": [
+      "p",
+      "d",
+      "w"
+    ],
+    "output_args": [
+      "e"
+    ],
+    "uniquely_definable": [
+      "e"
+    ],
+    "notation": {
+      "reads": "{p} + {d} \\cdot {w} = {e}",
+      "negated": "{p} + {d} \\cdot {w} \\ne {e}"
+    },
+    "preferred_names": {
+      "p": [
+        "p"
+      ],
+      "d": [
+        "d"
+      ],
+      "w": [
+        "u"
+      ],
+      "e": [
+        "e"
+      ]
+    }
+  },
+  "adderEq": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "2": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "3": [
+        "(1)",
+        true
+      ],
+      "4": [
+        "(1)",
+        true
+      ],
+      "5": [
+        "(1)",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "adderEq.mpl",
+    "short_mpl": "(adderEq[+,*,a,b,c,x,y,w])",
+    "input_args": [
+      "a",
+      "b",
+      "c",
+      "x",
+      "y",
+      "w"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{a} + {b} + {c} = {x} + {y} \\cdot {w}",
+      "negated": "{a} + {b} + {c} \\ne {x} + {y} \\cdot {w}"
+    },
+    "preferred_names": {
+      "a": [
+        "a"
+      ],
+      "b": [
+        "b"
+      ],
+      "c": [
+        "c"
+      ],
+      "x": [
+        "x"
+      ],
+      "y": [
+        "y"
+      ],
+      "w": [
+        "u"
+      ]
+    }
+  },
+  "placeVal": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "placeVal.mpl",
+    "short_mpl": "(placeVal[N,s,+,*,i0,n,W,A,v])",
+    "input_args": [
+      "n"
+    ],
+    "output_args": [
+      "v"
+    ],
+    "uniquely_definable": [
+      "v"
+    ],
+    "notation": {
+      "reads": "\\sum_{i=0}^{{n}} {A}(i) \\cdot {W}(i) = {v}",
+      "negated": "\\sum_{i=0}^{{n}} {A}(i) \\cdot {W}(i) \\ne {v}"
+    },
+    "preferred_names": {
+      "W": [
+        "U"
+      ],
+      "A": [
+        "P",
+        "Q",
+        "S"
+      ]
+    }
+  },
+  "pow2Seq": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        false
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "pow2Seq.mpl",
+    "short_mpl": "(pow2Seq[N,s,+,*,i0,i1,i2,n,W])",
+    "input_args": [
+      "n"
+    ],
+    "output_args": [],
+    "uniquely_definable": [
+      "W"
+    ],
+    "notation": {
+      "reads": "{W}(i) = 2^{i} \\text{ for } \\mbox{0 \\le i \\le {n}}",
+      "negated": "\\text{not } {W}(i) = 2^{i} \\text{ for } \\mbox{0 \\le i \\le {n}}"
+    },
+    "preferred_names": {
+      "W": [
+        "U"
+      ]
+    }
+  },
+  "rippleCarry": {
+    "arity": 10,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "rippleCarry.mpl",
+    "short_mpl": "(rippleCarry[N,s,+,i0,i1,n,A,B,C,S])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "{A} + {B} \\to ({S}, {C}) \\text{ is a ripple-carry adder on } \\mbox{[0, {n}]}",
+      "negated": "{A} + {B} \\to ({S}, {C}) \\text{ is not a ripple-carry adder on } \\mbox{[0, {n}]}"
+    },
+    "preferred_names": {
+      "A": [
+        "P"
+      ],
+      "B": [
+        "Q"
+      ],
+      "C": [
+        "R"
+      ],
+      "S": [
+        "S"
+      ]
+    }
+  },
+  "adderSpec": {
+    "arity": 11,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "P(x(1)(1))",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "P(x(1)(1))",
+        true
+      ],
+      "10": [
+        "P(x(1)(1))",
+        true
+      ],
+      "11": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "adderSpec.mpl",
+    "short_mpl": "(adderSpec[N,s,+,*,i0,k,W,A,B,C,S])",
+    "input_args": [
+      "k"
+    ],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\sum_{i=0}^{{k}} {A}(i) \\cdot {W}(i) + \\sum_{i=0}^{{k}} {B}(i) \\cdot {W}(i) + {C}(0) = \\sum_{i=0}^{{k}} {S}(i) \\cdot {W}(i) + {C}({k}+1) \\cdot {W}({k}+1)",
+      "negated": "\\sum_{i=0}^{{k}} {A}(i) \\cdot {W}(i) + \\sum_{i=0}^{{k}} {B}(i) \\cdot {W}(i) + {C}(0) \\ne \\sum_{i=0}^{{k}} {S}(i) \\cdot {W}(i) + {C}({k}+1) \\cdot {W}({k}+1)"
+    },
+    "preferred_names": {
+      "W": [
+        "U"
+      ],
+      "A": [
+        "P"
+      ],
+      "B": [
+        "Q"
+      ],
+      "C": [
+        "R"
+      ],
+      "S": [
+        "S"
+      ]
+    }
+  },
+  "powSeq": {
+    "arity": 8,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "P(x(1)(1))",
+        false
+      ],
+      "3": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "4": [
+        "(1)",
+        false
+      ],
+      "5": [
+        "(1)",
+        false
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ]
+    },
+    "full_mpl": "powSeq.mpl",
+    "short_mpl": "(powSeq[N,s,+,i0,i1,a,n,P])",
+    "input_args": [
+      "a",
+      "n"
+    ],
+    "output_args": [
+      "P"
+    ],
+    "uniquely_definable": [
+      "P"
+    ],
+    "notation": {
+      "reads": "{P} = (1, {a}, \\ldots, {a}) \\text{ on } \\mbox{[0, {n}]}",
+      "negated": "{P} \\ne (1, {a}, \\ldots, {a}) \\text{ on } \\mbox{[0, {n}]}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c"
+      ],
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "P": [
+        "P",
+        "Q",
+        "R"
+      ]
+    }
+  },
+  "power": {
+    "arity": 9,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        false
+      ],
+      "2": [
+        "(1)",
+        false
+      ],
+      "3": [
+        "P(x(1)(1))",
+        false
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        false
+      ],
+      "6": [
+        "(1)",
+        false
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "(1)",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "power.mpl",
+    "short_mpl": "(power[N,i0,s,+,*,i1,a,n,p])",
+    "input_args": [
+      "a",
+      "n"
+    ],
+    "output_args": [
+      "p"
+    ],
+    "uniquely_definable": [
+      "p"
+    ],
+    "notation": {
+      "reads": "{a}^{{n}} = {p}",
+      "negated": "{a}^{{n}} \\ne {p}"
+    },
+    "preferred_names": {
+      "a": [
+        "a",
+        "b",
+        "c"
+      ],
+      "n": [
+        "n",
+        "m",
+        "k"
+      ],
+      "p": [
+        "p",
+        "q",
+        "r"
+      ]
+    }
+  },
+  "AnchorIncubator11": {
+    "arity": 17,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "(1)",
+        true
+      ],
+      "12": [
+        "(1)",
+        true
+      ],
+      "13": [
+        "(1)",
+        true
+      ],
+      "14": [
+        "(1)",
+        true
+      ],
+      "15": [
+        "(1)",
+        true
+      ],
+      "16": [
+        "(1)",
+        true
+      ],
+      "17": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "AnchorIncubator11.mpl",
+    "short_mpl": "(AnchorIncubator11[N,i0,s,+,*,i1,i2,id,i3,i4,i5,i6,i7,i8,i9,i10,i11])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\text{Incubator11 anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id}, {i3}, {i4}, {i5}, {i6}, {i7}, {i8}, {i9}, {i10}, {i11})"
+    }
+  },
+  "AnchorIncubator15": {
+    "arity": 21,
+    "definition_sets": {
+      "1": [
+        "P(1)",
+        true
+      ],
+      "2": [
+        "(1)",
+        true
+      ],
+      "3": [
+        "P(x(1)(1))",
+        true
+      ],
+      "4": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "5": [
+        "P(x(1)(x(1)(1)))",
+        true
+      ],
+      "6": [
+        "(1)",
+        true
+      ],
+      "7": [
+        "(1)",
+        true
+      ],
+      "8": [
+        "P(x(1)(1))",
+        true
+      ],
+      "9": [
+        "(1)",
+        true
+      ],
+      "10": [
+        "(1)",
+        true
+      ],
+      "11": [
+        "(1)",
+        true
+      ],
+      "12": [
+        "(1)",
+        true
+      ],
+      "13": [
+        "(1)",
+        true
+      ],
+      "14": [
+        "(1)",
+        true
+      ],
+      "15": [
+        "(1)",
+        true
+      ],
+      "16": [
+        "(1)",
+        true
+      ],
+      "17": [
+        "(1)",
+        true
+      ],
+      "18": [
+        "(1)",
+        true
+      ],
+      "19": [
+        "(1)",
+        true
+      ],
+      "20": [
+        "(1)",
+        true
+      ],
+      "21": [
+        "(1)",
+        true
+      ]
+    },
+    "full_mpl": "AnchorIncubator15.mpl",
+    "short_mpl": "(AnchorIncubator15[N,i0,s,+,*,i1,i2,id,i3,i4,i5,i6,i7,i8,i9,i10,i11,i12,i13,i14,i15])",
+    "input_args": [],
+    "output_args": [],
+    "uniquely_definable": [],
+    "notation": {
+      "reads": "\\text{Incubator15 anchor} ({N}, {i0}, {s}, {+}, {*}, {i1}, {i2}, {id}, {i3}, {i4}, {i5}, {i6}, {i7}, {i8}, {i9}, {i10}, {i11}, {i12}, {i13}, {i14}, {i15})"
+    }
+  }
+}

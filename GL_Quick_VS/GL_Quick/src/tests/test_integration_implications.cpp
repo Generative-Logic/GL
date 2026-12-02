@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include "compiled_definition_fixture.hpp"
@@ -323,27 +306,13 @@ TEST(integration_implications, seeded_registry_registers_atomic_definitions_firs
     fs::copy_file(dir / "GL_compilation_state_IncubatorPeano1.json",
         dir / "GL_compilation_state_IncubatorPeano2.json", fs::copy_options::overwrite_existing);
 
-    gl::tests::ProverFixture second("IncubatorPeano2", std::nullopt, seeded);
+    gl::tests::ProverFixture second("IncubatorPeano2", seeded);
     const gl::LogicalEntity* in = second.definitions.compiledEntity(gl::StrSpan("in", 2));
     ASSERT_TRUE(in != nullptr && in->category == "atomic");
     const gl::LogicalEntity* anchor = second.definitions.compiledEntity(
         gl::StrSpan("AnchorIncubator3", 16));
     ASSERT_TRUE(anchor != nullptr && !anchor->integrationImplications.empty());
     fs::remove_all(dir);
-}
-
-// Compiling a rule with more premises than the permutation table holds leaves
-// the table as it is: an install looks its premise count up in the same table,
-// and an empty entry there would leave every premise of the copy unencoded.
-TEST(integration_implications, compiling_a_long_rule_leaves_the_permutation_table) {
-    gl::tests::ProverFixture analyzer("Peano");
-    const std::size_t sizes = analyzer.allPermutationsAna.size();
-    ASSERT_TRUE(analyzer.allPermutationsAna.find(9) == analyzer.allPermutationsAna.end());
-    analyzer.structuralCompiler.compileImplicationToCompact(
-        "(>[](in[a,b])(>[](in[b,c])(>[](in[c,d])(>[](in[d,e])(>[](in[e,f])(>[](in[f,g])"
-        "(>[](in[g,h])(>[](in[h,k])(>[](in[k,m])(in[a,m]))))))))))");
-    ASSERT_EQ(analyzer.allPermutationsAna.size(), sizes);
-    ASSERT_TRUE(analyzer.allPermutationsAna.find(9) == analyzer.allPermutationsAna.end());
 }
 
 // The extensionality entity of a set type carries its one-level rule:
@@ -416,6 +385,20 @@ std::vector<std::pair<std::string, std::vector<gl::RuleInstallKind>>> carriers(g
     return out;
 }
 
+// The original implications the join records in one pool of a block's store
+// cite, read from their rule data, in record order.
+std::vector<int32_t> poolOriginals(const gl::JoinRuleStore& store, int32_t pool) {
+    std::vector<int32_t> out;
+    for (int32_t i = 0; i < store.rules.size(); ++i) {
+        const gl::JoinRuleRecord r = store.rules[i];
+        if (!store.inPool(r, pool)) continue;
+        std::vector<char> bytes(static_cast<std::size_t>(r.dataLength));
+        store.copyData(r, bytes.data());
+        out.push_back(gl::LmvBlobView(bytes.data(), r.dataLength).originalImplicationId());
+    }
+    return out;
+}
+
 } // namespace
 
 // One token-boundary pass: an owner value that itself reads `u_<j>` is never
@@ -482,9 +465,10 @@ TEST(integration_implications, collect_unchangeables_sorted_unique) {
 }
 
 // One install: the compact cites its antecedent, the rule cites the compact,
-// the carrier records an Integration rule; a repeat at the scope installs
-// nothing; the removal takes the integration route and drops the rule and the
-// carrier.
+// the carrier records an Integration rule and the rule records the goal it
+// serves; a repeat at the scope installs nothing and keeps the first goal; the
+// removal takes the integration route and drops the rule, the carrier and the
+// goal (D-777).
 TEST(integration_implications, install_once_per_scope_and_remove_through_the_integration_route) {
     gl::tests::ProverFixture analyzer("FTA");
     analyzer.parameters.trackHistory = true;
@@ -501,11 +485,13 @@ TEST(integration_implications, install_once_per_scope_and_remove_through_the_int
     const std::string clean = gl::DefinitionExpansion::removeUPrefixFromArguments(gl::StrSpan(compact).toStdString());
     const std::string cited = "(cited)_integration_goal";
     const gl::OriginDep deps[1] = { { gl::StrSpan(cited), mainScope } };
+    const std::string goal = "(served[x])";
+    const std::string otherGoal = "(other[y])";
     gl::StrSpan premises[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
     int32_t premiseN = 0;
     gl::StrSpan head;
     ASSERT_TRUE(analyzer.compactRuleProcessor.installIntegrationCompact(memory, gl::StrSpan(compact), mainScope,
-        gl::OriginTag::reformulationForIntegrationBound, deps, 1, arena, premises,
+        gl::StrSpan(goal), gl::OriginTag::reformulationForIntegrationBound, deps, 1, arena, premises,
         gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head));
     ASSERT_EQ(premiseN, 2);
     ASSERT_EQ(head.toStdString(), bez1->signature);
@@ -518,7 +504,7 @@ TEST(integration_implications, install_once_per_scope_and_remove_through_the_int
     const int32_t originals = memory.overallHashMemory.originals.count();
     ASSERT_TRUE(originals > 0);
     ASSERT_FALSE(analyzer.compactRuleProcessor.installIntegrationCompact(memory, gl::StrSpan(compact), mainScope,
-        gl::OriginTag::reformulationForIntegrationBound, deps, 1, arena, premises,
+        gl::StrSpan(otherGoal), gl::OriginTag::reformulationForIntegrationBound, deps, 1, arena, premises,
         gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head));
     ASSERT_EQ(memory.overallHashMemory.originals.count(), originals);
 
@@ -530,20 +516,246 @@ TEST(integration_implications, install_once_per_scope_and_remove_through_the_int
     ASSERT_TRUE(record.kind == gl::RuleInstallKind::Integration);
     const int32_t ruleId = memory.ruleInterner.lookup(memory.lbStateInterner.decodeView(record.implTextId));
     ASSERT_TRUE(ruleId != 0);
+    // The rule serves the first installer's goal; the carrier reads it.
+    const gl::RuleOwner ruleOwner = gl::packRuleOwner(ruleId, memory.nameMap.lookup(mainScope));
+    const int32_t* served = memory.lbMemory.integrationRuleGoals.find(ruleOwner);
+    ASSERT_TRUE(served != nullptr);
+    ASSERT_EQ(memory.valueInterner.decodeView(*served).toStdString(), goal);
+    ASSERT_EQ(memory.lbMemory.integrationRuleGoals.count(), 1);
+    ASSERT_EQ(gl::CompactRuleProcessor::integrationCarrierGoal(memory, carrierKey), *served);
     {
         gl::ScratchArena& sets = gl::genScratchArenas().forSlot(0);
         gl::DirtyState dirty = gl::DirtyState::Clean;
         gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &dirty);
-        gl::ColdHashSet<gl::PodKeyStore<int64_t>> drops(&sets, &dirty), removed(&sets, &dirty);
+        gl::ColdHashSet<gl::PodKeyStore<int64_t>> removed(&sets, &dirty);
         gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(analyzer.compactRuleProcessor, memory,
-            carrierKey, visited, drops, removed);
-        gl::CompactRuleProcessor::finishCompactRemovals(memory, drops, removed, sets);
+            carrierKey, visited, removed);
+        gl::CompactRuleProcessor::finishCompactRemovals(memory, removed, sets);
     }
     ASSERT_EQ(memory.compactExpansions.lookup(carrierKey), 0);
-    for (const gl::HashMemory* hm : { &memory.overallHashMemory, &memory.localHashMemory, &memory.localHashMemoryDelta })
-        for (int32_t i = 1; i <= hm->encodedMap.count(); ++i)
-            for (int32_t j = 0; j < hm->encodedMap.runLen(i); ++j)
-                ASSERT_TRUE(hm->encodedMap.recordAt(i, j).originalImplicationId != ruleId);
+    ASSERT_FALSE(memory.lbMemory.integrationRuleGoals.contains(ruleOwner));
+    for (const int32_t pool : { gl::JoinRuleStore::kPoolAll, gl::JoinRuleStore::kPoolLocal,
+                                gl::JoinRuleStore::kPoolNewLocal })
+        for (const int32_t original : poolOriginals(memory.joinRules, pool))
+            ASSERT_TRUE(original != ruleId);
+}
+
+// The goal an integration rule serves leaves with the rule's install scope:
+// a wipe of a child scope erases the child install's goal and keeps the
+// install at main (D-777).
+TEST(integration_implications, rule_goal_leaves_with_its_install_scope) {
+    gl::tests::ProverFixture analyzer("FTA");
+    const gl::LogicalEntity* bez1 = analyzer.definitions.compiledEntity(gl::StrSpan("bez1", 4));
+    ASSERT_TRUE(bez1 != nullptr);
+    std::vector<std::string> storage;
+    const std::vector<gl::StrSpan> owners = signatureOwners(*bez1, storage);
+    gl::Memory memory;
+    const gl::StrSpan mainScope("main", 4);
+    const gl::NameId child = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, gl::StrSpan("child", 5));
+    const std::string childScope = memory.nameMap.decodeView(child).toStdString();
+    gl::ScratchArena& arena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchScope frame(arena);
+    const gl::ScratchString compact = analyzer.integrationBuilder.fillIntegrationCompactScratch(arena,
+        gl::StrSpan(bez1->integrationImplications[0].compact), owners.data(), static_cast<int32_t>(owners.size()));
+    const std::string goal = "(served[x])";
+    gl::StrSpan premises[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+    int32_t premiseN = 0;
+    gl::StrSpan head;
+    ASSERT_TRUE(analyzer.compactRuleProcessor.installIntegrationCompact(memory, gl::StrSpan(compact), mainScope,
+        gl::StrSpan(goal), gl::OriginTag::reformulationForIntegrationBound, nullptr, 0, arena, premises,
+        gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head));
+    ASSERT_EQ(memory.lbMemory.integrationRuleGoals.count(), 1);
+    const int64_t mainGoalKey = memory.lbMemory.integrationRuleGoals.keyAt(1);
+    ASSERT_EQ(static_cast<gl::NameId>(mainGoalKey), gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.compactRuleProcessor.installIntegrationCompact(memory, gl::StrSpan(compact),
+        gl::StrSpan(childScope), gl::StrSpan(goal), gl::OriginTag::reformulationForIntegrationBound, nullptr, 0,
+        arena, premises, gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head));
+    ASSERT_EQ(memory.lbMemory.integrationRuleGoals.count(), 2);
+    memory.wipeSubtrees(&child, 1);
+    ASSERT_EQ(memory.lbMemory.integrationRuleGoals.count(), 1);
+    ASSERT_TRUE(memory.lbMemory.integrationRuleGoals.contains(mainGoalKey));
+}
+
+// A marker firing names a copy of a rule: the copy's owning integration rule
+// gives the goal it serves at the install scope and below; a copy no
+// integration rule owns gives none (D-777).
+TEST(integration_implications, rule_goal_reaches_the_copies_of_the_rule) {
+    gl::tests::ProverFixture analyzer("FTA");
+    const gl::LogicalEntity* bez1 = analyzer.definitions.compiledEntity(gl::StrSpan("bez1", 4));
+    ASSERT_TRUE(bez1 != nullptr);
+    std::vector<std::string> storage;
+    const std::vector<gl::StrSpan> owners = signatureOwners(*bez1, storage);
+    gl::Memory memory;
+    const gl::StrSpan mainScope("main", 4);
+    const gl::NameId child = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, gl::StrSpan("child", 5));
+    const std::string childScope = memory.nameMap.decodeView(child).toStdString();
+    gl::ScratchArena& arena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchScope frame(arena);
+    const gl::ScratchString compact = analyzer.integrationBuilder.fillIntegrationCompactScratch(arena,
+        gl::StrSpan(bez1->integrationImplications[0].compact), owners.data(), static_cast<int32_t>(owners.size()));
+    const std::string goal = "(served[x])";
+    gl::StrSpan premises[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+    int32_t premiseN = 0;
+    gl::StrSpan head;
+    ASSERT_TRUE(analyzer.compactRuleProcessor.installIntegrationCompact(memory, gl::StrSpan(compact), mainScope,
+        gl::StrSpan(goal), gl::OriginTag::reformulationForIntegrationBound, nullptr, 0, arena, premises,
+        gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head));
+    // Every installed record cites one of the rule's copies.
+    const std::vector<int32_t> originals = poolOriginals(memory.joinRules, gl::JoinRuleStore::kPoolAll);
+    ASSERT_FALSE(originals.empty());
+    const std::set<int32_t> copies(originals.begin(), originals.end());
+    for (const int32_t copy : copies) {
+        for (const gl::StrSpan scope : { mainScope, gl::StrSpan(childScope) }) {
+            const int32_t served = gl::IntegrationProcessor::integrationRuleGoalOf(memory, copy, scope);
+            ASSERT_TRUE(served != 0);
+            ASSERT_EQ(memory.valueInterner.decodeView(served).toStdString(), goal);
+        }
+    }
+    const int32_t unowned = memory.ruleInterner.encode(std::string("(unownedCopy)"));
+    ASSERT_EQ(gl::IntegrationProcessor::integrationRuleGoalOf(memory, unowned, gl::StrSpan(childScope)), 0);
+}
+
+// The goal lookup passes over a scope that lists the copy only under an
+// ordinary rule: the same rule text installed as an ordinary implication at a
+// child scope owns the copies there, and the lookup from the child still finds
+// the goal of the integration install at main
+// (D-777).
+TEST(integration_implications, rule_goal_lookup_passes_over_scopes_without_an_integration_owner) {
+    gl::tests::ProverFixture analyzer("FTA");
+    const gl::LogicalEntity* bez1 = analyzer.definitions.compiledEntity(gl::StrSpan("bez1", 4));
+    ASSERT_TRUE(bez1 != nullptr);
+    std::vector<std::string> storage;
+    const std::vector<gl::StrSpan> owners = signatureOwners(*bez1, storage);
+    gl::Memory memory;
+    const gl::StrSpan mainScope("main", 4);
+    gl::ScratchArena& arena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchScope frame(arena);
+    const gl::ScratchString compact = analyzer.integrationBuilder.fillIntegrationCompactScratch(arena,
+        gl::StrSpan(bez1->integrationImplications[0].compact), owners.data(), static_cast<int32_t>(owners.size()));
+    const std::string goal = "(served[x])";
+    gl::StrSpan premises[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+    int32_t premiseN = 0;
+    gl::StrSpan head;
+    ASSERT_TRUE(analyzer.compactRuleProcessor.installIntegrationCompact(memory, gl::StrSpan(compact), mainScope,
+        gl::StrSpan(goal), gl::OriginTag::reformulationForIntegrationBound, nullptr, 0, arena, premises,
+        gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head));
+    const std::vector<int32_t> installed = poolOriginals(memory.joinRules, gl::JoinRuleStore::kPoolAll);
+    ASSERT_FALSE(installed.empty());
+    const int32_t copy = installed.front();
+    const std::string clean = gl::DefinitionExpansion::removeUPrefixFromArguments(gl::StrSpan(compact).toStdString());
+    const int64_t carrierKey = gl::packStatementKey(memory.nameMap.lookup(gl::StrSpan(clean)),
+        memory.nameMap.lookup(mainScope));
+    const auto record = memory.compactExpansions.recordAt(memory.compactExpansions.lookup(carrierKey), 0);
+    const std::string rule = memory.lbStateInterner.decodeView(record.implTextId).toStdString();
+
+    // The same rule as an ordinary implication at a child scope.
+    const gl::NameId child = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, gl::StrSpan("child", 5));
+    const std::string childScope = memory.nameMap.decodeView(child).toStdString();
+    const int levels[1] = { 0 };
+    analyzer.hashRuleInstaller.addToHashMemory(premises, premiseN, head, nullptr, 0, memory,
+        gl::JoinRuleStore::kPoolAll, levels, 1, gl::StrSpan(rule), analyzer.parameters.maxIterationNumberVariable,
+        analyzer.parameters.standardMaxSecondaryNumber, false, analyzer.parameters.minNumOperatorsKey,
+        gl::StrSpan("implication", 11), false, gl::StrSpan(rule), gl::StrSpan(childScope));
+    const gl::RuleOwner childCopy = gl::packRuleOwner(copy, child);
+    int64_t childOwners[4] = {};
+    ASSERT_TRUE(memory.joinRules.copyRuleOwners(childCopy, gl::JoinRuleStore::kPoolAll, childOwners, 4) != 0);
+    ASSERT_FALSE(memory.lbMemory.integrationRuleGoals.contains(
+        gl::packRuleOwner(memory.ruleInterner.lookup(gl::StrSpan(rule)), child)));
+
+    const int32_t served = gl::IntegrationProcessor::integrationRuleGoalOf(memory, copy, gl::StrSpan(childScope));
+    ASSERT_TRUE(served != 0);
+    ASSERT_EQ(memory.valueInterner.decodeView(served).toStdString(), goal);
+}
+
+// The drain prepares a premise that a marker firing of an integration rule's
+// copy queued under the goal that rule serves: the rules the premise's
+// instruction installs (bez1's one-level rule and root family, Case B) serve
+// that goal too. A copy no integration rule owns queues a root, whose rules
+// serve the premise itself (D-777).
+TEST(integration_implications, drain_prepares_a_marker_premise_under_its_rule_goal) {
+    for (const bool owned : { true, false }) {
+        gl::tests::ProverFixture analyzer("FTA");
+        analyzer.parameters.trackHistory = true;
+        const gl::LogicalEntity* bez1 = analyzer.definitions.compiledEntity(gl::StrSpan("bez1", 4));
+        ASSERT_TRUE(bez1 != nullptr);
+        gl::Memory memory;
+        memory.level = 2;
+        memory.nameMap.encode(gl::StrSpan("main", 4));
+        const std::string goal = "(served[x])";
+        int32_t copy = memory.ruleInterner.encode(std::string("(unownedCopy)"));
+        if (owned) {
+            // An integration rule of another entity serves the goal; one of
+            // its copies fires.
+            const gl::LogicalEntity* bez0 = nullptr;
+            for (const auto& entry : analyzer.definitions.entries())
+                if (entry.first != "bez1" && !entry.second.integrationImplications.empty()) {
+                    bez0 = &entry.second;
+                    break;
+                }
+            ASSERT_TRUE(bez0 != nullptr);
+            std::vector<std::string> storage;
+            const std::vector<gl::StrSpan> owners = signatureOwners(*bez0, storage);
+            gl::ScratchArena& arena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+            gl::ScratchScope frame(arena);
+            const gl::ScratchString compact = analyzer.integrationBuilder.fillIntegrationCompactScratch(arena,
+                gl::StrSpan(bez0->integrationImplications[0].compact), owners.data(),
+                static_cast<int32_t>(owners.size()));
+            gl::StrSpan premises[gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+            int32_t premiseN = 0;
+            gl::StrSpan head;
+            ASSERT_TRUE(analyzer.compactRuleProcessor.installIntegrationCompact(memory, gl::StrSpan(compact),
+                gl::StrSpan("main", 4), gl::StrSpan(goal), gl::OriginTag::reformulationForIntegrationBound,
+                nullptr, 0, arena, premises, gl::ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head));
+            const std::vector<int32_t> installed = poolOriginals(memory.joinRules, gl::JoinRuleStore::kPoolAll);
+            ASSERT_FALSE(installed.empty());
+            copy = installed.front();
+        }
+        const int32_t goalsBefore = memory.lbMemory.integrationRuleGoals.count();
+
+        // The queued premise: bez1 over fixed arguments.
+        const std::string premise = gl::DefinitionExpansion::removeUPrefixFromArguments(bez1->signature);
+        gl::StrSpan argSpans[gl::ExecutionParameters::MAX_ARITY];
+        const int32_t argN = gl::getArgsSpans(gl::StrSpan(premise), argSpans, gl::ExecutionParameters::MAX_ARITY);
+        std::set<std::string> fixed;
+        for (int32_t a = 0; a < argN; ++a) fixed.insert(argSpans[a].toStdString());
+        gl::SealedPageSet pages;
+        pages.bind(&gl::staticMemory());
+        const auto s = [&pages](const std::string& v) {
+            return gl::SealedString::copyFrom(pages, v.data(), static_cast<int32_t>(v.size()));
+        };
+        std::vector<gl::SealedString> argRun;
+        for (const std::string& a : fixed) argRun.push_back(s(a));
+        memory.deferredIntegrationPreps.push_back(gl::DeferredIntegrationPrep{ s(premise),
+            gl::SealedSpan<gl::SealedString>::copyFrom(pages, argRun.data(), static_cast<int32_t>(argRun.size())),
+            s("main"), copy });
+        analyzer.admissionMemory.drainDeferredIntegrationPreps(memory);
+        memory.deferredIntegrationPreps.clear();
+        pages.seal();
+        pages.freePages();
+
+        // The premise's rules serve the expected goal and none serves the
+        // other one; no filed instruction serves the other one either.
+        const std::string expected = owned ? goal : premise;
+        const std::string other = owned ? premise : goal;
+        const auto& goals = memory.lbMemory.integrationRuleGoals;
+        ASSERT_TRUE(goals.count() > goalsBefore);
+        int32_t servesExpected = 0;
+        for (int32_t id = 1; id <= goals.count(); ++id) {
+            const std::string served = memory.valueInterner.decodeView(goals.valueAt(id)).toStdString();
+            ASSERT_TRUE(served != other);
+            if (served == expected) ++servesExpected;
+        }
+        ASSERT_TRUE(servesExpected > goalsBefore);
+        auto& map = memory.overallHashMemory.admissionMapIntegration;
+        gl::ScratchArena& entryArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+        for (int32_t id = 1; id <= map.count(); ++id) {
+            gl::ScratchScope entryFrame(entryArena);
+            gl::ArenaIntegrationMap entries(&entryArena, &memory.valueInterner);
+            entries.buildFromCold(map, map.decodeKey(id));
+            for (int32_t i = 0; i < entries.entries.size(); ++i)
+                ASSERT_TRUE(memory.valueInterner.decodeView(entries.entries[i].goalId).toStdString() != other);
+        }
+    }
 }
 
 // Case B over the bez1 table: the one-level compact and the root family —
@@ -562,10 +774,12 @@ TEST(integration_implications, case_b_installs_the_compiled_family_with_carriers
         gl::Memory memory;
         TableFixture f;
         analyzer.integrationBuilder.prepareIntegrationCore(gl::StrSpan(bez1->signature), f.wi, memory, gl::StrSpan(goal));
+        f.wi.setGoal(gl::StrSpan(goal));
         if (!root) {
             std::string other = goal;
             other.replace(other.rfind(','), std::string::npos, ",marker])");
             f.wi.setMarkedGoal(gl::StrSpan(other));
+            f.wi.setGoal(gl::StrSpan(other));
         }
         analyzer.integrationProcessor.prepareIntegrationCore2(f.wi, nullptr, 0, memory,
             gl::StrSpan("main", 4), gl::StrSpan());

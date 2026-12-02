@@ -1,38 +1,21 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
 // HashMemory stores the rule, admission and rejected-source columns of one
-// logical block. Its four instances share the block's cold arena. Algorithm
+// logical block: its overall memory, on the block's cold arena. Algorithm
 // owners access public columns; reset and tagged visitation preserve the
 // established allocation and deload contracts.
 
 #include "typed_cold_map.hpp"
-#include "reverse_args_index.hpp"
 #include "originals_head_index.hpp"
 #include "rule_index_staging.hpp"
+#include "join_rule_store.hpp"
 
 #include <utility>
 
@@ -42,8 +25,6 @@ namespace gl {
     // member-template methods (assignRun / recordsAt / appendRecord), which
     // instantiate at the call sites in memory.cpp / prover.hpp (both include
     // memory.hpp), never inside this struct's own definition.
-    struct LocalMemoryValue;
-    struct OwnerSet;
     struct RuleOwnerRec;
     struct AdmissionMapValue;
     struct IntegrationEntry;
@@ -52,90 +33,26 @@ namespace gl {
     struct RejectedMapOrdisValue;
     struct AdmissionMapOrdis2Value;
 
-    /// @brief Deload tag-block bases for the four cold HashMemory instances —
-    ///        their facets stream at base+0.., one 100-tag block each, past
-    ///        LbMemory's own tags 0..50. `LbMemory::visitContainers` enumerates
-    ///        each instance at its base (D-147); the 100-tag
-    ///        blocks leave headroom as the per-instance container set grows.
+    /// @brief Deload tag-block base of the block's overall HashMemory — its
+    ///        facets stream at base+0.., one 100-tag block, past LbMemory's
+    ///        own tags 0..50. `LbMemory::visitContainers` enumerates the
+    ///        instance at its base (D-147); the
+    ///        100-tag block leaves headroom as the container set grows.
     constexpr uint32_t kOverallHashMemoryDeloadBase = 51;
-    constexpr uint32_t kLocalHashMemoryDeloadBase = 151;
-    constexpr uint32_t kLocalHashMemoryDeltaDeloadBase = 251;
-    constexpr uint32_t kWorkingMemoryDeloadBase = 351;
+
+    /// @brief The premise-pattern index type: the owner-run map of
+    ///        `HashMemory::premisePatterns`, and of the block's local and
+    ///        new local premise patterns (`LbMemory::localPremisePatterns`,
+    ///        `LbMemory::localDeltaPremisePatterns`).
+    using PremisePatternMap = TypedColdBlobMap<IdVecKey, RuleOwnerRec>;
 
     struct HashMemory {
         // The owning LB's arena + shared dirty flag, forwarded into every cold
-        // container at construction. All four instances (overall / local /
-        // localHashMemoryDelta / workingMemory) bind the LB's single cold arena
-        // (lbMemory.manager); the transient pair is emptied per burst by
-        // resetToFresh, not by a separate arena
-        // (D-176).
+        // container at construction: the LB's single cold arena
+        // (lbMemory.manager).
         LbArena* arena_;
         DirtyState* dirty_;
-        // encodedMap: normalized premise key -> the stack of LocalMemoryValues
-        // that can fire from it. Cold BLOB map (bytes key NormKey -> a run of
-        // LocalMemoryValue records); 5 facets (key Lengths+Bytes, value
-        // RunStarts+BlobStarts+BlobPool). Writes are read-modify-write of the
-        // whole run (the blob store replaces a key's run wholesale).
-        TypedColdBlobMap<NormKey, LocalMemoryValue> encodedMap;
-        TypedColdBlobMap<NormKey, LocalMemoryValue>::LengthsView encodedMapLengths;
-        TypedColdBlobMap<NormKey, LocalMemoryValue>::BytesView encodedMapBytes;
-        TypedColdBlobMap<NormKey, LocalMemoryValue>::RunStartsView encodedMapRunStarts;
-        TypedColdBlobMap<NormKey, LocalMemoryValue>::BlobStartsView encodedMapBlobStarts;
-        TypedColdBlobMap<NormKey, LocalMemoryValue>::BlobPoolView encodedMapBlobPool;
-        // Secondary index: a remaining-arg id set -> the run of normalized keys
-        // (NormKey blobs) whose encodedMap entry carries exactly those args.
-        // Statified COLD blob map (D-173): the run is
-        // kept sorted by (numberExpressions, data) so the deload + dump stay
-        // canonical; insertRemainingArgsNormKey is the RMW insert. Five facets:
-        // key Lengths+Bytes, value RunStarts+BlobStarts+BlobPool.
-        TypedColdBlobMap<Int16SetKey, NormKey> remainingArgsNormalizedEncodedMap;
-        TypedColdBlobMap<Int16SetKey, NormKey>::LengthsView remainingArgsNormalizedEncodedMapLengths;
-        TypedColdBlobMap<Int16SetKey, NormKey>::BytesView remainingArgsNormalizedEncodedMapBytes;
-        TypedColdBlobMap<Int16SetKey, NormKey>::RunStartsView remainingArgsNormalizedEncodedMapRunStarts;
-        TypedColdBlobMap<Int16SetKey, NormKey>::BlobStartsView remainingArgsNormalizedEncodedMapBlobStarts;
-        TypedColdBlobMap<Int16SetKey, NormKey>::BlobPoolView remainingArgsNormalizedEncodedMapBlobPool;
-        // Derived reverse membership side-index of
-        // remainingArgsNormalizedEncodedMap: a NormKey's bytes -> the run of
-        // forward-map key ids whose stored run contains that NormKey. Rides the
-        // LB's deloadable arena but is NEVER enrolled in visitContainers, NEVER
-        // deloaded, NEVER dumped (I-117 pattern); maintained by appendEdge at the
-        // insertRemainingArgsNormKey installs, rebuilt on canonical reload,
-        // cleared at the canonical release seam, captured verbatim by the raw
-        // image (I-154). Never scope-wiped (the whole-key set is not either).
-        // It inverts checkLocalEncodedMemoryStatic's candidate enumeration from
-        // an O(keys) forward scan to one hash probe.
-        ReverseArgsIndex remainingArgsReverseIndex;
         OriginalsHeadIndex originalsHeadIndex;
-        // The two normalized-key indexes (I-49). normalizedEncodedKeys maps
-        // every whole key to the run of the rules that installed it
-        // (RuleOwnerRec, sorted-unique, addOwnerToRun via addWholeKeyOwner);
-        // the request generator's emission gate is a bare lookup
-        // (HashRuleIndex::wholeKeyPresent). A rule's removal deletes its
-        // owner and an owner-less key is erased at the end of the apply
-        // (eraseEmptyRuns); never scope-wiped. Five deload facets: the key
-        // Lengths+Bytes at 5/6, the owner run's RunStarts+BlobStarts+BlobPool
-        // appended at 72..74 (append-only tags). normalizedEncodedSubkeys is
-        // the growable-subkey record map (bytes key NormKey -> ONE OwnerSet
-        // blob per key: empty below three premises; otherwise the loose byte,
-        // u_ signatures for the D-120 growth prune and their owner list, run-length-1,
-        // whole-value replace; read through the no-alloc byte peek
-        // subkeyUSatisfied -> peekRecordBytes + OwnerSetBlob, which never
-        // reaches the owner section; written by mergeSubkeySignatures /
-        // ensureEmptySubkeyRecord; never scope-wiped; 5 deload facets: key
-        // Lengths+Bytes, value RunStarts+BlobStarts+BlobPool).
-        TypedColdBlobMap<NormKey, RuleOwnerRec> normalizedEncodedKeys;
-        TypedColdBlobMap<NormKey, RuleOwnerRec>::LengthsView normalizedEncodedKeysLengths;
-        TypedColdBlobMap<NormKey, RuleOwnerRec>::BytesView normalizedEncodedKeysBytes;
-        TypedColdBlobMap<NormKey, RuleOwnerRec>::RunStartsView normalizedEncodedKeysRunStarts;
-        TypedColdBlobMap<NormKey, RuleOwnerRec>::BlobStartsView normalizedEncodedKeysBlobStarts;
-        TypedColdBlobMap<NormKey, RuleOwnerRec>::BlobPoolView normalizedEncodedKeysBlobPool;
-        TypedColdBlobMap<NormKey, OwnerSet> normalizedEncodedSubkeys;
-        TypedColdBlobMap<NormKey, OwnerSet>::LengthsView normalizedEncodedSubkeysLengths;
-        TypedColdBlobMap<NormKey, OwnerSet>::BytesView normalizedEncodedSubkeysBytes;
-        TypedColdBlobMap<NormKey, OwnerSet>::RunStartsView normalizedEncodedSubkeysRunStarts;
-        TypedColdBlobMap<NormKey, OwnerSet>::BlobStartsView normalizedEncodedSubkeysBlobStarts;
-        TypedColdBlobMap<NormKey, OwnerSet>::BlobPoolView normalizedEncodedSubkeysBlobPool;
-        NameId maxKeyLength = 0;
         // Raised by every owner removal (a rule leaving hash memory), consumed
         // by HashRuleIndex::eraseOwnerlessEntries at the end of the
         // apply: the one compacting pass per owner map runs only on an
@@ -143,6 +60,13 @@ namespace gl {
         // bookkeeping, never deloaded (a removal and its erasure sit inside
         // one single-threaded seam).
         bool ownerlessPending = false;
+        // The owning block's join rule store and the pool bit of this
+        // instance in it (JoinRuleStore::kPoolAll); nullptr and 0 for an
+        // instance outside a block. Set once at LbMemory construction, never
+        // deloaded. Emptying the instance empties the pool of all rules;
+        // releasing it releases the store.
+        JoinRuleStore* joinRules = nullptr;
+        int32_t joinPool = 0;
         // The goal-rescan floor of checkNecessityForEquality: every goal of
         // the LB has been visited against the `originals` chains
         // 1..goalScanChainMark, so the rescan after an implication install
@@ -167,7 +91,7 @@ namespace gl {
         // (D-133). Written at install; iterated in ascending chain-id (install)
         // order by the integration premise-matcher, the necessity check and
         // the goal rescan, decoded and sorted by the dump; the orphan check
-        // erases a chain once no LMV references it.
+        // erases a chain once its owner run is empty.
         // Statified COLD set (D-173): byte-key set,
         // one IdVecKey blob per chain. Two facets: key Lengths + Bytes.
         // Owner lists (RuleOwnerRec run per chain): the same chain text can be
@@ -181,31 +105,6 @@ namespace gl {
         TypedColdBlobMap<IdVecKey, RuleOwnerRec>::RunStartsView originalsRunStarts;
         TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobStartsView originalsBlobStarts;
         TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobPoolView originalsBlobPool;
-        // Owner lists of the remaining-args index: one owner run per
-        // (arg-set, NormKey) EDGE of remainingArgsNormalizedEncodedMap, keyed
-        // by the edge's bytes (Int16SetKey bytes ++ NormKey bytes as one
-        // IdVecKey-shaped id run). The forward run itself stays a pure NormKey
-        // run (its readers and the derived reverse index are untouched); an
-        // edge whose owners run empty leaves the forward run and the reverse
-        // index. Five facets at 78..82.
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec> remainingArgsOwners;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::LengthsView remainingArgsOwnersLengths;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BytesView remainingArgsOwnersBytes;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::RunStartsView remainingArgsOwnersRunStarts;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobStartsView remainingArgsOwnersBlobStarts;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobPoolView remainingArgsOwnersBlobPool;
-        // Owner lists of the multiplication copies: one run per copy owner
-        // (the copy text's ruleInterner id + the install scope — the packed
-        // RuleOwner as eight key bytes) naming the RULES (recorded text id +
-        // scope, same packing) whose install produced that copy. Two rules
-        // can multiply into one copy text; the copy's index entries and LMVs
-        // leave only with its last rule (I-49). Five facets at 83..87.
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec> copyOwners;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::LengthsView copyOwnersLengths;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BytesView copyOwnersBytes;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::RunStartsView copyOwnersRunStarts;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobStartsView copyOwnersBlobStarts;
-        TypedColdBlobMap<IdVecKey, RuleOwnerRec>::BlobPoolView copyOwnersBlobPool;
         // Premise patterns of the installed rules, read by the request
         // statement filter (premisePatternAdmits). Three key families in one
         // owner-run map: a premise SHAPE key (kind 1: signed predicate plus
@@ -215,7 +114,7 @@ namespace gl {
         // variable) -> the run of scope-major owners (install scope in the
         // high half, copy id in the low half); a CLOSED-SCOPE key (kind 3:
         // the scope) -> one record while a subtree wipe has removed the
-        // scope's rules from encodedMap and no install has reopened it.
+        // scope's rules and no install has reopened it.
         // Installs stage per copy and premise; a removal deletes the owner and
         // the owner-less sweep erases an emptied key; the wipe keeps the
         // owners and records the closed scope. Mask runs only grow. Five
@@ -328,20 +227,6 @@ namespace gl {
         TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::RunStartsView rejectedMapOrdisRunStarts;
         TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::BlobStartsView rejectedMapOrdisBlobStarts;
         TypedColdBlobMap<int64_t, RejectedMapOrdisValue>::BlobPoolView rejectedMapOrdisBlobPool;
-        // Monotonically-growing cache of non-marker args that appear in any
-        // rejectedMapIntegration key. Used by applyEquivalenceClassToRejectedMapIntegration
-        // to short-circuit when an eq class has no overlap with any stored
-        // key — saves O(|rmi|) walk per class call on batches where rmi is
-        // large but most classes are unrelated (observed in Gauss: ~10^5 rmi
-        // entries and ~10^6 class calls).
-        // Template-space ids of the bare arg names (D-132).
-        // Over-approximation caches — never wiped; a stale id only costs a
-        // wasted walk. Probes: non-minting templateInterner.lookup of the
-        // decoded class member.
-        // Statified COLD set (D-172). Monotone
-        // over-approximation cache; never wiped. One facet: key.
-        TypedColdSet<NameId> varsInRejectedMapIntegrationKeys;
-        TypedColdSet<NameId>::KeysView varsInRejectedMapIntegrationKeysKeys;
         // Symmetric cache for admissionMap, populated at every admissionMap
         // insert. Used by applyEquivalenceClassToAdmissionMap to short-circuit
         // when an eq class has no overlap with any stored admission key.
@@ -370,14 +255,8 @@ namespace gl {
         // membership cache (never per-scope wiped). One facet: key.
         TypedColdSet<NameId> productsOfRecursionIds;
         TypedColdSet<NameId>::KeysView productsOfRecursionIdsKeys;
-        // Statified COLD set (D-172). Re-entrant
-        // revival guard (empty at barriers). One facet: key.
-        TypedColdSet<int64_t> revisitInProgress;
-        TypedColdSet<int64_t>::KeysView revisitInProgressKeys;
-        // Re-entrant guard for revisitRejectedOrdis — DEDICATED (never
-        // shared with revisitInProgress: a concurrent general revisit of
-        // the same packed key must not swallow an ordis wake). Empty at
-        // barriers. One facet: key.
+        // Re-entrant guard for revisitRejectedOrdis. Empty at barriers. One
+        // facet: key.
         TypedColdSet<int64_t> ordisRevisitInProgress;
         TypedColdSet<int64_t>::KeysView ordisRevisitInProgressKeys;
 
@@ -440,58 +319,20 @@ namespace gl {
     public:
         /// @brief Bind the rule store to its logical block's arena and dirty flag.
         /// @details Every cold container uses the supplied arena and shares the
-        /// content-change flag. The four hash stores retain their original arena
-        /// ownership, shared blob pools and per-burst reset boundaries.
+        /// content-change flag. The instance retains its arena ownership,
+        /// shared blob pools and reset boundaries.
         /// @param arena Arena backing the instance's cold containers.
         /// @param dirty Shared content-change flag written by those containers.
         /// @return Constructed bound rule store.
         HashMemory(LbArena* arena, DirtyState* dirty)
             : arena_(arena), dirty_(dirty),
-              encodedMap(arena, dirty),
-              encodedMapLengths(&encodedMap.inner()),
-              encodedMapBytes(&encodedMap.inner()),
-              encodedMapRunStarts(&encodedMap.inner()),
-              encodedMapBlobStarts(&encodedMap.inner()),
-              encodedMapBlobPool(&encodedMap.inner()),
-              remainingArgsNormalizedEncodedMap(arena, dirty),
-              remainingArgsNormalizedEncodedMapLengths(&remainingArgsNormalizedEncodedMap.inner()),
-              remainingArgsNormalizedEncodedMapBytes(&remainingArgsNormalizedEncodedMap.inner()),
-              remainingArgsNormalizedEncodedMapRunStarts(&remainingArgsNormalizedEncodedMap.inner()),
-              remainingArgsNormalizedEncodedMapBlobStarts(&remainingArgsNormalizedEncodedMap.inner()),
-              remainingArgsNormalizedEncodedMapBlobPool(&remainingArgsNormalizedEncodedMap.inner()),
-              remainingArgsReverseIndex(arena),
               originalsHeadIndex(arena),
-              maxKeyLength(0),
-              normalizedEncodedKeys(arena, dirty),
-              normalizedEncodedKeysLengths(&normalizedEncodedKeys.inner()),
-              normalizedEncodedKeysBytes(&normalizedEncodedKeys.inner()),
-              normalizedEncodedKeysRunStarts(&normalizedEncodedKeys.inner()),
-              normalizedEncodedKeysBlobStarts(&normalizedEncodedKeys.inner()),
-              normalizedEncodedKeysBlobPool(&normalizedEncodedKeys.inner()),
-              normalizedEncodedSubkeys(arena, dirty),
-              normalizedEncodedSubkeysLengths(&normalizedEncodedSubkeys.inner()),
-              normalizedEncodedSubkeysBytes(&normalizedEncodedSubkeys.inner()),
-              normalizedEncodedSubkeysRunStarts(&normalizedEncodedSubkeys.inner()),
-              normalizedEncodedSubkeysBlobStarts(&normalizedEncodedSubkeys.inner()),
-              normalizedEncodedSubkeysBlobPool(&normalizedEncodedSubkeys.inner()),
               originals(arena, dirty),
               originalsLengths(&originals.inner()),
               originalsBytes(&originals.inner()),
               originalsRunStarts(&originals.inner()),
               originalsBlobStarts(&originals.inner()),
               originalsBlobPool(&originals.inner()),
-              remainingArgsOwners(arena, dirty),
-              remainingArgsOwnersLengths(&remainingArgsOwners.inner()),
-              remainingArgsOwnersBytes(&remainingArgsOwners.inner()),
-              remainingArgsOwnersRunStarts(&remainingArgsOwners.inner()),
-              remainingArgsOwnersBlobStarts(&remainingArgsOwners.inner()),
-              remainingArgsOwnersBlobPool(&remainingArgsOwners.inner()),
-              copyOwners(arena, dirty),
-              copyOwnersLengths(&copyOwners.inner()),
-              copyOwnersBytes(&copyOwners.inner()),
-              copyOwnersRunStarts(&copyOwners.inner()),
-              copyOwnersBlobStarts(&copyOwners.inner()),
-              copyOwnersBlobPool(&copyOwners.inner()),
               premisePatterns(arena, dirty),
               premisePatternsLengths(&premisePatterns.inner()),
               premisePatternsBytes(&premisePatterns.inner()),
@@ -530,8 +371,6 @@ namespace gl {
               rejectedMapOrdisRunStarts(&rejectedMapOrdis.inner()),
               rejectedMapOrdisBlobStarts(&rejectedMapOrdis.inner()),
               rejectedMapOrdisBlobPool(&rejectedMapOrdis.inner()),
-              varsInRejectedMapIntegrationKeys(arena, dirty),
-              varsInRejectedMapIntegrationKeysKeys(&varsInRejectedMapIntegrationKeys.inner()),
               varsInAdmissionMapKeys(arena, dirty),
               varsInAdmissionMapKeysKeys(&varsInAdmissionMapKeys.inner()),
               varsInAdmissionMapIntegrationKeys(arena, dirty),
@@ -541,8 +380,6 @@ namespace gl {
               admissionStatusMapValues(&admissionStatusMap.inner()),
               productsOfRecursionIds(arena, dirty),
               productsOfRecursionIdsKeys(&productsOfRecursionIds.inner()),
-              revisitInProgress(arena, dirty),
-              revisitInProgressKeys(&revisitInProgress.inner()),
               ordisRevisitInProgress(arena, dirty),
               ordisRevisitInProgressKeys(&ordisRevisitInProgress.inner()),
               admissionMapOrdis2(arena, dirty),
@@ -579,20 +416,7 @@ namespace gl {
         /// @return Nothing.
         /// @invariant Shared storage never merges map membership or scope.
         void bindSharedBytes(SharedBytePool& pool) {
-            encodedMap.inner().keyStore().bindSharedBytes(pool);
-            normalizedEncodedKeys.inner().keyStore().bindSharedBytes(pool);
-            normalizedEncodedSubkeys.inner().keyStore().bindSharedBytes(pool);
-            remainingArgsNormalizedEncodedMap.inner().keyStore().bindSharedBytes(pool);
-            remainingArgsNormalizedEncodedMap.inner().bindSharedBlobBytes(pool);
-            remainingArgsOwners.inner().keyStore().bindSharedBytes(pool);
-            copyOwners.inner().keyStore().bindSharedBytes(pool);
             premisePatterns.inner().keyStore().bindSharedBytes(pool);
-            remainingArgsReverseIndex.bindSharedBytes(pool);
-            encodedMap.inner().bindSharedBlobBytes(pool, true);
-            normalizedEncodedSubkeys.inner().bindSharedBlobBytes(pool, true);
-            normalizedEncodedKeys.inner().bindSharedBlobBytes(pool, true);
-            remainingArgsOwners.inner().bindSharedBlobBytes(pool, true);
-            copyOwners.inner().bindSharedBlobBytes(pool, true);
             premisePatterns.inner().bindSharedBlobBytes(pool, true);
         }
 
@@ -615,14 +439,10 @@ namespace gl {
         ///
         /// @return Live bytes across this instance's cold containers.
         int64_t liveBytes() const {
-            return peak_snapshot::measure("encodedMap", encodedMap, [&] { return encodedMap.liveBytes(); })
-                 + peak_snapshot::measure("normalizedEncodedKeys", normalizedEncodedKeys, [&] { return normalizedEncodedKeys.liveBytes(); })
-                 + peak_snapshot::measure("normalizedEncodedSubkeys", normalizedEncodedSubkeys, [&] { return normalizedEncodedSubkeys.liveBytes(); })
-                 + peak_snapshot::measure("admissionMap", admissionMap, [&] { return admissionMap.liveBytes(); })
+            return peak_snapshot::measure("admissionMap", admissionMap, [&] { return admissionMap.liveBytes(); })
                  + peak_snapshot::measure("admissionStatusMap", admissionStatusMap, [&] { return admissionStatusMap.liveBytes(); })
                  + peak_snapshot::measure("varsInAdmissionMapKeys", varsInAdmissionMapKeys, [&] { return varsInAdmissionMapKeys.liveBytes(); })
                  + peak_snapshot::measure("rejectedMap", rejectedMap, [&] { return rejectedMap.liveBytes(); })
-                 + peak_snapshot::measure("revisitInProgress", revisitInProgress, [&] { return revisitInProgress.liveBytes(); })
                  + peak_snapshot::measure("ordisRevisitInProgress", ordisRevisitInProgress, [&] { return ordisRevisitInProgress.liveBytes(); })
                  + peak_snapshot::measure("admissionMapOrdis2", admissionMapOrdis2, [&] { return admissionMapOrdis2.liveBytes(); })
                  + peak_snapshot::measure("rejectedMapOrdis2", rejectedMapOrdis2, [&] { return rejectedMapOrdis2.liveBytes(); })
@@ -633,17 +453,12 @@ namespace gl {
                  + peak_snapshot::measure("rejectedMapIntegration", rejectedMapIntegration, [&] { return rejectedMapIntegration.liveBytes(); })
                  + peak_snapshot::measure("rejectedMapOrdis", rejectedMapOrdis, [&] { return rejectedMapOrdis.liveBytes(); })
                  + peak_snapshot::measure("varsInAdmissionMapIntegrationKeys", varsInAdmissionMapIntegrationKeys, [&] { return varsInAdmissionMapIntegrationKeys.liveBytes(); })
-                 + peak_snapshot::measure("varsInRejectedMapIntegrationKeys", varsInRejectedMapIntegrationKeys, [&] { return varsInRejectedMapIntegrationKeys.liveBytes(); })
                  + peak_snapshot::measure("admissionSetIntegration", admissionSetIntegration, [&] { return admissionSetIntegration.liveBytes(); })
                  + peak_snapshot::measure("triggersForAdmissionSetIntegration", triggersForAdmissionSetIntegration, [&] { return triggersForAdmissionSetIntegration.liveBytes(); })
                  + peak_snapshot::measure("admissionMapIntegrationDouble", admissionMapIntegrationDouble, [&] { return admissionMapIntegrationDouble.liveBytes(); })
                  + peak_snapshot::measure("productsOfRecursionIds", productsOfRecursionIds, [&] { return productsOfRecursionIds.liveBytes(); })
                  + peak_snapshot::measure("originals", originals, [&] { return originals.liveBytes(); })
-                 + peak_snapshot::measure("remainingArgsNormalizedEncodedMap", remainingArgsNormalizedEncodedMap, [&] { return remainingArgsNormalizedEncodedMap.liveBytes(); })
-                 + peak_snapshot::measure("remainingArgsOwners", remainingArgsOwners, [&] { return remainingArgsOwners.liveBytes(); })
-                 + peak_snapshot::measure("copyOwners", copyOwners, [&] { return copyOwners.liveBytes(); })
-                 + peak_snapshot::measure("premisePatterns", premisePatterns, [&] { return premisePatterns.liveBytes(); })
-                 + peak_snapshot::measure("remainingArgsReverseIndex", remainingArgsReverseIndex, [&] { return remainingArgsReverseIndex.liveBytes(); });
+                 + peak_snapshot::measure("premisePatterns", premisePatterns, [&] { return premisePatterns.liveBytes(); });
         }
 
         /// @brief Release every cold (arena-backed) container's blocks + index —
@@ -655,14 +470,10 @@ namespace gl {
         /// each container teardown path uses. Residency is the caller's
         /// precondition. Add each migrated cold container here.
         void releaseAllCold() {
-            encodedMap.release();
-            normalizedEncodedKeys.release();
-            normalizedEncodedSubkeys.release();
             admissionMap.release();
             admissionStatusMap.release();
             varsInAdmissionMapKeys.release();
             rejectedMap.release();
-            revisitInProgress.release();
             ordisRevisitInProgress.release();
             admissionMapOrdis2.release();
             rejectedMapOrdis2.release();
@@ -673,33 +484,22 @@ namespace gl {
             rejectedMapIntegration.release();
             rejectedMapOrdis.release();
             varsInAdmissionMapIntegrationKeys.release();
-            varsInRejectedMapIntegrationKeys.release();
             admissionSetIntegration.release();
             triggersForAdmissionSetIntegration.release();
             admissionMapIntegrationDouble.release();
             productsOfRecursionIds.release();
             originals.release();
-            remainingArgsNormalizedEncodedMap.release();
-            remainingArgsOwners.release();
-            copyOwners.release();
             premisePatterns.release();
-            remainingArgsReverseIndex.clear();
             originalsHeadIndex.clear();
             goalScanChainMark = 0;
             contradictionChainMark = 0;
+            // The all-rules instance releases the block's join rule store.
+            if (joinRules != nullptr && joinPool == JoinRuleStore::kPoolAll) joinRules->release();
         }
 
         void clear() {
-            encodedMap.resetToFresh();
-            remainingArgsNormalizedEncodedMap.resetToFresh();
-            remainingArgsOwners.resetToFresh();
-            copyOwners.resetToFresh();
             premisePatterns.resetToFresh();
-            remainingArgsReverseIndex.clear();
             originalsHeadIndex.clear();
-            normalizedEncodedKeys.resetToFresh();
-            normalizedEncodedSubkeys.resetToFresh();
-            maxKeyLength = 0;
             ownerlessPending = false;
             goalScanChainMark = 0;
             contradictionChainMark = 0;
@@ -712,18 +512,18 @@ namespace gl {
             rejectedMap.resetToFresh();
             rejectedMapIntegration.resetToFresh();
             rejectedMapOrdis.resetToFresh();
-            varsInRejectedMapIntegrationKeys.resetToFresh();
             varsInAdmissionMapKeys.resetToFresh();
             varsInAdmissionMapIntegrationKeys.resetToFresh();
             admissionStatusMap.resetToFresh();
             productsOfRecursionIds.resetToFresh();
-            revisitInProgress.resetToFresh();
             ordisRevisitInProgress.resetToFresh();
             admissionMapOrdis2.resetToFresh();
             rejectedMapOrdis2.resetToFresh();
             ordis2RevisitInProgress.resetToFresh();
             rejectedMapSubproof.resetToFresh();
             subproofRevisitInProgress.resetToFresh();
+            // Emptying the instance empties its join rule pool.
+            if (joinRules != nullptr) joinRules->resetPool(joinPool);
         }
 
         /// @brief Visit the established cold-container facets in deload-tag order.
@@ -739,30 +539,14 @@ namespace gl {
     private:
         template <typename Self, typename Visitor>
         static void visitContainersImpl(Self& self, uint32_t base, Visitor&& visit) {
-            // encodedMap: 5 facets at base+0..4 (key Lengths+Bytes, value
-            // RunStarts+BlobStarts+BlobPool). Further migrated containers
-            // append after (base+5..).
-            visit(base + 0u, self.encodedMapLengths);
-            visit(base + 1u, self.encodedMapBytes);
-            visit(base + 2u, self.encodedMapRunStarts);
-            visit(base + 3u, self.encodedMapBlobStarts);
-            visit(base + 4u, self.encodedMapBlobPool);
-            // The whole-key set: 2 facets at base+5..6 (base+7..9, its former
-            // value facets, are a hole); the subkey map: 5 facets at base+10..14.
-            // The minus-one / minus-two maps that held base+15..24 are deleted;
-            // the band keeps a hole there rather than renumbering the survivors.
-            visit(base + 5u, self.normalizedEncodedKeysLengths);
-            visit(base + 6u, self.normalizedEncodedKeysBytes);
-            visit(base + 10u, self.normalizedEncodedSubkeysLengths);
-            visit(base + 11u, self.normalizedEncodedSubkeysBytes);
-            visit(base + 12u, self.normalizedEncodedSubkeysRunStarts);
-            visit(base + 13u, self.normalizedEncodedSubkeysBlobStarts);
-            visit(base + 14u, self.normalizedEncodedSubkeysBlobPool);
+            // Tags are explicit and ascending; a removed container leaves a hole
+            // (base+0..24, base+31, base+37, base+47, base+53..57 and
+            // base+72..74, base+78..87) rather than renumbering the survivors.
             // Algebra admission subsystem (D-172):
             // admissionMap 4 facets at base+25..28, admissionStatusMap 2 at
             // base+29..30, varsInAdmissionMapKeys 1 at base+32 (base+31 is
             // permanently unused). Rejection side: rejectedMap
-            // 4 facets at base+33..36, revisitInProgress 1 at base+37.
+            // 4 facets at base+33..36.
             visit(base + 25u, self.admissionMapKeys);
             visit(base + 26u, self.admissionMapRunStarts);
             visit(base + 27u, self.admissionMapBlobStarts);
@@ -774,12 +558,10 @@ namespace gl {
             visit(base + 34u, self.rejectedMapRunStarts);
             visit(base + 35u, self.rejectedMapBlobStarts);
             visit(base + 36u, self.rejectedMapBlobPool);
-            visit(base + 37u, self.revisitInProgressKeys);
             // Integration admission/rejection subsystem
             // (D-172): admissionMapIntegration 4
             // facets at base+38..41, rejectedMapIntegration 4 at base+42..45,
-            // varsInAdmissionMapIntegrationKeys 1 at base+46,
-            // varsInRejectedMapIntegrationKeys 1 at base+47.
+            // varsInAdmissionMapIntegrationKeys 1 at base+46.
             visit(base + 38u, self.admissionMapIntegrationKeys);
             visit(base + 39u, self.admissionMapIntegrationRunStarts);
             visit(base + 40u, self.admissionMapIntegrationBlobStarts);
@@ -789,7 +571,6 @@ namespace gl {
             visit(base + 44u, self.rejectedMapIntegrationBlobStarts);
             visit(base + 45u, self.rejectedMapIntegrationBlobPool);
             visit(base + 46u, self.varsInAdmissionMapIntegrationKeysKeys);
-            visit(base + 47u, self.varsInRejectedMapIntegrationKeysKeys);
             // Residual statified sets (D-173):
             // admissionSetIntegration base+48, triggersForAdmissionSetIntegration
             // base+49, productsOfRecursionIds base+50.
@@ -799,13 +580,6 @@ namespace gl {
             // originals byte-key set (D-173): 2 facets.
             visit(base + 51u, self.originalsLengths);
             visit(base + 52u, self.originalsBytes);
-            // remainingArgsNormalizedEncodedMap byte-key blob map
-            // (D-173): 5 facets.
-            visit(base + 53u, self.remainingArgsNormalizedEncodedMapLengths);
-            visit(base + 54u, self.remainingArgsNormalizedEncodedMapBytes);
-            visit(base + 55u, self.remainingArgsNormalizedEncodedMapRunStarts);
-            visit(base + 56u, self.remainingArgsNormalizedEncodedMapBlobStarts);
-            visit(base + 57u, self.remainingArgsNormalizedEncodedMapBlobPool);
             // Parked or-cohorts (rejectedMapOrdis, the admission-based ordis
             // polarity): 4 facets at base+58..61, appended — the band is
             // append-only, key tag first so reload rebuilds the index before
@@ -832,26 +606,11 @@ namespace gl {
             visit(base + 70u, self.rejectedMapOrdis2BlobPool);
             visit(base + 71u, self.ordis2RevisitInProgressKeys);
             // Owner-run columns (append-only tags, after every older facet so
-            // the enumeration stays ascending): the whole-key owners at
-            // 72..74 and the chain owners at 75..77 extend the key facets
-            // visited at 5/6 and 51/52; the remaining-args edge owners are a
-            // whole map at 78..82, the multiplication-copy owners at 83..87.
-            visit(base + 72u, self.normalizedEncodedKeysRunStarts);
-            visit(base + 73u, self.normalizedEncodedKeysBlobStarts);
-            visit(base + 74u, self.normalizedEncodedKeysBlobPool);
+            // the enumeration stays ascending): the chain owners at 75..77
+            // extend the key facets visited at 51/52.
             visit(base + 75u, self.originalsRunStarts);
             visit(base + 76u, self.originalsBlobStarts);
             visit(base + 77u, self.originalsBlobPool);
-            visit(base + 78u, self.remainingArgsOwnersLengths);
-            visit(base + 79u, self.remainingArgsOwnersBytes);
-            visit(base + 80u, self.remainingArgsOwnersRunStarts);
-            visit(base + 81u, self.remainingArgsOwnersBlobStarts);
-            visit(base + 82u, self.remainingArgsOwnersBlobPool);
-            visit(base + 83u, self.copyOwnersLengths);
-            visit(base + 84u, self.copyOwnersBytes);
-            visit(base + 85u, self.copyOwnersRunStarts);
-            visit(base + 86u, self.copyOwnersBlobStarts);
-            visit(base + 87u, self.copyOwnersBlobPool);
             // Parked implication subproofs + their revisit guard
             // (D-406): 5 facets at base+88..92,
             // appended per the band's append-only discipline (D-174).

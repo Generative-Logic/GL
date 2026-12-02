@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "memory_census.hpp"
 #include "peak_snapshot.hpp"
@@ -72,7 +55,6 @@ namespace gl {
                 std::mutex mutex;
                 PoolPhase current = PoolPhase::Outside;
                 PhaseMaxima phases{};
-                GpuMaxima gpu{};
             };
 
             /// @brief The process-wide census state.
@@ -143,7 +125,7 @@ namespace gl {
             int64_t poolReservationBytes() {
                 int64_t total = 0;
                 for (GlobalMemoryManager* m : { &staticMemory(), &persistentMemory(),
-                                                &mailMemory(), &lbMemory(), &gpuHostMemory() })
+                                                &mailMemory(), &lbMemory(), &runMemory() })
                     if (m->initialized())
                         total += m->totalBlocks() * m->blockBytes();
                 return total;
@@ -263,7 +245,7 @@ namespace gl {
         int64_t poolTouchedBytes() {
             int64_t total = 0;
             for (GlobalMemoryManager* m : { &staticMemory(), &persistentMemory(),
-                                            &mailMemory(), &lbMemory(), &gpuHostMemory() })
+                                            &mailMemory(), &lbMemory(), &runMemory() })
                 if (m->initialized())
                     total += m->commitment().currentBytes;
             return total;
@@ -302,51 +284,6 @@ namespace gl {
             peak_snapshot::checkpoint(sample.workingSetBytes, phase);
         }
 
-        /// @brief Fold one CUDA chunk's host-arena bytes into the maxima.
-        ///
-        /// @param bytes The chunk's host-arena bytes.
-        void noteGpuChunk(const GpuChunkHostBytes& bytes) {
-            CensusState& st = state();
-            std::lock_guard<std::mutex> lock(st.mutex);
-            GpuMaxima& g = st.gpu;
-            ++g.chunks;
-            GpuChunkHostBytes& m = g.maxOfEach;
-            m.projection = std::max(m.projection, bytes.projection);
-            m.shards = std::max(m.shards, bytes.shards);
-            m.tasks = std::max(m.tasks, bytes.tasks);
-            m.filterSchedule = std::max(m.filterSchedule, bytes.filterSchedule);
-            m.growthSchedule = std::max(m.growthSchedule, bytes.growthSchedule);
-            m.sealing = std::max(m.sealing, bytes.sealing);
-            m.pinned = std::max(m.pinned, bytes.pinned);
-            const uint64_t total = bytes.projection + bytes.shards + bytes.tasks
-                + bytes.filterSchedule + bytes.growthSchedule + bytes.sealing
-                + bytes.pinned;
-            g.maxChunkTotal = std::max(g.maxChunkTotal, total);
-        }
-
-        /// @brief Record the device totals once (repeats must match).
-        ///
-        /// @param totalBytes          Device total.
-        /// @param freeBeforePoolBytes Device free before the reservation.
-        /// @param budgetBytes         The fixed reservation.
-        void noteGpuDevice(uint64_t totalBytes, uint64_t freeBeforePoolBytes,
-                           uint64_t budgetBytes) {
-            CensusState& st = state();
-            std::lock_guard<std::mutex> lock(st.mutex);
-            GpuMaxima& g = st.gpu;
-            if (g.deviceSeen) {
-                assert(g.deviceTotalBytes == totalBytes
-                    && g.deviceFreeBeforePoolBytes == freeBeforePoolBytes
-                    && g.deviceBudgetBytes == budgetBytes
-                    && "memory census: the device reservation changed");
-                return;
-            }
-            g.deviceSeen = true;
-            g.deviceTotalBytes = totalBytes;
-            g.deviceFreeBeforePoolBytes = freeBeforePoolBytes;
-            g.deviceBudgetBytes = budgetBytes;
-        }
-
         /// @brief Snapshot the per-step maxima.
         ///
         /// @return A copy.
@@ -354,15 +291,6 @@ namespace gl {
             CensusState& st = state();
             std::lock_guard<std::mutex> lock(st.mutex);
             return st.phases;
-        }
-
-        /// @brief Snapshot the CUDA maxima and device totals.
-        ///
-        /// @return A copy.
-        GpuMaxima gpuMaxima() {
-            CensusState& st = state();
-            std::lock_guard<std::mutex> lock(st.mutex);
-            return st.gpu;
         }
 
         /// @brief Print the batch census to the diagnostics log and the
@@ -375,7 +303,7 @@ namespace gl {
             const NamedPool pools[] = {
                 { "main", &staticMemory() }, { "persistent", &persistentMemory() },
                 { "mail", &mailMemory() }, { "lb", &lbMemory() },
-                { "gpu_host", &gpuHostMemory() } };
+                { "run", &runMemory() } };
 
             markdown << "\n### Pool attribution by purpose (MiB)\n\n"
                      << "`At peak` is the split at the pool's lifetime high-water "
@@ -405,26 +333,6 @@ namespace gl {
                              << mib(a.atPeak[k] * bb) << " | "
                              << mib(a.purposePeak[k] * bb) << " |\n";
                 }
-            }
-
-            if (gpuHostMemory().initialized()) {
-                auto& pool = gpuHostMemory();
-                const int64_t block = pool.blockBytes();
-                diagnostics << "[GPU-HOST-MEMORY] reserved_bytes=" << pool.totalBlocks() * block
-                    << " committed_bytes=" << pool.gpuHostCommittedBytes()
-                    << " live_bytes=" << pool.blocksInUse() * block
-                    << " peak_live_bytes=" << pool.attribution().peakBlocks * block
-                    << " pinned_bytes=" << pool.gpuHostPinnedBytes()
-                    << " peak_pinned_bytes=" << pool.gpuHostPeakPinnedBytes() << std::endl;
-                markdown << "\n### Independent GPU-host reservation (MiB)\n\n"
-                    << "| Reserved | Committed | Live | Peak live | Pinned | Peak pinned |\n"
-                    << "|---:|---:|---:|---:|---:|---:|\n| "
-                    << mib(pool.totalBlocks() * block) << " | "
-                    << mib(pool.gpuHostCommittedBytes()) << " | "
-                    << mib(pool.blocksInUse() * block) << " | "
-                    << mib(pool.attribution().peakBlocks * block) << " | "
-                    << mib(pool.gpuHostPinnedBytes()) << " | "
-                    << mib(pool.gpuHostPeakPinnedBytes()) << " |\n";
             }
 
             if (staticMemory().initialized()) {
@@ -493,7 +401,7 @@ namespace gl {
             writeHeapMib(markdown, peaks.heapCommittedPeakBytes);
             markdown << " | mimalloc committed peak (heap only; the pools reserve their own address space) |\n"
                      << "| Pool reservations | " << mib(reservation)
-                     << " | Initialized static pools' address space, including the lazy GPU-host pool |\n"
+                     << " | Initialized static pools' address space |\n"
                      << "| Pool bytes committed | " << mib(touched)
                      << " | Current backing after returned-block trimming; reservation and lifetime peaks are separate |\n";
 
@@ -523,40 +431,6 @@ namespace gl {
                 markdown << " |\n";
             }
             heap_profile::writeReport(diagnostics, markdown);
-
-            const GpuMaxima g = gpuMaxima();
-            if (g.deviceSeen || g.chunks > 0) {
-                const GpuChunkHostBytes& m = g.maxOfEach;
-                diagnostics << "[gpu-memory] device_total_bytes=" << g.deviceTotalBytes
-                            << " device_free_before_pool_bytes=" << g.deviceFreeBeforePoolBytes
-                            << " device_budget_bytes=" << g.deviceBudgetBytes
-                            << " chunks=" << g.chunks
-                            << " max_chunk_host_total_bytes=" << g.maxChunkTotal
-                            << " max_projection_bytes=" << m.projection
-                            << " max_shards_bytes=" << m.shards
-                            << " max_tasks_bytes=" << m.tasks
-                            << " max_filter_schedule_bytes=" << m.filterSchedule
-                            << " max_growth_schedule_bytes=" << m.growthSchedule
-                            << " max_sealing_bytes=" << m.sealing
-                            << " max_pinned_bytes=" << m.pinned << std::endl;
-                markdown << "\n### CUDA route: device and host arenas (MiB)\n\n"
-                         << "| Measure | MiB |\n|---|---:|\n" << std::fixed
-                         << std::setprecision(1)
-                         << "| Device total | " << mib(static_cast<int64_t>(g.deviceTotalBytes)) << " |\n"
-                         << "| Device used before the reservation (context, other users) | "
-                         << mib(static_cast<int64_t>(g.deviceTotalBytes - g.deviceFreeBeforePoolBytes)) << " |\n"
-                         << "| Fixed Phase 2 reservation | " << mib(static_cast<int64_t>(g.deviceBudgetBytes)) << " |\n"
-                         << "| Chunks | " << g.chunks << " |\n"
-                         << "| Largest sum of chunk component capacities | " << mib(static_cast<int64_t>(g.maxChunkTotal)) << " |\n"
-                         << "| Largest host projection | " << mib(static_cast<int64_t>(m.projection)) << " |\n"
-                         << "| Largest projection shards' owned construction scratch | "
-                         << mib(static_cast<int64_t>(m.shards)) << " |\n"
-                         << "| Largest task arena | " << mib(static_cast<int64_t>(m.tasks)) << " |\n"
-                         << "| Largest filter schedule | " << mib(static_cast<int64_t>(m.filterSchedule)) << " |\n"
-                         << "| Largest growth schedule | " << mib(static_cast<int64_t>(m.growthSchedule)) << " |\n"
-                         << "| Largest sealing arena | " << mib(static_cast<int64_t>(m.sealing)) << " |\n"
-                         << "| Largest pinned staging | " << mib(static_cast<int64_t>(m.pinned)) << " |\n";
-            }
             assert(diagnostics.good() && markdown.good());
         }
 
@@ -566,7 +440,6 @@ namespace gl {
             std::lock_guard<std::mutex> lock(st.mutex);
             st.current = PoolPhase::Outside;
             st.phases = PhaseMaxima{};
-            st.gpu = GpuMaxima{};
         }
 
     } // namespace memory_census

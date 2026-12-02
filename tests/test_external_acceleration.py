@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Output and lifetime regressions for external pipeline acceleration."""
@@ -18,7 +18,9 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
 import generate_full_proof_graph as html
+import preferred_names
 import process_proof_graphs as processed
 from configuration_reader import configuration_reader
 from proof_export import mpl
@@ -98,18 +100,18 @@ class RenderCacheTests(unittest.TestCase):
             self.assertEqual(html.read_stack(path, None)[0][0], '(q[x])')
 
     def test_actual_cached_and_uncached_render_match(self):
-        config = configuration_reader(Path(__file__).resolve().parent.parent/'files/config/ConfigVisu.json')
+        config = configuration_reader(Path(__file__).resolve().parent.parent/'files/runs/main/configs/ConfigVisu.json')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root/'processed_proof_graph'
             source.mkdir()
             (source/'global_theorem_list.txt').write_text(
-                '(in[v1,N])\tsingle chapter proof\t-1\n'
-                '(in[v2,N])\tproved not broadcast\t-1\n',
+                '(in[x,N])\tsingle chapter proof\t-1\n'
+                '(in[y,N])\tproved not broadcast\t-1\n',
                 encoding='utf-8',
             )
-            (source/'0_single_chapter_proof.txt').write_text('(in[v1,N])\tmain\torigin\n', encoding='utf-8')
-            (source/'1_proved_not_broadcast.txt').write_text('(in[v2,N])\tmain\torigin\n', encoding='utf-8')
+            (source/'0_single_chapter_proof.txt').write_text('(in[x,N])\tmain\torigin\n', encoding='utf-8')
+            (source/'1_proved_not_broadcast.txt').write_text('(in[y,N])\tmain\torigin\n', encoding='utf-8')
             with mock.patch.object(html, 'build_gl_binary_map', return_value={}):
                 html._generate_proof_graph_pages(config, source, root/'oracle')
                 html.generate_proof_graph_pages(config, source, root/'cached')
@@ -145,16 +147,18 @@ class FinalizationTests(unittest.TestCase):
             patches.enter_context(mock.patch.object(run_modes.lean_live, 'find_lake', return_value=root/'lake'))
             patches.enter_context(mock.patch.object(run_modes.lean_live, 'start_kernel_check', side_effect=step('start kernel', 'check')))
             patches.enter_context(mock.patch.object(run_modes.lean_live, 'finish_kernel_check', side_effect=step('finish kernel')))
-            patches.enter_context(mock.patch.object(run_modes.generate_full_proof_graph, 'generate_proof_graph_pages', side_effect=step('html')))
+            patches.enter_context(mock.patch.object(run_modes, '_write_main_book', side_effect=lambda config, tree, running, family: (
+                calls.append(('html', running)), failing == 'html' and (_ for _ in ()).throw(RuntimeError('html failure')))))
             patches.enter_context(mock.patch.object(run_modes.verifier, 'run_verifier', side_effect=step('verify')))
             patches.enter_context(mock.patch.object(run_modes.verifier, 'print_report'))
             patches.enter_context(mock.patch.object(run_modes.verifier, 'get_totals', return_value=(10,0)))
             patches.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            tree = {'run_dir': str(root), 'batches': [], 'tip': 'T', 'families': ['main', 'incubator']}
             if failing is None:
-                self.assertEqual(run_modes._finish_full_graphs(None, True, True), (30,0))
+                self.assertEqual(run_modes._finish_full_graphs(None, True, True, html=True, tree=tree), (30,0))
             else:
                 with self.assertRaisesRegex(RuntimeError, f'{failing} failure'):
-                    run_modes._finish_full_graphs(None, True, True)
+                    run_modes._finish_full_graphs(None, True, True, html=True, tree=tree)
             return calls
 
     def test_dependencies_counts_and_background_kernel_check(self):
@@ -192,7 +196,7 @@ class FinalizationTests(unittest.TestCase):
         with mock.patch.object(run_modes, 'configuration_reader', return_value='config'), \
              mock.patch.object(run_modes.process_proof_graphs, 'create_processed_proof_graph') as process:
             run_modes._process_incubator_worker()
-        incubator = run_modes.PROJECT_ROOT / 'files' / 'incubator'
+        incubator = run_modes.output_folder('incubator')
         process.assert_called_once_with('config', raw_dir=incubator / 'raw_proof_graph',
                                         proc_dir=incubator / 'processed_proof_graph',
                                         theorems_dir=incubator / 'theorems')
@@ -212,16 +216,25 @@ class FinalizationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             result = Path(directory)/'result.json'
             with mock.patch.object(run_modes,'configuration_reader',return_value=None), \
-                 mock.patch.object(run_modes.generate_full_proof_graph,'generate_proof_graph_pages') as render, \
-                 mock.patch.object(run_modes.verifier,'run_verifier',return_value='state'), \
+                 mock.patch.object(run_modes.tree_books,'write_book',return_value={'chapters':3,'sections':[('I',3)]}) as book, \
+                 mock.patch.object(run_modes.verifier,'run_verifier',return_value='state') as verify, \
                  mock.patch.object(run_modes.verifier,'print_report'), \
                  mock.patch.object(run_modes.verifier,'get_totals',return_value=(15,2)), \
                  contextlib.redirect_stdout(io.StringIO()):
-                run_modes._finalize_incubator_worker(str(result), True)
-            self.assertEqual(json.loads(result.read_text()), {'success':15,'failure':2})
-            self.assertEqual(render.call_args.kwargs['sibling_graphs'],
-                             [{'proc_dir':run_modes.PROJECT_ROOT/'files/processed_proof_graph',
-                               'out_dir':run_modes.PROJECT_ROOT/'files/full_proof_graph'}])
+                tree = Path(directory)/'tree.json'
+                tree.write_text(json.dumps({'run_dir': str(Path(directory)/'run'), 'batches': [{'name': 'I', 'config': 'I'}]}))
+                run_modes._finalize_incubator_worker(str(result), True, False, str(tree))
+                self.assertEqual(json.loads(result.read_text()), {'success':15,'failure':2})
+                # The incubator book comes from the run's views; the verifier reads the view's own graph.
+                self.assertEqual(book.call_args.args[1:], (Path(directory)/'run', [{'name': 'I', 'config': 'I'}], 'incubator'))
+                self.assertEqual(verify.call_args.args[0], str(run_modes.PROJECT_ROOT/'files/runs/main/incubator/processed_proof_graph'))
+                # A finalization without an incubator graph of its own writes the book and verifies nothing.
+                run_modes._finalize_incubator_worker(str(result), False, False, str(tree))
+                self.assertEqual(json.loads(result.read_text()), {'success':0,'failure':0})
+                self.assertEqual(verify.call_count, 1)
+                # One that writes no book only verifies.
+                run_modes._finalize_incubator_worker(str(result), True, False, str(Path(directory)/'absent.json'), False)
+                self.assertEqual(book.call_count, 2)
 
 
 class MplCacheTests(unittest.TestCase):
@@ -247,11 +260,14 @@ class MplCacheTests(unittest.TestCase):
 class ProcessedCacheTests(unittest.TestCase):
     def test_cached_and_uncached_runs_match_and_do_not_retain_configuration(self):
         config = configuration_reader(Path(__file__).resolve().parent.parent /
-                                      'files/config/ConfigVisu.json')
+                                      'files/runs/main/configs/ConfigVisu.json')
         theorem = '(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(in[7,1])))'
         # Deliberately duplicate/scaffolded rows exercise renaming, not proof passes.
-        with mock.patch.object(processed, 'process_to_fixed_point', side_effect=lambda ts,ss,*_: (ts,ss)), \
+        # The case localization is a proof pass over chapters the fixed point has
+        # made unique in scoped identity, so it is replaced like the fixed point.
+        with mock.patch.object(processed, 'process_to_fixed_point', side_effect=lambda ts,ss,*_,anchor_batches=None,sections=None: (ts,ss)), \
              mock.patch.object(processed, 'order_main_hierarchies', side_effect=lambda ts,ss,*_: ss), \
+             mock.patch.object(processed, 'localize_case_derivations', side_effect=lambda rows: rows), \
              tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             raw = root / 'raw_proof_graph'
@@ -291,10 +307,10 @@ class IncubatorTheoremListTests(unittest.TestCase):
         return raw
 
     def test_list_holds_the_arranged_lines_in_prover_order_without_chapters(self):
-        config = configuration_reader(Path(__file__).resolve().parent.parent / 'files/config/ConfigVisu.json')
+        config = configuration_reader(Path(__file__).resolve().parent.parent / 'files/runs/main/configs/ConfigVisu.json')
         theorems = [self.ANCHOR + '(>[10](in[10,1])(in[10,1])))', self.ANCHOR + '(>[10](in[10,2])(in[10,2])))']
         # The arrangement is replaced by a reversal: the book reorders, the list does not.
-        with mock.patch.object(processed, 'process_to_fixed_point', side_effect=lambda ts, ss, *_: (ts[::-1], ss)), \
+        with mock.patch.object(processed, 'process_to_fixed_point', side_effect=lambda ts, ss, *_, anchor_batches=None, sections=None: (ts[::-1], ss)), \
              mock.patch.object(processed, 'order_main_hierarchies', side_effect=lambda ts, ss, *_: ss), \
              tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
             root = Path(directory)
@@ -303,18 +319,23 @@ class IncubatorTheoremListTests(unittest.TestCase):
             processed.create_processed_theorem_list(config, raw, root / 'list', root / 'theorems')
             book = (root / 'book' / 'global_theorem_list.txt').read_text(encoding='utf-8').splitlines()
             listed = (root / 'list' / 'global_theorem_list.txt').read_text(encoding='utf-8').splitlines()
-            self.assertEqual(listed, book[::-1])
+            # The book gives the variables their book names; the list keeps the processing names the
+            # simple-fact conversion reads.
+            namer = preferred_names.Namer(config.data, {})
+            named = ['	'.join([preferred_names.rename(expression, namer.theorem_names(expression)), *rest])
+                     for expression, *rest in (line.split('	') for line in listed)]
+            self.assertEqual(named, book[::-1])
             self.assertEqual({p.name for p in (root / 'list').iterdir()},
                              {'global_theorem_list.txt', 'external_theorems.txt'})
-            prepared, stacks, externals, folder = processed._prepare_processed_graph(
+            prepared, stacks, externals, folder, attribution = processed._prepare_processed_graph(
                 config, raw, root / 'list', root / 'theorems')
             self.assertEqual(['\t'.join(row) for row in prepared], listed)
             self.assertEqual(sorted(stacks), ['0_single_chapter_proof.txt', '1_single_chapter_proof.txt'])
-            self.assertEqual((externals, folder), (set(), root / 'list'))
+            self.assertEqual((externals, folder, attribution), (set(), root / 'list', None))
             self.assertEqual({p.name for p in folder.iterdir()}, {'external_theorems.txt'})
 
     def test_main_book_theorems_are_refused(self):
-        config = configuration_reader(Path(__file__).resolve().parent.parent / 'files/config/ConfigVisu.json')
+        config = configuration_reader(Path(__file__).resolve().parent.parent / 'files/runs/main/configs/ConfigVisu.json')
         theorem = '(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in[7,1])(in[7,1])))'
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
             root = Path(directory)
@@ -333,7 +354,7 @@ class IncubatorTheoremListTests(unittest.TestCase):
 class TheoremRenameTests(unittest.TestCase):
     def test_theorem_takes_its_own_names_in_any_numbering(self):
         config = configuration_reader(Path(__file__).resolve().parent.parent /
-                                      'files/config/ConfigVisu.json')
+                                      'files/runs/main/configs/ConfigVisu.json')
         # Supplied FTA row 110 and a compact implication's reconstruction of
         # it in first-appearance numbering: one theorem, one display form.
         anchor = '(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])'

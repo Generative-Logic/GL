@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b,p](=[b,p])(existence22[i0,b,N,p])))	main	reformulated from	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b̃,f̃](EnumerationRelationSet1[i0,b̃,f̃])(>[p̃](=[b̃,p̃])(inSequence[N,p̃,f̃]))))	main

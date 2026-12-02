@@ -1,27 +1,13 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
+#include <filesystem>
+#include <cstdint>
+#include <unordered_map>
 #include "../logical_block/admission_memory.hpp"
 #include "../logical_block/integration_processor.hpp"
 #include "../logical_block/implication_subproofs.hpp"
@@ -64,7 +50,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -102,7 +88,6 @@
 #include "../compiler/compilation_reuse.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
-#include "../proof/or_candidate.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../memory_infra/steward.hpp"
@@ -127,7 +112,6 @@
 #include <utility>
 #include <vector>
 namespace gl {
-class OrCandidateProgress;
 namespace tests { struct TheoremPublisherFixture; }
 /// @brief Theorem Publisher operations for the proof algorithm.
 /// @details Uses explicit peer interfaces while the supplied logical blocks retain storage and proof state.
@@ -158,10 +142,9 @@ public:
 /// @param structuralCompiler Borrowed StructuralCompiler interface or state; must outlive this component.
 /// @param theoremListMutex Borrowed std::mutex interface or state; must outlive this component.
 /// @param updateGlobalSingleChapterPages Borrowed std::vector interface or state; must outlive this component.
-/// @param orCandidateProgress Borrowed OrCandidateProgress interface or state; must outlive this component.
 /// @param orInRunCompanions Existing shared state or operation interface, borrowed for this component lifetime.
 /// @return None; construction binds the supplied references.
-TheoremPublisher(AnchorScopeQueries& anchorScopeQueries, Memory& body, DefinitionExpansion& definitionExpansion, const CompiledDefinitionRegistry& definitions, std::mutex& dependenciesMutex, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& fullTheoremList, Dependencies& globalDependencies, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& globalTheoremList, std::vector<const Memory*>& globalTheoremProducers, std::unordered_set<std::string>& globalTheoremStrings, std::unordered_set<std::string>& orInRunScannedRows, const ProverParameters& parameters, std::mutex& pendingCompactionMutex, std::vector<std::tuple<std::string, int, int>>& pendingCompactionQueue, ProofHistory& proofHistory, std::vector<std::string>& retractedVacuousTheorems, ScopeLifecycle& scopeLifecycle, SimpleMapStore& simpleMapStore, std::unique_ptr<MemorySteward>& steward, StructuralCompiler& structuralCompiler, std::mutex& theoremListMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, OrCandidateProgress& orCandidateProgress, std::unordered_set<std::string>& orInRunCompanions);
+TheoremPublisher(AnchorScopeQueries& anchorScopeQueries, Memory& body, DefinitionExpansion& definitionExpansion, const CompiledDefinitionRegistry& definitions, std::mutex& dependenciesMutex, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& fullTheoremList, Dependencies& globalDependencies, std::vector< std::tuple<std::string, std::string, std::string, std::string >>& globalTheoremList, std::vector<const Memory*>& globalTheoremProducers, std::unordered_set<std::string>& globalTheoremStrings, std::unordered_set<std::string>& orInRunScannedRows, const ProverParameters& parameters, std::mutex& pendingCompactionMutex, std::vector<std::tuple<std::string, int, int>>& pendingCompactionQueue, ProofHistory& proofHistory, std::vector<std::tuple<std::string, std::string, std::string, std::string>>& retractedVacuousTheorems, ScopeLifecycle& scopeLifecycle, SimpleMapStore& simpleMapStore, std::unique_ptr<MemorySteward>& steward, StructuralCompiler& structuralCompiler, std::mutex& theoremListMutex, std::optional<SealedPageSet>& updateGlobalSingleChapterPages, std::unordered_set<std::string>& orInRunCompanions);
 
 public:
 /// @brief Retire the logic blocks of a head-switched companion that an
@@ -198,6 +181,148 @@ public:
         /// @see `deactivateUnnecessary`, `drainDisprovedGoals`,
         ///      `Memory::pendingDisprovedGoals`.
 void retireSubsumedCompanion(const std::string& companion);
+
+/// @brief Is a registered conjecture still open at a compression seam?
+///
+/// @details
+/// Pass 2 of the conjecture filter (D-758)
+/// judges only the conjectures the batch still works on. A conjecture is
+/// open when all three hold:
+///
+/// - its goal block (the last block of its premise chain) is active;
+/// - no settlement of its head waits in the block's settled-goal inbox
+///   (`Memory::pendingDisprovedGoals` holds neither the head nor its
+///   negation, D-279): a fired twin, an or companion and a retirement all
+///   close the goal through that inbox at the block's next drain;
+/// - the head's goal row at `main` is still in `intToBeProved`.
+///
+/// The goal registry and the inbox are persistent and readable while the
+/// block's main arena is cold (I-108), but the head's name id lives in the
+/// cold `NameMap`. A cold block is therefore reloaded for the lookup and
+/// released again (`ensureLoaded`, then `releaseStaticBlocksDispatch`): the
+/// lookup changes nothing, so the image on disk stays valid and the block
+/// leaves exactly as cold as it came. This is a bare reload, legal only on
+/// this post-prove, steward-free seam (I-111).
+///
+/// A retired conjecture is never open: its closure waits in the inbox until
+/// the block's drain, which then erases the goal row.
+///
+/// @param conjecture The conjecture as the grid registered it (its
+///        canonical spelling).
+/// @return True iff the conjecture is open.
+/// @invariant Every block of the conjecture's premise chain exists (the grid
+///            creates them at seeding) and the head is a name of its goal
+///            block (asserted); no steward is alive (asserted).
+/// @invariant Single-threaded seam between `prove` calls only (I-28).
+/// @see `Prover::runIntermittentConjectureFilter` — the only production
+///      caller; `retireUselessConjecture`;
+///      `GoalProcessor::drainDisprovedGoals` — the inbox's drain.
+bool conjectureOpen(const std::string& conjecture);
+
+/// @brief Retire a conjecture the intermittent conjecture filter found
+///        useless, without a theorem of its own.
+///
+/// @details
+/// Pass 2 of the conjecture filter (D-758)
+/// runs at a compression seam and finds an open conjecture redundant (a
+/// premise its other premises derive) or self-cancelling (premises that make
+/// two of its variables equal, or contradict each other). Such a conjecture
+/// says nothing new, so the batch stops working on it:
+///
+/// - the conjecture enters `retiredConjectures` in its registered spelling
+///   and in the full-bind spelling the induction promotion registers, so
+///   `updateGlobalSingleChapter` and `updateGlobal` assert that it is never
+///   published;
+/// - its head enters the goal block's `retiredGoalHeads`, so
+///   `GoalProcessor::dischargeToBeProved` never closes the goal in the
+///   bursts before the drain below: a retired conjecture is never proved
+///   (D-767);
+/// - its goal closes exactly as the goal of a subsumed or companion closes
+///   (`retireSubsumedCompanion`): the negated head goes into the goal block's
+///   settled-goal inbox, whose drain at the block's next burst erases the
+///   head's goal row with the success-path scope wipes and closes the
+///   opposite-head goal (D-279); both contradiction twins and the induction
+///   blocks of the conjecture and of its opposite-head conjecture switch off
+///   at once (`ScopeLifecycle::deactivateUnnecessary`).
+///
+/// Nothing is published: the drain only closes goals. The inbox and the
+/// flags are persistent or never-deloaded state (I-108, I-153), so no reload
+/// is needed. The walks set `deactivationSweepOwed`; the calling seam
+/// settles it before the next burst.
+///
+/// @param conjecture The conjecture as the grid registered it (its
+///        canonical spelling).
+/// @return Nothing.
+/// @invariant The conjecture's goal block exists and is active, and the
+///            conjecture was not retired before (asserted); no steward is
+///            alive (asserted).
+/// @invariant Single-threaded seam between `prove` calls only (I-28).
+/// @see `Prover::runIntermittentConjectureFilter` — the only production
+///      caller; `conjectureOpen`; `retireSubsumedCompanion` — the shared
+///      goal closure.
+void retireUselessConjecture(const std::string& conjecture);
+
+/// The conjectures pass 2 of the conjecture filter retired
+/// (`retireUselessConjecture`), in their registered and full-bind spellings;
+/// publication asserts that none of them is published. Written and read
+/// single-threaded (the seam writes, the barrier drains read).
+std::unordered_set<std::string> retiredConjectures;
+
+/// The spellings of the lemmas the equivalence merge added to the batch's
+/// conjectures only as bridges (no conjecture of the batch states them) and
+/// of their head-switched mirrors, in their registered and full-bind forms
+/// (D-770). Such a lemma is proved without broadcast: a
+/// single-chapter proof is registered in the proved-not-broadcast tier
+/// (`updateGlobalSingleChapter`, and `publishDirectProof` for a direct proof
+/// at the grid build), an induction proof only closes its goal and is
+/// recorded in `bridgeOnlyInductionProofs` (`updateGlobal`); either serves
+/// the equivalence merge (`Prover::publishedProvedRows`), and the pre-split
+/// merge never takes such a row as a guard variant
+/// (`OrEliminationBuilder::constructOrEliminationInRun`). Written by
+/// `Prover::recordSurvivorSpellings` before the grid build, read by the
+/// grid build's publication and the single-threaded barrier drains.
+std::unordered_set<std::string> bridgeOnlyConjectures;
+
+/// The bridge-only lemmas an induction proved, in the full-bind spelling and
+/// publication order, each once: closed goals without a registration
+/// (D-770). Written by the single-threaded drain of
+/// `updateGlobal`.
+std::vector<std::string> bridgeOnlyInductionProofs;
+
+/// @brief Publish a conjecture the grid build proved directly.
+///
+/// @details
+/// The grid build (`ProofGridBuilder::runRecordedSeeding`) proves a
+/// conjecture directly when its goal block already knew the head when its
+/// goal step ran. Such a proof registers first-class as a `single chapter
+/// proof`. A lemma added only as a bridge (`bridgeOnlyConjectures`) is proved
+/// without broadcast instead: it lands in the proved-not-broadcast tier
+/// (I-198), with its `fullTheoremList` mirror and one `Proved, not broadcast
+/// (bridge only): <theorem>` line in the run log, as a single-chapter proof
+/// of it does in `updateGlobalSingleChapter` (D-770). Its
+/// chapter is the ordinary single-chapter walk of the producing block under
+/// the tier's chapter kind.
+///
+/// @param theorem The directly proved conjecture, registered spelling.
+/// @param producer The conjecture's goal block.
+/// @return Whether a first-class row was appended (a tier row and a
+///         duplicate return false).
+/// @invariant Single-threaded, at the grid build; a bridge-only set exists
+///            only outside compressor mode (asserted).
+/// @see appendGlobalTheorem, updateGlobalSingleChapter.
+bool publishDirectProof(const std::string& theorem, const Memory* producer);
+private:
+/// Publication position of every theorem `appendGlobalTheorem` appended and
+/// of the canonical spelling of every compact the barrier broadcast, which
+/// the blocks' `theorem` lines cite (`recordBroadcast`), in
+/// publication order: the position a theorem had when it became available
+/// to later proofs. An upgraded proved-not-broadcast row takes the position
+/// of its upgrade; a retraction keeps the position (the row rejoins the
+/// proof-graph list). The chapter export cites only theorems published
+/// before the chapter's own (D-769).
+std::unordered_map<std::string, int64_t> publicationOrder;
+/// The position the next published theorem receives.
+int64_t nextPublication = 0;
 private:
 /// @brief Look up an LB by its global key (the deepest-first chain of
 /// `exprKey` values from the LB up to root).
@@ -212,9 +337,8 @@ private:
 /// iterations.
 ///
 /// @param theoremKey     Global key of the target LB (deepest first).
-/// @param bodyOfProves1  Root sentinel from which to walk. Typically
-///                       `body` for the main LB tree or `ceBody` for
-///                       the CE-filter tree.
+/// @param bodyOfProves1  Root sentinel from which to walk: `body`, the
+///                       root of the main LB tree.
 /// @return Pointer to the matching LB, or `nullptr` on miss.
 /// @see `getGlobalKey` — produces the matching key.
 Memory* accessMemory(const std::vector<std::string>& theoremKey,
@@ -316,18 +440,20 @@ public:
 /// string leaves the `globalTheoremStrings` dedup set (a later
 /// legitimate prover of the same statement may re-append), its
 /// producer slot leaves `globalTheoremProducers`, and matching
-/// `fullTheoremList` rows leave too. Runs at the post-join seam right
+/// `fullTheoremList` rows leave too. The whole row is kept in
+/// `retractedVacuousTheorems`: `fullRun` adds it to the proof-graph list
+/// after the proved-theorem save (`appendVacuousRowsToProofGraph`), so the
+/// theorem keeps its chapter while it never reaches `theorems.txt` or a
+/// later batch (D-668). Runs at the post-join seam right
 /// after `drainUpdateGlobalSingleChapter`, once per iteration — the flags
 /// set by this iteration's worker phases are all visible, and the
 /// list is only consumed post-prove. Primed `__contradiction__` LBs
 /// never carry the flag (their contradiction is the intended
 /// reductio), so disproof theorems are never retracted.
 ///
-/// Known residual (flagged, not silent): the theorem's earlier
-/// broadcast as a hash rule into other LBs is NOT undone here — the
-/// retraction covers the proved-theorem record and everything derived
-/// from it downstream of the run (artifacts, exports, next-batch
-/// pools).
+/// The theorem's earlier broadcast as a hash rule into other LBs stays:
+/// within its batch a vacuous theorem remains usable, and every proof
+/// that used it keeps its place in the pool.
 ///
 /// @return Nothing.
 /// @invariant Deterministic: the sweep order is list order; the
@@ -356,19 +482,55 @@ public:
 ///
 /// Runs single-threaded in `fullRun` after the prove pass and BEFORE
 /// compression and every proved-theorem save, so a vacuous theorem
-/// never reaches `theorems.txt` / `compiled_theorems.txt`, never
-/// feeds a later batch, and never receives a chapter. Classified
-/// theorems leave `globalTheoremList` (+ the aligned producer vector,
-/// the dedup string set, and `fullTheoremList`) and are returned for
-/// the `vacuous_theorems.txt` artifact.
+/// never reaches `theorems.txt` / `compiled_theorems.txt` and never
+/// feeds a later batch. Classified theorems leave `globalTheoremList`
+/// (+ the aligned producer vector, the dedup string set, and
+/// `fullTheoremList`) and are returned whole: `fullRun` lists them in
+/// the `vacuous_theorems.txt` artifact and adds them to the proof-graph
+/// list after the save (`appendVacuousRowsToProofGraph`), so they keep
+/// their chapters for every proof that cites them
+/// (D-668).
 ///
-/// @return The classified theorem strings, in pool order.
+/// @param removeRows Whether to retire the classified rows; false previews the
+/// same certificate for a compression snapshot without mutating published history.
+/// @return The classified rows (theorem, method, both auxiliary
+///         columns), in pool order.
 /// @invariant Deterministic: grouping keys are sorted premise chains;
 ///            removal order is pool order.
 /// @see revertVacuousGlobalTheorems — the producer-flag certificate;
-///      the two seed sets feed the same artifact and the post-batch
-///      taint-closure filter.
-std::vector<std::string> classifyVacuousPremisePairs();
+///      the two sets feed the same artifact and the same proof-graph
+///      addition.
+std::vector<std::tuple<std::string, std::string, std::string, std::string>> classifyVacuousPremisePairs(bool removeRows = true);
+
+public:
+/// @brief Add a batch's vacuous rows to the list its raw proof graph is
+///        written from.
+///
+/// @details
+/// A vacuous theorem leaves the published list (the retraction sweep or
+/// the premise-pair classification) so that it never reaches
+/// `theorems.txt` or a later batch, but within its batch it was a proved
+/// theorem: its rule was broadcast, and other proofs may cite it. Its
+/// chapter therefore stays in the proof graph. `fullRun` calls this after
+/// the proved-theorem save, right before the raw proof graph is written:
+/// every vacuous row is appended to `graphList` in its recorded order,
+/// except a row whose theorem string is already in `graphList` (a later
+/// non-vacuous proof of the same theorem, which carries the chapter) or
+/// was appended by an earlier row of `vacuousRows` (the same theorem
+/// retracted twice). Proof processing keeps only the chapters the
+/// pool's theorems reach, so an uncited vacuous chapter is pruned there.
+///
+/// @param vacuousRows Rows that left the published list as vacuous, in
+///        record order (retractions first, then premise pairs).
+/// @param graphList The rows the raw proof graph is written from; the
+///        vacuous rows are appended at its end.
+/// @return The number of rows appended.
+/// @invariant Deterministic: input order is kept; the existing rows of
+///            `graphList` are not reordered.
+/// @see revertVacuousGlobalTheorems, classifyVacuousPremisePairs.
+static std::size_t appendVacuousRowsToProofGraph(
+    const std::vector<std::tuple<std::string, std::string, std::string, std::string>>& vacuousRows,
+    std::vector<std::tuple<std::string, std::string, std::string, std::string>>& graphList);
 
 private:
 /// @brief Complete a tier row's provenance: deposit the `theorem`
@@ -405,6 +567,75 @@ private:
 /// @see `updateGlobalSingleChapter` — sole caller (the tier branch).
 void repairTierCitationOrigins(Memory* producer);
 
+public:
+/// @brief Record the typings known at `main` of a theorem's goal block
+/// while the block is still readable.
+///
+/// @details
+/// The goal block of a theorem is the logic block at the end of its
+/// premise chain (`accessMemory(chainKeys, body)`): its `main` holds the
+/// conjecture's premises and what was derived from them, the knowledge the
+/// or-elimination license consults (D-684). The
+/// license runs later, when the block may be discharged, and a discharged
+/// block is never reloaded kernel-side (I-112). So the theorem drains
+/// record, each time they register a row, the typings `(in[x,X])` the goal
+/// block knows at `main` over the theorem's own names
+/// (`goalBlockMainTypings`) in `goalBlockTypings`; a later registration of
+/// the same row (a tier row upgraded) replaces the record with the block's
+/// larger knowledge. A null goal block (the theorem's chain has no block)
+/// and a discharged one record nothing: their knowledge is not readable,
+/// the verdict of a row without a goal block. The block is read through
+/// the claim door when the steward is live (`ensureLoadedForRead` in the
+/// steward-less unit-test context, as `repairTierCitationOrigins` does);
+/// the caller must not hold its claim.
+///
+/// @param theorem   The registered theorem row (asserted).
+/// @param goalBlock The theorem's goal block, or `nullptr` when its chain
+///                  has none.
+/// @return Nothing.
+/// @invariant Single-threaded phase-4 drain only; creates no statement,
+///            history line or name in the block.
+/// @see `typingKnownAtGoalBlock` — the reader; `updateGlobalSingleChapter`,
+///      `updateGlobal` — the callers.
+void recordGoalBlockTypings(const std::string& theorem, Memory* goalBlock);
+
+/// @brief The typings a resident goal block knows at `main` over a
+/// theorem's names, sorted.
+///
+/// @details
+/// The theorem's names are the tokens of its bracket lists, binders and
+/// arguments alike. For every ordered pair `(a, X)` of them the membership
+/// `(in[a,X])` is probed at `main` (`lookupStatementFlags`, non-minting):
+/// presence at `main`, the predicate of
+/// `ScopeLifecycle::inductionTypingKnown`. A typing of a block-local name,
+/// such as an existence witness, is never asked for: the license needs
+/// typings of the theorem's own variables only. The probe count is the
+/// square of the theorem's name count, independent of the block's size.
+///
+/// @param goalBlock A resident goal block (residency asserted).
+/// @param theorem   The theorem whose names select the typings.
+/// @return The known typings, sorted and unique.
+/// @invariant Pure read of the block's registries; mints nothing.
+/// @see `recordGoalBlockTypings` — the caller.
+static std::vector<std::string> goalBlockMainTypings(const Memory& goalBlock, const std::string& theorem);
+
+/// @brief Whether a theorem's goal block knew a typing at `main` when the
+/// theorem registered.
+///
+/// @details
+/// Reads the record `recordGoalBlockTypings` made. A row without a record
+/// knows nothing there, the defined `false` verdict: a row a seam derived
+/// (an or theorem, an or-elimination merge), a reformulated or
+/// back-reformulated row, a row published at grid build, a row whose goal
+/// block was not readable when it registered.
+///
+/// @param theorem A registered theorem row (asserted).
+/// @param typing  The typing in the theorem's own naming.
+/// @return True iff the record holds @p typing.
+/// @invariant Reads RAM only; never touches a logic block (I-112).
+/// @see `OrEliminationBuilder::findOrEliminationLicense` — sole caller.
+bool typingKnownAtGoalBlock(const std::string& theorem, const std::string& typing);
+
 private:
 /// @brief Settle a directly-proved theorem: run the goal-lifecycle
         ///        walks (chain deactivation, twin and auxiliary retirement),
@@ -417,16 +648,19 @@ private:
         /// (D-278): a proved goal must close
         /// and release its LB chain regardless of premise-level coverage.
         /// `registerGlobally` carries the sealed `allLevelsInvolved` verdict
-        /// from the discharge site; when false the function returns after the
-        /// two `deactivateUnnecessary` walks and the theorem is deliberately
-        /// lost — an emitted implication must have consumed every premise
-        /// level.
+        /// from the discharge site; when false, nothing circulates (an
+        /// emitted implication must have consumed every premise level), and
+        /// the closure, a sound proof, is recorded in the proved-not-broadcast
+        /// tier with its own chapter (D-278). A lemma the equivalence merge
+        /// added only as a bridge (`bridgeOnlyConjectures`) takes the same
+        /// tier whatever its verdict: it is proved for the merge and never
+        /// circulates (D-770).
         ///
         /// @param theorem          The proven theorem's full-bind text.
         /// @param coreId           Sealing core (drain replay determinism).
         /// @param producer         The sealing LB (vacuity gate upstream).
         /// @param registerGlobally Sealed level verdict; false = lifecycle
-        ///                         only, no registration.
+        ///                         and the proved-not-broadcast tier only.
         /// @return Nothing.
         /// @see drainUpdateGlobalSingleChapter — the sole caller;
         ///      appendGlobalTheorem — the registration door.
@@ -460,6 +694,12 @@ public:
 /// A winning triad stopped only by the missing typing fact is recorded on
 /// its step win, and the barrier re-queues it once the fact arrives
 /// (D-517).
+///
+/// A lemma the equivalence merge added only as a bridge
+/// (`bridgeOnlyConjectures`) closes its goal and is recorded in
+/// `bridgeOnlyInductionProofs` without a registration: it is proved for the
+/// merge and never circulates, and the proved-not-broadcast tier has no
+/// induction form (D-770).
 ///
 /// @param auxyIndex   Auxiliary index identifying the theorem.
 /// @param levelsMask  The levels the closure's proof used, one bit per
@@ -605,11 +845,24 @@ private:
 void saveProvedTheorems();
 
 public:
-// Saves only the essential (compressor-surviving) theorems to theorems.txt.
-        // This is the sole cross-batch propagation path: only essential theorems
-        // are inherited by subsequent batches.
+/// @brief Rewrite the batch's proved-theorem pool with the compression survivors.
+///
+/// @details
+/// The sole cross-batch propagation path of a compressing batch: only the
+/// essential theorems are inherited by subsequent batches. Truncates and
+/// rewrites `theorems.txt` (expanded base form) and `compiled_theorems.txt`
+/// (compiled form, for proof-graph pruning) in the batch's configured
+/// theorems folder — `files/theorems` in a full run, the shortcut tree in
+/// shortcut mode. Surviving external theorems are not written.
+///
+/// @param essentialTheorems The compression survivors.
+/// @param externalTheorems The surviving external theorems, left out.
+/// @param theoremsDir The batch's configured theorems folder; must exist.
+/// @return Nothing.
+/// @invariant Both files open and are written completely (asserted).
 void saveProvedTheoremsFiltered(const std::vector<std::string>& essentialTheorems,
-                                       const std::unordered_set<std::string>& externalTheorems = {});
+                                const std::unordered_set<std::string>& externalTheorems,
+                                const std::filesystem::path& theoremsDir);
 
 public:
 /// @brief Merge an in-run seam's theorem-origin documentation mail into the
@@ -635,6 +888,9 @@ public:
 void mergeTheoremOriginMailIntoRoot(const Mail& documentation);
 private:
 std::unordered_set<std::string>& orInRunCompanions;
+// Typings at `main` of each registered row's goal block, recorded when
+// the row registers (`recordGoalBlockTypings`), sorted.
+std::unordered_map<std::string, std::vector<std::string>> goalBlockTypings;
 
 AnchorScopeQueries& anchorScopeQueries;
 Memory& body;
@@ -651,26 +907,63 @@ const ProverParameters& parameters;
 std::mutex& pendingCompactionMutex;
 std::vector<std::tuple<std::string, int, int>>& pendingCompactionQueue;
 ProofHistory& proofHistory;
-std::vector<std::string>& retractedVacuousTheorems;
+std::vector<std::tuple<std::string, std::string, std::string, std::string>>& retractedVacuousTheorems;
 ScopeLifecycle& scopeLifecycle;
 SimpleMapStore& simpleMapStore;
 std::unique_ptr<MemorySteward>& steward;
 StructuralCompiler& structuralCompiler;
 std::mutex& theoremListMutex;
 std::optional<SealedPageSet>& updateGlobalSingleChapterPages;
-OrCandidateProgress& orCandidateProgress;
 
 public:
 /// @brief Read the published theorem records.
 /// @details Returns the existing collection without permitting external mutation.
 /// @return Read-only records, valid for the lifetime of the publisher owner.
 const auto& published() const { return globalTheoremList; }
+/// @brief Read the publication positions of the batch's theorems.
+///
+/// @details
+/// `appendGlobalTheorem` gives every theorem it appends the next position
+/// and moves an upgraded proved-not-broadcast row to the position of its
+/// upgrade, the moment it became available to later proofs; a retraction
+/// keeps the position. The sorted proof-graph list loses this order, so
+/// the chapter export reads it here to cite only theorems published before
+/// the chapter's own (D-769).
+///
+/// @return Read-only map from theorem string to publication position,
+///         valid for the lifetime of the publisher.
+/// @see appendGlobalTheorem, TheoremUsageGraph::setPublicationOrder.
+const std::unordered_map<std::string, int64_t>& publicationPositions() const { return publicationOrder; }
+/// @brief Give the spelling that blocks cite for a broadcast theorem its
+///        publication position.
+///
+/// @details
+/// A block that installs a broadcast theorem's rule expands the theorem's
+/// compact from the compact's stored elements, and its `theorem` line
+/// (`CompactRuleProcessor::installExpandedImplication`, D-750) cites that
+/// expansion: the compact's canonical reconstruction, which the barrier's
+/// compaction drain builds for the compact's `compilation` row and hands
+/// here. It can differ from the string `appendGlobalTheorem` listed: a
+/// reformulation numbers its bound variables in another order, and
+/// alpha-equivalent statements share the body compiled first. A spelling
+/// without a position takes the next one; a spelling already positioned
+/// (the listed string itself) keeps its own. The drain is single-threaded
+/// and sorted, so the positions are deterministic, and a spelling broadcast
+/// in one barrier lies before every theorem published in a later one
+/// (D-769).
+///
+/// @param spelling The canonical reconstruction of the broadcast compact.
+/// @return No value.
+/// @see publicationPositions, appendGlobalTheorem, ProofBarrier::finish.
+void recordBroadcast(const std::string& spelling);
 /// @brief Read the retained complete theorem records.
 /// @details Returns the existing collection without permitting external mutation.
 /// @return Read-only records, valid for the lifetime of the publisher owner.
 const auto& archived() const { return fullTheoremList; }
-/// @brief Read theorem strings retracted for vacuous premises.
-/// @details Returns the existing collection without permitting external mutation.
+/// @brief Read the rows retracted for vacuous premises.
+/// @details Returns the existing collection, whole rows (theorem, method,
+/// both auxiliary columns) in retraction order, without permitting external
+/// mutation.
 /// @return Read-only records, valid for the lifetime of the publisher owner.
 const auto& retractions() const { return retractedVacuousTheorems; }
 /// @brief Sort published theorem records for postprocessing.
@@ -708,7 +1001,4 @@ void retainCompressionSurvivors(const std::unordered_set<std::string>& survivorS
                     }), gtl.end());
 }
 };
-}
-#include "../proof/or_candidate_progress.hpp"
-namespace gl {
 }

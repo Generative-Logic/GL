@@ -1,27 +1,12 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "admission_memory.hpp"
+#include "integration_processor.hpp"
+#include "scope_syntax.hpp"
 namespace gl {
 /// @brief Bind inputs for admission memory.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -46,7 +31,7 @@ AdmissionMemory::AdmissionMemory(AdmissionPolicy& admissionPolicy, const ce::Anc
     ///
     /// @details
     /// Companion drain to the record append in
-    /// `checkLocalEncodedMemoryStatic`'s marker branch. For each
+    /// the marker branch of `HashRuleEvaluator::fireRuleRecord`. For each
     /// `AdmissionKeyAlgebraRecord` on `memoryBlock.admissionKeysAlgebra`, in
     /// firing order, it replays the four writes the marker branch used to
     /// perform inline mid-burst:
@@ -57,6 +42,14 @@ AdmissionMemory::AdmissionMemory(AdmissionPolicy& admissionPolicy, const ce::Anc
     ///      `varsInAdmissionMapKeys`;
     ///   4. fire `revisitRejected2`, depositing any revival cohort on
     ///      `sameIterationInternalMail`.
+    /// When the staged key demands a missing input of an operator the batch
+    /// declares commutative (`commutedDemandAtomScratch`: two inputs, one
+    /// output, the operation the block's anchor argument at a declared
+    /// position, exactly one input open), the same writes are replayed right
+    /// after for its twin with the two inputs exchanged, under the same value:
+    /// `? + v = y` and `v + ? = y` demand the same fact, and a parked existence
+    /// wakes only on its own text. A demand for the output (`x op y = ?`) has
+    /// no twin (D-681).
     /// Called once from `performElemPhase2`, immediately before phase 3's
     /// post-burst `standardProcessing`, so the revival cohorts are present for
     /// that absorb and `admissionMap` is current before its `isAdmitted` reads
@@ -79,9 +72,10 @@ AdmissionMemory::AdmissionMemory(AdmissionPolicy& admissionPolicy, const ce::Anc
     ///            (5)
     ///            `templateInterner.encode` per non-`"marker"` argument of
     ///            `key.original` in `getArgs` order, (6) `revisitRejected2`'s
-    ///            interior mints. Same bytes at the same positions →
-    ///            identical ids → identical deload streams.
-    /// @see `memory.cpp::checkLocalEncodedMemoryStatic` — the producer.
+    ///            interior mints; then the same sequence for the record's
+    ///            commutative twin when it has one. Same bytes at the same
+    ///            positions → identical ids → identical deload streams.
+    /// @see `HashRuleEvaluator::fireRuleRecord` — the producer.
     /// @see `AdmissionKeyAlgebraRecord` — the staged record type.
 void AdmissionMemory::drainAdmissionKeysAlgebra(Memory& memoryBlock) {
         static const bool traceEnabled = [] {
@@ -102,6 +96,34 @@ void AdmissionMemory::drainAdmissionKeysAlgebra(Memory& memoryBlock) {
             ? static_cast<unsigned>(gl::WorkerContext::coreId())
             : genScratchArenas().slotCount() - 1;
         ScratchArena& drainArena = genScratchArenas().forSlot(drainSlot);
+        // The commutative twin of a demand rides the string tier of the same
+        // slot, under one scope per record.
+        const unsigned stringSlot = (gl::WorkerContext::coreId() >= 0)
+            ? static_cast<unsigned>(gl::WorkerContext::coreId())
+            : scratchArenas().slotCount() - 1;
+        ScratchArena& stringArena = scratchArenas().forSlot(stringSlot);
+        // The block's anchor arguments name its commutative operators
+        // (D-681). The spans alias the never-deloaded
+        // skeleton interner, which nothing below mints.
+        StrSpan anchorArgs[ExecutionParameters::MAX_ARITY];
+        const int32_t anchorN = parameters.commutativeAnchorPositionCount > 0
+            ? gl::ScopeSyntax::anchorArgumentSpans(memoryBlock, StrSpan(anchorInfo.name),
+                  anchorArgs, ExecutionParameters::MAX_ARITY)
+            : 0;
+        // The drain's revisits probe the same parked sources for many demand
+        // keys: their canonical identities are resolved once per class view
+        // (`RejectedSourceMemory::canonicalExistenceIdOfParked`). The arrays
+        // lie below every later allocation of the drain on this arena.
+        const ArenaOffset existenceIdMark = drainArena.cursor();
+        Memory::CanonicalExistenceIdCache existenceIds;
+        existenceIds.keys = reinterpret_cast<int64_t*>(drainArena.resolve(drainArena.alloc(
+            static_cast<int32_t>(sizeof(int64_t) * Memory::CanonicalExistenceIdCache::kSlots), alignof(int64_t))));
+        existenceIds.ids = reinterpret_cast<NameId*>(drainArena.resolve(drainArena.alloc(
+            static_cast<int32_t>(sizeof(NameId) * Memory::CanonicalExistenceIdCache::kSlots), alignof(NameId))));
+        std::memset(existenceIds.keys, 0, sizeof(int64_t) * Memory::CanonicalExistenceIdCache::kSlots);
+        existenceIds.version = memoryBlock.lbMemory.canonicalUses.version;
+        assert(memoryBlock.existenceIdCache == nullptr);
+        memoryBlock.existenceIdCache = &existenceIds;
         for (const AdmissionKeyAlgebraRecord& rec : memoryBlock.admissionKeysAlgebra) {
             // The staged record carries the template as SEALED VIEWS (the
             // parallel producer must not mint — I-68/I-83); this drain is
@@ -109,81 +131,297 @@ void AdmissionMemory::drainAdmissionKeysAlgebra(Memory& memoryBlock) {
             // through the span doors — no materialization. The spans alias
             // the record's page set, sealed (stable) until the post-drain
             // sweep, so they stay valid across the whole record replay.
-            const StrSpan keyOriginal(rec.key.original);
+            const StrSpan recordKey(rec.key.original);
             const StrSpan keyValidity(rec.key.validityName);
-            if (traceTarget) {
-                // permanent instrument: GL_FTA_BLOWUP_TRACE (AGENTS.md Rule 36), off unless the variable is set
-                std::ofstream trace(".debug/traps.log", std::ios::app);
-                assert(trace.is_open());
-                trace << "[FTA-DEMAND-DRAIN] key=" << keyOriginal.toStdString()
-                      << " scope=" << keyValidity.toStdString() << " ordis=" << rec.value.ordisOnly << "\n";
-            }
-            const int64_t recPk = mintTemplateKey(memoryBlock.templateInterner,
-                memoryBlock.nameMap, keyOriginal, keyValidity);
+            // Files the record's value under one demand text: the staged one,
+            // then, for a missing input of a declared commutative operator,
+            // its twin with the two inputs exchanged.
+            const auto fileDemand = [&](const StrSpan keyOriginal) {
+                // Steps (1) to (4), the admission writes of one demand text.
+                {
+                    RT_SCOPE_HERE("FIN_ALGEBRA_FILE_DEMAND");
+                    if (traceTarget) {
+                        // permanent instrument: GL_FTA_BLOWUP_TRACE (AGENTS.md Rule 36), off unless the variable is set
+                        std::ofstream trace(".debug/traps.log", std::ios::app);
+                        assert(trace.is_open());
+                        trace << "[FTA-DEMAND-DRAIN] key=" << keyOriginal.toStdString()
+                              << " scope=" << keyValidity.toStdString() << " ordis=" << rec.value.ordisOnly << "\n";
+                    }
+                    const int64_t recPk = mintTemplateKey(memoryBlock.templateInterner,
+                        memoryBlock.nameMap, keyOriginal, keyValidity);
 
-            // (1) admissionMap insert — this drain is the single-threaded
-            // intern point for the staged value (I-68/I-83). Fast path: the
-            // staged strings encode STRAIGHT into the serialized blob
-            // (stagedToArenaBlob — the stagedToIdValue interner-touch order
-            // preserved byte-for-byte) and the blob splices into the
-            // canonical run with no heap value and no heap set.
-            {
-                const ArenaOffset recMark = drainArena.cursor();
-                const StrSpan blob = stagedToArenaBlob(
-                    rec.value, memoryBlock.valueInterner, drainArena);
-                insertAdmissionBlobSorted(
-                    memoryBlock.overallHashMemory.admissionMap, recPk,
-                    blob.ptr, blob.len, memoryBlock.valueInterner, drainArena);
-                drainArena.popTo(recMark);
-            }
+                    // (1) admissionMap insert — this drain is the single-threaded
+                    // intern point for the staged value (I-68/I-83). Fast path: the
+                    // staged strings encode STRAIGHT into the serialized blob
+                    // (stagedToArenaBlob — the stagedToIdValue interner-touch order
+                    // preserved byte-for-byte) and the blob splices into the
+                    // canonical run with no heap value and no heap set.
+                    {
+                        const ArenaOffset recMark = drainArena.cursor();
+                        const StrSpan blob = stagedToArenaBlob(
+                            rec.value, memoryBlock.valueInterner, drainArena);
+                        insertAdmissionBlobSorted(
+                            memoryBlock.overallHashMemory.admissionMap, recPk,
+                            blob.ptr, blob.len, memoryBlock.valueInterner, drainArena);
+                        drainArena.popTo(recMark);
+                    }
 
-            // (3) admissionStatusMap. The status is the template's
-            // recursion ownership and merges like updateAdmissionMap's
-            // write: a recursion-owned record sets it, an ordinary record
-            // keeps an existing recursion status instead of clearing it
-            // (D-413; an overwrite with
-            // 0 silenced updateAdmissionMapRecursion for the induction
-            // hypothesis template once an ordinary rule demanded the same
-            // template).
-            const uint8_t* existingStatus = memoryBlock.overallHashMemory.admissionStatusMap.find(recPk);
-            const bool recursionStatus = rec.value.flag
-                || (existingStatus != nullptr && *existingStatus != 0);
-            memoryBlock.overallHashMemory.admissionStatusMap.upsert(recPk,
-                static_cast<uint8_t>(recursionStatus ? 1 : 0));
+                    // (3) admissionStatusMap. The status is the template's
+                    // recursion ownership and merges like updateAdmissionMap's
+                    // write: a recursion-owned record sets it, an ordinary record
+                    // keeps an existing recursion status instead of clearing it
+                    // (D-413; an overwrite with
+                    // 0 silenced updateAdmissionMapRecursion for the induction
+                    // hypothesis template once an ordinary rule demanded the same
+                    // template).
+                    const uint8_t* existingStatus = memoryBlock.overallHashMemory.admissionStatusMap.find(recPk);
+                    const bool recursionStatus = rec.value.flag
+                        || (existingStatus != nullptr && *existingStatus != 0);
+                    memoryBlock.overallHashMemory.admissionStatusMap.upsert(recPk,
+                        static_cast<uint8_t>(recursionStatus ? 1 : 0));
 
 
-            // (4) vars-in-keys cache for the algebra equi-class hook. The
-            // args are zero-copy span slices, encoded per-arg in
-            // ce::getArgs left-to-right order (getArgsSpans is the
-            // documented content+order twin).
-            StrSpan argSpans[ExecutionParameters::MAX_ARITY];
-            const int argN = getArgsSpans(keyOriginal, argSpans,
-                ExecutionParameters::MAX_ARITY);
-            for (int i = 0; i < argN; ++i) {
-                const StrSpan a = argSpans[i];
-                if (!equalSpans(a, StrSpan("marker", 6))) {
-                    memoryBlock.overallHashMemory.varsInAdmissionMapKeys.mint(
-                        memoryBlock.templateInterner.encode(a));
+                    // (4) vars-in-keys cache for the algebra equi-class hook. The
+                    // args are zero-copy span slices, encoded per-arg in
+                    // ce::getArgs left-to-right order (getArgsSpans is the
+                    // documented content+order twin).
+                    StrSpan argSpans[ExecutionParameters::MAX_ARITY];
+                    const int argN = getArgsSpans(keyOriginal, argSpans,
+                        ExecutionParameters::MAX_ARITY);
+                    for (int i = 0; i < argN; ++i) {
+                        const StrSpan a = argSpans[i];
+                        if (!equalSpans(a, StrSpan("marker", 6))) {
+                            memoryBlock.overallHashMemory.varsInAdmissionMapKeys.mint(
+                                memoryBlock.templateInterner.encode(a));
+                        }
+                    }
                 }
-            }
 
-            // (5) Revival — deposits the rejection cohort on
-            // sameIterationInternalMail (spans over the sealed record).
-            // Ordis-only key gains must not probe the GENERAL rejectedMap
-            // (they are cohort-opening demand evidence; their revival seam
-            // is revisitRejectedOrdis).
-            if (!rec.value.ordisOnly) {
-                rejectedSourceReplay.revisitRejected2(keyOriginal, memoryBlock, keyValidity);
+                // (5) Revival — deposits the rejection cohort on
+                // sameIterationInternalMail (spans over the sealed record).
+                // Ordis-only key gains must not probe the GENERAL rejectedMap
+                // (they are cohort-opening demand evidence; their revival seam
+                // is revisitRejectedOrdis). The parked-existence replays
+                // (queueParkedExistence) run inside.
+                if (!rec.value.ordisOnly) {
+                    RT_SCOPE_HERE("FIN_ALGEBRA_REVISIT_REJECTED");
+                    rejectedSourceReplay.revisitRejected2(keyOriginal, memoryBlock, keyValidity);
+                }
+                // (6) Ordis revival — parked cohorts wake on EVERY key gain,
+                // tagged or untagged (the cohort probe reads both).
+                RT_SCOPE_HERE("FIN_ALGEBRA_REVISIT_ORDIS");
+                rejectedSourceReplay.revisitRejectedOrdis(keyOriginal, memoryBlock, keyValidity);
+            };
+            fileDemand(recordKey);
+            ScratchScope twinScope(stringArena);
+            ScratchString twin;
+            if (commutedDemandAtomScratch(recordKey, definitions.coreConfig(extractExpressionSpan(recordKey)),
+                    anchorArgs, anchorN, parameters.commutativeAnchorPositions,
+                    parameters.commutativeAnchorPositionCount, stringArena, twin)) {
+                fileDemand(StrSpan(twin));
             }
-            // (6) Ordis revival — parked cohorts wake on EVERY key gain,
-            // tagged or untagged (the cohort probe reads both).
-            rejectedSourceReplay.revisitRejectedOrdis(keyOriginal, memoryBlock, keyValidity);
         }
         // (7) Waiting demands of demand-built rules whose rule or input
         // typing arrived after they were filed
         // (D-596).
-        rejectedSourceReplay.buildWaitingInstances(memoryBlock);
+        {
+            RT_SCOPE_HERE("FIN_ALGEBRA_WAITING_INSTANCES");
+            rejectedSourceReplay.buildWaitingInstances(memoryBlock);
+        }
+        // (8) Marked premise groups: file the groups of the integration keys
+        // at uniquely definable positions against the rules visible now, then
+        // serve the groups whose other premises are known
+        // (D-740).
+        {
+            RT_SCOPE_HERE("FIN_ALGEBRA_FILE_MARKED_GROUPS");
+            fileMarkedPremiseGroups(memoryBlock);
+        }
+        {
+            RT_SCOPE_HERE("FIN_ALGEBRA_RECHECK_MARKED_GROUPS");
+            rejectedSourceReplay.recheckMarkedPremiseGroups(memoryBlock);
+        }
+        memoryBlock.existenceIdCache = nullptr;
+        drainArena.popTo(existenceIdMark);
     }
+
+/// @brief File the marked premise groups of the block's integration keys
+///        whose marker stands at a uniquely definable position
+///        (D-740).
+///
+/// @details
+/// For every key of `admissionMapIntegration` that is a trigger
+/// (`MarkedPremiseGroups::markerAtUniquelyDefinable`), every rule chain
+/// whose head has the key's predicate and is visible at the key's scope
+/// (`IntegrationProcessor::forEachVisibleHeadChain`: the block's chains and
+/// its received theorem-store chains) is bound to the key
+/// (`MarkedPremiseGroups::bindRule`, the block's anchor arguments for the
+/// rule's anchor premise). A qualifying rule's group is filed once in
+/// `LbMemory::markedPremiseGroups` under its text and the key's scope. Run
+/// once per burst at the end of the algebra admission drain, so a rule that
+/// arrives later is bound to the keys already there. Under
+/// `ban_disintegration` nothing is filed: the witness a group admits needs a
+/// disintegration such a batch bans.
+///
+/// @param mb The owning LB (single-threaded seam).
+/// @return Nothing.
+/// @invariant Mints only `lbStateInterner` texts and the group set; 0% heap.
+/// @see RejectedSourceReplay::recheckMarkedPremiseGroups, markedGroupAdmits.
+void AdmissionMemory::fileMarkedPremiseGroups(Memory& mb) {
+    if (parameters.ban_disintegration) return;
+    const auto& keys = mb.overallHashMemory.admissionMapIntegration;
+    const int32_t keyN = keys.count();
+    if (keyN == 0) return;
+    const unsigned strSlot = gl::WorkerContext::coreId() >= 0
+        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
+    const unsigned genSlot = gl::WorkerContext::coreId() >= 0
+        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+    ScratchArena& strings = scratchArenas().forSlot(strSlot);
+    ScratchArena& gen = genScratchArenas().forSlot(genSlot);
+    ScratchScope frame(strings);
+    StrSpan anchors[ExecutionParameters::MAX_ARITY];
+    const int32_t anchorN = gl::ScopeSyntax::anchorArgumentSpans(mb, StrSpan(anchorInfo.name), anchors,
+        ExecutionParameters::MAX_ARITY);
+    bool indexBuilt = false;
+    for (int32_t id = 1; id <= keyN; ++id) {
+        StrSpan keyView;
+        StrSpan scopeView;
+        decodeTemplateKeyView(keys.keyAt(id), mb.templateInterner, mb.nameMap, keyView, scopeView);
+        if (!MarkedPremiseGroups::markerAtUniquelyDefinable(definitions, keyView)) continue;
+        ScratchScope keyFrame(strings);
+        // Copies before the group texts mint (I-3).
+        const ScratchString key = ScratchString::copyFrom(strings, keyView.ptr, keyView.len);
+        const NameId scope = mb.nameMap.lookup(scopeView);
+        assert(scope != 0 && "fileMarkedPremiseGroups: a key's scope is minted");
+        if (!indexBuilt) {
+            integrationProcessor.ensureOriginalsHeadIndexBuilt(mb);
+            indexBuilt = true;
+        }
+        integrationProcessor.forEachVisibleHeadChain(mb, extractExpressionSpan(StrSpan(key)), scope, strings, gen,
+            [&](const StrSpan* elements, int32_t count) {
+                if (count < 2) return;
+                MarkedGroupView group;
+                if (!MarkedPremiseGroups::bindRule(elements, count, StrSpan(key), anchors, anchorN, strings, group))
+                    return;
+                const ScratchString text = MarkedPremiseGroups::groupText(strings, group.trigger, group.marked,
+                    group.markedN, group.other, group.otherN);
+                const int64_t entry = packInt32Pair(mb.lbStateInterner.encode(StrSpan(text)),
+                    static_cast<int32_t>(scope));
+                if (mb.lbMemory.markedPremiseGroups.contains(entry)) return;
+                mb.lbMemory.markedPremiseGroups.mint(entry);
+            });
+    }
+}
+
+/// @brief Wake every parked value witness of a weak step block or of an
+///        induction's zero block that route 7 admits now
+///        (D-887, D-889).
+///
+/// @details
+/// Walks the block's integration parks (`HashMemory::rejectedMapIntegration`) in key order.
+/// A live park `(in2[i,marker,F])` is collected when its index i is k, the
+/// second argument of the recursion hypothesis `(in2[rec,k,s])`, or the second
+/// argument of a literal row `(in2[k,i,s])` known at the park's scope or above
+/// (`StatementKnowledge::ancestorKnown`); in a zero block k is the first
+/// argument of its hypothesis `(=[k,zero])`, s the recorded successor
+/// (`Memory::inductionSuccessorId`), and the zero's own name counts like k,
+/// as an index and in the literal row; and `stepFunctionValueAdmits` admits
+/// it at that scope. A park whose F is the induction's successor function
+/// (`isInductionSuccessorFunction`) is passed over first: route 7 never
+/// takes that function. Every collected park is then revisited at its scope
+/// (`RejectedSourceReplay::revisitRejectedIntegration2`) in collection order; collecting
+/// first keeps the walk off the map the revisits change. Called at the end of
+/// every phase-2 finalize of an active block, after the admission drains.
+///
+/// @param mb Owning block (single-threaded seam).
+/// @return Nothing.
+/// @invariant Only parks that route 7 admits are revisited; 0% heap.
+/// @see stepFunctionValueAdmits, isInductionSuccessorFunction.
+void AdmissionMemory::wakeStepFunctionValues(Memory& mb) {
+    const bool zeroBlock = mb.inductionSuccessorId != 0;
+    if ((!mb.weakStepBlock && !zeroBlock) || !mb.isActive || definitions.singleValuedSlotList().empty()) return;
+    const auto& parks = mb.overallHashMemory.rejectedMapIntegration;
+    const int32_t parkN = parks.count();
+    if (parkN == 0) return;
+    RT_SCOPE_HERE("STEP_VALUE_WAKE");
+    assert(mb.recursionHypothesisId != 0
+        && "wakeStepFunctionValues: a step or zero block holds its recursion hypothesis");
+    const unsigned strSlot = gl::WorkerContext::coreId() >= 0
+        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
+    const unsigned genSlot = gl::WorkerContext::coreId() >= 0
+        ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+    ScratchArena& strings = scratchArenas().forSlot(strSlot);
+    ScratchArena& gen = genScratchArenas().forSlot(genSlot);
+    ScratchScope frame(strings);
+    ScratchScope genFrame(gen);
+    StrSpan hypothesis[ExecutionParameters::MAX_ARITY];
+    const int32_t hypothesisN = getArgsSpans(mb.nameMap.decodeView(mb.recursionHypothesisId),
+        hypothesis, ExecutionParameters::MAX_ARITY);
+    assert((zeroBlock ? hypothesisN == 2 : (hypothesisN == 3 && equalSpans(hypothesis[0], StrSpan("rec", 3))))
+        && "wakeStepFunctionValues: the recursion hypothesis is (in2[rec,<variable>,<successor>]) or (=[<variable>,<zero>])");
+    (void)hypothesisN;
+    // Copies: the probes below read the NameMap the views alias (I-3).
+    const StrSpan variableView = zeroBlock ? hypothesis[0] : hypothesis[1];
+    const ScratchString variableCopy = ScratchString::copyFrom(strings, variableView.ptr, variableView.len);
+    const ScratchString zeroCopy = zeroBlock
+        ? ScratchString::copyFrom(strings, hypothesis[1].ptr, hypothesis[1].len) : ScratchString();
+    const StrSpan successorView = zeroBlock ? mb.nameMap.decodeView(mb.inductionSuccessorId) : hypothesis[2];
+    const ScratchString successorCopy = ScratchString::copyFrom(strings, successorView.ptr, successorView.len);
+    const StrSpan k(variableCopy);
+    const StrSpan zero(zeroCopy);
+    const StrSpan s(successorCopy);
+    const StrSpan marker("marker", 6);
+    DirtyState dirty = DirtyState::Clean;
+    PagedVector<int64_t> wake(&gen, &dirty);
+    for (int32_t id = 1; id <= parkN; ++id) {
+        if (parks.runLen(id) == 0) continue;
+        StrSpan keyView;
+        StrSpan scopeView;
+        decodeTemplateKeyView(parks.keyAt(id), mb.templateInterner, mb.nameMap, keyView, scopeView);
+        if (!startsWithSpan(keyView, "(in2[", 5)) continue;
+        StrSpan args[ExecutionParameters::MAX_ARITY];
+        const int32_t argN = getArgsSpans(keyView, args, ExecutionParameters::MAX_ARITY);
+        if (argN != 3 || !equalSpans(args[1], marker)) continue;
+        if (isInductionSuccessorFunction(mb, args[2])) continue;
+        ScratchScope keyFrame(strings);
+        const ScratchString key = ScratchString::copyFrom(strings, keyView.ptr, keyView.len);
+        const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
+        const ScratchString index = ScratchString::copyFrom(strings, args[0].ptr, args[0].len);
+        bool atStepIndex = equalSpans(StrSpan(index), k) || (zeroBlock && equalSpans(StrSpan(index), zero));
+        // `(in2[<from>,i,s])`, literally, for k and, in a zero block, the zero.
+        const auto successorOf = [&](StrSpan from) {
+            const StrSpan i(index);
+            const int32_t length = 5 + from.len + 1 + i.len + 1 + s.len + 2;
+            char* bytes = strings.allocBytes(length);
+            int32_t at = 0;
+            const auto put = [&](const char* p, int32_t n) {
+                std::memcpy(bytes + at, p, static_cast<std::size_t>(n));
+                at += n;
+            };
+            put("(in2[", 5); put(from.ptr, from.len); put(",", 1); put(i.ptr, i.len); put(",", 1);
+            put(s.ptr, s.len); put("])", 2);
+            assert(at == length && "wakeStepFunctionValues: a successor fact is filled exactly");
+            const NameId fact = mb.nameMap.lookup(StrSpan(bytes, length));
+            const NameId scopeId = mb.nameMap.lookup(StrSpan(scope));
+            assert(scopeId != 0 && "wakeStepFunctionValues: a park's scope is minted");
+            return fact != 0 && gl::StatementKnowledge::ancestorKnown(mb, fact, scopeId, true);
+        };
+        if (!atStepIndex) atStepIndex = successorOf(k);
+        if (!atStepIndex && zeroBlock) atStepIndex = successorOf(zero);
+        if (!atStepIndex) continue;
+        if (!stepFunctionValueAdmits(mb, StrSpan(key), marker, StrSpan(scope))) continue;
+        wake.push_back(parks.keyAt(id));
+    }
+    for (int32_t w = 0; w < wake.size(); ++w) {
+        ScratchScope wakeFrame(strings);
+        StrSpan keyView;
+        StrSpan scopeView;
+        decodeTemplateKeyView(wake[w], mb.templateInterner, mb.nameMap, keyView, scopeView);
+        // Copies: the revisit mints into the interners the views alias (I-3).
+        const ScratchString key = ScratchString::copyFrom(strings, keyView.ptr, keyView.len);
+        const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
+        rejectedSourceReplay.revisitRejectedIntegration2(StrSpan(key), mb, StrSpan(scope));
+    }
+}
 
 /// @brief Replays the per-burst staged integration-template registrations
     ///        recorded on `Memory::deferredIntegrationPreps`, once, after the
@@ -193,13 +431,16 @@ void AdmissionMemory::drainAdmissionKeysAlgebra(Memory& memoryBlock) {
     /// Integration-side companion of `drainAdmissionKeysAlgebra`. For each
     /// `DeferredIntegrationPrep` on `memoryBlock.deferredIntegrationPreps`, in
     /// firing order, it replays the `prepareIntegration` call that
-    /// `checkLocalEncodedMemoryStatic`'s marker branch deferred — registering the
+    /// marker branch of `HashRuleEvaluator::fireRuleRecord` deferred — registering the
     /// integration admission template (`admissionMapIntegration` plus the
     /// `varsInAdmissionMapIntegrationKeys` cache, via `prepareIntegrationCore2`).
     /// A record whose missing premise has a uniquely definable open argument
     /// already named by a statement known at the firing scope or an ancestor
     /// is not replayed (`IntegrationProcessor::knownVersionSettlesMarkedPremise`,
-    /// D-568).
+    /// D-568). A premise queued by a marker firing of an integration rule's
+    /// copy is prepared under the goal that rule serves
+    /// (`IntegrationProcessor::integrationRuleGoalOf`), any other as a root
+    /// (D-777).
     /// The sealed views feed the `prepareIntegration` span core directly —
     /// no set rebuild and no string materialization at this boundary; the
     /// core's two compiled-definition edge strings are built inside it, past
@@ -214,9 +455,33 @@ void AdmissionMemory::drainAdmissionKeysAlgebra(Memory& memoryBlock) {
     ///        clear in `performElem2` empties it.
     /// @return (void)
     /// @invariant Drains in append (firing) order.
-    /// @see `memory.cpp::checkLocalEncodedMemoryStatic` — the producer.
+    /// @see `HashRuleEvaluator::fireRuleRecord` — the producer.
     /// @see `DeferredIntegrationPrep` — the staged record type.
 void AdmissionMemory::drainDeferredIntegrationPreps(Memory& memoryBlock) {
+        // The known check's answers of this drain, by question (expression,
+        // scope, unchangeable arguments). The check reads the keys of the
+        // known statements and the canonical representatives at the scope and
+        // writes no proof state, so an answer stands while its stamp does:
+        // the count and key-set epoch of `intKnownStatements` and the
+        // class-view version (D-811).
+        struct KnownAnswer {
+            int32_t knownCount;
+            uint32_t knownEpoch;
+            int32_t classVersion;
+            uint8_t settled;
+        };
+        const unsigned answerSlot = (gl::WorkerContext::coreId() >= 0)
+            ? static_cast<unsigned>(gl::WorkerContext::coreId())
+            : genScratchArenas().slotCount() - 1;
+        ScratchArena& answerArena = genScratchArenas().forSlot(answerSlot);
+        const unsigned questionSlot = (gl::WorkerContext::coreId() >= 0)
+            ? static_cast<unsigned>(gl::WorkerContext::coreId())
+            : scratchArenas().slotCount() - 1;
+        ScratchArena& questionArena = scratchArenas().forSlot(questionSlot);
+        ScratchScope answerFrame(answerArena);
+        DirtyState answerDirty = DirtyState::Clean;
+        ColdHashSet<BytesKeyStore> questions(&answerArena, &answerDirty);
+        PagedVector<KnownAnswer> answers(&answerArena, &answerDirty);
         for (const DeferredIntegrationPrep& rec : memoryBlock.deferredIntegrationPreps) {
             // Sealed views pass straight through the prepareIntegration span
             // core — no set rebuild, no materialization at this boundary
@@ -238,14 +503,214 @@ void AdmissionMemory::drainDeferredIntegrationPreps(Memory& memoryBlock) {
             // not integrated when a statement known at the firing scope or an
             // ancestor already names that object: the integration could only
             // rebuild it (D-568).
-            if (integrationProcessor.knownVersionSettlesMarkedPremise(StrSpan(rec.expression), args, n,
-                    memoryBlock, StrSpan(rec.validityName)))
-                continue;
-            // Marker replays are statement-driven — no owning goal, so no
-            // goal-carrying payload (the replay's mints nest under scopes the
-            // admission machinery already owns, or stay bare on main).
+            {
+                RT_SCOPE_HERE("FIN_INTEGRATION_KNOWN_CHECK");
+                ScratchScope questionFrame(questionArena);
+                const StrSpan expression(rec.expression), validity(rec.validityName);
+                int32_t length = expression.len + 1 + validity.len;
+                for (int32_t i = 0; i < n; ++i) length += 1 + args[i].len;
+                char* const bytes = questionArena.allocBytes(length);
+                int32_t at = 0;
+                const auto put = [&](StrSpan part) {
+                    std::memcpy(bytes + at, part.ptr, static_cast<std::size_t>(part.len));
+                    at += part.len;
+                };
+                put(expression);
+                bytes[at++] = '\x01';
+                put(validity);
+                for (int32_t i = 0; i < n; ++i) {
+                    bytes[at++] = '\x01';
+                    put(args[i]);
+                }
+                assert(at == length);
+                const StrSpan question(bytes, length);
+                const auto stands = [&](const KnownAnswer& answer) {
+                    return answer.knownCount == memoryBlock.intKnownStatements.count()
+                        && answer.knownEpoch == memoryBlock.intKnownStatements.inner().insertEpoch()
+                        && answer.classVersion == memoryBlock.lbMemory.canonicalUses.version;
+                };
+                int32_t id = questions.lookup(question);
+                bool settled;
+                if (id != 0 && stands(answers[id - 1])) {
+                    settled = answers[id - 1].settled != 0;
+                } else {
+                    settled = integrationProcessor.knownVersionSettlesMarkedPremise(expression, args, n,
+                        memoryBlock, validity);
+                    // The stamp is read after the check: the check initializes
+                    // the scope's classes before it scans.
+                    const KnownAnswer answer{ memoryBlock.intKnownStatements.count(),
+                        memoryBlock.intKnownStatements.inner().insertEpoch(),
+                        memoryBlock.lbMemory.canonicalUses.version, static_cast<uint8_t>(settled ? 1 : 0) };
+                    if (id == 0) {
+                        id = questions.mint(question);
+                        assert(id == answers.size() + 1);
+                        answers.push_back(answer);
+                    } else {
+                        answers.setAt(id - 1, answer);
+                    }
+                }
+                if (settled) continue;
+            }
+            // A marker replay drives no goal of its own (no goal-carrying
+            // payload: its mints nest under scopes the admission machinery
+            // already owns, or stay bare on main); a premise queued by an
+            // integration rule's copy serves that rule's original goal
+            // (D-777).
+            RT_SCOPE_HERE("FIN_INTEGRATION_PREPARE");
+            const int32_t goalId = IntegrationProcessor::integrationRuleGoalOf(memoryBlock,
+                rec.ruleCopyId, StrSpan(rec.validityName));
+            // A goal shot (D-892): the
+            // marker firing of a goal's integration rule on a compound
+            // operator with its output marked also asks the rules that
+            // conclude that operator, and is recorded, so the search runs
+            // again when new rules become visible (`rerunGoalShots`); the
+            // preparation below runs as for every marker firing. A
+            // goal-demand variant's own firing carries no goal, so it starts
+            // no further search.
+            if (goalId != 0 && admissionPolicy.marksCompoundOutput(StrSpan(rec.expression))) {
+                RT_SCOPE_HERE("FIN_GOAL_SHOT");
+                integrationProcessor.serveGoalNearMiss(memoryBlock, StrSpan(rec.expression),
+                    StrSpan(rec.validityName));
+                recordGoalShot(memoryBlock, StrSpan(rec.expression), StrSpan(rec.validityName));
+            }
+            const unsigned goalSlot = (gl::WorkerContext::coreId() >= 0)
+                ? static_cast<unsigned>(gl::WorkerContext::coreId())
+                : scratchArenas().slotCount() - 1;
+            ScratchArena& goalArena = scratchArenas().forSlot(goalSlot);
+            ScratchScope goalScope(goalArena);
+            ScratchString goalCopy;
+            if (goalId != 0) {
+                // Owned copy: the preparation mints the value interner (I-3).
+                const StrSpan goalView = memoryBlock.valueInterner.decodeView(goalId);
+                goalCopy = ScratchString::copyFrom(goalArena, goalView.ptr, goalView.len);
+            }
             integrationProcessor.prepareIntegration(StrSpan(rec.expression), args, n,
-                               memoryBlock, StrSpan(rec.validityName), StrSpan());
+                               memoryBlock, StrSpan(rec.validityName), StrSpan(),
+                               false, false, nullptr, 0,
+                               goalId != 0 ? StrSpan(goalCopy) : StrSpan());
+        }
+        // The fired goal shots search again when new rules became visible
+        // (D-892).
+        rerunGoalShots(memoryBlock);
+    }
+
+/// @brief Record a fired goal shot, so its rule search reruns when new rules
+///        become visible (D-892).
+///
+/// @details
+/// A goal shot fires once, and its rule search then sees only the rules
+/// visible at that moment. A rule that concludes the shot's operator may
+/// arrive later: a theorem the same batch proves reaches the block through
+/// its theorem store in a later burst (row 1.6's rung 1.4b, proved at HWD1
+/// burst 27, while the shots fire at burst 6). The record keeps the shot's
+/// marked expression (`valueInterner` id) and its firing scope (NameMap id)
+/// in `LbMemory::goalShots`, packed with `packInt32Pair`;
+/// `rerunGoalShots` serves it again, and a scope wipe removes it with its
+/// scope (`Memory::wipeSubtrees`).
+///
+/// @param memoryBlock The block (single-threaded seam).
+/// @param expression  The fired shot: a compound operator with `marker` at
+///                    its output (asserted).
+/// @param validity    The firing scope (registered, asserted).
+/// @return Nothing.
+/// @invariant Mints the expression into `valueInterner` when absent and its
+///            record into `goalShots`; idempotent.
+/// @see rerunGoalShots, drainDeferredIntegrationPreps,
+///      IntegrationProcessor::serveGoalNearMiss.
+void AdmissionMemory::recordGoalShot(Memory& memoryBlock, StrSpan expression, StrSpan validity) {
+        const NameId scope = memoryBlock.nameMap.lookup(validity);
+        assert(scope != 0 && "recordGoalShot: a shot fires at a registered scope");
+        assert(admissionPolicy.marksCompoundOutput(expression)
+            && "recordGoalShot: a shot marks a compound operator's output");
+        memoryBlock.lbMemory.goalShots.mint(packInt32Pair(memoryBlock.valueInterner.encode(expression),
+            static_cast<int32_t>(scope)));
+    }
+
+/// @brief Rerun the rule search of every fired goal shot of the block when
+///        its rules have grown since the last rerun (D-892).
+///
+/// @details
+/// The rules a search can see are the block's own chains
+/// (`overallHashMemory.originals`) and the theorem-store chains up to the
+/// block's cursor (`Memory::theoremStoreCursor`). Their stamp, the originals'
+/// count and the cursor packed with `packInt32Pair`, is compared with
+/// `Memory::goalShotRulesStamp`: when it differs, the stamp is kept and every
+/// record of `LbMemory::goalShots` is served again, in record order, through
+/// `IntegrationProcessor::serveGoalNearMiss`, which installs a marked-head
+/// implication once per identity and scope (`LbMemory::goalDemandInstalls`),
+/// so a rerun adds only what the new rules give. The texts are copied before
+/// the serve, which mints into the interners they alias (I-3). Called at the
+/// end of every `drainDeferredIntegrationPreps`.
+///
+/// @param memoryBlock The block (single-threaded seam).
+/// @return Nothing.
+/// @invariant Writes only `goalShotRulesStamp` and what the serves install.
+/// @see recordGoalShot, IntegrationProcessor::forEachGoalDemandVariant.
+void AdmissionMemory::rerunGoalShots(Memory& memoryBlock) {
+        const int64_t stamp = packInt32Pair(memoryBlock.overallHashMemory.originals.count(),
+            memoryBlock.theoremStoreCursor);
+        if (stamp == memoryBlock.goalShotRulesStamp) return;
+        memoryBlock.goalShotRulesStamp = stamp;
+        RT_SCOPE_HERE("FIN_GOAL_SHOT_RERUN");
+        const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+            ? static_cast<unsigned>(gl::WorkerContext::coreId())
+            : scratchArenas().slotCount() - 1;
+        ScratchArena& arena = scratchArenas().forSlot(slot);
+        for (int32_t id = 1; id <= memoryBlock.lbMemory.goalShots.count(); ++id) {
+            const int64_t key = memoryBlock.lbMemory.goalShots.keyAt(id);
+            const int32_t expressionId = static_cast<int32_t>(static_cast<uint64_t>(key) >> 32);
+            const NameId scope = static_cast<NameId>(static_cast<uint32_t>(static_cast<uint64_t>(key)));
+            ScratchScope frame(arena);
+            const StrSpan expressionView = memoryBlock.valueInterner.decodeView(expressionId);
+            const ScratchString expression = ScratchString::copyFrom(arena, expressionView.ptr, expressionView.len);
+            const StrSpan scopeView = memoryBlock.nameMap.decodeView(scope);
+            const ScratchString validity = ScratchString::copyFrom(arena, scopeView.ptr, scopeView.len);
+            integrationProcessor.serveGoalNearMiss(memoryBlock, StrSpan(expression), StrSpan(validity));
+        }
+    }
+
+/// @brief Drain the permissions the catch gate rules fired this burst
+        ///        (D-880).
+        ///
+        /// @details
+        /// Every staged record (`Memory::catchPermissionRecords`, filled by the
+        /// marker branch of `HashRuleEvaluator::applyFiringRecords`) files its
+        /// instantiated head under its gate rule and firing scope in
+        /// `LbMemory::catchPermissions`; a new permission wakes the parks of the
+        /// rule's catcher keys (`LbMemory::catchGateKeys`) at the firing scope
+        /// and below, as a filed key does. Single-threaded post-merge seam.
+        ///
+        /// @param memoryBlock The block whose staging vector is drained.
+        /// @return Nothing.
+        /// @invariant Mints the heads into the template interner; records
+        ///            drain in firing order.
+        /// @see hypothesisCatchRefuses, drainDeferredIntegrationPreps.
+void AdmissionMemory::drainCatchPermissions(Memory& memoryBlock) {
+        const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+            ? static_cast<unsigned>(gl::WorkerContext::coreId())
+            : scratchArenas().slotCount() - 1;
+        ScratchArena& strings = scratchArenas().forSlot(slot);
+        for (const CatchPermissionRecord& rec : memoryBlock.catchPermissionRecords) {
+            const NameId scopeId = memoryBlock.nameMap.lookup(StrSpan(rec.validityName));
+            assert(scopeId != 0 && "drainCatchPermissions: a firing scope is registered");
+            const int32_t headId = memoryBlock.templateInterner.encode(StrSpan(rec.expression));
+            const int64_t key = packInt32Pair(rec.ruleId, scopeId);
+            if (memoryBlock.lbMemory.catchPermissions.setContains(key, headId)) continue;
+            memoryBlock.lbMemory.catchPermissions.insertSorted(key, headId);
+            // A new permission: the catchers' parks at the firing scope and
+            // below may now pass the gate.
+            const int32_t row = memoryBlock.lbMemory.catchGateKeys.lookup(rec.ruleId);
+            assert(row != 0 && "drainCatchPermissions: a staged permission comes from a registered gate rule");
+            for (int32_t j = 0; j < memoryBlock.lbMemory.catchGateKeys.runLen(row); ++j) {
+                ScratchScope wakeFrame(strings);
+                const StrSpan keyView = memoryBlock.templateInterner.decodeView(
+                    memoryBlock.lbMemory.catchGateKeys.valueAt(row, j));
+                const ScratchString bareKey = ScratchString::copyFrom(strings, keyView.ptr, keyView.len);
+                rejectedSourceReplay.revisitRejectedIntegration2(StrSpan(bareKey), memoryBlock,
+                    StrSpan(rec.validityName));
+                rejectedSourceReplay.wakeDescendantIntegrationParks(memoryBlock, StrSpan(bareKey),
+                    StrSpan(rec.validityName));
+            }
         }
     }
 
@@ -301,6 +766,7 @@ void AdmissionMemory::drainAdmissionKeysOrdis2(Memory& memoryBlock) {
             // implications of the rules that can conclude it
             // (D-574).
             if (rec.goalNearMiss) {
+                RT_SCOPE_HERE("FIN_ORDIS2_NEAR_MISS");
                 integrationProcessor.serveGoalNearMiss(memoryBlock, StrSpan(rec.expression),
                     StrSpan(rec.validityName));
                 continue;
@@ -310,15 +776,18 @@ void AdmissionMemory::drainAdmissionKeysOrdis2(Memory& memoryBlock) {
             // (templateInterner + NameMap), (2) the RMW blob insert
             // (valueInterner untouched — the value carries rule-interner
             // ids minted at install), (3) the ordis2 wake.
-            const ArenaOffset mark = gArena.cursor();
-            const int64_t pk = mintTemplateKey(memoryBlock.templateInterner,
-                memoryBlock.nameMap, StrSpan(rec.expression),
-                StrSpan(rec.validityName));
-            insertAdmissionOrdis2IdsBlob(
-                memoryBlock.overallHashMemory.admissionMapOrdis2, pk,
-                rec.sourceImplId, rec.levels.begin(), rec.levels.size(),
-                memoryBlock.ruleInterner, gArena);
-            gArena.popTo(mark);
+            {
+                RT_SCOPE_HERE("FIN_ORDIS2_DEMAND_INSERT");
+                const ArenaOffset mark = gArena.cursor();
+                const int64_t pk = mintTemplateKey(memoryBlock.templateInterner,
+                    memoryBlock.nameMap, StrSpan(rec.expression),
+                    StrSpan(rec.validityName));
+                insertAdmissionOrdis2IdsBlob(
+                    memoryBlock.overallHashMemory.admissionMapOrdis2, pk,
+                    rec.sourceImplId, rec.levels.begin(), rec.levels.size(),
+                    memoryBlock.ruleInterner, gArena);
+                gArena.popTo(mark);
+            }
 
             // The pair's rendezvous (D-267):
             // rejectedMapOrdis2 is keyed by disjunct clean GROUND texts —
@@ -332,6 +801,7 @@ void AdmissionMemory::drainAdmissionKeysOrdis2(Memory& memoryBlock) {
             // demand-first order. The OLD rejectedMapOrdis is deliberately
             // NOT probed here (different key language; a cross-probe would
             // double-wake operator-application disjuncts).
+            RT_SCOPE_HERE("FIN_ORDIS2_REVISIT");
             rejectedSourceReplay.revisitRejectedOrdis2(StrSpan(rec.expression), memoryBlock,
                                         StrSpan(rec.validityName));
         }
@@ -443,10 +913,12 @@ void AdmissionMemory::fileHypothesisDemandsAtMain(Memory& mb, const StrSpan* pre
         ///
         /// @details
         /// A forced witness of the strong step block (the induction head's or
-        /// a seed's forced disintegration) whose definition set is `(1)` is a
-        /// number the induction apparatus works with, such as the length of
-        /// the hypothesis's factorization; extending what the hypothesis gave
-        /// needs its successor. The successor function is the third argument
+        /// a seed's forced disintegration) whose definition set is `(1)` and
+        /// which indexes a structure of its expansion (the caller,
+        /// `DisintegrationProcessor::disintegrateExpr2`, decides:
+        /// D-739) is a position the induction apparatus
+        /// works with, such as the length of the hypothesis's factorization;
+        /// extending what the hypothesis gave needs its successor. The successor function is the third argument
         /// of the block's recursion hypothesis `(in2[rec,n,s])`. The demand
         /// `(in2[w,marker,s])` is written through `updateAdmissionMap` at
         /// @p validityName, the scope the witness was minted at, so only
@@ -807,8 +1279,77 @@ int AdmissionMemory::deferredAncestorAdmissionLess(
 void AdmissionMemory::drainDeferredAncestorAdmissions() {
     // proveKernel emplaces the page set before phase-1 and this is its sole,
     // unconditionally-reached post-join call site — it is always engaged here.
+    replayDeferredAncestorAdmissions(true);
+}
+
+/// @brief Open the deferred ancestor-admission page set for the grid build's
+///        parallel seeding.
+///
+/// @details
+/// The grid build's counterpart of `proveKernel`'s per-iteration emplace: a
+/// seed task whose goal admission climbs to a block it does not hold
+/// (`updateAdmissionMap3`, `WorkerContext::seedTaskMayWrite`) seals the write
+/// onto this page set instead of applying it, and
+/// `drainGridBuildAncestorAdmissions` replays the writes after the sweep
+/// (D-650). Runs single-threaded, before the sweep and
+/// outside `prove()`.
+///
+/// @return Nothing.
+/// @invariant No page set is open and no steward exists on entry; afterwards
+///            an empty page set bound to the static pool is open.
+/// @see drainGridBuildAncestorAdmissions, updateAdmissionMap3.
+void AdmissionMemory::openGridBuildAncestorAdmissions() {
+    assert(!steward && "openGridBuildAncestorAdmissions: the grid build runs outside prove()");
+    assert(!deferredAncestorPages && "openGridBuildAncestorAdmissions: a page set is already open");
+    deferredAncestorPages.emplace();
+    deferredAncestorPages->bind(&staticMemory());
+}
+
+/// @brief Replay the grid build's deferred ancestor admissions after its
+///        parallel seeding.
+///
+/// @details
+/// The steward-free twin of `drainDeferredAncestorAdmissions`: the same index
+/// sort under `deferredAncestorAdmissionLess`, the same skip of a
+/// `dischargedForever` ancestor, the same inline `updateAdmissionMap` and
+/// `hasWork` mark, without the steward's load and claim — outside `prove()`
+/// no steward exists, and the grid build evicts only childless blocks, never
+/// an ancestor (`ProofGridBuilder::bindSeedEviction`). Seals, frees and resets the
+/// page set `openGridBuildAncestorAdmissions` opened. Runs single-threaded,
+/// after the sweep (D-650).
+///
+/// @return Nothing.
+/// @invariant The page set is open and no steward exists on entry; it is
+///            closed afterwards.
+/// @see openGridBuildAncestorAdmissions, drainDeferredAncestorAdmissions,
+///      deferredAncestorAdmissionLess.
+void AdmissionMemory::drainGridBuildAncestorAdmissions() {
+    replayDeferredAncestorAdmissions(false);
+}
+
+/// @brief Replay the deferred ancestor admissions of the open page set and
+///        close it — the core of both drains.
+///
+/// @details
+/// Gathers the records, sorts them under `deferredAncestorAdmissionLess`
+/// (grant and timing order must not reach proof output, I-107), skips a
+/// `dischargedForever` ancestor (I-102, I-112), applies each record with the
+/// inline `updateAdmissionMap` and marks the ancestor `hasWork`; then seals,
+/// frees and resets the page set. With @p throughSteward the ancestor is loaded
+/// and claimed through the steward's seam door around the write
+/// (`proveKernel`'s drain); without it the caller is the grid build, where no
+/// steward exists and every block with a child is resident.
+///
+/// @param throughSteward Whether the replay loads and claims each ancestor
+///        through the steward (asserted to exist exactly then).
+/// @return Nothing.
+/// @invariant The page set is open on entry and closed afterwards.
+/// @see drainDeferredAncestorAdmissions, drainGridBuildAncestorAdmissions.
+void AdmissionMemory::replayDeferredAncestorAdmissions(bool throughSteward) {
     assert(deferredAncestorPages
-        && "drainDeferredAncestorAdmissions: proveKernel must emplace the page set");
+        && "replayDeferredAncestorAdmissions: the page set is open (proveKernel or the grid-build sweep)");
+    assert((throughSteward ? steward != nullptr : steward == nullptr)
+        && "replayDeferredAncestorAdmissions: the steward exists exactly inside prove()");
     SealedPageSet& ps = *deferredAncestorPages;
     if (ps.recordCount() == 0) { deferredAncestorPages.reset(); return; }
 
@@ -846,8 +1387,9 @@ void AdmissionMemory::drainDeferredAncestorAdmissions() {
         // the barrier seam window) may have evicted the ancestor — the
         // uniform handshake reloads it claim-correctly and holds WorkerOwned
         // across the admission write below; released after.
-        steward->claimAndLoadForWork(*r.ancestor, /*phase=*/4,
-                                     lbdeload::kDeloadDirectory);
+        if (throughSteward)
+            steward->claimAndLoadForWork(*r.ancestor, /*phase=*/4,
+                                         lbdeload::kDeloadDirectory);
         // SealedSpan<SealedString> -> StrSpan[] stack runs for the C2 signature.
         // The sealed bytes stay valid until freePages() below (updateAdmissionMap
         // mints the ANCESTOR's interners, never this page set; I-3).
@@ -867,9 +1409,10 @@ void AdmissionMemory::drainDeferredAncestorAdmissions() {
         // mailbox) — it can enable a fresh firing next burst, so keep the
         // ancestor swept.
         r.ancestor->hasWork = true;
-        r.ancestor->stewardClaim.store(
-            static_cast<uint8_t>(Memory::StewardClaim::Idle),
-            std::memory_order_release);
+        if (throughSteward)
+            r.ancestor->stewardClaim.store(
+                static_cast<uint8_t>(Memory::StewardClaim::Idle),
+                std::memory_order_release);
     }
     gArena.popTo(mark);
     ps.seal();
@@ -1091,12 +1634,6 @@ void AdmissionMemory::updateAdmissionMapRecursion(StrSpan expression,
         if (!inductionAllowed) {
             return;
         }
-        // Nor does it accept a construction of the induction hypothesis'
-        // own head: no derived demand, enrollment, preparation or revisit
-        // (I-286).
-        if (mb.recursionHeadWitnesses.lookup(rawBoundArg) != 0) {
-            return;
-        }
         // Nor does a compound element bind a construction over constructed
         // objects (I-292); an operator binds
         // only its output, which stays accepted.
@@ -1133,6 +1670,9 @@ void AdmissionMemory::updateAdmissionMapRecursion(StrSpan expression,
     // per-slot genScratchArena instance: they sit ABOVE the snapshot on the
     // byte-bump tier, so the LIFO scopes reclaim them without disturbing it.
     ScratchArena& genArena = admSnapArena;
+    // The induction hypothesis does not fire at or below an `_if_` scope, so
+    // its chain advances nowhere there (D-723).
+    const bool belowIfScope = gl::ScopeSyntax::atOrBelowIfScope(mb.nameMap, canonicalScope);
 
     for (int32_t admValIx = 0; admValIx < admPropSnap.count; ++admValIx) {
         const AdmissionValueBlobView& val = admPropSnap.views[admValIx];
@@ -1140,6 +1680,9 @@ void AdmissionMemory::updateAdmissionMapRecursion(StrSpan expression,
         // cohort-opening demand evidence, invisible to general admission;
         // the derived keys this walk inserts stay untagged by construction.
         if (val.ordisByte() != 0) {
+            continue;
+        }
+        if (belowIfScope && val.inductionHypothesis()) {
             continue;
         }
         // The value loop MINTS valueInterner (encode + insertAdmissionIdsBlob
@@ -1269,6 +1812,8 @@ void AdmissionMemory::updateAdmissionMapRecursion(StrSpan expression,
                         && gl::ScopeSyntax::inductionChainOnPath(mb.nameMap, canonicalScope, markedChain, valKeyN));
                 }
                 if (eats) {
+                    assert(!gl::ScopeSyntax::atOrBelowIfScope(mb.nameMap, canonicalScope)
+                        && "updateAdmissionMapRecursion: no induction scope opens at or below an _if_ scope");
                     mb.recordInductionEat(canonicalScope, eatSlot);
                     const StrSpan names[1] = { boundArg };
                     const ScratchString payload = gl::ScopeSyntax::inductionScopePayloadScratch(
@@ -1732,13 +2277,8 @@ void AdmissionMemory::makeAdmissionKeys(const StrSpan* impl, int32_t implN,
             }
 
             // New admission-set-integration key — revive any prior
-            // integration-side rejection keyed at this marker form.
-            // `mb.overallHashMemory.rejectedMapIntegration` is the fixed
-            // lookup target; firing here is safe regardless of whether
-            // `localMemory` is overallHashMemory or a local/delta mirror
-            // (the overall-memory insert happens first in the enclosing
-            // addToHashMemory 3-way fan-out, so by any subsequent call the
-            // admission key is visible in overall memory).
+            // integration-side rejection keyed at this marker form
+            // (`mb.overallHashMemory.rejectedMapIntegration`).
             rejectedSourceReplay.revisitRejectedIntegration2(StrSpan(admissionKey), mb, validityName);
         }
 

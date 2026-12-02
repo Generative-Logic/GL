@@ -1,0 +1,22 @@
+Fonts of these pages, the same files the Generative Logic website serves. No font
+service is contacted: the style sheet in the folder above loads them from this
+folder. The files are unmodified copies of the authors' releases. All three
+families are licensed under the SIL Open Font License 1.1; each license text is
+in this folder and each font file carries its copyright notice.
+
+Jost 3.5 - Copyright 2019 indestructible type*
+  Source: https://github.com/indestructible-type/Jost (tag 3.5, fonts/otf/)
+  Files: Jost-400-Book.otf, Jost-500-Medium.otf, Jost-600-Semi.otf
+  License: Jost-OFL.txt
+
+Newsreader - Copyright 2020 The Newsreader Project Authors
+  Source: https://github.com/productiontype/Newsreader
+          (commit cfcb4f7af0e52c25e8df2a2431814c8e5fe2e155, fonts/static/woff2/)
+  Files: Newsreader16pt-Regular.woff2, Newsreader16pt-Medium.woff2,
+         Newsreader16pt-Italic.woff2
+  License: Newsreader-OFL.txt
+
+IBM Plex Mono 2.5.0 - Copyright 2017 IBM Corp., Reserved Font Name "Plex"
+  Source: npm package @ibm/plex-mono 2.5.0 (fonts/complete/woff2/)
+  Files: IBMPlexMono-Regular.woff2, IBMPlexMono-Medium.woff2
+  License: IBMPlexMono-OFL.txt

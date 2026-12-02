@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 from copy import deepcopy
@@ -81,7 +81,7 @@ class CompilationStateTests(unittest.TestCase):
         self.assertEqual(legacy["next_counters"]["existence"], 17)
         self.assertEqual(legacy["replacements"], {})
         self.write("files/GL_binaries/GL_compilation_state_shared.json", self.state)
-        compiler.seed_state(self.root, "FTA")
+        compiler.seed_state(self.root / "files", "FTA")
         self.assertEqual(compiler.read_state(self.directory, "FTA"), self.state)
 
     def test_retired_application_needs_its_complete_prefix(self):
@@ -188,7 +188,7 @@ class CompilationStateTests(unittest.TestCase):
         theorem = self.write("files/incubator/theorems/compiled_theorems.txt", "(existence16[a,b,c,d])\t(original[])\n")
         archive = self.write(".debug/prior/chapter.txt", proof.read_text())
         before = archive.read_bytes()
-        result = compiler.migrate_batch(self.root, "FTA")
+        result = compiler.migrate_batch(self.root / "files", "FTA")
         self.assertEqual(result["retired"], 1)
         self.assertEqual(proof.read_text(), "!(preorder[1,4,6,2])\tmain\texpansion\n")
         self.assertEqual(theorem.read_text(), "(preorder[a,d,b,c])\t(original[])\n")
@@ -197,18 +197,37 @@ class CompilationStateTests(unittest.TestCase):
             registry = json.loads((self.directory / f"GL_binary_{suffix}.json").read_text())
             self.assertNotIn("existence16", registry)
             self.assertEqual(compiler.read_state(self.directory, suffix)["next_counters"]["existence"], 30)
-        self.assertEqual(compiler.migrate_batch(self.root, "FTA"), {"retired": 0, "rewritten_files": 0})
+        self.assertEqual(compiler.migrate_batch(self.root / "files", "FTA"), {"retired": 0, "rewritten_files": 0})
 
-    def test_shortcut_migrates_only_its_active_proof_pool(self):
+    def test_a_batch_migrates_only_its_own_subfolder(self):
+        # A batch's output root is its own subfolder; a precursor's subfolder keeps its texts and registries.
+        self.write("files/runs/demo/Peano/GL_binaries/GL_binary_shared.json", {**self.atoms, "existence16": self.numbered})
+        self.write("files/runs/demo/FTA/GL_binaries/GL_binary_shared.json", {**self.atoms, "existence16": self.numbered})
+        self.write("files/runs/demo/FTA/GL_binaries/GL_binary_FTA.json", self.source)
+        self.write("files/runs/demo/FTA/GL_binaries/GL_compilation_state_FTA.json", self.state)
+        precursor = self.write("files/runs/demo/Peano/raw_proof_graph/chapter.txt", "(existence16[a,b,c,d])")
+        own = self.write("files/runs/demo/FTA/raw_proof_graph/chapter.txt", precursor.read_text())
+        compiler.migrate_batch(self.root / "files/runs/demo/FTA", "FTA")
+        self.assertEqual(own.read_text(), "(preorder[a,d,b,c])")
+        self.assertEqual(precursor.read_text(), "(existence16[a,b,c,d])")
+        self.assertIn("existence16", json.loads(
+            (self.root / "files/runs/demo/Peano/GL_binaries/GL_binary_shared.json").read_text()))
+
+
+    def test_batch_migration_also_rewrites_the_folders_the_run_names(self):
+        # A batch with a theorems or raw proof-graph folder of its own keeps its active lists there.
         self.write("files/GL_binaries/GL_binary_shared.json", {**self.atoms, "existence16": self.numbered})
         self.write("files/GL_binaries/GL_binary_FTA.json", self.source)
         self.write("files/GL_binaries/GL_compilation_state_FTA.json", self.state)
-        main = self.write("files/raw_proof_graph/chapter.txt", "(existence16[a,b,c,d])")
-        replay = self.write("files/shortcut/raw_proof_graph/chapter.txt", main.read_text())
-        compiler.migrate_batch(self.root, "FTA", shortcut=True)
-        self.assertEqual(replay.read_text(), "(preorder[a,d,b,c])")
-        self.assertEqual(main.read_text(), "(existence16[a,b,c,d])")
-
+        compiled = self.write("files/own/theorems/compiled_theorems.txt", "(existence16[a,b,c,d])\n")
+        chapter = self.write("files/own/raw/0_single_chapter_proof.txt", "!(existence16[1,6,2,4])\tmain\texpansion\n")
+        unnamed = self.write("files/other/compiled_theorems.txt", "(existence16[a,b,c,d])\n")
+        result = compiler.migrate_batch(self.root / "files", "FTA",
+                                        folders=[self.root / "files/own/theorems", self.root / "files/own/raw"])
+        self.assertEqual(result["retired"], 1)
+        self.assertEqual(compiled.read_text(), "(preorder[a,d,b,c])\n")
+        self.assertEqual(chapter.read_text(), "!(preorder[1,4,6,2])\tmain\texpansion\n")
+        self.assertEqual(unnamed.read_text(), "(existence16[a,b,c,d])\n")
 
 if __name__ == "__main__":
     unittest.main()

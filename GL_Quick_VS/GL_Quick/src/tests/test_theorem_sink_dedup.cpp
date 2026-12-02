@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for `gl::tests::ProverFixture::appendGlobalTheorem` — the
@@ -111,8 +94,8 @@ TEST(theorem_sink_dedup, tier_arrival_never_lands_on_existing_row) {
 
 // Vacuous reversion: rows whose recorded producer (or a producer ancestor)
 // carries mainContradiction leave globalTheoremList, globalTheoremStrings
-// (a legitimate re-prove may re-append), and fullTheoremList; rows of clean
-// or producer-less paths stay.
+// (a legitimate re-prove may re-append), and fullTheoremList, and are kept
+// whole for the proof graph; rows of clean or producer-less paths stay.
 TEST(theorem_sink_dedup, vacuous_producer_rows_are_reverted) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     gl::Memory clean;
@@ -142,6 +125,16 @@ TEST(theorem_sink_dedup, vacuous_producer_rows_are_reverted) {
     ASSERT_EQ(static_cast<int>(ea.fullTheoremList.size()), 1);
     ASSERT_TRUE(std::get<0>(ea.fullTheoremList[0]) == std::string("(a)"));
 
+    // The retracted rows are kept whole, in retraction order (the sweep walks
+    // the list from its end), so their chapters can still be written.
+    using Row = std::tuple<std::string, std::string, std::string, std::string>;
+    ASSERT_EQ(static_cast<int>(ea.retractedVacuousTheorems.size()), 2);
+    ASSERT_TRUE(ea.retractedVacuousTheorems[0]
+                == Row("(c)", "reformulated statement", "(b)", "-1"));
+    ASSERT_TRUE(ea.retractedVacuousTheorems[1]
+                == Row("(b)", "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(&ea.theoremPublisher.retractions() == &ea.retractedVacuousTheorems);
+
     // The dedup string is free again: a legitimate re-prove re-appends.
     ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(b)", "single chapter proof", "-1", "-1", &clean));
 }
@@ -159,12 +152,24 @@ TEST(theorem_sink_dedup, vacuous_premise_pairs_classified_out) {
     ea.fullTheoremList.emplace_back("(>[1](a[1])(b[1]))", "single chapter proof", "-1", "-1");
     ea.fullTheoremList.emplace_back("(>[1](d[1])(e[1]))", "single chapter proof", "-1", "-1");
 
-    const std::vector<std::string> vac = ea.theoremPublisher.classifyVacuousPremisePairs();
+    const auto beforeRows = ea.globalTheoremList;
+    const auto beforeArchive = ea.fullTheoremList;
+    const auto preview = ea.theoremPublisher.classifyVacuousPremisePairs(false);
+    ASSERT_EQ(preview.size(), size_t(3));
+    ASSERT_TRUE(ea.globalTheoremList == beforeRows);
+    ASSERT_TRUE(ea.fullTheoremList == beforeArchive);
+    ASSERT_EQ(ea.globalTheoremProducers.size(), beforeRows.size());
+    const auto vac = ea.theoremPublisher.classifyVacuousPremisePairs();
+    ASSERT_TRUE(preview == vac);
 
     ASSERT_EQ(static_cast<int>(vac.size()), 3);
-    ASSERT_TRUE(vac[0] == std::string("(>[1](a[1])(b[1]))"));
-    ASSERT_TRUE(vac[1] == std::string("(>[1](a[1])!(b[1]))"));
-    ASSERT_TRUE(vac[2] == std::string("(>[1](a[1])(c[1]))"));
+    ASSERT_TRUE(std::get<0>(vac[0]) == std::string("(>[1](a[1])(b[1]))"));
+    ASSERT_TRUE(std::get<0>(vac[1]) == std::string("(>[1](a[1])!(b[1]))"));
+    ASSERT_TRUE(std::get<0>(vac[2]) == std::string("(>[1](a[1])(c[1]))"));
+    // Whole rows: the method and auxiliary columns travel with the theorem.
+    ASSERT_TRUE(std::get<1>(vac[0]) == std::string("single chapter proof"));
+    ASSERT_TRUE(std::get<2>(vac[0]) == std::string("-1"));
+    ASSERT_TRUE(std::get<3>(vac[0]) == std::string("-1"));
     ASSERT_EQ(static_cast<int>(ea.globalTheoremList.size()), 1);
     ASSERT_TRUE(std::get<0>(ea.globalTheoremList[0])
                 == std::string("(>[1](d[1])(e[1]))"));
@@ -181,4 +186,75 @@ TEST(theorem_sink_dedup, vacuous_premise_pairs_classified_out) {
     ASSERT_TRUE(ea2.theoremPublisher.appendGlobalTheorem("(>[1](a[1])(c[1]))", "single chapter proof", "-1", "-1"));
     ASSERT_TRUE(ea2.theoremPublisher.classifyVacuousPremisePairs().empty());
     ASSERT_EQ(static_cast<int>(ea2.globalTheoremList.size()), 2);
+}
+
+// A batch's vacuous rows join the proof-graph list after the existing rows,
+// in record order; a row whose theorem the list already holds (a later
+// non-vacuous proof) or that an earlier vacuous row added (retracted twice)
+// is not added again.
+TEST(theorem_sink_dedup, vacuous_rows_join_the_proof_graph_list) {
+    using Row = std::tuple<std::string, std::string, std::string, std::string>;
+    std::vector<Row> graph{
+        Row("(a)", "single chapter proof", "-1", "-1"),
+        Row("(b)", "single chapter proof", "-1", "-1")};
+    const std::vector<Row> vacuous{
+        Row("(v)", "reformulated statement", "(w)", "-1"),
+        Row("(b)", "single chapter proof", "-1", "-1"),
+        Row("(w)", "single chapter proof", "-1", "-1"),
+        Row("(v)", "single chapter proof", "-1", "-1")};
+
+    ASSERT_EQ(static_cast<int>(
+        gl::TheoremPublisher::appendVacuousRowsToProofGraph(vacuous, graph)), 2);
+    ASSERT_EQ(static_cast<int>(graph.size()), 4);
+    ASSERT_TRUE(graph[0] == Row("(a)", "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(graph[1] == Row("(b)", "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(graph[2] == Row("(v)", "reformulated statement", "(w)", "-1"));
+    ASSERT_TRUE(graph[3] == Row("(w)", "single chapter proof", "-1", "-1"));
+
+    // No vacuous rows: a defined no-op.
+    ASSERT_EQ(static_cast<int>(gl::TheoremPublisher::appendVacuousRowsToProofGraph(
+        std::vector<Row>(), graph)), 0);
+    ASSERT_EQ(static_cast<int>(graph.size()), 4);
+}
+
+// Every appended theorem receives the next publication position; a dropped
+// duplicate keeps its position and an upgraded tier row moves to the position
+// of its upgrade, the moment it became available to later proofs
+// (D-769).
+TEST(theorem_sink_dedup, publication_positions_follow_the_publication_order) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    gl::Memory poor;
+    gl::Memory full;
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(a)", "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(t)", "proved not broadcast", "-1", "-1", &poor));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(b)", "single chapter proof", "-1", "-1"));
+    const auto& positions = ea.theoremPublisher.publicationPositions();
+    ASSERT_TRUE(positions.at("(a)") == 0);
+    ASSERT_TRUE(positions.at("(t)") == 1);
+    ASSERT_TRUE(positions.at("(b)") == 2);
+    ASSERT_FALSE(ea.theoremPublisher.appendGlobalTheorem("(a)", "induction", "v1", "0"));
+    ASSERT_TRUE(positions.at("(a)") == 0);
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(t)", "single chapter proof", "-1", "-1", &full));
+    ASSERT_TRUE(positions.at("(t)") == 3);
+    ASSERT_TRUE(positions.size() == 3);
+}
+
+// The barrier's drain gives the canonical reconstruction of a broadcast
+// compact, the spelling the blocks' theorem lines cite, its own position when
+// it has none (a reformulation's bound variables renumbered). The listed
+// string and an already positioned spelling keep theirs
+// (D-769).
+TEST(theorem_sink_dedup, broadcast_spelling_receives_a_publication_position) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(a)", "single chapter proof", "-1", "-1"));
+    const auto& positions = ea.theoremPublisher.publicationPositions();
+    ea.theoremPublisher.recordBroadcast("(a)");
+    ASSERT_TRUE(positions.at("(a)") == 0);
+    ea.theoremPublisher.recordBroadcast("(a_renumbered)");
+    ASSERT_TRUE(positions.at("(a_renumbered)") == 1);
+    ea.theoremPublisher.recordBroadcast("(a_renumbered)");
+    ASSERT_TRUE(positions.at("(a_renumbered)") == 1);
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem("(b)", "single chapter proof", "-1", "-1"));
+    ASSERT_TRUE(positions.at("(b)") == 2);
+    ASSERT_TRUE(positions.size() == 3);
 }

@@ -1,8 +1,9 @@
 /-
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -/
 
 import Std.Tactic
@@ -26,13 +27,16 @@ def RelationalInduction {α : Type u} (N : GLSet α) (zero : α)
   ∀ (P : α → Prop) (k : α), P zero →
     (∀ n, N n → P n → ∀ m, succ n m → P m) → N k → P k
 
-/-- Strong induction for one fixed domain, zero, successor and addition
-relation: the successor step may use the property at every value `j` below the
-current value `m`, written `j + x = m` and `j ≠ m`. -/
+/-- Strong induction for one fixed domain, zero, successor, addition and
+multiplication relation: the successor step may use the property at every value
+`j` below the current value `m`, written `j + x = m` and `j ≠ m`, and at every
+value `j` with `x * j = m` and `j ≠ m`, the multiplication catcher; such a `j`
+lies below `m` too, because `m` is a successor. -/
 def StrongRelationalInduction {α : Type u} (N : GLSet α) (zero : α)
-    (succ : GLBinaryRelation α) (add : GLTernaryRelation α) : Prop :=
+    (succ : GLBinaryRelation α) (add mul : GLTernaryRelation α) : Prop :=
   ∀ (P : α → Prop) (k : α), P zero →
-    (∀ n, N n → ∀ m, succ n m → (∀ j x, add j x m → ¬ j = m → P j) → P m) →
+    (∀ n, N n → ∀ m, succ n m → (∀ j x, add j x m → ¬ j = m → P j) →
+      (∀ x j, mul x j m → ¬ j = m → P j) → P m) →
     N k → P k
 
 /-- Classical elimination for GL's negated-universal existence encoding. -/

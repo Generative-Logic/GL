@@ -1,0 +1,19 @@
+(power[N,i0,s,+,*,i1,a,x,p])	main	implication	(>[P](powSeq[N,s,+,i0,i1,a,x,P])(>[](fold[N,s,+,*,P,i0,x,p])(power[N,i0,s,+,*,i1,a,x,p])))	main	(fold[N,s,+,*,g,i0,x,p])	main	(powSeq[N,s,+,i0,i1,a,x,g])	main
+(>[P](powSeq[N,s,+,i0,i1,a,x,P])(>[](fold[N,s,+,*,P,i0,x,p])(power[N,i0,s,+,*,i1,a,x,p])))	main	expansion	(implication8130[N,s,+,i0,i1,a,x,*,p])	main
+(implication8130[N,s,+,i0,i1,a,x,*,p])	main	reformulation for integration >[bound]	!(>[Q](powSeq[N,s,+,i0,i1,a,x,Q])!(fold[N,s,+,*,Q,i0,x,p]))_integration_goal	main
+!(>[Q](powSeq[N,s,+,i0,i1,a,x,Q])!(fold[N,s,+,*,Q,i0,x,p]))_integration_goal	main	expansion for integration	(power[N,i0,s,+,*,i1,a,x,p])_integration_goal	main
+(fold[N,s,+,*,g,i0,x,p])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,f̃,g̃](limitSequence[N,+,ñ,f̃,g̃])(>[p̃](fold[N,s,+,*,f̃,i0,ñ,p̃])(fold[N,s,+,*,g̃,i0,ñ,p̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(fold[N,s,+,*,f,i0,x,p])	main	(limitSequence[N,+,x,f,g])	main
+(powSeq[N,s,+,i0,i1,a,x,g])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,ỹ,f̃](powSeq[N,s,+,i0,i1,ã,ỹ,f̃])(>[x̃](in2[x̃,ỹ,s])(>[g̃](limitSequence[N,+,x̃,f̃,g̃])(powSeq[N,s,+,i0,i1,ã,x̃,g̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in2[x,y,s])	main	(limitSequence[N,+,x,f,g])	main	(powSeq[N,s,+,i0,i1,a,y,f])	main
+(limitSequence[N,+,x,f,g])	main	disintegration	!(>[g](limitSequence[N,+,x,f,g])!(sequence[N,+,i0,x,g]))	main
+!(>[g](limitSequence[N,+,x,f,g])!(sequence[N,+,i0,x,g]))	main	expansion	(existence11[N,+,x,f,i0])	main
+(existence11[N,+,x,f,i0])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[x̃,ỹ](in2[x̃,ỹ,s])(>[f̃](sequence[N,+,i0,ỹ,f̃])(existence11[N,+,x̃,f̃,i0]))))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(in2[x,y,s])	main	(sequence[N,+,i0,y,f])	main
+(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorGauss[N,i0,s,+,*,i1,i2,id]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(sequence[N,+,i0,y,f])	main	disintegration	(&(&(&(sequence[N,+,i0,y,f])(in[a,N]))(in2[i0,i1,f]))(implication8124[f,N,s,a]))	main
+(&(&(&(sequence[N,+,i0,y,f])(in[a,N]))(in2[i0,i1,f]))(implication8124[f,N,s,a]))	main	expansion	(powSeq[N,s,+,i0,i1,a,y,f])	main
+(=[y,y_copy])	main	variable copy
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,f,g](limitSequence[N,+,n,f,g])(>[p](fold[N,s,+,*,f,i0,n,p])(fold[N,s,+,*,g,i0,n,p]))))	main	theorem
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,y,f](powSeq[N,s,+,i0,i1,a,y,f])(>[x](in2[x,y,s])(>[g](limitSequence[N,+,x,f,g])(powSeq[N,s,+,i0,i1,a,x,g])))))	main	theorem
+(fold[N,s,+,*,f,i0,x,p])	main	task formulation
+(in2[x,y,s])	main	task formulation
+(powSeq[N,s,+,i0,i1,a,y,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

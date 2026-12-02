@@ -1,31 +1,16 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
+#include "scope_syntax.hpp"
 #include "contradiction_demand.hpp"
 #include "integration_processor.hpp"
 #include "implication_subproofs.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../proof/worker_context.hpp"
+#include "theorem_store.hpp"
 
 #include <cstring>
 
@@ -114,7 +99,10 @@ void ContradictionDemand::fileFact(Memory& mb, int64_t fact) {
 /// @details
 /// The fact's negation with every argument `u_`-prefixed is the head-match
 /// input; the chains whose head matches it (`collectHeadMatchChains`,
-/// ascending) are decided in turn (`decideCandidate`).
+/// ascending) are decided in turn (`decideCandidate`). Whether a candidate
+/// passes the filters before the deferral does not depend on the scope, so
+/// the answer holds for every scope matching the same fact against the same
+/// ranges, and for every sub-range of them.
 ///
 /// @param mb         Owning block; its head index is built.
 /// @param scopeId    The contradiction scope; it sees the fact.
@@ -122,13 +110,26 @@ void ContradictionDemand::fileFact(Memory& mb, int64_t fact) {
 /// @param firstChain Smallest chain id to match; at least 1.
 /// @param lastChain  Largest chain id to match; below @p firstChain the range
 ///                   is empty.
-/// @return Nothing.
+/// @param firstStoreChain Smallest chain id of the block's theorem store to
+///                   match; at least 1 (D-663).
+/// @param lastStoreChain  Largest store chain id to match; below
+///                   @p firstStoreChain, or in the private-index test oracle, the
+///                   store range is empty. The store's candidates are decided
+///                   after the block's.
+/// @return True iff some candidate reached the deferral (`decideCandidate`
+///         returned true); false when no chain in the ranges can make the
+///         fact demand anything at any scope.
 /// @invariant Zero heap.
 /// @see IntegrationProcessor::collectHeadMatchChains, decideCandidate.
-void ContradictionDemand::matchFact(Memory& mb, NameId scopeId, int64_t fact,
-                                    int32_t firstChain, int32_t lastChain) {
+bool ContradictionDemand::matchFact(Memory& mb, NameId scopeId, int64_t fact,
+                                    int32_t firstChain, int32_t lastChain,
+                                    int32_t firstStoreChain, int32_t lastStoreChain) {
     assert(firstChain >= 1 && "matchFact: chain ids start at 1");
-    if (lastChain < firstChain) return;
+    assert(firstStoreChain >= 1 && "matchFact: store chain ids start at 1");
+    const Memory* storeBlock = (theoremStoreMode() == 1 && mb.theoremStore != nullptr)
+        ? mb.theoremStore->storeBlock(*mb.theoremStoreStream) : nullptr;
+    if (storeBlock == nullptr) lastStoreChain = 0;
+    if (lastChain < firstChain && lastStoreChain < firstStoreChain) return false;
     const unsigned slot = gl::WorkerContext::coreId() >= 0
         ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
     ScratchArena& strings = scratchArenas().forSlot(slot);
@@ -139,18 +140,32 @@ void ContradictionDemand::matchFact(Memory& mb, NameId scopeId, int64_t fact,
     const StrSpan input = negatedInput(StrSpan(text), strings);
     StrSpan inputArgs[ExecutionParameters::MAX_ARITY];
     const int32_t inputArgN = getArgsSpans(input, inputArgs, ExecutionParameters::MAX_ARITY);
-    if (!integrationProcessor.headMatchPossible(extractExpressionSpan(input), inputArgN)) return;
+    if (!integrationProcessor.headMatchPossible(extractExpressionSpan(input), inputArgN)) return false;
     const unsigned genSlot = gl::WorkerContext::coreId() >= 0
         ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
     ScratchArena& gen = genScratchArenas().forSlot(genSlot);
     const ArenaOffset mark = gen.cursor();
     DirtyState dirty = DirtyState::Clean;
     PagedVector<int32_t> chains(&gen, &dirty);
-    const int32_t chainN = integrationProcessor.collectHeadMatchChains(input, mb, firstChain,
-        lastChain, gen, chains);
-    for (int32_t c = 0; c < chainN; ++c) decideCandidate(mb, scopeId, chains[c], input);
-    chains.clear();
+    bool candidate = false;
+    if (lastChain >= firstChain) {
+        const int32_t chainN = integrationProcessor.collectHeadMatchChains(input, mb, firstChain,
+            lastChain, gen, chains);
+        for (int32_t c = 0; c < chainN; ++c)
+            if (decideCandidate(mb, mb, scopeId, chains[c], input)) candidate = true;
+        chains.clear();
+    }
+    // The theorem store's chains the block has received, after its own
+    // (D-663).
+    if (lastStoreChain >= firstStoreChain) {
+        const int32_t storeN = integrationProcessor.collectHeadMatchChains(input, *storeBlock,
+            firstStoreChain, lastStoreChain, gen, chains);
+        for (int32_t c = 0; c < storeN; ++c)
+            if (decideCandidate(mb, *storeBlock, scopeId, chains[c], input)) candidate = true;
+        chains.clear();
+    }
     gen.popTo(mark);
+    return candidate;
 }
 
 /// @brief Decide one (scope, chain, fact) candidate.
@@ -162,22 +177,34 @@ void ContradictionDemand::matchFact(Memory& mb, NameId scopeId, int64_t fact,
 /// bound argument, as CNFE's premise loop (D-534), or that reads
 /// `!(=[Y,Y])` and can never hold (D-535), leaves the candidate out of
 /// scope. The clean premises go to `deferContradictionDemand`, and a ready
-/// compound is staged.
+/// compound is staged. Every test before the deferral reads only the block,
+/// the chain and the input, never the scope.
 ///
 /// @param mb      Owning block.
+/// @param src     The chain's rule source: @p mb, or the block's theorem
+///                store block, whose chain and rule ids are its own
+///                (D-663).
 /// @param scopeId The contradiction scope.
-/// @param chainId A chain whose head matches @p input.
+/// @param chainId A chain of @p src whose head matches @p input.
 /// @param input   The fact's negation with every argument `u_`-prefixed.
-/// @return Nothing.
+/// @return True iff the candidate reached `deferContradictionDemand`; false
+///         when it was left before (a store chain the block does not own, no
+///         demandable compound premise, an unbound or impossible premise).
+///         The answer is the same for every scope.
 /// @invariant Zero heap; a park mints its key and record.
 /// @see ImplicationSubproofs::deferContradictionDemand.
-void ContradictionDemand::decideCandidate(Memory& mb, NameId scopeId, int32_t chainId,
-                                          StrSpan input) {
+bool ContradictionDemand::decideCandidate(Memory& mb, const Memory& src, NameId scopeId,
+                                          int32_t chainId, StrSpan input) {
+    if (&src != &mb) {
+        assert(mb.theoremStore != nullptr);
+        if (!mb.theoremStore->cumulativeSide(mb).allowsOwners(
+                src.overallHashMemory.originals, chainId)) return false;
+    }
     // The chain's rule ids, zero-copy into a stack buffer.
     int32_t ids[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
     int32_t count = 0;
     {
-        const StrSpan kb = mb.overallHashMemory.originals.inner().keyAt(chainId);
+        const StrSpan kb = src.overallHashMemory.originals.inner().keyAt(chainId);
         const IdVecKeyView kv = viewIdVecKey(kb);
         count = kv.count();
         assert(count >= 1 && count <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
@@ -187,8 +214,8 @@ void ContradictionDemand::decideCandidate(Memory& mb, NameId scopeId, int32_t ch
     // Only a demandable compound premise can ever be demanded.
     bool demandable = false;
     for (int32_t k = 0; k + 1 < count && !demandable; ++k)
-        demandable = implicationSubproofs.isDemandableCompound(mb.ruleInterner.decodeView(ids[k]));
-    if (!demandable) return;
+        demandable = implicationSubproofs.isDemandableCompound(src.ruleInterner.decodeView(ids[k]));
+    if (!demandable) return false;
 
     const unsigned slot = gl::WorkerContext::coreId() >= 0
         ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
@@ -200,7 +227,7 @@ void ContradictionDemand::decideCandidate(Memory& mb, NameId scopeId, int32_t ch
     const bool negated = input.len > 0 && input.ptr[0] == '!';
     // The rule interner's views stay valid up to the verdict below: nothing
     // before it mints rules.
-    const StrSpan headView = mb.ruleInterner.decodeView(ids[count - 1]);
+    const StrSpan headView = src.ruleInterner.decodeView(ids[count - 1]);
     int32_t constantSlots[2] = { -1, -1 };
     const int32_t constantCount = integrationProcessor.headMatchConstantSlots(headView, inputName,
         negated, inputArgs, inputArgN, constantSlots);
@@ -216,22 +243,23 @@ void ContradictionDemand::decideCandidate(Memory& mb, NameId scopeId, int32_t ch
     int32_t premiseN = 0;
     for (int32_t k = 0; k + 1 < count; ++k) {
         const ScratchString instantiated = replaceKeysScratch(strings,
-            mb.ruleInterner.decodeView(ids[k]), binding, constantCount);
+            src.ruleInterner.decodeView(ids[k]), binding, constantCount);
         const StrSpan premise(instantiated);
         StrSpan args[ExecutionParameters::MAX_ARITY];
         const int32_t argN = getArgsSpans(premise, args, ExecutionParameters::MAX_ARITY);
         // A premise the head leaves unbound names an object the fact does not
         // determine (D-534).
         for (int32_t a = 0; a < argN; ++a)
-            if (!startsWithSpan(args[a], "u_", 2)) return;
+            if (!startsWithSpan(args[a], "u_", 2)) return false;
         // A premise reading `!(=[Y,Y])` can never hold (D-535).
-        if (startsWithSpan(premise, "!(=[", 4) && argN == 2 && equalSpans(args[0], args[1])) return;
+        if (startsWithSpan(premise, "!(=[", 4) && argN == 2 && equalSpans(args[0], args[1])) return false;
         premises[premiseN++] = StrSpan(gl::DefinitionExpansion::removeUPrefixScratch(strings, premise));
     }
     int32_t ready = -1;
     if (implicationSubproofs.deferContradictionDemand(premises, premiseN, mb, scopeId, ready)
             == ImplicationSubproofs::ContradictionDemandVerdict::Ready)
         ImplicationSubproofs::stageContradictionDemand(mb, premises[ready], scopeId);
+    return true;
 }
 
 /// @brief Serve every registered contradiction scope of a block: decide the
@@ -256,7 +284,10 @@ void ContradictionDemand::decideCandidate(Memory& mb, NameId scopeId, int32_t ch
 /// 5. The mark becomes the chain count at entry, and the staged ready
 ///    demands are integrated in decoded (compound, scope) order, each once.
 /// Work the integrations cause (facts, chains, scopes) waits for the next
-/// drain.
+/// drain. Whether a candidate passes the filters before the deferral does not
+/// depend on the scope (`decideCandidate`): a fact without a candidate in
+/// steps 2 and 3, and a (chain, fact) pair without one in step 4, is left
+/// after its first scope (D-785).
 ///
 /// @param mb Owning block.
 /// @return Nothing.
@@ -291,6 +322,15 @@ void ContradictionDemand::drainContradictionDemands(Memory& mb) {
     const int32_t oldMark = hm.contradictionChainMark;
     assert(oldMark >= 0 && oldMark <= chainsAtStart
         && "drainContradictionDemands: chain floor above the chain count");
+    // The theorem store's chains the block has received carry their own
+    // floor (D-663); its head index is built at its seam.
+    const Memory* storeBlock = (theoremStoreMode() == 1 && mb.theoremStore != nullptr)
+        ? mb.theoremStore->storeBlock(*mb.theoremStoreStream) : nullptr;
+    const int32_t storeChainsAtStart = (storeBlock != nullptr)
+        ? mb.theoremStore->chainEndOfSegment(*mb.theoremStoreStream, mb.theoremStoreCursor) : 0;
+    const int32_t oldStoreMark = mb.storeContradictionChainMark;
+    assert(oldStoreMark >= 0 && (storeBlock == nullptr || oldStoreMark <= storeChainsAtStart)
+        && "drainContradictionDemands: store chain floor above the store's chain count");
 
     const unsigned slot = gl::WorkerContext::coreId() >= 0
         ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
@@ -322,8 +362,14 @@ void ContradictionDemand::drainContradictionDemands(Memory& mb) {
             else served.push_back(s);
         }
     }
+    // A scope sees the facts at itself and its ancestors, and the facts of an
+    // `_if_` scope whose parent is the scope or one of its ancestors: an
+    // `_if_` scope carries no assumption (experiment D-732).
     const auto sees = [&](NameId scope, NameId factScope) {
-        return factScope == scope || mb.nameMap.isStrictAncestor(factScope, scope);
+        if (factScope == scope || mb.nameMap.isStrictAncestor(factScope, scope)) return true;
+        if (!gl::ScopeSyntax::isIfScope(mb.nameMap, factScope)) return false;
+        const NameId firing = mb.nameMap.parentOf(factScope);
+        return firing == scope || mb.nameMap.isStrictAncestor(firing, scope);
     };
     const auto seenByAny = [&](NameId factScope) {
         for (int32_t i = 0; i < fresh.size(); ++i) if (sees(fresh[i], factScope)) return true;
@@ -341,17 +387,31 @@ void ContradictionDemand::drainContradictionDemands(Memory& mb) {
         index.markBuilt();
     }
 
-    // 2. Bootstrap: every fact a new scope sees against every chain.
+    // 2. Bootstrap: every fact a new scope sees against every chain. Whether
+    // a fact has a candidate does not depend on the scope (`matchFact`), so a
+    // known row without one is matched once per drain, not once per scope:
+    // `noCandidate` marks it, by row id. The marks hold for the smaller
+    // ranges of step 3 too. Deciding parks and stages, and adds no row.
+    const int32_t rowsAtStart = mb.intKnownStatements.count();
+    PagedVector<uint8_t> noCandidate(&gen, &dirty);
+    if (fresh.size() > 0)
+        for (int32_t id = 0; id <= rowsAtStart; ++id) noCandidate.push_back(0);
     for (int32_t i = 0; i < fresh.size(); ++i) {
         const NameId s = fresh[i];
-        PagedVector<int64_t> seen(&gen, &dirty);
-        for (int32_t id = 1; id <= mb.intKnownStatements.count(); ++id) {
+        assert(mb.intKnownStatements.count() == rowsAtStart
+            && "drainContradictionDemands: a decision added a known row");
+        PagedVector<int32_t> seen(&gen, &dirty);
+        for (int32_t id = 1; id <= rowsAtStart; ++id) {
             const StatementKey k = mb.intKnownStatements.decodeKey(id);
-            if (sees(s, k.validity)) seen.push_back(packStatementKey(k.orig, k.validity));
+            if (sees(s, k.validity)) seen.push_back(id);
         }
         for (int32_t f = 0; f < seen.size(); ++f) {
-            fileFact(mb, seen[f]);
-            matchFact(mb, s, seen[f], 1, chainsAtStart);
+            const int32_t row = seen[f];
+            const StatementKey k = mb.intKnownStatements.decodeKey(row);
+            const int64_t fact = packStatementKey(k.orig, k.validity);
+            fileFact(mb, fact);
+            if (noCandidate[row] != 0) continue;
+            if (!matchFact(mb, s, fact, 1, chainsAtStart, 1, storeChainsAtStart)) noCandidate.setAt(row, 1);
         }
         scopes.upsert(static_cast<int64_t>(s), 1);
     }
@@ -368,35 +428,48 @@ void ContradictionDemand::drainContradictionDemands(Memory& mb) {
             if (mb.intKnownStatements.find(k) == nullptr) continue;
             if (!seenByAny(k.validity)) continue;
             fileFact(mb, a);
-            for (int32_t j = 0; j < served.size(); ++j)
-                if (sees(served[j], k.validity)) matchFact(mb, served[j], a, 1, oldMark);
+            // A row without a candidate over step 2's ranges, or for the
+            // first scope here, has none for any scope.
+            const int32_t row = mb.intKnownStatements.lookup(k);
+            assert(row >= 1 && "drainContradictionDemands: a known arrival without a row id");
+            bool candidate = !(row < noCandidate.size() && noCandidate[row] != 0);
+            for (int32_t j = 0; j < served.size() && candidate; ++j)
+                if (sees(served[j], k.validity))
+                    candidate = matchFact(mb, served[j], a, 1, oldMark, 1, oldStoreMark);
         }
         arrivals.clear();
     }
 
-    // 4. New chains against the filed facts the served scopes see.
+    // 4. New chains against the filed facts the served scopes see: the
+    // block's own, then the theorem store's (D-663).
     if (served.size() > 0) {
         char keyBuf[kMaxMaskedHeadKeyBytes];
-        for (int32_t c = oldMark + 1; c <= chainsAtStart; ++c) {
-            const StrSpan key = integrationProcessor.maskedKeyOfChain(mb, c, keyBuf, kMaxMaskedHeadKeyBytes);
-            if (key.len == 0) continue;
+        const auto newChain = [&](const Memory& src, int32_t c) {
+            const StrSpan key = integrationProcessor.maskedKeyOfChain(src, c, keyBuf, kMaxMaskedHeadKeyBytes);
+            if (key.len == 0) return;
             PagedVector<int64_t> facts(&gen, &dirty);
             index.factsWithKey(key, [&](int64_t f) { facts.push_back(f); });
             for (int32_t f = 0; f < facts.size(); ++f) {
                 const StatementKey k = Codec<StatementKey>::decode(facts[f]);
                 // A filed fact erased since is no fact.
                 if (mb.intKnownStatements.find(k) == nullptr) continue;
-                for (int32_t j = 0; j < served.size(); ++j) {
-                    if (!sees(served[j], k.validity)) continue;
-                    ScratchScope candidateFrame(strings);
-                    const StrSpan view = mb.nameMap.decodeView(k.orig);
-                    const ScratchString text = ScratchString::copyFrom(strings, view.ptr, view.len);
-                    decideCandidate(mb, served[j], c, negatedInput(StrSpan(text), strings));
-                }
+                ScratchScope candidateFrame(strings);
+                const StrSpan view = mb.nameMap.decodeView(k.orig);
+                // copyFrom (I-3): a candidate's park mints between the decisions.
+                const ScratchString text = ScratchString::copyFrom(strings, view.ptr, view.len);
+                const StrSpan input = negatedInput(StrSpan(text), strings);
+                // A candidate the first scope leaves is left for every scope.
+                bool candidate = true;
+                for (int32_t j = 0; j < served.size() && candidate; ++j)
+                    if (sees(served[j], k.validity)) candidate = decideCandidate(mb, src, served[j], c, input);
             }
-        }
+        };
+        for (int32_t c = oldMark + 1; c <= chainsAtStart; ++c) newChain(mb, c);
+        for (int32_t c = oldStoreMark + 1; storeBlock != nullptr && c <= storeChainsAtStart; ++c)
+            newChain(*storeBlock, c);
     }
     hm.contradictionChainMark = chainsAtStart;
+    if (storeBlock != nullptr) mb.storeContradictionChainMark = storeChainsAtStart;
 
     // 5. The ready demands, once each, in decoded (compound, scope) order.
     if (demands.size() == 0) return;

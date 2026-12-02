@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 namespace gl::tests {
@@ -41,7 +24,9 @@ int32_t recursionAuxyImplId = 0;
 bool premiseSplitFiled = false;
 bool weakStepBlock = false;
 bool strongStepBlock = false;
+bool directProofBlock = false;
 NameId inductionZeroId = 0;
+NameId inductionSuccessorId = 0;
 NameId twinPartnerId = 0;
 NameId twinZeroId = 0;
 NameId twinSuccessorId = 0;
@@ -54,30 +39,51 @@ NameId twinPredecessorId = 0;
 int32_t twinFirstLevel = 0;
 int32_t twinSecondLevel = 0;
 int32_t recursionProductImplId = 0;
+int32_t recursionPartnerImplIds[4] = { 0, 0, 0, 0 };
+const Memory* theoremStoreStream = nullptr;
+const TheoremStore* theoremStore = nullptr;
+bool theoremStoreBlock = false;
+int32_t theoremStoreCursor = 0;
+int32_t theoremStoreCursorBefore = 0;
+int64_t goalShotRulesStamp = -1;
+int64_t computedCompoundRulesStamp = -1;
+int32_t computedCompoundClassVersion = -1;
+int32_t theoremStoreExcludedTextId = 0;
+bool theoremStoreWholePool = false;
+int32_t storeGoalScanChainMark = 0;
+int32_t storeContradictionChainMark = 0;
+uint64_t theoremStorePremiseIdentity = 0;
+const Memory* anchorContext = nullptr;
 Memory* parentMemory;
 int level;
 HashMemory& overallHashMemory = lbMemory.overallHashMemory;
-HashMemory& localHashMemory = lbMemory.localHashMemory;
-HashMemory& localHashMemoryDelta = lbMemory.localHashMemoryDelta;
-HashMemory& workingMemory = lbMemory.workingMemory;
+JoinRuleStore& joinRules = lbMemory.joinRules;
 TypedColdBlobMap<NameId, EquivalenceClass>& equivalenceClassesMap = lbMemory.equivalenceClassesMap;
 TypedColdBlobMap<NameId, EquivalenceClass>& canonicalEquivalenceClassesMap = lbMemory.canonicalEquivalenceClassesMap;
 ChangedClassesBuffer& changedClassesThisStep = lbMemory.changedClassesThisStep;
 std::vector<AdmissionKeyAlgebraRecord> admissionKeysAlgebra;
 std::vector<DeferredIntegrationPrep> deferredIntegrationPreps;
 std::vector<Ordis2DemandRecord> admissionKeysOrdis2;
+std::vector<CatchPermissionRecord> catchPermissionRecords;
 ColdHashMap<PodKeyStore<NameId>, int>& integrationStartIntMap = lbMemory.integrationStartIntMap;
 RoutingColdMail mailIn;
 DeloadableMailOut& mailOut = lbMemory.mailOut;
 ColdMail& sameIterationInternalMail = lbMemory.sameInternalMail;
 ColdMail& nextIterationInternalMail = lbMemory.nextInternalMail;
 ColdMail* replayMailDuringAbsorb = nullptr;
+void* existenceIdCache = nullptr;
 TypedColdMap<EqClassKey, int>& eqClassSttmntIndexMapMap = lbMemory.eqClassSttmntIndexMapMap;
 bool isActive;
 const ColdHashSet<PodKeyStore<NameId>>* phase3IgnoredOrRoots = nullptr;
 int32_t ruleStagingArmDepth = 0;
 std::atomic<std::thread::id> claimHolder{};
 bool hasWork = true;
+bool readsSharedFacts = false;
+int32_t sharedFactsSeen = 0;
+int32_t sharedStoreRulesSeen = 0;
+int32_t sharedOwnRulesSeen = 0;
+bool sharedIntakeRowsKept = false;
+uint64_t sharedOwnRulesHash = 0;
 bool mailOutPending = false;
 int64_t mailOutLiveBytes = 0;
 int64_t parkedSourcePeakBytes = 0;
@@ -86,11 +92,7 @@ DeferredExpandedErase* deferredExpandedErase = nullptr;
 int encodedCountAtBurstStart = 0;
 bool shadowWouldSkip = false;
 int numberOfParts = 1;
-bool justActivated = false;
-gpu::Phase2TaskProjectionUsage phase2TaskUsage{};
-uint32_t phase2SelectedHashMemories = 0;
-gpu::Phase2ProjectionUsage phase2ProjectionUsage{};
-uint64_t phase2MeasurementEpoch = 0;
+uint64_t seminaiveIdentity = 0;
 bool isPartOfRecursion;
 int deltaNumberStatements;
 TypedColdBlobMap<int64_t, IdOrigin>& exprOriginMap = lbMemory.exprOriginMap;
@@ -162,10 +164,10 @@ ColdHashSet<PodKeyStore<int64_t>>& intLocalEncodedStatementsSet = lbMemory.intLo
 TypedColdSetMap<StatementKey, int>& intStatementLevelsMap = lbMemory.intStatementLevelsMap;
 TypedColdSetMap<StatementKey, int> intToBeProved{ &persistentArena, &persistentDirty };
 ColdHashSet<BytesKeyStore> pendingDisprovedGoals{ &persistentArena, &persistentDirty };
+ColdHashSet<BytesKeyStore> retiredGoalHeads{ &persistentArena, &persistentDirty };
 ColdHashSet<PodKeyStore<NameId>> pendingDeadOrBranches{ &persistentArena, &persistentDirty };
 ColdHashSet<PodKeyStore<NameId>> orLiveBranches{ &persistentArena, &persistentDirty };
 ColdHashSet<PodKeyStore<NameId>> frozenOrBranches{ &persistentArena, &persistentDirty };
-ColdHashSet<BytesKeyStore> recursionHeadWitnesses{ &persistentArena, &persistentDirty };
 ColdHashSet<BytesKeyStore> hiddenArgumentWitnesses;
 ColdHashSet<BytesKeyStore> builtOnListedWitnesses;
 TypedColdMap<int64_t, int64_t> subproofGoals{ &persistentArena, &persistentDirty };
@@ -181,6 +183,8 @@ bool goalLedgerStale = true;
 PagedVector<int64_t> pendingWatchArrivals{ &persistentArena, &persistentDirty };
 PagedVector<int64_t> pendingDeferredOrEvents{ &persistentArena, &persistentDirty };
 TypedColdSetMap<int32_t, int64_t> deferredOrWaiting{ &persistentArena, &persistentDirty };
+TypedColdSet<int64_t> equalityIntroductionRequests{ &persistentArena, &persistentDirty };
+TypedColdSetMap<int64_t, int> equalityIntroductionLevels{ &persistentArena, &persistentDirty };
 PagedVector<int64_t> pendingWatchRechecks{ &persistentArena, &persistentDirty };
 PagedVector<int64_t> pendingSubproofArrivals{ &persistentArena, &persistentDirty };
 PagedVector<NameId> pendingSubproofRechecks{ &persistentArena, &persistentDirty };

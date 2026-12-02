@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../logical_block/statement_registry_operations.hpp"
 #include "equivalence_processor.hpp"
 namespace gl {
@@ -46,19 +29,17 @@ EquivalenceProcessor::EquivalenceProcessor(CanonicalTemplateMatcher& canonicalTe
 /// @brief Install an equality `(=[a,b])` into an LB.
 ///
 /// @details
-/// - Asserts `args[0] != args[1]` per I-9. A firing assert here means an
-///   upstream produced a trivial reflexive equality, which the
-///   conjecturer / prover should never emit (per I-8 trivial equality
-///   is forbidden in heads).
-/// - Searches `memoryBlock.equivalenceClassesMap` for an existing class
-///   containing either `args[0]` or `args[1]`; if found, merges the
-///   other arg into the class via `mergeTwoEquivalenceClasses` per I-33.
-/// - Otherwise creates a fresh
-///   `EquivalenceClass{ {args[0], args[1]}, ... }` and seeds
-///   `equalityLevelsMap` / `equalityOriginMap`.
-/// - Emits the canonical mirror `(=[args[1], args[0]])` as a separate
-///   statement so the verifier sees both directions; the per-pair
-///   `args[0] != args[1]` assert keeps this from looping.
+/// - Registers the equality at its scope: its levels, its known-statement
+///   key, its history line when history is tracked, and the statement
+///   registry; a local deposit also enters the local registries and the
+///   delta that `fillMailOut` mails. A statement already known at the
+///   scope is left as it is.
+/// - Registers the mirror `(=[args[1], args[0]])` the same way, with a
+///   symmetry-of-equality history line citing the original, unless the
+///   two sides are one name (I-9): `(=[a,a])` is its own mirror. A join
+///   batch writes such an equality only as a reflexive witness
+///   (`registerReflexiveWitness`, D-866).
+/// - The equivalence classes are not touched here.
 ///
 /// @param expr         Equality expression text.
 /// @param memoryBlock  Owning LB.
@@ -83,6 +64,12 @@ void EquivalenceProcessor::addEquality(StrSpan expr,
     assert(levelCount > 0
         && ((levelCount == 1 && levels[0] == -1) || levels[0] >= 0)
         && "addEquality: invalid statement level run");
+    // A theorem store block's only statements are theorem compacts
+    // (`TheoremStore::install`), whose disintegration yields no equality: it
+    // registers none, so it holds no equivalence class and its deposits keep
+    // their text (`EqualityPropagation::canonicalizeUnusedDeposit`).
+    assert(!memoryBlock.theoremStoreBlock
+        && "addEquality: a theorem store block registers no equality");
 
     const NameId phase3Scope = memoryBlock.nameMap.lookup(validityName);
     if (phase3Scope != 0 && memoryBlock.phase3IgnoresScope(phase3Scope))
@@ -341,7 +328,65 @@ void EquivalenceProcessor::addNegatedEquality(StrSpan expr,
         }
         } // close IntEncodedExpr ieM scope
         } // end if args[0] != args[1]
+        else if (parameters.inference_engine == InferenceEngine::join) {
+            // In a join batch `!(=[x,x])` is false by reflexivity: write the
+            // row it contradicts (D-866).
+            registerReflexiveWitness(memoryBlock, argSpans[0]);
+        }
     }
+}
+
+/// @brief Register `(=[x,x])` at `main` as the side that opposes a negated
+///        equality of one name with itself, in a batch that runs the join
+///        engine.
+///
+/// @details
+/// In a join batch no statement states `x = x` (D-864):
+/// reflexivity makes it true at every scope, the join reads it without a row
+/// and the deposit door refuses it. A statement `!(=[x,x])` is therefore false
+/// wherever it stands. Every contradiction test of the block looks for two
+/// opposing rows, so the registration of `!(=[x,x])` writes the row
+/// `(=[x,x])` it contradicts (D-866): at `main`, where
+/// reflexivity holds, as a row no rule of this block derived (not local, the
+/// non-derived level run `{-1}`), and without a history row, since a cited
+/// `(=[x,x])` needs none. The sweep, the scope tests and the wake-ups of a new
+/// known row then read an ordinary pair. The join skips the row
+/// (`JoinFiring::buildRows`): it already reads the premise by reflexivity. A
+/// row that is already known is left as it is (`addEquality`).
+///
+/// @param memoryBlock Owning block.
+/// @param name        The name `x`; its bytes stay valid through the call
+///                    (they are copied before any mint).
+/// @return Nothing.
+/// @invariant Called only in a batch that runs the join engine (asserted);
+///            the only writer of a `(=[x,x])` row there outside a goal.
+/// @see addNegatedEquality, StatementMemory::addExprToMemoryBlock — the
+///      callers (a negated equality, a goal `x = x`).
+void EquivalenceProcessor::registerReflexiveWitness(Memory& memoryBlock, StrSpan name) {
+    assert(parameters.inference_engine == InferenceEngine::join
+        && "registerReflexiveWitness: only a join batch reads x = x by reflexivity");
+    assert(name.len > 0 && "registerReflexiveWitness: an equality over a name");
+    const unsigned slot = (gl::WorkerContext::coreId() >= 0)
+        ? static_cast<unsigned>(gl::WorkerContext::coreId())
+        : scratchArenas().slotCount() - 1;
+    ScratchArena& arena = scratchArenas().forSlot(slot);
+    ScratchScope scope(arena);
+    // "(=[x,x])" on the string tier, a different arena than the name map the
+    // registration mints into (I-3).
+    const int32_t length = 3 + name.len + 1 + name.len + 2;
+    char* text = arena.allocBytes(length);
+    int32_t at = 0;
+    text[at++] = '('; text[at++] = '='; text[at++] = '[';
+    std::memcpy(text + at, name.ptr, static_cast<std::size_t>(name.len));
+    at += name.len;
+    text[at++] = ',';
+    std::memcpy(text + at, name.ptr, static_cast<std::size_t>(name.len));
+    at += name.len;
+    text[at++] = ']'; text[at++] = ')';
+    assert(at == length);
+    static const int kNonDerivedRun[1] = { -1 };
+    addEquality(StrSpan(text, length), memoryBlock, /*local=*/false, kNonDerivedRun, 1,
+                TransientOrigin{}, StrSpan("main", 4));
 }
 
 // Turn optimizations OFF for just this section

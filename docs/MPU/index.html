@@ -1,10 +1,11 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 
-MPU 0.1 — mapping today's Generative Logic onto silicon, with a cost estimate.
+MPU 0.3 (Join Edition) — mapping today's Generative Logic onto silicon, with a cost estimate.
 Concept-and-cost companion for a hardware / architecture audience.
 -->
 <!DOCTYPE html>
@@ -12,16 +13,16 @@ Concept-and-cost companion for a hardware / architecture audience.
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>MPU 0.2 (GPU Edition) — The Mathematical Processing Unit</title>
+<title>MPU 0.3 (Join Edition) — The Mathematical Processing Unit</title>
 <meta name="copyright" content="© 2025-2026 Generative Logic UG">
-<meta name="license" content="AGPL-3.0-or-later">
+<meta name="license" content="BUSL-1.1">
 <meta name="robots" content="noindex, nofollow, noai, noimageai">
 <link rel="stylesheet" href="assets/mpu.css">
 </head>
 <body>
 
 <nav id="side">
-  <div class="brand">GL · <span>MPU 0.2 (GPU Edition)</span></div>
+  <div class="brand">GL · <span>MPU 0.3 (Join Edition)</span></div>
   <div class="tag">The Mathematical Processing Unit — architecture &amp; cost</div>
   <ol>
     <li class="pre"><a href="#top">Preamble — the two ceilings</a></li>
@@ -46,15 +47,17 @@ Concept-and-cost companion for a hardware / architecture audience.
 <section id="top">
 <div class="hero">
   <div class="eyebrow">Generative Logic · Hardware track</div>
-  <h1>MPU 0.2 (GPU Edition) — The Mathematical Processing Unit</h1>
+  <h1>MPU 0.3 (Join Edition) — The Mathematical Processing Unit</h1>
   <p>Mapping <b>today's</b> Generative Logic onto silicon — what the machine
   actually is in hardware terms, and an estimate of what it would
   cost to build. The lineage is <b>CPU → GPU → TPU → MPU</b>: a processor whose
   native workload is not arithmetic, not graphics, not tensors, but
   <b>deductive inference</b>.</p>
-  <p class="stamp">Version 0.2, GPU Edition — the engine's main runtime consumer,
-  phase 2 of the hashburst, now runs on GPU threads instead of 32 processor
-  threads: a full run is about nine and a half times faster, proving the same theorems.
+  <p class="stamp">Version 0.3, Join Edition — the first step of the FPGA port. Phase 2
+  of the prover, the match step, is now a join over sorted fact rows: a search that a
+  small integer core runs natively, where the GPU edition used a hash search shaped for
+  the graphics card. On 32 logical processor threads the join is faster than that GPU
+  route in every main batch, and the GPU route is removed.
   Sizing from the live prover; prices dated, refreshed only at release.</p>
 </div>
 
@@ -160,21 +163,67 @@ on the machine you have. It is a starting point to build and iterate on, not a
 finished part.</div>
 
 <div class="key">
-<b>What 0.2 adds — the runtime lever is demonstrated, not argued.</b> MPU 0.1 rested
-on one unmeasured claim for the runtime axis: that phase 2 of the hashburst, the
-engine itself and the main consumer of runtime, splits into independent work units
-that many small execution units can run at once. That claim is now a measurement.
-The prover has a second implementation of phase 2 that runs on the GPU: request
-filtering, growth, ordering, evaluation and provenance construction
-all execute as GPU threads, the complete result stream reaches canonical finalization and the host converts the records it gets back, and the
-processor route remains the ASIC reference. Going from the 32 logical processor threads to
-GPU threads speeds phase 2 up where few logic blocks carry the work — in the FTA batch from 2,307 s to 33.5 s
-(v0.13.0, WSL2) — while batches with many active logic blocks keep pace on the processor; a full run is about
-<b>nine and a half times faster</b>, both
-routes prove the same theorems (each route's proof steps are reproducible on its own), and this is the first result of the
-campaign, not its end. For the silicon argument the consequence is direct: the LB
-core of §2 is not one sequential unit but a wide array of small integer units, and
-the count of those units, not the LB count, is the runtime lever.
+<b>What 0.3 adds — an ASIC-native search, measured against the GPU.</b> MPU 0.2
+demonstrated the runtime lever on a graphics card, an RTX 4070 laptop GPU: phase 2, the
+engine's match step, ran as a hash request search on its threads, thousands at a time,
+and in the FTA batch
+it fell from 2,307&nbsp;s to 33.5&nbsp;s. That search was shaped for the graphics card:
+it grows request keys of varying length, hashes them and probes tables for them. On
+processor cores there was no clear way to make it fast — the processor hash search took
+18.3 to 19.3&nbsp;s of prover time in the Peano batch and 14.3 to 16.3&nbsp;s in Gauss,
+and did not finish the FTA batch in 25 minutes. MPU 0.3 replaces it with a <b>join</b>.
+A block's facts are kept as sorted fixed-width rows; a rule's premises are bound one
+after another, each time the premise with the fewest candidate rows, found by binary
+search. Further sort orders, one per argument position, are sorted when a premise first
+needs them. A big block's join is cut into numbered chunks that several cores take from
+one counter, and a result that ends the block cuts the kept results at its chunk, so the
+outcome does not depend on how many cores took part. There is no hash table in the match
+and no growing of request keys. On the processor the Peano batch now takes 6.1 to
+6.4&nbsp;s and Gauss 3.7&nbsp;s.
+</div>
+
+<div class="win">
+<span class="lab">The measurement — 32 logical threads against an RTX 4070</span>
+<table>
+<tr><th>Batch</th><th>Join, 32 logical processor threads</th><th>GPU route, RTX 4070, thousands of threads</th></tr>
+<tr><td>FTA1</td><td class="num">46.5 s</td><td class="num">54.2 s</td></tr>
+<tr><td>FTA2</td><td class="num">41.8 s</td><td class="num">61.8 s</td></tr>
+<tr><td>ENT1</td><td class="num">20.8 s</td><td class="num">54.4 s</td></tr>
+<tr><td>ENT2</td><td class="num">33.4 s</td><td class="num">58.5 s</td></tr>
+<tr><td>HWD1</td><td class="num">58.6 s</td><td class="num">91.3 s</td></tr>
+<tr><td><b>whole run</b></td><td class="num"><b>533.9 s</b></td><td class="num"><b>656.5 s</b></td></tr>
+</table>
+Prover seconds per batch and the whole run's seconds: the newest full run of the join
+against the GPU reference run of the same code level, one run on each side, on the same
+development host. Both routes prove the same theorems in every batch but FTA1, where the GPU route registered
+six more lemmas (549 against 543), each a form of a theorem both routes prove, with one
+premise more than its proof needs. Since this measurement the state the hash search
+kept in every block was removed as well, and a full run of run <code>main</code> takes
+472.7&nbsp;s on the same 32 logical cores (measured once). <b>The message of this edition: the new method beats an
+RTX 4070, with its thousands of threads, on just 32 logical processor threads</b> (24 physical
+cores). More threads, faster: the join is built so that any number of cores can share one
+block's work. Imagine what 1,000 threads could do. That is <b>assumed, not measured</b> —
+no run with more than 32 threads exists, and §<a href="#split">5</a> states the measured
+limits.
+</div>
+
+<div class="key">
+<b>One join for the whole prover — and the FPGA campaign starts here.</b> The GPU route
+and the processor hash search are removed; every batch's phase 2 is the join. The same
+join core serves the <b>counterexample filter</b>, which judges a conjecture by joining
+its premises over a table of sorted fact rows: its runtime campaign took the six filter
+passes of the reference run from 38.7&nbsp;s to 0.017&nbsp;s, more than a thousand times
+faster, and the decisive step, the join in place of the hash engine, took them from
+7.87&nbsp;s to 0.04&nbsp;s. The <b>incubators</b>, which explore small number ranges, run
+the join as well: IncubatorPeano1 over the numbers 0 to 8 took 6.4&nbsp;s where the GPU
+hash route took 19.8&nbsp;s, and over 0 to 15, where the hash engine had exhausted
+16&nbsp;GiB of RAM and 50&nbsp;GiB of SSD, the join proves 4,316 theorems in
+48.5&nbsp;s. With the join the FPGA campaign has officially started, and MPU 0.3 is its
+first step: the search is now one a small integer core runs natively. That is a
+direction, not a port — nothing has been synthesised yet. The next steps simplify the
+code as a whole, measured in lines of code: removing the processor hash search took out
+3,430 lines, removing the GPU route and everything that served it about 72,800 more, of a
+code base of about 553,000 lines.
 </div>
 
 <div class="toc">
@@ -184,7 +233,7 @@ the count of those units, not the LB count, is the runtime lever.
     <li><a href="#lb">The Logic Block as one core</a> — the engine, the register line, the phase machine.</li>
     <li><a href="#memory">LB memory &amp; its management</a> — pools, the per-block MMU, the pager, SSD deload; what is &amp; isn't static yet.</li>
     <li><a href="#mail">The mail system</a> — a pull over shared RAM; the tree is logical, not wiring.</li>
-    <li><a href="#split">LB split as the runtime lever</a> — the two ways it maps to cores.</li>
+    <li><a href="#split">LB split as the runtime lever</a> — the join in hardware terms, its chunked split, the two ways it maps to cores.</li>
     <li><a href="#floorplan">The whole-chip floorplan</a> — every GL concept to a hardware block.</li>
     <li><a href="#cost">Cost estimation</a> — the two cost axes, the four volume tiers, the multiplier N.</li>
     <li><a href="#verdict">The verdict</a> — what works, what's hard, the shrink trajectory.</li>
@@ -199,12 +248,16 @@ the count of those units, not the LB count, is the runtime lever.
 <p>
 Forget theorem-proving for a moment and look at the workload as a hardware
 engineer would. GL is a machine that does one thing in a tight loop: it takes
-known facts, looks up rules whose pattern they match, and writes down whatever
+known facts, finds the rules whose premises they match, and writes down whatever
 those rules conclude — then repeats until nothing new appears. Crucially, the
-match step is a <b>hash lookup, not a search</b>: every rule is stored under the
-signature of the premise it needs, every fact under its own structural signature,
-so "does any rule fire on what I know?" is answered by indexing a table, not by
-exploring a tree. Inference is a <b>memory-access problem</b>.
+match step is a <b>join over sorted rows, not a search through proofs</b>: every
+fact of a block is a fixed-width row in a sorted table, and "does any rule fire on
+what I know?" is answered by binding the rule's premises one at a time, each by a
+binary search into the sorted rows and a scan of the short range it finds. A block
+keeps its rules as the join's rule records — premise atoms, the pools a rule is in, the
+rule that owns a copy — and beside them a few hashed indexes that phases 1 and 3 read
+(the implication chains, the premise patterns, the admission and rejected maps); the
+match itself hashes nothing. Inference is a <b>memory-access problem</b>.
 </p>
 
 <p>That single design choice fixes the datapath, and the datapath is friendly:</p>
@@ -212,17 +265,19 @@ exploring a tree. Inference is a <b>memory-access problem</b>.
 <div class="stats">
   <div class="stat"><div class="big">32-bit</div><div class="lbl">symbol &amp; scope ids (the working width). 64-bit packed statement keys; 64-bit hash digests.</div></div>
   <div class="stat"><div class="big">0</div><div class="lbl">floating-point operations on the proof path. None. (The whole prover has one FP compare, and it only picks how to split work.)</div></div>
-  <div class="stat"><div class="big">240 B</div><div class="lbl">one statement line (<code>IntEncodedExpr</code>) — a fixed, padding-free record: 32-bit ids and header fields (the negation, hypothesis and anchor flags among them), and per argument 16-bit iteration and level fields and an 8-bit flag. Eight lines fill a 2 KiB page. The natural SRAM line / register width.</div></div>
-  <div class="stat"><div class="big">FNV-1a</div><div class="lbl">the hash — a per-byte XOR-then-multiply. A few gates, one pipelined multiplier.</div></div>
+  <div class="stat"><div class="big">308 B</div><div class="lbl">one statement line (<code>IntEncodedExpr</code>) — a fixed record without implicit padding (its three pad bytes are explicit and zero): 32-bit ids and header fields (the negation, hypothesis and anchor flags among them), and per argument 16-bit iteration and level fields and an 8-bit flag. Four lines fit a 2 KiB page (a paged column holds a power of two of lines). The natural SRAM line / register width.</div></div>
+  <div class="stat"><div class="big">FNV-1a</div><div class="lbl">the hash of the indexes that phases 1 and 3 read (chains, premise patterns, admission maps) — a per-byte XOR-then-multiply. A few gates, one pipelined multiplier.</div></div>
 </div>
 
 <p>
 Equal statement lines within a logic block share one immutable record. Four ordered lists retain 32-bit references; scope remains part of record identity. Reference counts and a derived lookup table add storage overhead. Canonical export expands the original per-list records. A statement line is a fixed-capacity record: a name id, a handful of flags, and
-up to <b>16 arguments</b> (<code>MAX_ARITY</code>), each a 32-bit id — all int32,
-240 bytes, identical shape for every fact in the system. A hash key holds up to
-<b>8 sub-expressions</b> of those. There are no variable-length structures and no
-pointers in the hot record: the engine compares ids, tests set membership and
-subset, looks up a packed key, and folds an FNV-1a digest. That is the entire
+up to <b>21 arguments</b> (<code>MAX_ARITY</code>), each a 32-bit id — all int32,
+308 bytes, identical shape for every fact in the system; a rule's premises are atoms
+of the same shape in its rule record. There are no variable-length structures and no
+pointers in the hot record: the join compares ids and binary-searches sorted rows of
+fixed width (about 100 bytes each, sized for the 21-argument maximum); the phases
+around it test set membership and subset, look up a packed key, and fold an FNV-1a
+digest. That is the entire
 arithmetic vocabulary of the inner loop. No multiplier array, no FPU, no
 transcendental units — the silicon a TPU spends on matrix math, the MPU does not
 need at all.
@@ -261,7 +316,7 @@ is worth a great deal: validation, replay, and scale-out all get simpler at once
 
 <p>
 The unit of execution in GL is the <b>Logic Block (LB)</b>. An LB is a
-self-contained reasoning context: it owns its own hash rules, its own known
+self-contained reasoning context: it owns its own rules, its own known
 statements, its own scope/validity stack, its own application classes and a separate
 complete canonical-class view with representative/change records and
 name/scope dependency indexes on the same pool (one recyclable 24-byte slot per
@@ -275,14 +330,15 @@ its provenance map, and its own mailboxes. LBs never reach into each other's mem
 the main thing that crosses between them is mail. The remaining cross-block
 effects — induction activation, deferred ancestor admissions, global-rule
 updates — travel through analyzer-level deferred-action collectors drained
-single-threaded at the cycle boundary, off the parallel hashburst rather than
+single-threaded at the cycle boundary, off the parallel burst rather than
 through any shared-memory access during it. <b>One LB maps to one core.</b> A GL run is a tree of LBs (a goal
 spawns sub-blocks for hypotheses, case splits, induction), and the prover sweeps
 the whole active set each cycle. <b>MPU 0.1 was built with 32 LB cores</b> — a
-one-to-one map of the 32 logical cores GL runs on today; <b>MPU 0.2 keeps that map
-for phases 1 and 3 and runs each core's phase 2 on an array of GPU-style threads</b>
-(the software already does exactly this on a consumer GPU; a full run is about nine and a half times
-faster than on the 32 processor threads). We map what we have: the
+one-to-one map of the 32 logical cores GL runs on today. <b>MPU 0.3 keeps that map
+for all three phases, and lets cores share the phase 2 of a heavy block</b>: its join
+is cut into numbered chunks that several cores take from one counter (§<a href="#split">5</a>),
+which is what the software does today on the 32 logical processor threads. (MPU 0.2
+ran phase 2 on GPU threads; that route is removed.) We map what we have: the
 ~1,757 active LBs of a heavy batch (IncubatorPeano1 — the booklet's own measured
 peak, appendix A; not reproduced from a committed run log) stream through those 32
 cores 32-at-a-time, just
@@ -291,7 +347,7 @@ the rest.
 </p>
 
 <figure>
-<svg viewBox="0 0 760 380" role="img" aria-label="Block diagram of one LB mapped to a core: a control FSM running three phases, a hash-inference engine (the ALU), a register file of statement lines, the LB's container set living in the shared pools, and mail in/out ports">
+<svg viewBox="0 0 760 380" role="img" aria-label="Block diagram of one LB mapped to a core: a control FSM running three phases, an inference engine (the ALU) that joins sorted rows, a register file of statement lines, the LB's container set living in the shared pools, and mail in/out ports">
   <defs>
     <marker id="lb-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker>
   </defs>
@@ -303,16 +359,16 @@ the rest.
   <text x="150" y="78" fill="#B084EB" font-size="12" font-weight="bold" text-anchor="middle">control FSM</text>
   <text x="150" y="95" fill="#8B8FA5" font-size="9.5" text-anchor="middle">three phases per cycle</text>
   <rect x="56" y="104" width="188" height="20" rx="4" fill="#1C1F2B" stroke="#3A3D4A"/><text x="150" y="118" fill="#F0E8DC" font-size="9.5" text-anchor="middle">P1 · absorb mail (may discharge)</text>
-  <rect x="56" y="128" width="188" height="20" rx="4" fill="#3A2E16" stroke="#EF9F27"/><text x="150" y="142" fill="#EF9F27" font-size="9.5" text-anchor="middle">P2 · hashburst (read-only)</text>
+  <rect x="56" y="128" width="188" height="20" rx="4" fill="#3A2E16" stroke="#EF9F27"/><text x="150" y="142" fill="#EF9F27" font-size="9.5" text-anchor="middle">P2 · join burst (read-only)</text>
   <rect x="56" y="152" width="188" height="20" rx="4" fill="#1C1F2B" stroke="#3A3D4A"/><text x="150" y="166" fill="#F0E8DC" font-size="9.5" text-anchor="middle">P3 · commit · discharge · sanitize</text>
 
-  <!-- hash engine (ALU) -->
+  <!-- inference engine (ALU) -->
   <rect x="280" y="56" width="220" height="120" rx="9" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
-  <text x="390" y="78" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">hash-inference engine</text>
-  <text x="390" y="93" fill="#8B8FA5" font-size="9.5" text-anchor="middle">the "ALU" · int32 + FNV only</text>
-  <text x="390" y="116" fill="#F0E8DC" font-size="9.5" text-anchor="middle">FNV-1a key → table lookup</text>
-  <text x="390" y="131" fill="#F0E8DC" font-size="9.5" text-anchor="middle">subset / membership compare</text>
-  <text x="390" y="146" fill="#F0E8DC" font-size="9.5" text-anchor="middle">bind args · admission gate</text>
+  <text x="390" y="78" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">inference engine</text>
+  <text x="390" y="93" fill="#8B8FA5" font-size="9.5" text-anchor="middle">the "ALU" · int32 compare, no FPU</text>
+  <text x="390" y="116" fill="#F0E8DC" font-size="9.5" text-anchor="middle">sorted rows → binary search</text>
+  <text x="390" y="131" fill="#F0E8DC" font-size="9.5" text-anchor="middle">fewest candidates first</text>
+  <text x="390" y="146" fill="#F0E8DC" font-size="9.5" text-anchor="middle">bind args · gates · admission</text>
   <text x="390" y="161" fill="#F0E8DC" font-size="9.5" text-anchor="middle">build conclusion · emit record</text>
 
   <!-- register file -->
@@ -320,8 +376,8 @@ the rest.
   <text x="620" y="78" fill="#5DCAA5" font-size="12" font-weight="bold" text-anchor="middle">register file</text>
   <text x="620" y="93" fill="#8B8FA5" font-size="9.5" text-anchor="middle">known statements</text>
   <g font-size="8">
-    <rect x="536" y="104" width="168" height="14" rx="2" fill="#1C1F2B" stroke="#3A3D4A"/><text x="620" y="114" fill="#8B8FA5" text-anchor="middle">IntEncodedExpr line · 240 B · packed</text>
-    <rect x="536" y="120" width="168" height="14" rx="2" fill="#1C1F2B" stroke="#3A3D4A"/><text x="620" y="130" fill="#8B8FA5" text-anchor="middle">name · flags · ≤16 arg ids</text>
+    <rect x="536" y="104" width="168" height="14" rx="2" fill="#1C1F2B" stroke="#3A3D4A"/><text x="620" y="114" fill="#8B8FA5" text-anchor="middle">IntEncodedExpr line · 308 B · packed</text>
+    <rect x="536" y="120" width="168" height="14" rx="2" fill="#1C1F2B" stroke="#3A3D4A"/><text x="620" y="130" fill="#8B8FA5" text-anchor="middle">name · flags · ≤21 arg ids</text>
     <rect x="536" y="136" width="168" height="14" rx="2" fill="#1C1F2B" stroke="#3A3D4A"/><text x="620" y="146" fill="#8B8FA5" text-anchor="middle">…</text>
     <rect x="536" y="152" width="168" height="14" rx="2" fill="#1C1F2B" stroke="#3A3D4A"/><text x="620" y="162" fill="#8B8FA5" text-anchor="middle">shared rows + reference counts</text>
   </g>
@@ -330,7 +386,7 @@ the rest.
   <rect x="40" y="196" width="680" height="96" rx="9" fill="#20232F" stroke="#5DCAA5"/>
   <text x="380" y="216" fill="#5DCAA5" font-size="12" font-weight="bold" text-anchor="middle">the LB's container set — logically private, physically in the shared pools (§3)</text>
   <g font-size="9">
-    <rect x="56"  y="228" width="150" height="50" rx="5" fill="#262938" stroke="#EF9F27"/><text x="131" y="248" fill="#EF9F27" text-anchor="middle">hash engine ×4</text><text x="131" y="262" fill="#8B8FA5" text-anchor="middle">rule tables + admission</text>
+    <rect x="56"  y="228" width="150" height="50" rx="5" fill="#262938" stroke="#EF9F27"/><text x="131" y="248" fill="#EF9F27" text-anchor="middle">join rule records</text><text x="131" y="262" fill="#8B8FA5" text-anchor="middle">4 pools · chains · patterns</text>
     <rect x="214" y="228" width="150" height="50" rx="5" fill="#262938" stroke="#5DCAA5"/><text x="289" y="248" fill="#5DCAA5" text-anchor="middle">4 reference lists</text><text x="289" y="262" fill="#8B8FA5" text-anchor="middle">known / local / delta / ext</text>
     <rect x="372" y="228" width="150" height="50" rx="5" fill="#262938" stroke="#B084EB"/><text x="447" y="248" fill="#B084EB" text-anchor="middle">scope · equi-classes</text><text x="447" y="262" fill="#8B8FA5" text-anchor="middle">validity · provenance</text>
     <rect x="530" y="228" width="174" height="50" rx="5" fill="#262938" stroke="#E879F9"/><text x="617" y="248" fill="#E879F9" text-anchor="middle">goal registry · mail</text><text x="617" y="262" fill="#8B8FA5" text-anchor="middle">to-prove · in/out · logs</text>
@@ -344,7 +400,7 @@ the rest.
   <path d="M500 130 L518 130" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#lb-ar)"/>
 </svg>
 <figcaption><b>One LB, one core.</b> A control FSM runs three phases per cycle;
-the hash engine is the datapath; known statements are the register file; the
+the join engine is the datapath; known statements are the register file; the
 container set lives in the shared RAM pools (logically private to the LB); mail is
 pulled from ancestors' logs in the shared mail pool (§4). Every block here is a real
 software structure, named so you can grep the source.</figcaption>
@@ -353,30 +409,35 @@ software structure, named so you can grep the source.</figcaption>
 <h3>The elementary step — what the engine does each cycle</h3>
 <p>
 The engine's job is "fire every rule that can fire on what is currently known,
-once." Concretely, per cycle it <b>generates requests</b> (candidate
-premise-patterns assembled from known statements), <b>looks each up</b> in the
-rule table by its FNV key, and for every hit <b>binds</b> the rule's variables,
-checks an <b>admission gate</b>, builds the conclusion, and emits a <b>firing
-record</b>. The lookup is O(1) amortised and there is no backtracking on the step
-itself — the breadth comes from many LBs firing in the same cycle and exchanging
-results through mail at the cycle boundary. In silicon terms it is a streaming
-match-and-emit pipeline over a hash table, not a recursive search machine.
+once." Concretely, per cycle a block <b>builds its rows</b> — the known statements
+that some rule uses as a premise, sorted by predicate, sign, arity and then the
+arguments in order — and for each rule <b>binds the premises one after another</b>:
+it takes next the premise with the fewest candidate rows, finds that range by
+<b>binary search</b> on the arguments already bound, and walks it. For every complete
+binding it checks the limits a binding must meet and an <b>admission gate</b>, builds
+the conclusion, and emits a <b>firing record</b>. The descent is never deeper than the
+rule has premises, and each level is one binary search and a sequential scan of a
+short range. The breadth comes from many LBs firing in the same cycle, from several
+cores sharing one heavy LB's join, and from results exchanged through mail at the cycle
+boundary. In silicon terms it is a streaming compare-and-emit pipeline over sorted
+rows, not a hash unit and not a recursive proof search.
 </p>
 
 <h3>Three phases, and why the split matters for hardware</h3>
-<figure><svg viewBox="0 0 760 122" role="img" aria-label="Shared CPU processing surrounds a GPU burst over surviving scopes">
+<figure><svg viewBox="0 0 760 122" role="img" aria-label="Shared processing in phases 1 and 3 surrounds the phase-2 join over surviving scopes">
 <g fill="#e8f0f7" stroke="#476b84"><rect x="8" y="12" width="238" height="82" rx="8"/><rect x="261" y="12" width="238" height="82" rx="8"/><rect x="514" y="12" width="238" height="82" rx="8"/></g>
-<g fill="#17212b" text-anchor="middle" font-size="13"><text x="127" y="35">CPU phase 1</text><text x="127" y="57">hypothesis → class → discharge</text><text x="127" y="78">publish → retire → wipe</text><text x="380" y="35">GPU phase 2</text><text x="380" y="57">project surviving scopes</text><text x="380" y="78">capture firing records</text><text x="633" y="35">CPU phase 3</text><text x="633" y="57">hypothesis → class → discharge</text><text x="633" y="78">publish → wipe → compact</text></g>
+<g fill="#17212b" text-anchor="middle" font-size="13"><text x="127" y="35">phase 1</text><text x="127" y="57">hypothesis → class → discharge</text><text x="127" y="78">publish → retire → wipe</text><text x="380" y="35">phase 2 · join</text><text x="380" y="57">join surviving scopes</text><text x="380" y="78">capture firing records</text><text x="633" y="35">phase 3</text><text x="633" y="57">hypothesis → class → discharge</text><text x="633" y="78">publish → wipe → compact</text></g>
 <path d="M246 53 H261 M499 53 H514" stroke="#476b84" stroke-width="2"/>
-</svg><figcaption>The phase barrier makes completed CPU cleanup visible to GPU request construction.</figcaption></figure>
+</svg><figcaption>The phase barrier makes completed cleanup visible to the join's row build.</figcaption></figure>
 <ul class="inv">
 <li><b>Phase 1 — absorb.</b> Pull mail from ancestors, fold it into local rules and
-facts so this cycle's request generation sees it. A goal that mail just closed can
-deactivate the block here. Shared processing reacts to hypotheses before class application, publishes outgoing history, then retires cases and wipes closed scopes before GPU projection.</li>
-<li><b>Phase 2 — hashburst.</b> The compute-heavy part, and <b>strictly read-only on
+facts so this cycle's join sees it. A goal that mail just closed can
+deactivate the block here. Shared processing reacts to hypotheses before class application, publishes outgoing history, then retires cases and wipes closed scopes before the join builds its rows.</li>
+<li><b>Phase 2 — join burst.</b> The match step, and <b>strictly read-only on
 the block.</b> It captures firings as records and mutates nothing shared. This is
 the property that lets phase 2 run on many compute units at once (§5) and is the
-hard contract behind the runtime lever.</li>
+hard contract behind the runtime lever. With the join it is no longer the largest
+phase (§<a href="#split">5</a>).</li>
 <li><b>Phase 3 — commit.</b> Single-threaded per block. The captured firings are
 merged and applied first — concatenated and sorted into a canonical order (so the
 result is independent of how phase 2 was parallelised) in a per-block finalize the
@@ -387,7 +448,7 @@ and its ancestors are empty or already known. Parent-scope work and proof-histor
 delivery continue. At the end of each shared processing call in phase 1 or phase 3, one bitmap covers all queued closed subtrees and each affected collection is scanned once, preserving survivor and scope-filter order. At the phase-3 worker exit, the existing page compactor also returns whole blocks of freed pages while the block remains exclusively owned; virtual page identities and sizing constants stay unchanged.</li>
 </ul>
 <p>
-The read-only phase 2 is the linchpin. Because the heavy work touches no shared
+The read-only phase 2 is the linchpin. Because the match work touches no shared
 state, you can throw cores at it freely and merge deterministically afterwards —
 which is exactly what §5 turns into the runtime lever.
 </p>
@@ -404,11 +465,13 @@ hardware reader should study most. Essentially all of the prover's <b>per-LB</b>
 every per-LB payload and the whole mail system — now lives inside <b>fixed
 reservations made once at start-up</b>, never grown, never freed during the run
 (the bounded exceptions are in the note below). There is no
-<code>malloc</code> in the hot path; exhaustion is a loud assert that names the
-knob to raise, never a silent fallback. Four reservations, each a candidate for a
-physical memory bank:
+<code>malloc</code> in the hot path. The PC build gives every reservation one shared
+capacity, the run's <b>RAM limit</b>, and stops on memory in exactly two ways —
+"RAM exhausted" or "SSD exhausted", each a loud assert that prints the numbers,
+never a silent fallback. Four reservations, each a candidate for a physical
+memory bank:
 </p>
-<h3>Host returned-block backing</h3><p>The independent GPU-host pool retains committed blocks for reuse and does not participate in this trimming.</p><p>The software host keeps each pool's virtual reservation fixed. After each prover iteration it retains up to 64 MiB of returned blocks in each of the four original pools for reuse and decommits excess backing; the same address is recommitted before its next grant. This reduces operating-system commitment without changing logical capacity, live data or physical-address grant order. It does not reduce the capacity required of a physical silicon memory bank.</p>
+<h3>Host returned-block backing</h3><p>The software host keeps each pool's virtual reservation fixed. After each prover iteration it retains up to 64 MiB of returned blocks in each of the four original pools for reuse and decommits excess backing; the same address is recommitted before its next grant. This reduces operating-system commitment without changing logical capacity, live data or physical-address grant order. It does not reduce the capacity required of a physical silicon memory bank.</p>
 <figure><svg viewBox="0 0 780 142" role="img" aria-label="Returned pool blocks retain a small warm reserve; excess backing is decommitted and recommitted before reuse"><g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="10" y="25" width="220" height="90" rx="8"/><path d="M230 70 H275"/><rect x="275" y="25" width="220" height="90" rx="8"/><path d="M495 70 H540"/><rect x="540" y="25" width="230" height="90" rx="8"/></g><g fill="currentColor" text-anchor="middle" font-size="14"><text x="120" y="53">Returned blocks</text><text x="120" y="82">Existing recycle order</text><text x="385" y="53">Four pools: 64 MiB each</text><text x="385" y="82">Retain for reuse</text><text x="655" y="53">Excess: reserved only</text><text x="655" y="82">Recommit before grant</text></g></svg></figure>
 <h3>Derived hash bucket occupancy</h3>
 <p>The cold hash-map family grows its derived lookup table before three quarters of the slots are occupied, retaining a minimum of 64 slots and power-of-two capacities. Fewer bucket pages trade against longer collision chains. Stable records, exact key equality and canonical output remain unchanged. The separate fused-edge lookup keeps its own half-full policy. Pool reservations remain unchanged.</p>
@@ -421,7 +484,7 @@ physical memory bank:
 <p>Origin-string identifiers and hashes stay stable while leading bytes are shared within sorted groups of sixteen keys. Each key adds an eight-byte predecessor/prefix record. Decoding writes into caller-owned temporary storage; no cache eviction can invalidate another live result. Comparisons walk suffix segments directly. Packing uses temporary full-key storage at a quiescent worker boundary and keeps the existing format when complete page costs would grow. Its containers use general worker scratch, whose existing release returns backing at worker exit. Canonical output remains full original strings. Only origin strings use this format.</p>
 <svg viewBox="0 0 760 230" role="img" aria-label="Sixteen-key restart groups decode into explicit caller-owned scratch; packing workspace releases at worker exit"><g fill="none" stroke="#5DCAA5" stroke-width="2"><rect x="15" y="20" width="330" height="110" rx="8"/><rect x="410" y="20" width="330" height="110" rx="8"/><path d="M345 75 H410"/></g><g fill="currentColor" text-anchor="middle" font-size="14"><text x="180" y="48">Stable identifiers and hashes</text><text x="180" y="77">Full restart + 15 prefix/suffix keys</text><text x="180" y="106">Eight metadata bytes per key</text><text x="575" y="48">Caller-owned decoded strings</text><text x="575" y="77">Explicit scratch lifetime</text><text x="575" y="106">Canonical output: full original bytes</text></g><g fill="none" stroke="#5DCAA5" stroke-width="2"><path d="M180 130 V175"/><rect x="15" y="175" width="725" height="40" rx="6"/></g><text x="377" y="201" fill="currentColor" text-anchor="middle" font-size="14">Packing workspace uses general scratch; released at worker exit</text></svg>
 <h3 id="native-shared-keys">Shared native keys and record payloads</h3>
-<p>Each logic block shares identical native hash-key bytes, normalized-key values, and page-contained encoded rule and owner records. Larger records retain private paged storage. Each table keeps its own identifiers, membership, ordered runs and owner lists; replacing a record changes only that table's reference. Sharing storage therefore leaves scope and inference unchanged.</p>
+<p>Within each logic block the premise-pattern indexes — the one for all rules and the two for its local and newly local rules — share identical key bytes and page-contained owner records. Larger records retain private paged storage. Each index keeps its own identifiers, membership, ordered runs and owner lists; replacing a record changes only that index's reference. Sharing storage therefore leaves scope and inference unchanged.</p>
 <svg viewBox="0 0 760 160" role="img" aria-label="Independent native tables share immutable payload within one logic block and retain their existing canonical byte format">
 <g fill="none" stroke="#5DCAA5" stroke-width="2"><rect x="12" y="14" width="222" height="116" rx="8"/><rect x="269" y="14" width="222" height="116" rx="8"/><rect x="526" y="14" width="222" height="116" rx="8"/><path d="M234 72 H269 M491 72 H526"/></g>
 <g fill="#F0E8DC" text-anchor="middle" font-size="13"><text x="123" y="40">Independent native tables</text><text x="123" y="66">Local identifiers and owners</text><text x="123" y="92">Separate membership and runs</text><text x="380" y="40">One pool per logic block</text><text x="380" y="66">Keys and immutable records</text><text x="380" y="92">Shared immutable bytes</text><text x="637" y="40">Existing canonical streams</text><text x="637" y="66">Same bytes and row order</text><text x="637" y="92">Sharing rebuilt on reload</text></g></svg>
@@ -433,17 +496,31 @@ physical memory bank:
 
 
 <table>
-<tr><th>Pool</th><th>Size (provisioned)</th><th>Block</th><th>Backs</th><th>Deloads to SSD?</th></tr>
-<tr><td><b>Main</b></td><td class="num">6 GiB</td><td class="num">256 KiB</td><td>all per-LB working containers (the bump arena)</td><td><b>yes</b></td></tr>
-<tr><td><b>Persistent</b></td><td class="num">1 GiB</td><td class="num">32 KiB</td><td>the goal registry — kept always-resident so deactivation logic can read it while a block is cold</td><td>no</td></tr>
-<tr><td><b>Mail</b></td><td class="num">2 GiB</td><td class="num">256 KiB</td><td>the cross-block mail log (who sent what to whom)</td><td>no</td></tr>
-<tr><td><b>LB-body</b></td><td class="num">2 GiB</td><td class="num">256 KiB</td><td>the block objects themselves (fixed slots, never moved), plus the run-wide string tables every block reads (identity strings, the shared key-byte dictionary)</td><td>no</td></tr>
+<tr><th>Pool</th><th>Capacity (PC build)</th><th>Block</th><th>Backs</th><th>Deloads to SSD?</th></tr>
+<tr><td><b>Main</b></td><td class="num">shared RAM limit</td><td class="num">256 KiB</td><td>all per-LB working containers (the bump arena)</td><td><b>yes</b></td></tr>
+<tr><td><b>Persistent</b></td><td class="num">shared RAM limit</td><td class="num">32 KiB</td><td>the goal registry — kept always-resident so deactivation logic can read it while a block is cold</td><td>no</td></tr>
+<tr><td><b>Mail</b></td><td class="num">shared RAM limit</td><td class="num">256 KiB</td><td>the cross-block mail log (who sent what to whom)</td><td>no</td></tr>
+<tr><td><b>LB-body</b></td><td class="num">shared RAM limit</td><td class="num">512 KiB</td><td>the block objects themselves (fixed slots of about 135 KiB, three per pool block, never moved), plus the run-wide string tables every block reads (identity strings, the shared key-byte dictionary)</td><td>no</td></tr>
 </table>
 
 <p>
-Total program-start reservation: <b>11 GiB</b>, fixed. These are <i>ceilings</i>,
-not consumption (the PC build reserves them as address space and commits each
-block when it is first used) — the sizing knob you would tune for a real part is the
+The PC build provisions no size per pool. All four — and one host-software pool,
+the <b>contiguous-run pool</b> — draw on
+<b>one RAM limit</b>, a plain run setting (16&nbsp;GiB by default). The
+contiguous-run pool gives a buffer larger than one 256&nbsp;KiB block (a long sort
+index or record copy in a core's scratch, a chunk of the process-wide rule
+registry) one run of consecutive blocks, so a growing structure spreads over
+several blocks instead of stopping the run; a logic block's own deloadable memory
+never uses it, so the block image that goes to SSD is unchanged. Each reservation
+is only address space sized from that limit, committed block by block as it is
+used, so no pool fills before the shared limit does. When
+free memory under the limit runs low, the pager moves idle logic blocks of the Main
+pool to SSD — the always-resident pools' growth simply makes that start earlier.
+Every file the deload writes counts against a second run setting, the
+<b>SSD deload limit</b> (50&nbsp;GiB by default). A run can fail on memory in exactly
+two ways: <b>RAM exhausted</b> (the always-resident memory plus the working set
+exceed the RAM limit after paging) and <b>SSD exhausted</b> (the deload files would
+pass the SSD limit). For a real part the sizing knob is still the
 <i>measured peak</i>, which §7 puts (from the booklet's own dated figures) at
 roughly 1 GB for the named theorem batches and ~4–5 GB for the heaviest exploration
 batch. The "provisioned vs. measured" gap
@@ -457,7 +534,7 @@ is the whole reason the cost story has a hot tier and a cold tier.
   <defs><marker id="h2-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
 
   <rect x="20" y="14" width="720" height="96" rx="10" fill="#1C1F2B" stroke="#EF9F27" stroke-width="2"/>
-  <text x="380" y="36" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">POOL — one reservation at start-up (Main = 6 GiB = 24576 blocks)</text>
+  <text x="380" y="36" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">POOL — one reservation at start-up (Main = the RAM limit; 16 GiB = 65536 blocks by default)</text>
   <text x="380" y="52" fill="#8B8FA5" font-size="9.5" text-anchor="middle">the software model of the SRAM-macro fabric — block == one 256 KiB SRAM · carved under one mutex · never grown</text>
   <g font-size="8.5">
     <rect x="40"  y="64" width="64" height="32" rx="4" fill="#262938" stroke="#5DCAA5"/><text x="72"  y="84" fill="#5DCAA5" text-anchor="middle">LB A</text>
@@ -579,11 +656,12 @@ Queued and in-flight evictions count toward the planned reserve.</li>
 <li><b>Prefetch budget</b> — pending loads are bounded below the reserve so
 upcoming LBs have space to land. Under emergency pressure, transfer workers
 prioritize evictions; a compute worker can also evict one eligible LB when
-claiming its next block, and any block request that would drop below the
-emergency floor first evicts one, so growth is throttled to the eviction rate.</li>
-<li><b>Working set itself won't fit</b> — that is a genuinely too-small pool, and
-the run stops at a loud assert. A 30-second stuck-detector turns any unexpected
-wait into an assert too.</li>
+claiming its next block, and any block request of any pool that would drop the
+shared RAM budget below the emergency floor first evicts one, so growth is
+throttled to the eviction rate.</li>
+<li><b>Working set itself won't fit</b> — the working set plus the always-resident
+pools exceed the RAM limit: the run stops at the loud "RAM exhausted" assert. A
+30-second stuck-detector turns any unexpected wait into an assert too.</li>
 </ul>
 <p>
 For the MPU this is the cache controller between the SRAM hot tier and the
@@ -654,7 +732,9 @@ directory, the block's full identity chain verbatim, then fixed-width
 little-endian payload). Reload rebuilds the containers onto a fresh, compact arena
 and is allowed only at a handful of enumerated touch points; touching cold storage
 anywhere else is an assert, not a degraded read. <b>This SSD cold tier is the
-lever that makes memory virtually unlimited:</b> an SSD is cheap and enormous.
+lever that makes memory virtually unlimited:</b> an SSD is cheap and enormous, and
+the only cap is the run's SSD deload limit, a setting that counts every deload
+file rather than a sizing constant.
 </p>
 
 <div class="note">
@@ -665,7 +745,7 @@ cache</i>: the steward pre-uploads the next blocks from SSD into DRAM and parks
 just-deloaded blocks there before they trickle out to SSD, hiding SSD latency on the
 streaming path. It would be <b>block-granular and off the cores' random-access
 path</b> — staging whole 256 KiB blocks as they move between SRAM and SSD, never
-serving a core's random access. A future option; MPU 0.2 stays <b>SRAMs + SSD</b>.
+serving a core's random access. A future option; MPU 0.3 stays <b>SRAMs + SSD</b>.
 </div>
 
 <h3>What is <i>not</i> static — the complete accounting</h3>
@@ -685,8 +765,8 @@ blocks — and the compaction's transient scratch. O(blocks), not O(payload), an
 outside any one LB. (Each arena's own list of which blocks/pages it holds — once
 the last per-LB heap carve-out — is now pool-backed: a small-buffer directory that
 keeps a tiny arena's table inline at zero pool cost and spills only a large one
-onto pool blocks; a logic block's tables sit in the spare room of its resident
-shell, so only an exceptionally large logic block spills. So the per-LB arena bookkeeping is now static too.)</li>
+onto pool blocks; the first 4 MiB of a logic block's page table sit in its resident
+shell, so only a logic block larger than that spills. So the per-LB arena bookkeeping is now static too.)</li>
 <li><b>Transient mail strings</b> — each deloadable outbox stores int32 ids from
 its own private interner; commit translates them into <b>global mail-interner
 int32 ids</b> for the retained log and receiver inbox. The
@@ -887,281 +967,170 @@ near-parallel routing with occasional internal blocking.
 <p>
 This is the runtime lever. Before the static rebuild, a hard calculation lived
 inside a single block (or a couple) and ran at the speed of one thread — the work
-of one LB's hashburst was a sequential lump. <b>LB split</b> breaks that lump
-across cores: because phase 2 is read-only on the block (§2), the candidate-firing
+of one LB's burst was a sequential lump. <b>LB split</b> breaks that lump
+across cores: because phase 2 is read-only on the block (§2), the matching
 work can be partitioned, run on many compute units at once, and merged
-deterministically. A heavy LB is partitioned by <b>expression search</b>, not by rule
-owner: one read-only producer enumerates expression stumps over the whole LB, deals
-them into at most one bucket per logical core, and each bucket accepts every rule
-while generating only requests that contain one of its stumps. A block therefore
-spreads across <b>min(expression buckets, cores available)</b>. The larger headroom
-belongs to the <i>whole workload's</i> flat task pool across all active blocks, not to
-a single block.
+deterministically. In MPU 0.3 that work is a <b>join</b>, and the join needs no
+separate partitioning pass: its work is a numbered list of steps that any number of
+units can share. The larger headroom belongs to the <i>whole workload's</i> flat task
+pool across all active blocks, not to a single block.
 </p>
 
-<p>The expression partition matters for silicon because it divides one irregular
-search without adding a block-memory write port. A recordable short combination that
-would disappear when the producer advances to a larger level is retained as a
-<b>terminal pre-stump</b>: one bucket validates that combination through the normal
-request path but does not grow it, while the larger child stumps cover all larger
-combinations. No valid request is discarded.</p>
-
-<p>The CUDA implementation now uses a second, measured tier inside model (a).
-A preparation lane builds each live node's normalised prefix once into fixed
-payload and variable pools and writes a 40-byte header. The header also names a
-derived next-predicate run: the exact normalised prefix selects the predicates
-and signs permitted by the current whole-key and subkey tables, and the 32-bit
-word of each run also names up to two argument slots that every licensing key binds
-to the same prefix variable, so the cheap gate compares one argument identifier
-before any key is prepared. The preparation
-lane locates their ranges in the original sorted statement span, preserving
-the cursor and every retained statement position. These derived tables share
-the existing packed map storage and enter the same measured memory budget.
-A stable selector walks
-frontier addresses in order and emits complementary short and long address
-streams. Short nodes remain one-lane work items; a long node feeds one 64-lane
-group, whose lanes append only their candidate suffixes. Exact span scans place
-both streams in call/run/path/candidate order. Consecutive fixed attempt-SRAM
-windows cover that order completely: lane groups write cheap-gate verdicts,
-survivors compact stably, and only survivors enter the exact key and owner probe
-lanes. The same canonical merge removes execution order. This is directly
-reusable in an MPU: measured prefix SRAM banks and one header directory feed
-either a scalar lane or a lane group without copying the prefix into every lane,
-while fixed window SRAM bounds traffic without limiting the calculation.</p>
-
-<p>Statement setup stores distinct iterative argument positions after excluding
-recursion products. A 32-bit word per retained statement row combines the original
-membership byte with a 16-bit argument mask, adding three bytes per row. Cheap
-gates reuse the mask and compare only those arguments against the prefix's
-secondary-variable set. The existing setup kernel computes it without another
-transfer or kernel launch; encoded statement and projection formats are unchanged.</p>
+<h3>The join, in hardware terms</h3>
+<p>
+At the start of its burst a block builds its <b>rows</b>: one fixed-width row per known
+statement that some rule uses as a premise, sorted by predicate, sign, arity and then the
+arguments in order. Each rule is joined against them premise by premise. The next premise
+is always the one with the fewest candidate rows; its candidates are a contiguous range,
+found by <b>binary search</b> on the arguments the binding already fixes, and walked in
+order, each row compared with the premise id by id. In the main batches the join keeps
+the restrictions of the hash search it replaced: every variable of a rule takes a
+different value, none takes a name the rule's premises fix, no row fills two premises,
+and a complete binding passes the same limits (one hypothesis scope, a cap on generated
+variables). It finds exactly the bindings a hash request could meet, by joining a rule's
+premises instead of by growing keys.
+</p>
 
 <figure>
-<svg viewBox="0 0 760 260" role="img" aria-label="MPU pooled-prefix growth: prefix preparation selects possible next predicates, stable address selection feeds scalar and 64-lane cheap gates, and fixed windows compact survivors before exact probes">
-  <defs><marker id="gp-mpu-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
-  <rect x="16" y="48" width="122" height="76" rx="8" fill="#262938" stroke="#EF9F27"/>
-  <text x="77" y="70" fill="#EF9F27" font-size="10.5" font-weight="bold" text-anchor="middle">frontier SRAM</text>
-  <text x="77" y="91" fill="#8B8FA5" font-size="9" text-anchor="middle">node addresses</text>
-  <text x="77" y="108" fill="#8B8FA5" font-size="9" text-anchor="middle">paths + cursors</text>
-  <path d="M138 86 L190 86" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#gp-mpu-ar)"/>
-  <rect x="192" y="30" width="148" height="112" rx="8" fill="#20232F" stroke="#5DCAA5"/>
-  <text x="266" y="52" fill="#5DCAA5" font-size="10.5" font-weight="bold" text-anchor="middle">prefix preparation</text>
-  <text x="266" y="76" fill="#8B8FA5" font-size="9" text-anchor="middle">40-byte headers</text>
-  <text x="266" y="96" fill="#8B8FA5" font-size="9" text-anchor="middle">payload + variable SRAM</text>
-  <text x="266" y="116" fill="#8B8FA5" font-size="9" text-anchor="middle">next-predicate index</text>
-  <path d="M340 86 L392 86" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#gp-mpu-ar)"/>
-  <rect x="394" y="30" width="132" height="112" rx="8" fill="#262938" stroke="#B084EB"/>
-  <text x="460" y="52" fill="#B084EB" font-size="10.5" font-weight="bold" text-anchor="middle">stable selector</text>
-  <text x="460" y="78" fill="#8B8FA5" font-size="9" text-anchor="middle">short addresses</text>
-  <text x="460" y="105" fill="#8B8FA5" font-size="9" text-anchor="middle">long addresses</text>
-  <text x="460" y="126" fill="#8B8FA5" font-size="8.5" text-anchor="middle">frontier order</text>
-  <path d="M526 68 L578 52" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#gp-mpu-ar)"/>
-  <path d="M526 105 L578 121" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#gp-mpu-ar)"/>
-  <rect x="580" y="24" width="162" height="55" rx="8" fill="#20232F" stroke="#EF9F27"/>
-  <text x="661" y="46" fill="#EF9F27" font-size="10" font-weight="bold" text-anchor="middle">scalar suffix engine</text>
-  <text x="661" y="64" fill="#8B8FA5" font-size="8.5" text-anchor="middle">one-node cheap gates</text>
-  <rect x="580" y="96" width="162" height="55" rx="8" fill="#20232F" stroke="#EF9F27"/>
-  <text x="661" y="118" fill="#EF9F27" font-size="10" font-weight="bold" text-anchor="middle">64-lane suffix engine</text>
-  <text x="661" y="136" fill="#8B8FA5" font-size="8.5" text-anchor="middle">many-candidate cheap gates</text>
-  <path d="M626 79 L565 178" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#gp-mpu-ar)"/>
-  <path d="M626 151 L600 178" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#gp-mpu-ar)"/>
-  <rect x="352" y="180" width="390" height="50" rx="8" fill="#262938" stroke="#B084EB"/>
-  <text x="547" y="200" fill="#B084EB" font-size="10" font-weight="bold" text-anchor="middle">canonical fixed window SRAM</text>
-  <text x="547" y="218" fill="#8B8FA5" font-size="8.7" text-anchor="middle">attempts + gate flags → stable survivors → exact key / owner probes → bounded results</text>
-  <text x="380" y="250" fill="#8B8FA5" font-size="9.5" text-anchor="middle">cached statement argument masks · same accepted combinations · canonical tokens</text>
+<svg viewBox="0 0 760 252" role="img" aria-label="The join datapath: sorted fixed-width rows and further sort orders feed a binary search that finds a premise's candidate range; a scan binds the premise and returns to the search for the next premise; a complete binding passes the gates and emits a firing record with its chunk number; one counter per block hands out chunks and holds the stop line">
+  <defs><marker id="jn-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <rect x="16" y="14" width="150" height="80" rx="8" fill="#262938" stroke="#5DCAA5"/>
+  <text x="91" y="33" fill="#5DCAA5" font-size="10.5" font-weight="bold" text-anchor="middle">block rows</text>
+  <text x="91" y="51" fill="#8B8FA5" font-size="9" text-anchor="middle">fixed-width rows</text>
+  <text x="91" y="65" fill="#8B8FA5" font-size="9" text-anchor="middle">sorted by predicate,</text>
+  <text x="91" y="79" fill="#8B8FA5" font-size="9" text-anchor="middle">sign, arity, arguments</text>
+  <rect x="16" y="104" width="150" height="80" rx="8" fill="#262938" stroke="#B084EB"/>
+  <text x="91" y="123" fill="#B084EB" font-size="10.5" font-weight="bold" text-anchor="middle">further orders</text>
+  <text x="91" y="141" fill="#8B8FA5" font-size="9" text-anchor="middle">one per argument</text>
+  <text x="91" y="155" fill="#8B8FA5" font-size="9" text-anchor="middle">position · 4 B per row</text>
+  <text x="91" y="169" fill="#8B8FA5" font-size="9" text-anchor="middle">sorted at first read</text>
+  <path d="M166 54 L204 92" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#jn-ar)"/>
+  <path d="M166 144 L204 116" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#jn-ar)"/>
+  <rect x="206" y="60" width="150" height="86" rx="8" fill="#3A2E16" stroke="#EF9F27"/>
+  <text x="281" y="82" fill="#EF9F27" font-size="10.5" font-weight="bold" text-anchor="middle">binary search</text>
+  <text x="281" y="102" fill="#8B8FA5" font-size="9" text-anchor="middle">premise with fewest rows</text>
+  <text x="281" y="118" fill="#8B8FA5" font-size="9" text-anchor="middle">bound arguments →</text>
+  <text x="281" y="134" fill="#8B8FA5" font-size="9" text-anchor="middle">one contiguous range</text>
+  <path d="M356 103 L394 103" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#jn-ar)"/>
+  <rect x="396" y="60" width="150" height="86" rx="8" fill="#3A2E16" stroke="#EF9F27"/>
+  <text x="471" y="82" fill="#EF9F27" font-size="10.5" font-weight="bold" text-anchor="middle">scan · bind</text>
+  <text x="471" y="102" fill="#8B8FA5" font-size="9" text-anchor="middle">walk the range in order</text>
+  <text x="471" y="118" fill="#8B8FA5" font-size="9" text-anchor="middle">compare 32-bit ids</text>
+  <text x="471" y="134" fill="#8B8FA5" font-size="9" text-anchor="middle">distinct values</text>
+  <path d="M471 58 C 471 26, 281 26, 281 56" fill="none" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#jn-ar)"/>
+  <text x="376" y="22" fill="#8B8FA5" font-size="9" text-anchor="middle">next premise</text>
+  <path d="M546 103 L584 103" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#jn-ar)"/>
+  <rect x="586" y="60" width="158" height="86" rx="8" fill="#262938" stroke="#5DCAA5"/>
+  <text x="665" y="82" fill="#5DCAA5" font-size="10.5" font-weight="bold" text-anchor="middle">gates · emit</text>
+  <text x="665" y="102" fill="#8B8FA5" font-size="9" text-anchor="middle">complete binding</text>
+  <text x="665" y="118" fill="#8B8FA5" font-size="9" text-anchor="middle">→ firing record</text>
+  <text x="665" y="134" fill="#8B8FA5" font-size="9" text-anchor="middle">+ its chunk number</text>
+  <rect x="206" y="176" width="538" height="44" rx="8" fill="#20232F" stroke="#E879F9"/>
+  <text x="475" y="194" fill="#E879F9" font-size="10" text-anchor="middle">one counter per block: units draw numbered chunks of 256 steps</text>
+  <text x="475" y="210" fill="#8B8FA5" font-size="9" text-anchor="middle">a result that ends the block sets the stop line; the merge keeps every chunk up to it</text>
+  <path d="M471 176 L471 150" stroke="#E879F9" stroke-width="1.2" marker-end="url(#jn-ar)"/>
+  <text x="380" y="244" fill="#8B8FA5" font-size="9.5" text-anchor="middle">no hash table · no request keys grown · fixed-width compares and binary searches</text>
 </svg>
-<figcaption><b>Node state is prepared once.</b> The same prefix SRAM slice feeds
-either cheap-gate execution shape. Its next-predicate index excludes impossible
-extensions; fixed consecutive windows retain every potentially matching original
-position before exact probes and bounded result append.</figcaption>
+<figcaption><b>The join datapath.</b> A premise's candidates are one contiguous range
+of sorted rows, found by binary search and walked in order; the descent returns to the
+search for each next premise and is never deeper than the rule has premises. The only
+state the units of a block share is one counter and one stop line.</figcaption>
 </figure>
 
-<p>The request filter now applies the same sharing rule one stage earlier. An exact
-six-field control signature maps duplicate filter callers to one class; the GPU
-evaluates and compacts the class's statement rows once, and a fixed caller table
-fans the resulting count and offset back out. The caller token itself is never
-shared, because it is part of the canonical request order. In silicon this is a
-small signature/control SRAM in front of the predicate lanes plus a read-only span
-directory: duplicated control words share the wide statement scan, but downstream
-lanes still receive their original issue tokens. Sorting is segmented by class:
-each retained 64-bit word holds a 32-bit lexical rank and 32-bit statement index,
-with class ownership supplied by the span directory.</p>
+<p>
+One sort order narrows only by leading arguments: a premise that knows its third
+argument but not its first would walk every row of its predicate. That was most of the
+join's work — in the FTA2 batch it scanned 5,790 million rows, of which 72 million
+bound. So a block's rows get <b>further sort orders</b>, one per argument position from
+the second to the eighth that at least 32 rows reach. Each is an index array of
+4&nbsp;bytes per row, sorted by predicate, sign, arity and the argument at that position,
+and sorted only when a premise first reads it, so a burst that never needs an order never
+pays for it. A premise reads whichever order gives it the fewest candidates; a range of
+at most 16 rows is read as it is. The bindings found are the same; phase 2 of FTA2 fell
+from 138.1 to 39.8 worker-seconds, that of ENT1 from 153.9 to 55.6.
+</p>
+
+<h3>Chunks: how several cores share one block</h3>
+<p>The block's work is a numbered list of steps (one first row of one rule each), cut
+into chunks of 256. Every compute unit walks the same list and fires only the chunks it
+draws from one shared counter, so the load evens out by itself and no producer pass and
+no deal are needed: a unit held up by a heavy chunk simply draws fewer. Claims only
+ascend, so every chunk is fired by exactly one unit. Each result carries its chunk
+number (four bytes per firing record). A result that ends the block lowers the block's
+stop line to its chunk; no unit fires a chunk behind the line, and the merge keeps every
+unit's results up to that chunk — exactly the results one unit alone would have produced.
+The only shared state is one counter per block, beside the block's stop line.</p>
 
 <figure>
-<svg viewBox="0 0 760 176" role="img" aria-label="MPU filter-class sharing: exact caller signatures select one predicate scan and compact span, while original caller tokens continue downstream">
-  <defs><marker id="fc-mpu-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
-  <rect x="22" y="38" width="140" height="78" rx="8" fill="#262938" stroke="#EF9F27"/>
-  <text x="92" y="59" fill="#EF9F27" font-size="10.5" font-weight="bold" text-anchor="middle">caller tokens</text>
-  <text x="92" y="80" fill="#8B8FA5" font-size="9" text-anchor="middle">12 · 13 · 14</text>
-  <text x="92" y="98" fill="#8B8FA5" font-size="8.5" text-anchor="middle">processor issue order</text>
-  <path d="M162 77 L224 77" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#fc-mpu-ar)"/>
-  <rect x="226" y="38" width="150" height="78" rx="8" fill="#20232F" stroke="#5DCAA5"/>
-  <text x="301" y="59" fill="#5DCAA5" font-size="10.5" font-weight="bold" text-anchor="middle">signature SRAM</text>
-  <text x="301" y="80" fill="#8B8FA5" font-size="9" text-anchor="middle">12, 13 → class A</text>
-  <text x="301" y="98" fill="#8B8FA5" font-size="9" text-anchor="middle">14 → class B</text>
-  <path d="M376 77 L438 77" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#fc-mpu-ar)"/>
-  <rect x="440" y="38" width="145" height="78" rx="8" fill="#262938" stroke="#B084EB"/>
-  <text x="512" y="59" fill="#B084EB" font-size="10.5" font-weight="bold" text-anchor="middle">predicate lanes</text>
-  <text x="512" y="80" fill="#8B8FA5" font-size="9" text-anchor="middle">one scan per class</text>
-  <text x="512" y="98" fill="#8B8FA5" font-size="9" text-anchor="middle">32-bit rank + index</text>
-  <path d="M585 77 L647 77" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#fc-mpu-ar)"/>
-  <rect x="649" y="38" width="89" height="78" rx="8" fill="#20232F" stroke="#EF9F27"/>
-  <text x="693" y="59" fill="#EF9F27" font-size="10" font-weight="bold" text-anchor="middle">growth</text>
-  <text x="693" y="80" fill="#8B8FA5" font-size="8.5" text-anchor="middle">shared span</text>
-  <text x="693" y="98" fill="#8B8FA5" font-size="8.5" text-anchor="middle">own token</text>
-  <text x="380" y="148" fill="#8B8FA5" font-size="9.5" text-anchor="middle">wide statement traffic is shared · semantic issue identity is not</text>
+<svg viewBox="0 0 760 210" role="img" aria-label="Several units share one block's join: its steps are numbered and cut into chunks of 256; each unit draws the next free chunk from one counter; a result in chunk 5 ends the block, so chunks 6 and 7 are not fired and the merge keeps chunks 0 to 5 from every unit">
+  <defs><marker id="ck-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <text x="380" y="20" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">one block's join — numbered steps, chunks of 256, one counter</text>
+  <g font-size="9" text-anchor="middle">
+    <rect x="40" y="34" width="80" height="36" rx="5" fill="#262938" stroke="#5DCAA5"/><text x="80" y="50" fill="#F0E8DC">chunk 0</text><text x="80" y="63" fill="#8B8FA5">unit A</text>
+    <rect x="126" y="34" width="80" height="36" rx="5" fill="#262938" stroke="#5DCAA5"/><text x="166" y="50" fill="#F0E8DC">chunk 1</text><text x="166" y="63" fill="#8B8FA5">unit B</text>
+    <rect x="212" y="34" width="80" height="36" rx="5" fill="#262938" stroke="#5DCAA5"/><text x="252" y="50" fill="#F0E8DC">chunk 2</text><text x="252" y="63" fill="#8B8FA5">unit C</text>
+    <rect x="298" y="34" width="80" height="36" rx="5" fill="#262938" stroke="#5DCAA5"/><text x="338" y="50" fill="#F0E8DC">chunk 3</text><text x="338" y="63" fill="#8B8FA5">unit A</text>
+    <rect x="384" y="34" width="80" height="36" rx="5" fill="#262938" stroke="#5DCAA5"/><text x="424" y="50" fill="#F0E8DC">chunk 4</text><text x="424" y="63" fill="#8B8FA5">unit C</text>
+    <rect x="470" y="34" width="80" height="36" rx="5" fill="#3A2E16" stroke="#F2766B"/><text x="510" y="50" fill="#F0E8DC">chunk 5</text><text x="510" y="63" fill="#F2766B">B: ends block</text>
+    <rect x="556" y="34" width="80" height="36" rx="5" fill="#20232F" stroke="#3A3D4A"/><text x="596" y="50" fill="#8B8FA5">chunk 6</text><text x="596" y="63" fill="#8B8FA5">not fired</text>
+    <rect x="642" y="34" width="80" height="36" rx="5" fill="#20232F" stroke="#3A3D4A"/><text x="682" y="50" fill="#8B8FA5">chunk 7</text><text x="682" y="63" fill="#8B8FA5">not fired</text>
+  </g>
+  <path d="M553 28 L553 84" stroke="#F2766B" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <text x="553" y="96" fill="#F2766B" font-size="9" text-anchor="middle">stop line</text>
+  <g font-size="9.5" text-anchor="middle">
+    <rect x="40" y="116" width="84" height="34" rx="6" fill="#3A2E16" stroke="#EF9F27"/><text x="82" y="137" fill="#EF9F27">unit A</text>
+    <rect x="132" y="116" width="84" height="34" rx="6" fill="#3A2E16" stroke="#EF9F27"/><text x="174" y="137" fill="#EF9F27">unit B</text>
+    <rect x="224" y="116" width="84" height="34" rx="6" fill="#3A2E16" stroke="#EF9F27"/><text x="266" y="137" fill="#EF9F27">unit C</text>
+    <rect x="352" y="116" width="150" height="34" rx="6" fill="#20232F" stroke="#E879F9"/><text x="427" y="131" fill="#E879F9">claim counter</text><text x="427" y="144" fill="#8B8FA5" font-size="8.5">next free chunk</text>
+    <rect x="546" y="116" width="176" height="34" rx="6" fill="#262938" stroke="#5DCAA5"/><text x="634" y="131" fill="#5DCAA5">merge = sort</text><text x="634" y="144" fill="#8B8FA5" font-size="8.5">chunks 0–5 from every unit</text>
+  </g>
+  <path d="M308 133 L350 133" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#ck-ar)"/>
+  <text x="380" y="180" fill="#8B8FA5" font-size="9.5" text-anchor="middle">claims only ascend · every chunk is fired by exactly one unit · a heavy chunk just means fewer claims</text>
+  <text x="380" y="198" fill="#5DCAA5" font-size="9.5" text-anchor="middle">result = what one unit alone would have produced, for any number of units</text>
 </svg>
-<figcaption><b>Control-word deduplication.</b> The expensive predicate scan and
-read-only compact span belong to the exact signature class; the small caller-token
-fan-out preserves deterministic request identity.</figcaption>
+<figcaption><b>Chunks from one counter.</b> Each unit walks the same numbered steps and
+fires only the chunks it draws. A result that ends the block sets the stop line at its
+chunk; no unit fires past it, and the merge keeps the chunks up to it from every
+unit.</figcaption>
 </figure>
 
-<section id="request-frontier-deload"><h2>Request frontiers can spill to disk</h2>
-<p>When a GPU frontier level exceeds device storage, the host retains at most
-32 MiB of row payload in each of two tails. Earlier rows move to ordered disk
-prefixes and return through bounded transfer buffers. Stable pruning removes
-stopped calls without reloading the whole level or regenerating requests.</p>
-<figure><svg viewBox="0 0 760 148" role="img" aria-label="GPU request frontier spills through bounded host storage to disk">
-<g fill="none" stroke="#5DCAA5" stroke-width="2"><rect x="15" y="22" width="195" height="75" rx="8"/><rect x="280" y="22" width="200" height="75" rx="8"/><rect x="550" y="22" width="195" height="75" rx="8"/><path d="M210 59 H280 M480 59 H550"/></g>
-<g fill="currentColor" text-anchor="middle" font-size="13"><text x="112" y="48">GPU frontier buffers</text><text x="112" y="73">current level + children</text><text x="380" y="48">Host resident tails</text><text x="380" y="73">32 MiB payload each</text><text x="647" y="48">Ordered disk prefixes</text><text x="647" y="73">bounded reads and writes</text><text x="380" y="126">Same request identities, ordering and completed-level stopping</text></g>
-</svg><figcaption>Rows return through bounded transfer buffers; page slack, metadata and transfer scratch are additional bounded storage.</figcaption></figure>
-<p>This storage is separate from logic-block paging. It follows the same deload
-permission; counterexample filtering and explicitly resident-only batches keep
-their existing behavior. File errors stop the run, and so does a deload that
-would pass 50 GiB (the request spill and the logic-block extent together): a
-runaway stops before it fills the disk. Request disk traffic and
-resident storage are measured separately from GPU-to-host transfers.</p></section>
+<p>The split has measured costs. Every unit builds and sorts its own copy of the block's
+rows and walks every step, also the ones it passes over, so the units of a block together
+spend more work than one unit alone: in FTA2, before the further orders, phase 2 took
+87.8 worker-seconds unsplit and 139.4 split, for a wall time of 25.9&nbsp;s instead of
+58.5&nbsp;s. One shared copy of the rows for all units was tried and stayed within the
+run-to-run spread. One very heavy step still runs on one unit.</p>
 
-<p>The software feed path also projects independent LBs through twelve host arenas
-in parallel. Each arena produces the same 24 pointer-free columns; a bounded merge
-rebases their offsets and restores canonical LB descriptor order before the image
-enters GPU memory. This is the host analogue of several MPU front-end units filling
-disjoint SRAM banks and one address-remap stage presenting a single ordered image.
-No proof decision depends on which front-end unit finishes first. Exact duplicate
-name and rule-string tables reuse a physical slice, and a block transfers entries
-only for the hash memories named by its executable request batches while keeping
-the ten fixed descriptor ordinals visible to the device.</p>
-
-<p>The GPU feed now also stages the nine columns first needed by evaluation in
-fixed page-locked buffers. Their transfer runs while the host constructs the
-task/filter/growth schedule, then joins before the first kernel; the other fifteen
-columns copy immediately. In MPU terms this is a dependency-timed SRAM fill: later
-banks can be filled alongside control-word construction, but the compute phase
-opens only after every required bank is resident. It neither drops memory nor
-permits compute to observe a partially filled image. The earlier fixed profile used
-31,219,712 host staging bytes. Its full-run accepted-event ledger reserved
-6,291,456 records (384 MiB at 64 bytes each); its matching ordering columns
-reserve 216 MiB, plus library sorting and scan workspace. Its frontier has
-3,670,016 entries; prefix payload, variable and secondary pools hold
-109,051,904, 29,360,128 and 6,291,456 values respectively. Each resized pool
-has at least twenty percent headroom over the measured complete-corpus peak.
-The complete fixed allocation includes projection, task, filter, evaluation,
-and candidate-window columns. The current profile includes the induction-producer
-identifier and 4,194,304 eight-byte reverse-owner work entries, for
-7,186,563,716 measured device bytes before the streaming extension. Wide
-owner/value window offsets add 8,388,616 bytes, giving a calculated
-7,194,952,332 bytes. Bounded output-planning metadata adds 57,344 bytes,
-giving 7,195,009,676 bytes with the current fixed reservations on the
-validated CUDA build, with library workspace included. The connected FTA census reaches 5,214,814 accepted
-events, 447,250 raw requests and a 2,888,475-node frontier, within the respective
-6,291,456, 524,288 and 3,670,016 reservations. These are historical fixed-profile ceilings rather than the current automatic
-budget allocations described below.</p>
-
-<p><b>Projection key storage.</b> Per logic block, projected table entries share byte-identical immutable keys; reverse lookups reference the forward blobs. Exact distinct-prefix counts size the projection before allocation. Table membership, ownership and device execution order stay separate. The fixed device budget is unchanged; the saved input space remains available to the existing planner.</p>
-<svg viewBox="0 0 760 166" role="img" aria-label="Separate projection maps reference shared immutable key bytes and reverse lookup references forward blobs">
-<g fill="none" stroke="#6e9e8d" stroke-width="2"><rect x="14" y="18" width="212" height="116" rx="8"/><rect x="274" y="18" width="212" height="116" rx="8"/><rect x="534" y="18" width="212" height="116" rx="8"/><path d="M226 76 H274 M486 76 H534"/></g>
-<g fill="#F0E8DC" text-anchor="middle" font-size="13"><text x="120" y="44">Source maps stay separate</text><text x="120" y="70">Count unique keys / prefixes</text><text x="120" y="96">Scope and owners retained</text><text x="380" y="44">One immutable key store</text><text x="380" y="70">Entries refer to shared bytes</text><text x="380" y="96">Reverse keys use forward blobs</text><text x="640" y="44">GPU reads the same content</text><text x="640" y="70">Exact prefix capacities</text><text x="640" y="96">Same lookup and output order</text></g></svg>
-<p>In the projection-only measurement (28 September 2026), the largest host projection fell from 3,113.3 to 1,615.4 MiB, a 48.1 percent reduction, with identical proof files in two full runs. At that stage, the native main pool reached about 5,888&ndash;5,895 MiB of its 6,144 MiB capacity.</p>
-<p><b>Production flow control.</b> All input, queue, output and library scratch
-shares one automatic block budget: the free VRAM after the runtime reserve,
-capped at 4 GiB by default. Full request storage freezes generation;
-bounded evaluation windows drain complete provenance-bearing results to RAM and
-then resume the saved continuation. The unfinished frontier stays in the pass-local device frontier store, with only overflowing rows in host static-pool pages. Request deduplication
-and early-exit request history are absent. One eight-byte word per logic block
-records a CUDA discharge; all results from its current growth level survive,
-then later levels stop. Capacity drains do not commit this stop. Completed results
-enter the shared RAM content sort before final deposit. Multiple firings retain
-all proof information.
-A block input plus minimum scratch must fit; ordinary queue fullness is flow control.</p>
-<figure aria-label="Unified memory budget and bounded GPU flow control"><svg viewBox="0 0 760 104" role="img">
-<text x="20" y="28" fill="#5DCAA5" font-size="13">VRAM → reserve → ≤ 4 GiB → 2 MiB blocks → input + work + output + scratch</text>
-<text x="20" y="58" fill="#5DCAA5" font-size="13">Generate → freeze → GPU evaluation windows → RAM output → resume</text>
-<text x="20" y="88" fill="#5DCAA5" font-size="13">Level complete → stop discharged blocks; retained results → sort → deposit</text>
-</svg></figure>
-<p><b>Host transfer staging.</b> Five GPU-host-pool blocks are temporarily pinned
-for frontier nodes, a second upload stage, prefix measurements, counters and
-mapped counter snapshots. At the default 256 KiB block size this is 1.25 MiB. Copies prefer 4,096 rows within each block. Early exit uses no request-identity pages. Registration ends before release.</p>
-<figure aria-label="Bounded pinned frontier staging"><svg viewBox="0 0 760 64" role="img">
-<text x="20" y="28" fill="#5DCAA5" font-size="13">5 GPU-host-pool blocks → pin → bounded GPU copies → unpin → release</text>
-<text x="20" y="52" fill="#5DCAA5" font-size="12">Default host transfer storage: 1.25 MiB; no additional device-array ownership.</text>
-</svg></figure>
-<p><b>Automatic block planning.</b> Measured immutable input and minimum scratch
-are reserved first. When the budget permits, retained storage reserves at least
-8,388,608 accepted events and 262,144 requests (512 MiB of event records before
-ordering workspace). Frontier arrays cover the larger of one preparation window
-and one request-capacity probe; the two frontier-store buffers fill a dedicated
-reservation of spare device memory (up to 896 MiB), or follow the measured level
-demand inside the budget when no spare memory is left; candidate-attempt arrays
-are independent. Recorded
-demand apportions remaining whole 2 MiB blocks among
-processing columns, with exact array and library costs and completed-batch feedback.
-Minimum output scratch covers the existing CPU single-span representation; larger
-collections use value/key windows. The production controller uses the planner for each completed chunk.</p>
-<figure><svg viewBox="0 0 760 65" role="img" aria-label="GPU block planning reserves input and scratch before apportioning processing storage">
-<text x="20" y="36" fill="#5DCAA5" font-size="13">VRAM blocks → input + minimum scratch → demand-weighted processing storage</text>
-</svg></figure>
-
-<p><b>Pre-allocation byte sizing.</b> Each of the six buffer classes reports payload bytes and exact arena footprint before
-construction, including CUDA library scratch and 256-byte alignment. Direct
-checks compare these figures with real arena consumption. The automatic planner
-uses these costs when dividing reusable 2 MiB blocks.</p>
-<figure><svg viewBox="0 0 760 65" role="img" aria-label="Capacity sizing includes array bytes, library workspace and alignment">
-<text x="20" y="36" fill="#5DCAA5" font-size="13">Column capacities → exact byte sizing → aligned footprint → 2 MiB leases</text>
-</svg></figure>
-
-<p><b>Frontier backing and bounded generation.</b> The streaming component
-keeps each logical frontier level in a pass-local device store: two buffers, the
-level and its children, of up to 8,388,608 nodes (448 MiB) each. Their blocks
-come from a reservation of spare device memory beside the working budget, so the
-store never shrinks the other columns; the leases return with the pass.
-Rows of a level that outgrows a buffer enter bounded host tails; excess rows spill to ordered disk prefixes when deload is enabled. Fixed GPU windows measure
-and fill prefix payloads. Cheap rejection fills the candidate buffer independently of output slack; selected survivors reserve worst-case child/event/request space in bounded probe windows. Probe windows consume free output space; a tail below one quarter of full-window capacity drains before it causes repeated tiny launches. Every probe still reserves its worst-case writes. The
-controller reports frontier transfers and peak host backing separately. Pinned frontier transfer scratch prefers 4,096 rows within one host block; early-exit control is eight bytes per logic block. Up to 65,536 consecutive rows share a GPU execution window when its columns fit. Full-pipeline gates check logged theorem counts and deterministic GPU artifacts; identical CPU/GPU proof histories are not required.</p>
-<figure><svg viewBox="0 0 760 65" role="img" aria-label="Frontier backing supplies bounded GPU work and receives generated child rows">
-<text x="20" y="36" fill="#5DCAA5" font-size="13">Device level store → cheap rejection → bounded survivor probes → child store (bounded host / disk) → drain → resume</text>
-</svg></figure>
-
-<p><b>Output-window reservation.</b> The scheduler measures all seven result
-columns together before launch and selects complete values or a fitting marker-key
-fragment. Bounded metadata transfers accumulate until a physical output column
-fills, preserving bulk execution when many values fit. A minimum fragment that needs more storage leaves its continuation
-unchanged and reports its byte/column requirements. The production planner reserves the CPU-supported minimum fragment before
-execution; this state in a smaller component buffer is not a rejected firing.</p>
-
-<p><b>Output ownership across drains.</b> Downloaded marker-key fragments now
-fill one reserved host span while its page set remains open. Only the completed
-record is published, and the common Phase 2 boundary seals the output. Repeated
-fragments reuse invariant header data. Production uses this assembly while preserving the existing CPU individual-payload
-representation; result collections stream through bounded output storage.</p>
-<figure><svg viewBox="0 0 760 65" role="img" aria-label="Downloaded fragments assemble into one complete host record before finalization">
-<text x="20" y="36" fill="#5DCAA5" font-size="13">GPU fragments → reserved host span → complete record → Phase 2 seal</text>
-</svg></figure>
-
-<p><b>No request duplicate storage.</b> Every recordable generation event
-reaches evaluation. Neither the within-window table nor a history across windows
-is retained. This removes their key pages, hash slots and lookup traffic from the
-memory hierarchy. Repeated requests may perform repeated evaluation. Multiple
-firing results remain available for existing contribution and proof merging.</p>
-<figure><svg viewBox="0 0 760 80" role="img" aria-label="Request stream has no duplicate-key memory and preserves multiple firing results">
-<text x="20" y="27" fill="#5DCAA5" font-size="13">Recordable events → request tokens → evaluate every request</text>
-<text x="20" y="59" fill="#8B8FA5" font-size="13">No duplicate keys or hash slots; firing contributions → result merge</text>
-</svg></figure>
+<h3>Why the join is the hardware-friendly search</h3>
+<ul class="inv">
+<li><b>Fixed-width sorted rows.</b> The facts a block matches against are records of one
+width in a sorted table — a natural SRAM layout, read in address order.</li>
+<li><b>Binary search and compare.</b> Finding the candidates of a premise is a binary
+search over sorted rows; checking a candidate is a compare of 32-bit ids. Neither needs a
+hash unit, a multiplier or a floating-point unit.</li>
+<li><b>Short sequential scans.</b> Once a range is found it is walked in order, and the
+further orders keep the ranges short — streaming reads, not pointer chasing.</li>
+<li><b>No keys of varying length.</b> The hash search grew request keys, hashed them and
+probed tables for them; the join builds no key at all.</li>
+<li><b>Numbered work, a deterministic cut.</b> A block's work is a numbered list cut into
+chunks; units take chunks from one counter, and a block-ending result cuts the kept
+results at its chunk. The result does not depend on how many units took part or which
+took what, so the same design runs on 32 threads or on many more.</li>
+<li><b>One core design for all users.</b> The block join of the prover, the shared facts
+of the incubators and the counterexample filter run on one join core.</li>
+</ul>
+<div class="note">
+<b>A direction, not a measurement of silicon.</b> MPU 0.3 is called the first step of the
+FPGA port because the search is now one that an FPGA or an ASIC runs natively. Nothing of
+GL has been synthesised: there are no gate counts, no timing results and no FPGA
+measurements yet. Every number in this edition comes from runs on processor threads.
+</div>
 
 <p>The user named two ways to realise this in silicon. Both already exist in the
 software, in two different subsystems:</p>
 
 <figure>
-<svg viewBox="0 0 760 320" role="img" aria-label="Two ways to split. Left: N compute units share one LB's memory read-only, each takes an expression-stump bucket while accepting every rule, and results merge in canonical sorted order — the main prover. Right: clone the LB's facts N times, run an independent slice on each core — the counterexample filter.">
+<svg viewBox="0 0 760 320" role="img" aria-label="Two ways to split. Left: N compute units share one LB's memory read-only, each claims numbered chunks of the block's join from one counter, and results merge in canonical sorted order — the main prover. Right: give each independent check its own memory, built from a shared source, and run it as an independent slice on its own core — the compressor's throwaway trees and the conjecture filter's check blocks.">
   <defs><marker id="s-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
 
   <!-- model a -->
@@ -1170,9 +1139,9 @@ software, in two different subsystems:</p>
   <text x="196" y="50" fill="#8B8FA5" font-size="9.5" text-anchor="middle">the live main-prover model</text>
   <rect x="116" y="60" width="160" height="40" rx="6" fill="#20232F" stroke="#5DCAA5"/><text x="196" y="78" fill="#5DCAA5" font-size="10" text-anchor="middle">ONE LB's memory</text><text x="196" y="92" fill="#8B8FA5" font-size="8.5" text-anchor="middle">read-only during phase 2</text>
   <g font-size="9">
-    <rect x="34"  y="128" width="100" height="46" rx="6" fill="#3A2E16" stroke="#EF9F27"/><text x="84"  y="148" fill="#EF9F27" text-anchor="middle">unit 0</text><text x="84" y="162" fill="#8B8FA5" text-anchor="middle">stump bucket 0</text>
-    <rect x="146" y="128" width="100" height="46" rx="6" fill="#3A2E16" stroke="#EF9F27"/><text x="196" y="148" fill="#EF9F27" text-anchor="middle">unit 1</text><text x="196" y="162" fill="#8B8FA5" text-anchor="middle">stump bucket 1</text>
-    <rect x="258" y="128" width="100" height="46" rx="6" fill="#3A2E16" stroke="#EF9F27"/><text x="308" y="148" fill="#EF9F27" text-anchor="middle">unit 2</text><text x="308" y="162" fill="#8B8FA5" text-anchor="middle">stump bucket 2</text>
+    <rect x="34"  y="128" width="100" height="46" rx="6" fill="#3A2E16" stroke="#EF9F27"/><text x="84"  y="148" fill="#EF9F27" text-anchor="middle">unit 0</text><text x="84" y="162" fill="#8B8FA5" text-anchor="middle">chunks 0, 3, …</text>
+    <rect x="146" y="128" width="100" height="46" rx="6" fill="#3A2E16" stroke="#EF9F27"/><text x="196" y="148" fill="#EF9F27" text-anchor="middle">unit 1</text><text x="196" y="162" fill="#8B8FA5" text-anchor="middle">chunks 1, 5, …</text>
+    <rect x="258" y="128" width="100" height="46" rx="6" fill="#3A2E16" stroke="#EF9F27"/><text x="308" y="148" fill="#EF9F27" text-anchor="middle">unit 2</text><text x="308" y="162" fill="#8B8FA5" text-anchor="middle">chunks 2, 4, …</text>
   </g>
   <path d="M120 100 L84 126" stroke="#5DCAA5" stroke-width="1.2" marker-end="url(#s-ar)"/>
   <path d="M196 100 L196 126" stroke="#5DCAA5" stroke-width="1.2" marker-end="url(#s-ar)"/>
@@ -1187,12 +1156,12 @@ software, in two different subsystems:</p>
   <!-- model b -->
   <rect x="395" y="14" width="351" height="292" rx="10" fill="#1C1F2B" stroke="#B084EB"/>
   <text x="570" y="34" fill="#B084EB" font-size="12" font-weight="bold" text-anchor="middle">(b) Clone the memory N times</text>
-  <text x="570" y="50" fill="#8B8FA5" font-size="9.5" text-anchor="middle">private CE state, CPU queue or CUDA batch</text>
-  <rect x="490" y="60" width="160" height="40" rx="6" fill="#20232F" stroke="#B084EB"/><text x="570" y="78" fill="#B084EB" font-size="10" text-anchor="middle">facts template</text><text x="570" y="92" fill="#8B8FA5" font-size="8.5" text-anchor="middle">deep-copied per work item</text>
+  <text x="570" y="50" fill="#8B8FA5" font-size="9.5" text-anchor="middle">compressor trees, conjecture-filter check blocks</text>
+  <rect x="490" y="60" width="160" height="40" rx="6" fill="#20232F" stroke="#B084EB"/><text x="570" y="78" fill="#B084EB" font-size="10" text-anchor="middle">shared source</text><text x="570" y="92" fill="#8B8FA5" font-size="8.5" text-anchor="middle">copied into each work item</text>
   <g font-size="9">
-    <rect x="420" y="128" width="96" height="80" rx="6" fill="#262938" stroke="#B084EB"/><text x="468" y="150" fill="#B084EB" text-anchor="middle">clone → core 0</text><text x="468" y="166" fill="#8B8FA5" text-anchor="middle">own memory</text><text x="468" y="182" fill="#8B8FA5" text-anchor="middle">slice 0</text><text x="468" y="198" fill="#8B8FA5" text-anchor="middle">full CE check</text>
-    <rect x="522" y="128" width="96" height="80" rx="6" fill="#262938" stroke="#B084EB"/><text x="570" y="150" fill="#B084EB" text-anchor="middle">clone → core 1</text><text x="570" y="166" fill="#8B8FA5" text-anchor="middle">own memory</text><text x="570" y="182" fill="#8B8FA5" text-anchor="middle">slice 1</text><text x="570" y="198" fill="#8B8FA5" text-anchor="middle">full CE check</text>
-    <rect x="624" y="128" width="96" height="80" rx="6" fill="#262938" stroke="#B084EB"/><text x="672" y="150" fill="#B084EB" text-anchor="middle">clone → core 2</text><text x="672" y="166" fill="#8B8FA5" text-anchor="middle">own memory</text><text x="672" y="182" fill="#8B8FA5" text-anchor="middle">slice 2</text><text x="672" y="198" fill="#8B8FA5" text-anchor="middle">full CE check</text>
+    <rect x="420" y="128" width="96" height="80" rx="6" fill="#262938" stroke="#B084EB"/><text x="468" y="150" fill="#B084EB" text-anchor="middle">clone → core 0</text><text x="468" y="166" fill="#8B8FA5" text-anchor="middle">own memory</text><text x="468" y="182" fill="#8B8FA5" text-anchor="middle">slice 0</text><text x="468" y="198" fill="#8B8FA5" text-anchor="middle">full check</text>
+    <rect x="522" y="128" width="96" height="80" rx="6" fill="#262938" stroke="#B084EB"/><text x="570" y="150" fill="#B084EB" text-anchor="middle">clone → core 1</text><text x="570" y="166" fill="#8B8FA5" text-anchor="middle">own memory</text><text x="570" y="182" fill="#8B8FA5" text-anchor="middle">slice 1</text><text x="570" y="198" fill="#8B8FA5" text-anchor="middle">full check</text>
+    <rect x="624" y="128" width="96" height="80" rx="6" fill="#262938" stroke="#B084EB"/><text x="672" y="150" fill="#B084EB" text-anchor="middle">clone → core 2</text><text x="672" y="166" fill="#8B8FA5" text-anchor="middle">own memory</text><text x="672" y="182" fill="#8B8FA5" text-anchor="middle">slice 2</text><text x="672" y="198" fill="#8B8FA5" text-anchor="middle">full check</text>
   </g>
   <path d="M530 100 L478 126" stroke="#B084EB" stroke-width="1.2" marker-end="url(#s-ar)"/>
   <path d="M570 100 L570 126" stroke="#B084EB" stroke-width="1.2" marker-end="url(#s-ar)"/>
@@ -1204,11 +1173,15 @@ software, in two different subsystems:</p>
 </svg>
 <figcaption><b>Two splits, both real.</b> Model (a) — many read-only units over
 one shared memory, merged by a sort — is how the main prover splits one heavy
-block today; the CUDA route additionally lane-splits long candidate spans inside
-those work items while sharing their prefix. Model (b) — clone the state per core and run an independent slice —
-is how the counterexample filter preserves independent candidate checks; the
-CUDA backend batches those private states through the same device Phase 2 route.
-An MPU can do either or both: (a) for one giant calculation, (b) for many
+block today: the units draw chunks of the block's join from one counter, and each builds
+its own sorted copy of the rows in its scratch. Model (b) — a private state per core and
+an independent slice — is how the compressor tests each proved theorem in a throwaway
+logic-block tree of its own, and how the conjecture filter checks each surviving
+candidate in small throwaway blocks: each is built from the shared rules into its own
+memory, writes only its own result, and matches by the same join. The counterexample
+filter needs no private state: all cores search one shared, sorted fact table
+read-only, each for its own candidate, with the same join core — model (a) without a
+merge. An MPU can do either or both: (a) for one giant calculation, (b) for many
 independent ones.</figcaption>
 </figure>
 
@@ -1220,25 +1193,30 @@ phase 2, once the parallel units join — <b>concatenates and sorts</b> them by 
 total content key before applying. The sort is the whole trick: it makes the merged result a
 function of <i>content</i>, not of which unit found what first or how many units
 there were. So <b>2 cores and 200 cores produce byte-identical output</b> — the
-runtime lever costs you nothing in reproducibility. (And because phase 2 wrote
-  nothing to the block, bucket tasks may execute in any order with no partial state
-  to clean up.)
+runtime lever costs you nothing in reproducibility. When a result ends the block, the
+finalize keeps every unit's records up to that result's chunk; because claims only
+ascend, those are exactly the records one unit alone would have fired before it stopped.
+(And because phase 2 wrote nothing to the block, chunks may execute in any order with no
+partial state to clean up.) The finalize itself runs on one thread per block; the end of
+this section counts what that costs.
 </p>
 
 <h3>How much it splits, adaptively</h3>
 <p>
 Every main-path burst runs to completion. At the end of an iteration, GL compares
-each LB's deterministic total submatch work with the balanced per-core share and a
-minimum setup threshold. A straggler is pre-split for the next iteration into up to
-<code>logicalCores</code> expression buckets; an LB that falls below the threshold
-returns to one part. A newly activated induction-zero LB takes the split path once
-immediately because no prior statistic exists. This spends parallelism where the
-completed work shows it can shorten the makespan, without a timing-dependent trigger.
+each LB's deterministic work — the number of rows its join tried in the burst — with
+the balanced per-core share and a floor of 400,000 rows (about 0.3&nbsp;s on one core).
+A straggler runs its next burst as one part per 100,000 rows of that work, at most one
+per logical core; an LB that falls below the floor returns to one part. A block is not
+split in its first burst, nor in the first burst in which its work passes the floor, so
+a heavy burst can still run on one core; estimating the work before the burst is
+planned, not built. This spends parallelism where the completed work shows it can
+shorten the makespan, without a timing-dependent trigger.
 <b>MPU 0.1 mapped the current host's approximately 32 logical workers to 32 LB cores</b>;
-more independent LBs and expression buckets remain queued in the flat phase-2 pool.
+more independent LBs and block parts remain queued in the flat phase-2 pool.
 <b>Unused encoded rows.</b> Each block tracks its current signed premise cores
 (<i>used as a premise</i>): the only reason a stored row is rewritten by the
-classes and the only reason a row is uploaded to the device. Canonical admission
+classes and the only reason a row enters the block's join rows. Canonical admission
 remains; unused rows retain their stored form without class updates or
 downprioritized-member cleanup, and ordinary class processing revisits them
 before cleanup when their core becomes a premise. Two deloadable sets hold
@@ -1247,32 +1225,36 @@ a core used: two small per-scope ledgers on the never-deloaded persistent pool
 hold their canonical forms under every visible class, a per-step drain pairs new
 arrivals with them, and a canonical pair yields one exact twin row with an
 equality bridge — so the contradiction and goal sweeps stay exact-text and the
-block never carries a negation in every spelling. Fact clones copy the negation
-ledger with their facts. Equality and anchor exclusions and the admission,
+block never carries a negation in every spelling. Equality and anchor exclusions and the admission,
 rejection and rule-update paths retain their contracts.
-<b>Construction buffers.</b> Each device chunk is assembled in bounded host
-waves, each small enough to fit one construction worker's existing buffers.
-This bounds memory even under uneven worker scheduling, while retaining the
-same device chunk and capacity ceilings.
-<b>Statement transfer prefilter.</b> Before device transfer, each block retains only
-encoded statements whose core and polarity occur in a rule premise and whose
-arguments fit a live premise pattern: fixed arguments carry the premise's constants,
-repeated premise variables meet equal arguments, and the row's scope lies on one
-line with the rule's scope. The patterns live in one more deloadable owner-run map
-of the block's hash memory, beside the rule index, with one closed-scope record per
-wiped scope. The retained sequence is stable and shared by the block's split tasks.
-The host filter uses one byte per local name and one source ordinal per retained row
-in reserved host scratch; the per-call argument and scope filters remain on the
-device. The transfer path is: encoded statements → signed premise-core and pattern
-filter → shared device slice → split tasks.
-<b>MPU 0.2 splits below the LB.</b> Phase 2 of one block — request filtering, key
-growth, ordering, evaluation and provenance — is now executed by GPU
-threads, thousands at a time, with the processor route retained for the ASIC path.
-GPU execution may choose different valid proof histories, while preserving every
-processor theorem and deterministic GPU output. Fixed processing windows drain
-and resume at capacity; invalid states still assert, and no processor inference
-fallback is used. Parallel request work therefore extends beyond the number of
-logic blocks that happen to be active.
+<b>MPU 0.3 splits below the LB.</b> Phase 2 of one block is a join that several
+cores share chunk by chunk, so parallel work extends beyond the number of logic blocks
+that happen to be active: one heavy block alone can occupy every core. Invalid states
+still assert, and there is no second route to fall back on.
+</p>
+
+<h3>What more threads give — measured, and assumed</h3>
+<p>
+<b>Measured.</b> On the development host's 32 logical processor threads (24 physical
+cores) the join runs every main batch faster than the GPU route did on the RTX 4070's
+thousands of threads (the table in the summary). One run's timing data, on 32 logical
+cores, shows how far the threads are used. In the FTA2 batch the join itself takes
+38.5 worker-seconds in at most 4.9&nbsp;s of wall time, about 8 times parallel; in ENT1
+phase 2 as a whole takes 54.7 worker-seconds in 4.3&nbsp;s, about 12 times parallel. Two
+things hold the rest back. Applying a block's results — the finalize — is done by one
+thread per block: in FTA2 it takes 18.4 worker-seconds in 7.6&nbsp;s, only 2.4 times
+parallel, and so holds 7.6&nbsp;s of the 12.5&nbsp;s of phase 2's wall time. And phases 1
+and 3, which spread over the cores block by block but run each block on one thread, now
+take more time than phase 2 in every main batch: the match is no longer the bottleneck.
+</p>
+<p>
+<b>Assumed, not measured.</b> The join is built to run faster with more threads: its
+work is numbered, any number of units can draw chunks from one counter, and the result
+does not depend on how many did. So more threads should mean a faster phase 2, and the
+question this edition puts is what 1,000 threads could do. No run with more than 32
+threads exists: so far this is assumed, not measured. The measured limits above stay
+with it — a 1,000-thread part also needs the finalize and phases 1 and 3 to spread wider
+than one thread per block.
 </p>
 
 <div class="caveat">
@@ -1283,9 +1265,10 @@ of those at once. That is precisely why the memory is <b>many small SRAM macros,
 per block</b> (§<a href="#cost">7.1</a>): each block is its own port, so aggregate
 bandwidth scales with core count. The residual limit is not raw
 bandwidth but a few <b>hot cells</b> (above all the root mail log, read by every
-block) plus the serial fractions (phase 3, the per-cycle mail barrier). So scaling is
-sub-linear, but the parallel phase-2 fraction — almost all the work — is what the SRAM
-fabric is built to feed.
+block) plus the serial fractions (the per-block finalize, phases 1 and 3 with one thread
+per block, the per-cycle mail barrier). So scaling is sub-linear, and since the join
+phase 2 is no longer almost all of the work: the SRAM fabric must feed phases 1 and 3 as
+well.
 </div>
 
 </section>
@@ -1301,8 +1284,9 @@ pools (§4); the <b>resident window</b> of the working set lives in <b>SRAM — 
 small macros, one per block</b> (§3) — the full multi-GB working set is far larger
 and streams from SSD — with a <b>steward / cache controller</b> paging blocks between
 the SRAM fabric and an <b>SSD cold tier</b> (§3), under a thin <b>host interface</b> that loads axioms
-and streams proofs out. Split (§5) is realised by giving each core
-several phase-2 compute lanes and/or by cloning a core's state across the fabric.
+and streams proofs out. Split (§5) is realised by letting several cores, or several
+phase-2 join lanes of one core, draw chunks of one block's join, and/or by cloning a
+core's state across the fabric.
 </p>
 
 <figure>
@@ -1310,7 +1294,7 @@ several phase-2 compute lanes and/or by cloning a core's state across the fabric
   <defs><marker id="fp-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
 
   <rect x="16" y="14" width="728" height="392" rx="14" fill="#15171F" stroke="#5DCAA5" stroke-width="2"/>
-  <text x="40" y="38" fill="#5DCAA5" font-size="13" font-weight="bold">MPU 0.2 (GPU Edition) — floorplan</text>
+  <text x="40" y="38" fill="#5DCAA5" font-size="13" font-weight="bold">MPU 0.3 (Join Edition) — floorplan</text>
 
   <!-- host -->
   <rect x="40" y="50" width="680" height="30" rx="7" fill="#262938" stroke="#8B8FA5"/>
@@ -1364,10 +1348,12 @@ further.</figcaption>
 <table class="map">
 <tr><th>GL concept</th><th>Silicon</th><th>Note</th></tr>
 <tr><td>logic block</td><td>a core</td><td>logically self-contained; peers exchange only via mail (shared pools underneath)</td></tr>
-<tr><td>hash-inference engine</td><td>match-and-emit datapath</td><td>FNV unit + int32 compare/subset; no FPU</td></tr>
-<tr><td>known statements</td><td>register file / SRAM lines</td><td>fixed 240-byte integer records</td></tr>
+<tr><td>join engine (phase 2)</td><td>sorted-row match datapath</td><td>binary search + int32 compare over fixed-width rows; no hash unit, no FPU</td></tr>
+<tr><td>join rule records</td><td>SRAM rows read by the join</td><td>premise atoms, one bit per rule pool, the rule that owns a copy</td></tr>
+<tr><td>rule indexes (phases 1, 3)</td><td>FNV lookup unit</td><td>implication chains and their head index, premise patterns, admission and rejected maps; int32 compare/subset</td></tr>
+<tr><td>known statements</td><td>register file / SRAM lines</td><td>fixed 308-byte integer records</td></tr>
 <tr><td>per-LB containers</td><td>blocks in the SRAM-macro fabric (block == SRAM)</td><td>virtual-offset = (macro-select, intra-macro address)</td></tr>
-<tr><td>phase-2 split parts</td><td>compute lanes per core</td><td>read-only; merged by a sort</td></tr>
+<tr><td>phase-2 split parts</td><td>compute lanes or cores</td><td>read-only; chunks drawn from one counter per block; merged by a sort</td></tr>
 <tr><td>mail (pull from ancestors)</td><td>any-to-any memory NoC</td><td>tree = access pattern, not wiring; the root log is a hotspot</td></tr>
 <tr><td>the steward / pager</td><td>cache controller</td><td>SRAM macros ↔ SSD, watermark policy</td></tr>
 <tr><td>SSD deload format</td><td>cold-tier page format</td><td>byte-identical across runs &amp; hosts</td></tr>
@@ -1404,18 +1390,17 @@ can afford a great many of them.</li>
 <h3>7.1 · Memory — the cost driver: many small SRAMs</h3>
 <p>
 The measured peak working set (full pipeline) is ~1–2 GB for the named theorem batches
-and ~3.7 GB for the heaviest exploration batch — but that is what lives on <b>SSD</b>,
+and ~3.4 GB for the heaviest exploration batch (IncubatorPeano1, whose mailed rules
+the per-burst working copy now keeps as keys only) — but that is what lives on <b>SSD</b>,
 not what must be in SRAM. The cores random-access <b>SRAM</b> only, built as <b>many
 small macros, one per 256 KiB block</b> (block == SRAM, §<a href="#memory">3</a>): each
 block is its own port, so thousands of concurrent accesses serve the 32 cores at once and
 the runtime lever holds. And the SRAM holds the resident <b>window</b> of the
 deloadable Main pool <i>plus</i> the three never-deloaded pools (the cross-block
-mail log, the block-object store, and the goal registry — fixed, always resident);
+mail log, the block-object store, and the goal registry — always resident);
 <b>deload</b> streams the rest of the Main pool from SSD, so the SRAM is far smaller
 than the whole working set. The window is a tunable knob; the never-deloaded floor
-is not. GPU execution additionally uses its independent host-side reservation for
-projection, scheduling, request support and downloads; its default ceiling is 4 GiB
-and its committed/live totals are measured separately.
+is not.
 </p>
 
 <figure>
@@ -1458,9 +1443,10 @@ RAM ceiling into a cheap, deep SSD that is, for practical purposes, unlimited.
 
 <h3>7.2 · Compute — small, and that's the good news</h3>
 <p>
-A single LB core is modest: an FNV-1a hasher (a pipelined multiplier and some
-XORs), int32 comparators, set-subset/membership logic, a small register file for
-statement lines, a control FSM, and one or more phase-2 lanes. There is no
+A single LB core is modest: int32 comparators and the binary-search sequencer of the
+join, an FNV-1a hasher for the indexes phases 1 and 3 read (a pipelined multiplier
+and some XORs), set-subset/membership logic, a small register file for statement
+lines, a control FSM, and one or more phase-2 join lanes. There is no
 floating-point unit, no wide vector engine, no matrix array. In gate terms this is
 small — comparable to a simple integer core, not a CPU or a GPU shader. The
 consequence: <b>on a memory-bound part you spend your silicon budget on memory and
@@ -1552,25 +1538,28 @@ problems that matter next (FTA and beyond), this is the difference between a res
 and no result. Call it <b>∞ in the impossible→possible sense</b> — the architecture
 is built to make it literal for the ceiling cases, though no run today yet
 demonstrates an out-of-memory case completing via deload.</li>
-<li><b>Runtime axis = a real, bounded speedup.</b> Phase 2 — the dominant cost — is
-embarrassingly parallel across (block, part), with tens to hundreds of thousands of
-independent tasks available at the busy moments (§5). MPU 0.1 fielded the <b>same 32
-cores</b> GL runs on today, so its runtime win was <b>per-core</b> and an estimate.
-MPU 0.2 replaces the estimate with a measurement: phase 2 runs on GPU threads today,
-which makes a full run <b>about nine and a half times faster</b> than on the 32 processor threads (almost all of it in
-the FTA batch, whose phase 2 drops from 2,307 s to 33.5 s), the same theorems,
-first result of the campaign. A specialized integer/FNV datapath fed from SRAM — no FPU, no off-chip memory stalls, no
-OS/cache-miss overhead — should add to that on this random-access workload. Adding cores is the documented
-lever beyond that (up to the ~10⁴–10⁵ the workload offers), but that is a bigger MPU,
-not 0.1. The
-many-small-SRAM memory (§<a href="#cost">7.1</a>) is what makes this real — per-block
-ports give the bandwidth and low latency to feed the cores. The remaining caveats are
-stated: phase 3 is serial per
-block, there is a mail barrier every cycle (tens of cycles to converge on the heavy
-batch), the commit seam is single-threaded, and a few <b>hot cells</b> (above all the
-root mail log, read by every block) are contention points even in SRAM. So the
-speedup is sub-linear in total cores, but the parallel fraction (phase 2) is where
-almost all the time goes, and the SRAM fabric is sized to feed it.</li>
+<li><b>Runtime axis = a real speedup, bounded today.</b> Phase 2 is embarrassingly
+parallel across blocks and across the chunks of one block's join (§5). MPU 0.1 fielded
+the <b>same 32 cores</b> GL runs on today, so its runtime win was <b>per-core</b> and an
+estimate. MPU 0.2 measured the lever on an RTX 4070 laptop GPU: phase 2 as a hash
+search on its thousands of threads, the FTA batch's phase 2 down from 2,307&nbsp;s to 33.5&nbsp;s. MPU 0.3 measures
+the search a small integer core runs natively: the join on 32 logical processor threads
+is faster than that GPU route in every main batch (the table in the summary). A
+specialized integer datapath fed from SRAM — no FPU, no off-chip memory stalls, no
+OS/cache-miss overhead — should add to that on this random-access workload; that is
+assumed, not measured. Adding cores is the lever beyond that — more threads, faster, and
+the question what 1,000 threads could do — but that too is <b>assumed, not measured</b>,
+and it is a bigger MPU, not 0.1. The many-small-SRAM memory (§<a href="#cost">7.1</a>) is
+what makes this real — per-block ports give the bandwidth and low latency to feed the
+cores. The measured limits are stated (§<a href="#split">5</a>; one run, 32 logical
+cores, 24 physical): the join itself runs about 8 times parallel in the FTA2 batch, and
+phase 2 as a whole about 12 times in ENT1; the finalize is one thread per block and runs
+only 2.4 times parallel in FTA2, where it holds 7.6&nbsp;s of the 12.5&nbsp;s of phase 2; phases 1 and 3
+now take more time than phase 2 in every main batch; there is a mail barrier every cycle
+(tens of cycles to converge on the heavy batch), the commit seam is single-threaded, and
+a few <b>hot cells</b> (above all the root mail log, read by every block) are contention
+points even in SRAM. So the speedup is sub-linear in total cores, and more cores pay
+only as far as phases 1 and 3 and the finalize spread with them.</li>
 </ul>
 
 <div class="key">
@@ -1595,6 +1584,9 @@ carefully as we can.
       addressing, a working-set pager, a byte-canonical deload format. We are not
       proposing a rewrite — we are reading out a layout that exists.</li>
       <li><b>Integer-only datapath, no FPU</b> on the proof path. Small, cheap cores.</li>
+      <li><b>An ASIC-native search.</b> Phase 2 is a join over sorted fixed-width rows — binary
+      search, compare, short scans, numbered chunks with a deterministic cut — and on 32
+      logical processor threads it beats the GPU route it replaced in every main batch.</li>
       <li><b>Full determinism, including across hosts.</b> No FP nondeterminism, no
       consensus to scale out, exact external re-checking.</li>
       <li>Both levers are <b>live in software today</b>: SSD deload (memory) and LB
@@ -1621,7 +1613,12 @@ carefully as we can.
       read fences, ROM on silicon; the mail-string encoding at the single-threaded commit and
       load seams; and the global pool's recycle queue plus the compaction scratch (§3, bounded,
       outside any one LB).</li>
-      <li>An <b>FPGA prototype is the intended first build</b> — the 32 cores fit easily;
+      <li><b>The match is no longer the bottleneck.</b> Since the join, phases 1 and 3 take
+      more time than phase 2 in every main batch, and the finalize runs one thread per
+      block, so more cores pay only as far as those spread too. That more threads keep
+      making the join faster, up to 1,000 and beyond, is assumed, not measured.</li>
+      <li>The <b>FPGA campaign has started</b> with its first step, the join; nothing is
+      synthesised yet. An <b>FPGA prototype is the intended first build</b> — the 32 cores fit easily;
       its on-chip SRAM caps the window, so it would prove the mapping and determinism, not
       peak capacity.</li>
       <li>The <b>second factor is unproven</b>: whether GL does real mathematics is
@@ -1635,8 +1632,10 @@ carefully as we can.
 Every technology shrinks as it matures; it is the most reliable pattern in
 computing. GL is young and has a <b>specific, identified</b> lever to shrink its
 per-block memory: finer LB split (smaller, more numerous blocks each holding less).
-The provenance history stays: the proof compressor needs it and the prover reads it
-in one admission check, so every build — the MPU included — keeps it. How far the
+The provenance history stays: the proof compressor needs it, so every build — the
+MPU included — keeps it (no proof decision reads it). A run can still
+switch it off batch by batch (<i>Keep history</i>), which drops the history from every
+logic block and from the mail at the cost of proof books and certificates. How far the
 split shrinks per-block memory is <b>not yet measured</b>, so this booklet names no
 factor. A large enough shrink makes the working set fit the SRAM window outright —
 no streaming at all:
@@ -1686,7 +1685,9 @@ holds the working window, the SSD holds the rest — built as <b>32 LB cores, th
 have</b>, on an FPGA prototype or a small cluster. The layout already runs in
 software, so this is a <b>starting point you can build on</b>, not a finished part:
 the cheap, ubiquitous, zero-streaming version is a shrink away, and GL has the levers
-to get there. None of it matters unless GL can do real mathematics — the question the
+to get there. MPU 0.3 opens the FPGA campaign: phase 2 is now a join that an integer
+core runs natively, faster on 32 threads than the GPU route was, and the next steps
+simplify the code as a whole, measured in lines of code. None of it matters unless GL can do real mathematics — the question the
 <b>FTA campaign</b> answers. GL is the 1, the MPU is the N; FTA decides whether either counts.
 </div>
 
@@ -1718,17 +1719,22 @@ this is what it means: treat ±2× as normal.
 <h3>A · GL sizing constants — code/log-derived (update with the code)</h3>
 <table>
 <tr><th>Constant</th><th>Value</th><th>Source / note</th></tr>
-<tr><td>Main pool (deloadable)</td><td class="num">6 GiB</td><td>24576 × 256 KiB blocks; 2 KiB pages; includes per-LB mailOut + private ids</td></tr>
-<tr><td>Persistent pool</td><td class="num">1 GiB</td><td>goal registry; never deloaded</td></tr>
-<tr><td>Mail pool</td><td class="num">2 GiB</td><td>mailIn + cross-block log/global ids; never deloaded, rolling when safe</td></tr>
-<tr><td>LB-body pool</td><td class="num">2 GiB</td><td>block objects; never deloaded</td></tr>
+<tr><td><b>RAM limit (all pools)</b></td><td class="num"><b>16 GiB</b></td><td>run setting, default shown; one budget every pool charges; each reservation is address space sized from it (the contiguous-run pool twice), fixed at start-up, never grown</td></tr>
+<tr><td>Main pool (deloadable)</td><td class="num">shared</td><td>256 KiB blocks (65536 at the default limit); 2 KiB pages; includes per-LB mailOut + private ids</td></tr>
+<tr><td>Persistent pool</td><td class="num">shared</td><td>32 KiB blocks; goal registry; never deloaded</td></tr>
+<tr><td>Mail pool</td><td class="num">shared</td><td>mailIn + cross-block log/global ids; never deloaded, rolling when safe</td></tr>
+<tr><td>LB-body pool</td><td class="num">shared</td><td>block objects, about 135 KiB each, three per 512 KiB block; never deloaded</td></tr>
 <tr><td>Per-worker scratch</td><td class="num">transient</td><td>cold-grant from the main pool, released per worker task</td></tr>
-<tr><td><b>Total reservation</b></td><td class="num"><b>11 GiB</b></td><td>fixed at start-up, never grown</td></tr>
+<tr><td><b>SSD deload limit</b></td><td class="num"><b>50 GiB</b></td><td>run setting, default shown; every deload file counted before it is written</td></tr>
 <tr><td>Address resolve</td><td class="num">off&gt;&gt;18 · off&amp;0x3FFFF</td><td>1 shift + 1 mask + 1 add (per-LB MMU)</td></tr>
-<tr><td>Statement line</td><td class="num">240 B</td><td>fixed record; ≤16 args; 32-bit ids and flags, 16-bit iteration and level, an 8-bit flag per argument</td></tr>
+<tr><td>Statement line</td><td class="num">308 B</td><td>fixed record; ≤21 args; 32-bit ids and flags, 16-bit iteration and level, an 8-bit flag per argument</td></tr>
 <tr><td>Datapath widths</td><td class="num">32 / 64 / 64-bit</td><td>ids / packed keys / FNV digest</td></tr>
-<tr><td>Hash</td><td class="num">FNV-1a 64-bit</td><td>per-byte XOR-then-multiply</td></tr>
+<tr><td>Hash</td><td class="num">FNV-1a 64-bit</td><td>per-byte XOR-then-multiply; the indexes phases 1 and 3 read (the join hashes nothing)</td></tr>
 <tr><td>Pager reserve</td><td class="num">2048 blocks</td><td>1024-block emergency floor; two-tier farthest-next-use eviction outside the worker-scaled keep window</td></tr>
+<tr><td>Join row</td><td class="num">about 100 B</td><td>fixed width, sized for 21 arguments; sorted by predicate, sign, arity, then the arguments in order</td></tr>
+<tr><td>Further row orders</td><td class="num">4 B / row / order</td><td>one per argument position 2–8 that at least 32 rows reach; sorted when a premise first reads it; a candidate range of at most 16 rows is read as it is</td></tr>
+<tr><td>Join chunk</td><td class="num">256 steps</td><td>one step = one first row a rule is joined from; units draw chunks from one counter per block; each firing record carries its chunk number (4 B)</td></tr>
+<tr><td>Join split</td><td class="num">≥ 400,000 rows</td><td>rows the join tried in the last burst, above the fair share per core; one part per 100,000 rows, at most one per logical core</td></tr>
 <tr><td>Floating-point on proof path</td><td class="num">0</td><td>one FP compare exists, only to pick split granularity</td></tr>
 </table>
 
@@ -1750,20 +1756,21 @@ construction, so it carries no information. These move with the workload and the
 code.</p>
 
 <h3>B · Price constants — rough, dated, refresh at release</h3>
-<p style="font-size:13px;color:var(--fg-dim)"><b>As of 2026-10-29. Order of
+<p style="font-size:13px;color:var(--fg-dim)"><b>As of 2026-12-01. Order of
 magnitude only (±2× is normal).</b> Basis: wafer and mask-set figures from Silicon
-Analysts (Aug 2026, rechecked Oct 2026); 2027 price hikes as reported by Nikkei Asia
+Analysts (Aug 2026, rechecked Dec 2026); 2027 price hikes as reported by Nikkei Asia
 (Jul 2026) and TrendForce (Oct 2026); the N2 wafer price as reported by Tech Insider
 (Aug 2026); SSD $/GB from the VDURA Flash Volatility Index, TrendForce, Maxmybuild
-and the Capital &amp; Compute and DataCenterDisk price trackers (Aug–Oct 2026); FPGA
-board list prices from DigiKey US (Oct 2026). All order-of-magnitude and dated —
-refresh at the next release.</p>
+and the Capital &amp; Compute and DataCenterDisk price trackers (Aug–Oct 2026), consumer
+prices rechecked with Notebookcheck and the Pangoly price tracker (Oct–Nov 2026); FPGA
+board list prices from DigiKey US (Oct 2026, rechecked Dec 2026). All order-of-magnitude
+and dated — refresh at the next release.</p>
 <table>
 <tr><th>Item</th><th>Rough figure</th><th>Note</th></tr>
 <tr><td>Mature-node wafer (≈12–16 nm, 300 mm)</td><td class="num">~$3k–$6k</td><td>28 nm ≈ $3k, 12–16 nm FinFET ≈ $4.2k–$5.5k (2026), up to +10% reported for 2027, unconfirmed. Preferred — design is memory-bound, not logic-bound</td></tr>
 <tr><td>Leading-node wafer (≈3–5 nm, 300 mm)</td><td class="num">~$18k–$25k</td><td>N5/N4 ≈ $20k, N3E ≈ $20k (2026; a 2027 rise of 3–10% reported, unconfirmed); N2 ≈ $30k as reported, not a list price. Little benefit here — logic isn't the bottleneck</td></tr>
 <tr><td>On-die SRAM, $/GB</td><td class="num">~10²–10³× SSD</td><td>the hot tier: raw on-die SRAM ≈ $40–$100 per GB of silicon, about 10³× consumer and 10²× 2026 enterprise SSD; on-die SRAM no longer scales with the node. Deload keeps only the resident <i>window</i> in SRAM, so it is modest (not multi-GB) and need not be wafer-scale</td></tr>
-<tr><td>NVMe SSD, $/GB</td><td class="num">~$0.12 / ~$0.6</td><td>the cold tier (streamed/prefetched, not random-accessed): ≈$0.10–$0.15/GB consumer, ≈$0.40–$0.75/GB enterprise (30 TB class) after the 2026 AI-driven NAND shortage. Small in absolute terms at GL's sub-1 GB cold footprint — not "free"</td></tr>
+<tr><td>NVMe SSD, $/GB</td><td class="num">~$0.14 / ~$0.6</td><td>the cold tier (streamed/prefetched, not random-accessed): ≈$0.10–$0.18/GB consumer, ≈$0.40–$0.75/GB enterprise (30 TB class) after the 2026 AI-driven NAND shortage; a further enterprise contract rise of 15–28% forecast for Q4 2026, unconfirmed. Small in absolute terms at GL's sub-1 GB cold footprint — not "free"</td></tr>
 <tr><td>High-end FPGA board (on-chip SRAM)</td><td class="num">~$13k–$25k</td><td>the prototype platform (Versal Premium class: VPK120 ≈ $13.6k, VPK180 ≈ $20.4k, DigiKey Oct 2026; larger boards more). Runs reduced / windowed configs from BRAM/URAM; no mask NRE</td></tr>
 <tr><td>Mask set NRE — mature node</td><td class="num">~$1M–$3M</td><td>28 nm ≈ $0.8M–$1.5M, 12–16 nm ≈ $2M–$3M (mask set only; full design NRE runs higher). The gate to the 100/10⁶ tiers</td></tr>
 <tr><td>Mask set NRE — leading node</td><td class="num">~$5M–$20M</td><td>5 nm ≈ $5M–$8M, 3 nm ≈ $10M–$20M, 2 nm estimated above $15M (mask set only; full design NRE far higher). Avoid unless logic density truly needed</td></tr>
@@ -1772,49 +1779,110 @@ refresh at the next release.</p>
 
 </section>
 
-<section id="bounded-host-projection"><h2>Bounded host construction for GPU projection</h2><p>Each GPU chunk contains complete logic-block task families. The independent GPU-host pool supplies consecutive construction windows targeting 32 MiB of column storage; an individually larger block receives its exact measured window. One set of construction threads serves the chunk. When the budget permits two windows, upload overlaps construction of the next window. Otherwise one window is reused after its upload completes. If even one window plus retained input and later output support exceeds the budget, the planner selects fewer complete families. Uploaded source ordinals and name/rule lookups remain for scheduling and sealing. The upload thread releases each window as soon as its upload and sealing copy finish; no projection image is deloaded.</p><svg viewBox="0 0 900 180" role="img" aria-label="Bounded host windows feed a complete device image and retain host sealing lookups"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="15" y="40" width="240" height="95" rx="8"/><rect x="330" y="15" width="550" height="65" rx="8"/><rect x="330" y="100" width="550" height="60" rx="8"/><path d="M255 65 H300 V48 H330 M255 110 H300 V130 H330"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="135" y="70">One or two pool windows</text><text x="135" y="95">Overlap only when budgeted</text><text x="135" y="120">Release after upload</text><text x="605" y="42">Complete immutable GPU image</text><text x="605" y="65">Whole-block chunks; unchanged inference</text><text x="605" y="125">Retained names, rules and source ordinals</text><text x="605" y="148">Schedule and seal after complete upload</text></g></svg></section>
-
 
 <section id="shared-canonical-dependencies"><h2>Shared canonical dependency edges</h2><p>One stored dependency connects an exact scoped member to an exact scoped record. Both traversal directions point into the same recyclable 24-byte slot, which names its member and record by small identifiers in the two head tables; its insertion revision preserves the order in which changed dependencies are revisited. The record table also holds each record's live state. An exact pair is found on its record's short list, so no pair hash index exists. Deletion unlinks both directions before reuse; closing a scope renumbers the surviving keys by walking their lists. Logical proof records, scopes and equality observations stay unchanged.</p><svg viewBox="0 0 900 140" role="img" aria-label="Member and record head tables share one ordered dependency edge"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="15" y="25" width="230" height="70" rx="8"/><rect x="315" y="15" width="270" height="90" rx="8"/><rect x="655" y="25" width="230" height="70" rx="8"/><path d="M245 60 H315 M585 60 H655"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="130" y="63">Scoped member heads</text><text x="450" y="43">One exact dependency pair</text><text x="450" y="68">Revision + two linked orders</text><text x="450" y="91">24 bytes per live edge, no pair index</text><text x="770" y="63">Scoped record heads</text></g></svg></section>
 <section id="sealed-output-slices"><h2>Exclusive sealed slices share backing blocks</h2><p>Each sealed output retains its own immutable record chain and lifetime. Small outputs lease separate slices of the same physical block; the block returns to the main pool when its last slice is released. Larger contiguous allocations keep their ordinary private blocks. No peer may read, overwrite or poison another output's slice.</p><svg viewBox="0 0 900 150" role="img" aria-label="Exclusive sealed slices share backing blocks"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="20" y="15" width="300" height="50" rx="8"/><rect x="20" y="85" width="300" height="50" rx="8"/><rect x="470" y="30" width="410" height="90" rx="8"/><path d="M320 40 H390 V65 H470 M320 110 H390 V85 H470"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="170" y="46">Output A: exclusive slice</text><text x="170" y="116">Output B: exclusive slice</text><text x="675" y="65">One physical pool block</text><text x="675" y="94">Release after the last slice</text></g></svg></section>
 
-<section id="shared-rule-value-payloads"><h2>Share immutable rule value bytes across independent maps</h2><p>Independent hash memories retain their own rule membership and owner lists. Byte-identical page-contained records share immutable payload; replacing a record changes only the writer's reference. Larger records stay in private paged storage and retain the full size contract. Collection removes only unreferenced shared data and obsolete private payload.</p><svg viewBox="0 0 900 150" role="img" aria-label="Share immutable rule value bytes across independent maps"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="20" y="15" width="300" height="50" rx="8"/><rect x="20" y="85" width="300" height="50" rx="8"/><rect x="470" y="30" width="410" height="90" rx="8"/><path d="M320 40 H390 V65 H470 M320 110 H390 V85 H470"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="170" y="46">Overall map: own membership</text><text x="170" y="116">Working map: own membership</text><text x="675" y="65">Immutable record bytes</text><text x="675" y="94">Large records: private pages</text></g></svg></section>
+<section id="shared-rule-value-payloads"><h2>Share immutable key bytes across the block's indexes</h2><p>The block's premise-pattern indexes retain their own membership and owner lists. Byte-identical page-contained records share immutable payload; replacing a record changes only the writer's reference. Larger records stay in private paged storage and retain the full size contract. Collection removes only unreferenced shared data and obsolete private payload.</p><svg viewBox="0 0 900 150" role="img" aria-label="Share immutable key bytes across the block's indexes"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="20" y="15" width="300" height="50" rx="8"/><rect x="20" y="85" width="300" height="50" rx="8"/><rect x="470" y="30" width="410" height="90" rx="8"/><path d="M320 40 H390 V65 H470 M320 110 H390 V85 H470"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="170" y="46">All-rules patterns: own membership</text><text x="170" y="116">Local indexes: own membership</text><text x="675" y="65">Immutable record bytes</text><text x="675" y="94">Large records: private pages</text></g></svg></section>
 
-<section id="gpu-host-pool-foundation">
-<h2>Independent GPU-host pool</h2>
-<p>The GPU-host allocator provides its own 4 GiB address-space reservation,
-with 256 KiB blocks and 2 KiB pages. Memory is committed when used, and returned blocks stay available for reuse. Its ownership directory counts against the same
-budget. Large contiguous column leases and paged request storage can share this
-reservation without consuming logical-block pool capacity.</p>
-<figure aria-label="Independent GPU-host ownership"><svg viewBox="0 0 760 110" role="img">
-<rect x="10" y="10" width="300" height="80" rx="8" fill="#17364b"/>
-<text x="25" y="38" fill="white" font-size="16">Logical-block pools</text>
-<text x="25" y="65" fill="white" font-size="13">Existing budgets and eviction</text>
-<rect x="340" y="10" width="410" height="80" rx="8" fill="#23584b"/>
-<text x="355" y="38" fill="white" font-size="16">GPU-host reservation: 4 GiB</text>
-<text x="355" y="65" fill="white" font-size="13">Directory + projections + schedules + request pages</text>
-</svg></figure>
-<p>Live ranges never move. Transfer registration ends before a lease returns to
-its pool. Projection windows, construction scratch, retained lookups, schedules,
-GPU task directories and output downloads use this reservation.
-The planner counts simultaneously live storage, including block rounding and
-scratch directories. It first tries two upload windows, then one, then fewer
-complete logical blocks. A single block that does not fit stops with an assertion. Output download
-storage starts after upload windows have returned their leases. Final proof
-records retain their existing storage. Request-frontier disk spilling keeps its
-own permission and cache policy; projection windows never spill.</p>
-<figure aria-label="GPU-host lifetime and capacity choices"><svg viewBox="0 0 760 126" role="img">
-<text x="20" y="25" fill="#5DCAA5" font-size="13">4 GiB independent budget → metadata + fixed retained input + peak live stage</text>
-<text x="20" y="54" fill="#5DCAA5" font-size="13">Construction: 2 upload windows → 1 window → fewer complete logical blocks</text>
-<text x="20" y="83" fill="#5DCAA5" font-size="13">Upload completes → release windows → output downloads + request support</text>
-<text x="20" y="112" fill="#8B8FA5" font-size="12">No projection deload; existing request spill permission remains unchanged.</text>
-</svg></figure>
+<section id="shared-theorem-image"><h2>Shared theorem store and reader ownership</h2>
+<p>Each compressor node keeps its own theorem text as the exclusion identity.
+The shared store holds one compact set of ownership lookup tables, charged to the
+existing pools; each reader selects its exclusion without copying rule indexes.
+Each shared rule record also names its installing original: when two theorems
+produce identical records, excluding one removes only its own occurrences.
+Native annotations use the source block's existing memory pool.</p>
+
+<p>The compressor's shared source needs owners on every prefix, including short
+prefixes, so each node can exclude its own theorem. It keeps those owners once
+in the source using the existing owner-record format. Ordinary blocks keep the
+compact presence-only short-prefix format. The readers apply the same exclusion wherever they
+match the shared rules. A shared copy with another original owner remains usable.</p>
+<svg viewBox="0 0 800 90" role="img" aria-label="Compressor source owns prefix records once; each reader excludes its own theorem">
+<rect x="15" y="15" width="330" height="58" rx="8" fill="#e7f0fa" stroke="#345"/>
+<text x="30" y="40" fill="#123">Shared prefix + copy owners</text>
+<text x="30" y="61" fill="#123">Head and admission-marker records</text>
+<path d="M345 44 H410" stroke="#345" stroke-width="2"/>
+<rect x="410" y="15" width="375" height="58" rx="8" fill="#eef7ee" stroke="#345"/>
+<text x="425" y="40" fill="#123">Reader: exclude only its own theorem</text>
+<text x="425" y="61" fill="#123">Keep other owners and their record counts</text>
+</svg>
+
+<p>At publication, theorem index writes share one staging window per stream.
+Every touched stream is flushed before mail becomes visible. Readers see the same
+complete store, while installation avoids a separate index flush for each lemma.
+The staging uses the existing memory pools and retains theorem order.</p>
+<p>Shared theorem storage is enabled for ordinary runs. Each reader retains its own
+facts and proof history while borrowing the shared rules. A firing reads its rule from
+the shared store, while its facts, scope and substitutions remain in the reading block:
+the join matches the store's rules against the reader's own rows, and the firing record
+names the reading block's own proof history.</p>
+<svg viewBox="0 0 800 110" role="img" aria-label="Shared rule data is evaluated against block context and emits block-owned provenance">
+<g fill="none" stroke="#8B8FA5"><rect x="10" y="10" width="225" height="80" rx="8"/>
+<rect x="285" y="10" width="230" height="80" rx="8"/><path d="M235 50 H285 M515 50 H565"/></g>
+<g fill="currentColor" font-size="13" text-anchor="middle"><text x="122" y="43">One shared rule store</text>
+<text x="122" y="68">Rule body + source identifier</text><text x="400" y="43">Reading block context</text>
+<text x="400" y="68">Facts, scopes, substitutions</text><text x="675" y="43">Evaluated result</text>
+<text x="675" y="68">Block-owned proof source</text></g></svg>
+<h3>Refilling without a second arrival</h3>
+<p>Compression can withdraw an arrived theorem from the active shared indexes. Its
+original arrival segment, identifiers, copy ownership and proof history remain in
+source-owned storage. Surviving indexes are rebuilt in publication order under a
+new store identity. A late reader records
+a withdrawn input and its history without creating unary support or admission demands.
+The threshold controller rebuilds the surviving indexes between complete proof iterations.</p>
+<svg viewBox="0 0 800 105" role="img" aria-label="Permanent arrival records feed rebuilt surviving indexes">
+<rect x="10" y="15" width="300" height="70" rx="8" fill="#17324d"/>
+<text x="160" y="44" text-anchor="middle" fill="white">Permanent arrivals and proof history</text>
+<text x="160" y="66" text-anchor="middle" fill="white">Original segments and copy ownership</text>
+<path d="M320 50 H455" stroke="#68b8df" stroke-width="3"/>
+<text x="388" y="35" text-anchor="middle" fill="currentColor">Kept inputs</text>
+<rect x="465" y="15" width="325" height="70" rx="8" fill="#245840"/>
+<text x="628" y="44" text-anchor="middle" fill="white">Refilled shared indexes</text>
+<text x="628" y="66" text-anchor="middle" fill="white">Same memory pools, renewed store identity</text>
+</svg>
+<p>One source-owned publication catalog also remembers inputs removed before
+broadcast. Their compact identity and segment are assigned only when the normal
+broadcast happens. Several spellings can share one compact; a surviving published
+spelling keeps it active. Repeated arrival never revives a withdrawn compact.</p>
+<p>A reader keeps an eight-byte source-identity stamp beside its arrival cursors.
+When it next runs after a refill, it refreshes premise eligibility before receiving
+facts. Other blocks stay unloaded, and unchanged source identities avoid repeated
+refresh work.</p>
+
+<h3>Compression during a running batch</h3>
+<p>The first threshold is the larger of twice the received theorem count and the
+configured minimum, 50 by default. At that threshold, the proof loop finishes its
+current iteration, stops the memory steward and compresses the eligible pool. If
+fewer than three quarters survive, the threshold stays; otherwise it doubles.</p>
+<svg viewBox="0 0 900 115" role="img" aria-label="Complete iteration, compress, refill within the same budget, and resume">
+<rect x="5" y="25" width="180" height="65" rx="8" fill="#17324d"/>
+<text x="95" y="52" text-anchor="middle" fill="white">Complete iteration</text>
+<text x="95" y="74" text-anchor="middle" fill="white">Pool reaches threshold</text>
+<path d="M190 58 H228" stroke="#68b8df" stroke-width="3"/>
+<rect x="235" y="25" width="160" height="65" rx="8" fill="#245840"/>
+<text x="315" y="63" text-anchor="middle" fill="white">Compress pool</text>
+<path d="M400 58 H438" stroke="#68b8df" stroke-width="3"/>
+<rect x="445" y="25" width="220" height="65" rx="8" fill="#245840"/>
+<text x="555" y="52" text-anchor="middle" fill="white">Refill shared indexes</text>
+<text x="555" y="74" text-anchor="middle" fill="white">Same memory pools</text>
+<path d="M670 58 H708" stroke="#68b8df" stroke-width="3"/>
+<rect x="715" y="25" width="180" height="65" rx="8" fill="#17324d"/>
+<text x="805" y="52" text-anchor="middle" fill="white">Resume remaining</text>
+<text x="805" y="74" text-anchor="middle" fill="white">proof iterations</text>
+</svg>
+<p>Arrival segments and proof history remain unchanged. Published rows stay intact
+until the normal export stage, and batch-end compression still runs.
+Logs show each pool,
+survivor count and threshold, with intermediate compression time reported separately
+as part of the total prover wall time. In the standard FTA run, FTA1 generates conjectures with intermittent and final compression; FTA2 receives that compressed pool and proves supplied goals with compression off.</p>
 </section>
 
 <div class="foot">
-<b>License.</b> Generative Logic — MPU 0.2 (GPU Edition). © 2025-2026 Generative Logic UG
-(haftungsbeschränkt). Dual-licensed under the <b>GNU Affero General Public
-License v3 or later</b> and a <b>commercial license</b>; commercial terms at
+<b>License.</b> Generative Logic — MPU 0.3 (Join Edition). © 2025-2026 Generative Logic UG
+(haftungsbeschränkt). Licensed under the <b>Business Source License 1.1</b>;
+production use requires a <b>commercial license</b>, and the published proof
+artifacts carry the same license — commercial terms at
 <a href="https://generative-logic.com/license">generative-logic.com/license</a>.
 The MPU design is worthless on its own; it is a multiplier on the GL engine it
 accelerates.

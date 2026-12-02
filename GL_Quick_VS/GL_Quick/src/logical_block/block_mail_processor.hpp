@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -38,7 +21,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -103,6 +86,7 @@
 #include <vector>
 namespace gl {
 class ProofHistory;
+class TheoremStore;
 namespace tests { struct BlockMailProcessorFixture; }
 /// @brief Block Mail Processor operations for the proof algorithm.
 /// @details Uses explicit peer interfaces while the supplied logical blocks retain storage and proof state.
@@ -120,8 +104,9 @@ public:
 /// @param simpleMapStore Borrowed SimpleMapStore interface or state; must outlive this component.
 /// @param structuralCompiler Borrowed StructuralCompiler interface or state; must outlive this component.
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
+/// @param theoremStore The theorem store the broadcast installs each compact into; must outlive this component.
 /// @return None; construction binds the supplied references.
-BlockMailProcessor(LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, SimpleMapStore& simpleMapStore, StructuralCompiler& structuralCompiler, ProofHistory& proofHistory);
+BlockMailProcessor(LogicBlockIdentity& blockIdentity, Memory& body, const CompiledDefinitionRegistry& definitions, MailLog& mailLog, const ProverParameters& parameters, std::vector<Memory*>& permanentBodies, SimpleMapStore& simpleMapStore, StructuralCompiler& structuralCompiler, ProofHistory& proofHistory, TheoremStore& theoremStore);
 
 public:
 
@@ -149,7 +134,10 @@ public:
 /// @details
 /// Load-time (and between-warm-up-and-main) seeding of an LB grid with
 /// theorems proved by earlier batches or supplied externally. Every
-/// theorem is disintegrated, rebuilt in first-occurrence binder order
+/// theorem is disintegrated, its head compiled
+/// (`StructuralCompiler::compileTheoremHead`: an uncompiled existence to
+/// `existence<N>`, an AND conclusion to the `and<N>` compact the proving
+/// batch installed), rebuilt in first-occurrence binder order
 /// (I-4), compiled to its `(implication<N>[...])` compact, and deposited
 /// as a main-scope mail statement with an empty level set (I-51) plus
 /// its `originTag` / `compilation` origin rows. The batch is committed
@@ -157,7 +145,9 @@ public:
 /// its mail ancestors pulls it on its next phase-1 walk — and
 /// self-injected into `store.mailIn` (an LB never pulls its own log),
 /// with `store.hasWork` raised (wake door, I-153). Single-threaded,
-/// before any pull.
+/// before any pull. A discharged store (`Memory::dischargedForever`,
+/// I-112) gets the log batch only: it never runs again, so its inbox
+/// would never drain. The same holds for `nestedStore`.
 ///
 /// Which LBs receive the batch is decided by `store` together with
 /// the mail-edge registration (`collectMailAncestors`): the root
@@ -165,27 +155,32 @@ public:
 /// anchor LB inside it (D-332);
 /// the anchor LB's log reaches the anchor LB and every LB below it.
 ///
-/// @param provedTheorems The theorems to seed (raw MPL, structural
-///        operators already precompiled by the caller).
+/// @param provedTheorems The theorems to seed (raw MPL, compiled for loading
+///        by the caller, `StructuralCompiler::compileLoadedTheorem`).
 /// @param originTag Origin tag of the seed rows (`"broadcast"` for
 ///        theorems proved by earlier batches, `"externally provided
 ///        theorem"` for the hand-written pool).
 /// @param store The LB whose log stores the batch and whose inbox is
-///        self-injected: the root sentinel (`body`) or, for the
-///        externals of an incubator batch, the anchor LB.
+///        self-injected unless it is discharged: the root sentinel
+///        (`body`) or, for the externals of an incubator batch, the
+///        anchor LB.
 /// @param nestedStore Shape routing (incubator mode, the prior-theorems
 ///        batch): when non-null, a theorem that `anchorOnlyRule`
 ///        rejects — a nested rule whose premise LB lies below the
 ///        anchor — is stored in `nestedStore`'s log (the anchor LB's,
 ///        read by every LB below it) instead of `store`'s. Null = no
 ///        split (every theorem goes to `store`).
+/// @return The installed spelling of every theorem, parallel to
+///         @p provedTheorems: the full-bind reconstruction of its
+///         compact's registry elements, the text a fired rule is cited
+///         by (empty for an empty list).
 /// @invariant The batch's level sets are empty (I-51); only
 ///            `statements` + `exprOriginMap` are stored (D-137 rule 3).
 ///            Compacts are compiled in list order regardless of the
 ///            split (the `implication<N>` numbering is observable).
 /// @see collectMailAncestors, incubatorAnchorLb, anchorOnlyRule,
 ///      MailLog::commit, mergeBatchIntoMailIn.
-void broadcastTheorems(const std::vector<std::string>& provedTheorems,
+std::vector<std::string> broadcastTheorems(const std::vector<std::string>& provedTheorems,
                                const std::string& originTag,
                                Memory& store,
                                Memory* nestedStore);
@@ -279,6 +274,7 @@ std::vector<Memory*>& permanentBodies;
 SimpleMapStore& simpleMapStore;
 StructuralCompiler& structuralCompiler;
 ProofHistory& proofHistory;
+TheoremStore& theoremStore;
 };
 }
 #include "../logical_block/proof_history.hpp"
@@ -381,14 +377,6 @@ inline void BlockMailProcessor::fillMailOut(Memory& memoryBlock) {
                             kMailStatementFlagUnconditionalOrdis, -1);
                         ordisShippedKeys.push_back(ie.originalId);
                     }
-                    // From premise (D-522): a
-                    // product of this block's forced disintegrations ships
-                    // marked, so every receiver lists it among its own
-                    // forced products.
-                    if (memoryBlock.lbMemory.forcedProducts.lookup(
-                            packStatementKey(ie.originalId, ie.validityId)) != 0)
-                        memoryBlock.setMailOutStatementFlag(origView, valView,
-                            kMailStatementFlagNone, -1, true);
                 }
 
                 // Origin copy — unconditional (ungated addOrigin to

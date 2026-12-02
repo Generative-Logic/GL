@@ -1,0 +1,7 @@
+(in[k,N])	main	disintegration	(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,k]))(implication43[N,+,i0,k,X]))(in[i0,N]))(in[k,N]))	main
+(&(&(&(&(implication41[X,N,+,i0])(implication42[X,N,+,k]))(implication43[N,+,i0,k,X]))(in[i0,N]))(in[k,N]))	main	expansion	(interval[N,+,i0,k,X])	main
+(interval[N,+,i0,k,X])	main	disintegration	!(>[X](interval[N,+,i0,k,X])!(fXY[P,X,N]))	main
+!(>[X](interval[N,+,i0,k,X])!(fXY[P,X,N]))	main	expansion	(sequence[N,+,i0,k,P])	main
+(sequence[N,+,i0,k,P])	main	disintegration	(&(&(&(sequence[N,+,i0,k,P])(primeseq[N,+,*,i1,i2,P]))(ordered[N,+,P]))(fold[N,s,+,*,P,i0,k,n]))	main
+(&(&(&(sequence[N,+,i0,k,P])(primeseq[N,+,*,i1,i2,P]))(ordered[N,+,P]))(fold[N,s,+,*,P,i0,k,n]))	main	expansion	(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])	main
+(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n])	main	task formulation

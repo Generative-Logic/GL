@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -129,11 +112,8 @@ namespace gl {
     /// non-minting `skeletonInterner().lookup` + frozen `edges` / `heads`, exactly
     /// like the `MailLog` pull.
     ///
-    /// **Two instances.** The main tree (`this->body`) and the CE-filter tree
-    /// (`ceBody`) can coexist, so each rides its OWN `SimpleMapStore`, cleared at
-    /// its own teardown (`destroyGrid` for the main store, the CE teardown in
-    /// `filterConjecturesWithCE` for the CE store). A site routes to the store of
-    /// the tree it operates on.
+    /// **One instance.** The proof tree (`this->body`) rides its own
+    /// `SimpleMapStore`, cleared at its teardown (`destroyGrid`).
     ///
     /// @invariant `linkChild` runs single-threaded; the parallel phase only reads
     ///            the interner / `edges` / `heads` (no insert, no mint) — race-free

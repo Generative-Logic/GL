@@ -1,28 +1,12 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "lb_deload.hpp"
+#include "deload_disk_budget.hpp"
 
 #include "deload_stats.hpp"
 
@@ -32,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <sstream>
 #include <type_traits>
 
 namespace gl {
@@ -159,6 +144,12 @@ namespace gl {
                         std::min<uint64_t>(total, begin + maxPayloadBytes);
                     const std::string name =
                         deloadFileName(ordinal, tailIndex, part, partCount);
+                    // Counted before the write: a file that would pass the SSD
+                    // deload limit stops the run before the disk fills.
+                    deloadDiskBudget().accountFileWrite(
+                        directory / name,
+                        static_cast<int64_t>(header.size() + (end - begin)),
+                        /*isData=*/true);
                     std::ofstream out(directory / name,
                                       std::ios::binary | std::ios::trunc);
                     assert(out && "deload file not writable");
@@ -870,6 +861,11 @@ namespace gl {
             // unused here (the ofstream cursor already advances in step). The
             // extent variant `dumpLbMemoryRawAt` shares the SAME core but adds
             // the slab base — the whole point of the refactor.
+            // Counted before the write: a file that would pass the SSD deload
+            // limit stops the run before the disk fills.
+            const int64_t imageBytes = rawImageBytesFor(lb, chain);
+            deloadDiskBudget().accountFileWrite(directory / rawFileName(ordinal),
+                                                imageBytes, /*isData=*/true);
             std::ofstream out(directory / rawFileName(ordinal),
                               std::ios::binary | std::ios::trunc);
             assert(out && "raw deload file not writable");
@@ -880,6 +876,8 @@ namespace gl {
                               static_cast<std::streamsize>(len));
                 });
             assert(out && "raw deload file write failed");
+            assert(static_cast<int64_t>(out.tellp()) == imageBytes
+                && "raw deload file size differs from its counted image size");
             deloadStats().recordRawDump(
                 payloadBytes,
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1013,6 +1011,7 @@ namespace gl {
             assert(!ec);
             fs::create_directories(directory, ec);
             assert(!ec);
+            deloadDiskBudget().resetAfterPurge();
         }
 
         /// @brief Write `registry.txt`: one
@@ -1026,18 +1025,24 @@ namespace gl {
             const std::map<int64_t, std::string>& ordinalToChain,
             const std::map<int64_t, SlabAllocation>& slabByOrdinal,
             const std::filesystem::path& directory) {
-            std::ofstream out(directory / "registry.txt",
-                              std::ios::trunc);
-            assert(out && "registry not writable");
+            std::ostringstream text;
             for (const auto& entry : ordinalToChain) {
                 const auto slabIt = slabByOrdinal.find(entry.first);
                 const int64_t offset = slabIt != slabByOrdinal.end()
                     ? slabIt->second.offset : -1;
                 const int64_t slabBytes = slabIt != slabByOrdinal.end()
                     ? slabIt->second.classBytes : 0;
-                out << entry.first << "\t" << offset << "\t" << slabBytes
-                    << "\t" << entry.second << "\n";
+                text << entry.first << "\t" << offset << "\t" << slabBytes
+                     << "\t" << entry.second << "\n";
             }
+            const std::string content = text.str();
+            deloadDiskBudget().accountFileWrite(
+                directory / "registry.txt", static_cast<int64_t>(content.size()),
+                /*isData=*/false);
+            std::ofstream out(directory / "registry.txt",
+                              std::ios::binary | std::ios::trunc);
+            assert(out && "registry not writable");
+            out.write(content.data(), static_cast<std::streamsize>(content.size()));
             assert(out && "registry write failed");
         }
 

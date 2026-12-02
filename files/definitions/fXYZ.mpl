@@ -1,3 +1,4 @@
+(fXYZ[f,X,Y,Z]) :=
 (&
 	(>[x,y,z]
 		(in3[x,y,z,f])

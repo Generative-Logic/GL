@@ -1,31 +1,18 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../logical_block/rejected_source_replay.hpp"
 #include <utility>
 namespace gl::tests {
 struct RejectedSourceReplayFixture {
+/// @brief The private probe record of one parked-source visit
+///        (`RejectedSourceReplay::ReplayVisit`), for direct calls of
+///        `queueParkedExistence`.
+using ReplayVisit = RejectedSourceReplay::ReplayVisit;
 static void emitIntegrationRevivalToInternalMailIn(RejectedSourceReplay& target,
  const std::string& primaryConstituentPre, const std::string& primaryConstituentPost,
  const std::vector<std::string>& siblingsPre, const std::vector<std::string>& siblingsPost,
@@ -50,5 +37,8 @@ template<class Owner, class... Args> static decltype(auto) releaseAncestorReject
 template<class Owner, class... Args> static decltype(auto) releaseAncestorRejectedIntegration2(Owner& target, Args&&... args) { return target.releaseAncestorRejectedIntegration2(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) releaseParkedProductIntoScope(Owner& target, Args&&... args) { return target.releaseParkedProductIntoScope(std::forward<Args>(args)...); }
 template<class Owner, class... Args> static decltype(auto) resetParkedOrStatementRegistries(Owner& target, Args&&... args) { return target.resetParkedOrStatementRegistries(std::forward<Args>(args)...); }
+/// @brief Keep equality introductions eager in @p target: the unit tests'
+///        eager reference world.
+static void keepEqualityIntroductionsEager(RejectedSourceReplay& target) { target.equalityIntroductionsEager = true; }
 };
 }

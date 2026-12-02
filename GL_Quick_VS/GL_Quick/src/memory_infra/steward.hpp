@@ -1,31 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
 #include "lb_deload.hpp"
 
+#include <functional>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -554,6 +538,7 @@ namespace gl {
     ///      wake source), D-159.
     class MemorySteward {
     public:
+
         /// @brief Construct a working-set steward with an explicit SSD policy.
         ///
         /// @details
@@ -836,8 +821,10 @@ namespace gl {
         /// `D-195`). Returns `true` when it freed one,
         /// `false` when nothing qualifies (no window open, or the working
         /// set alone fills the pool — the caller then reloads and a genuine
-        /// shortfall surfaces as the `static_pool_bytes` exhaustion assert,
-        /// never a silent wait). Content-invisible, so the choice's timing
+        /// shortfall surfaces as the "RAM exhausted" assert,
+        /// never a silent wait). A victim another thread claims between the
+        /// pick and this thread's claim is not "nothing qualifies": the pick
+        /// is repeated until it finds no candidate. Content-invisible, so the choice's timing
         /// never shifts proof output. The former biggest-first selector
         /// (`pickBiggestDeloadable`) is retired: Belady order keeps the
         /// eviction pressure on the LBs whose reload is furthest away, so the
@@ -950,20 +937,36 @@ namespace gl {
         ///        behind the open window's cursor.
         ///
         /// @details
-        /// Installed on the main pool by `Prover::prove`
-        /// (`GlobalMemoryManager::setPressureValve`) and run by any thread
-        /// whose next grant would leave fewer than `emergencyFloorBlocks()`
-        /// blocks free (D-422). One eviction through the
-        /// same two-tier Belady choice as the claim-time valve
-        /// (`evictOneForReload`), counted like it; the granting thread waits
-        /// for that dump, which throttles growth inside a claimed logic block
-        /// to the eviction rate. No open window or no eligible victim is a
-        /// defined no-op: the grant proceeds, and a genuinely full pool asserts
-        /// at the wall.
+        /// Installed on the shared RAM budget by `Prover::prove`
+        /// (`RamBudget::setPressureValve`) and run by any thread whose next
+        /// grant, from any of the six pools, would leave fewer free bytes
+        /// than `emergencyFloorBlocks()` main-pool blocks (D-422). One
+        /// eviction through the same two-tier Belady choice as the claim-time
+        /// valve (`evictOneForReload`), counted like it; the granting thread
+        /// waits for that dump, which throttles growth inside a claimed logic
+        /// block to the eviction rate. No open window or no eligible victim is
+        /// a defined end of relief: the grant proceeds if it fits, and a grant
+        /// that does not fit the RAM limit asserts as "RAM exhausted".
         ///
         /// @param directory The deload directory the eviction writes to.
+        /// @return `true` when a logic block was evicted, `false` when no
+        ///         victim qualified.
+        bool relieveGrantPressure(const std::string& directory);
+
+        /// @brief Run a callback between the valve's victim pick and its
+        ///        claim (test seam).
+        ///
+        /// @details
+        /// A unit test uses it to claim the picked victim as another worker
+        /// would, at the one moment a real race needs. Production never sets
+        /// it; an empty callback costs one test.
+        ///
+        /// @param hook Called with the picked victim before the claim; empty
+        ///             to remove it.
         /// @return Nothing.
-        void relieveGrantPressure(const std::string& directory);
+        void setAfterVictimPickForTest(std::function<void(Memory*)> hook) {
+            afterVictimPickForTest_ = std::move(hook);
+        }
 
         void setReserveBlocksForTest(int64_t reserve) {
             reserveBlocks_ = reserve;
@@ -1313,6 +1316,9 @@ namespace gl {
         // The eviction size floor; production = kMinEvictBlocks, overridable by
         // a unit test (setMinEvictBlocksForTest).
         int64_t minEvictBlocks_ = steward::kMinEvictBlocks;
+        // Test seam between the valve's pick and its claim
+        // (setAfterVictimPickForTest); empty in production.
+        std::function<void(Memory*)> afterVictimPickForTest_;
         // The two fixed-capacity I/O task rings (heap-free after construction;
         // guarded by mutex_). HIGH = prefetch loads; LOW = evictions +
         // reshuffles.

@@ -1,0 +1,8 @@
+(power[N,i0,s,+,*,i1,i0,m,i0])	main	vacuous truth	(=[i0,i0_copy])	main	!(=[i0,i0_copy])	main	(=[m,i0])	main
+!(=[i0,i0_copy])	main	symmetry of inequality	!(=[i0_copy,i0])	main
+!(=[i0_copy,i0])	main	equality1	!(=[i0,m])	main	(=[i0,i0_copy])	main	(=[m,i0])	main
+(=[i0,i0_copy])	main	variable copy
+!(=[i0,m])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃](preorder[N,+,i1,m̃])!(=[i0,m̃])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(preorder[N,+,i1,m])	main
+(=[m,i0])	main	recursion
+(preorder[N,+,i1,m])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

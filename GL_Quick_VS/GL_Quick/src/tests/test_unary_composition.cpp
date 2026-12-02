@@ -1,26 +1,11 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../memory.hpp"
+#include <algorithm>
 #include <cstddef>
 #include <utility>
 #include "test_harness.hpp"
@@ -29,6 +14,7 @@
 
 #include "../memory_infra/unary_composition.hpp"
 #include "../prover.hpp"
+#include "../inference/join_firing.hpp"
 #include <string>
 
 namespace {
@@ -56,7 +42,7 @@ namespace {
         int chainCount=0,remainingCount=0;
         engine.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(proof),arena,chain,chainCount,installedHead,remaining,remainingCount);
         engine.hashRuleInstaller.addToHashMemory(chain,chainCount,installedHead,remaining,remainingCount,engine.body,
-            ((engine.body).overallHashMemory),levels.data(),static_cast<int32_t>(levels.size()),
+            gl::JoinRuleStore::kPoolAll,levels.data(),static_cast<int32_t>(levels.size()),
             gl::StrSpan(proof),engine.parameters.maxIterationNumberVariable,
             engine.parameters.standardMaxSecondaryNumber,false,engine.parameters.minNumOperatorsKey,
             gl::StrSpan("implication",11),true,gl::StrSpan(proof),gl::StrSpan(scope));
@@ -156,12 +142,12 @@ TEST(unary_composition, multipremise_producer_requires_demand_in_all_arrival_ord
             if(step==0)installChain(engine,premises,"(in2[2,1,u_11])");
             if(step==1)installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])");
             if(step==2){addIntegrationDemand(engine);demanded=true;}
-            engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+            engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
             if(!demanded)ASSERT_FALSE(containsUnary(engine,expected,"(in2[2,1,u_13])"));
         }
         ASSERT_TRUE(containsUnary(engine,expected,"(in2[2,1,u_13])"));
         const int count=((engine.body).lbMemory).unaryComposition.rules.count();
-        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
         ASSERT_EQ(((engine.body).lbMemory).unaryComposition.rules.count(),count);
         for(int i=0;i<((engine.body).lbMemory).unaryComposition.ruleInfo.size();++i) {
             const auto rule=((engine.body).lbMemory).unaryComposition.ruleInfo[i];
@@ -175,7 +161,7 @@ TEST(unary_composition, multipremise_consumer_and_sibling_sources_do_not_join) {
     addIntegrationDemand(engine);
     installUnary(engine,"(in2[1,2,u_10])","(in2[1,2,u_11])");
     installChain(engine,{"(in2[1,2,u_11])","(=[1,u_12])"},"(in2[1,2,u_13])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_FALSE(containsUnary(engine,"(in2[1,2,u_10])","(in2[1,2,u_13])"));
     auto& names=((engine.body).nameMap);
     const auto main=names.encode("main");
@@ -183,7 +169,7 @@ TEST(unary_composition, multipremise_consumer_and_sibling_sources_do_not_join) {
     const std::string right=names.decode(names.encodePush(main,"right"));
     installChain(engine,{"(=[1,u_12])","(=[2,u_10])"},"(in2[2,1,u_15])",left);
     installUnary(engine,"(in2[1,2,u_15])","(in2[1,2,u_13])",right);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_FALSE(containsUnary(engine,"(=[1,u_12])\n(=[2,u_10])","(in2[2,1,u_13])",right));
 }
 
@@ -260,14 +246,14 @@ TEST(unary_composition, demanded_closure_stops_cycles) {
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])");
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])");
     installUnary(engine,"(in2[1,2,u_13])","(in2[1,2,u_11])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])"));
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_13])","(in2[1,2,u_12])"));
     const auto& store=((engine.body).lbMemory).unaryComposition;
     ASSERT_EQ(store.rules.count(),6);
     ASSERT_TRUE(store.pending.empty());
     ASSERT_EQ(((((engine.body).overallHashMemory)).admissionMapIntegration).count(),3);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_EQ(store.rules.count(),6);
 }
 
@@ -279,23 +265,23 @@ TEST(unary_composition, matching_demand_is_required_in_either_arrival_order) {
             reverse?"(in2[1,2,u_13])":"(in2[1,2,u_12])");
         installUnary(engine,reverse?"(in2[1,2,u_11])":"(in2[1,2,u_12])",
             reverse?"(in2[1,2,u_12])":"(in2[1,2,u_13])");
-        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
         if(!demandFirst){
             ASSERT_EQ(((engine.body).lbMemory).unaryComposition.rules.count(),2);
             ASSERT_EQ(((engine.body).lbMemory).unaryComposition.generated.count(),0);
             addIntegrationDemand(engine,"99");
-            engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+            engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
             ASSERT_FALSE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])"));
             addIntegrationDemand(engine);
             engine.unaryMemory.wakeUnaryCompositionDemands(engine.body);
             ASSERT_TRUE(!((engine.body).lbMemory).unaryComposition.pending.empty());
-            engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+            engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
         }
         ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])"));
         const int count=((engine.body).lbMemory).unaryComposition.rules.count();
         engine.unaryMemory.wakeUnaryCompositionDemands(engine.body);
         ASSERT_TRUE(((engine.body).lbMemory).unaryComposition.pending.empty());
-        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
         ASSERT_EQ(((engine.body).lbMemory).unaryComposition.rules.count(),count);
     }
 }
@@ -349,10 +335,10 @@ TEST(unary_composition, demand_scope_must_be_comparable_to_the_composed_scope) {
     addIntegrationDemand(engine,"13",left);
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])",right);
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_FALSE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])",right));
     addIntegrationDemand(engine,"13",right);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])",right));
 }
 
@@ -360,15 +346,15 @@ TEST(unary_composition, removed_and_reintroduced_demand_wakes_new_producers) {
     gl::tests::ProverFixture engine(std::string("Peano"));
     addIntegrationDemand(engine);
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ((((engine.body).overallHashMemory)).admissionMapIntegration).resetToFresh();
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(((engine.body).lbMemory).unaryComposition.observedDemands.empty());
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_FALSE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])"));
     addIntegrationDemand(engine);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])"));
 }
 
@@ -378,10 +364,10 @@ TEST(unary_composition, either_rule_arrival_order_produces_the_composition) {
         addIntegrationDemand(engine);
         installUnary(engine,reverse ? "(in2[1,2,u_12])":"(in2[1,2,u_11])",
             reverse ? "(in2[1,2,u_13])":"(in2[1,2,u_12])");
-        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
         installUnary(engine,reverse ? "(in2[1,2,u_11])":"(in2[1,2,u_12])",
             reverse ? "(in2[1,2,u_12])":"(in2[1,2,u_13])");
-        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
         ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])"));
     }
 }
@@ -392,17 +378,26 @@ TEST(unary_composition, closure_flushes_all_generated_rules_before_readers_resum
     for(int i=0;i<20;++i)
         installUnary(engine,"(in2[1,2,u_"+std::to_string(11+i)+"])",
             "(in2[1,2,u_"+std::to_string(12+i)+"])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_EQ(((engine.body).ruleStagingArmDepth),0);
     ASSERT_TRUE(gl::ruleStagings().slotIsEmpty(gl::HashRuleIndex::currentGenSlot()));
     for(int i=0;i<20;++i)
         ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_"+std::to_string(11+i)+"])",
             "(in2[1,2,u_"+std::to_string(31)+"])") );
     ASSERT_EQ(((((engine.body).overallHashMemory)).originals).count(),39);
-    ASSERT_EQ(((((engine.body).localHashMemory)).originals).count(),19);
-    ASSERT_EQ(((((engine.body).localHashMemoryDelta)).originals).count(),19);
+    // The generated rules alone enter the local and the new local pool.
+    const auto poolOwnerCount=[&engine](int32_t pool) {
+        const gl::JoinRuleStore& store=((engine.body).joinRules);
+        std::vector<int64_t> owners;
+        for(int32_t i=0;i<store.rules.size();++i)
+            if(store.inPool(store.rules[i],pool)) owners.push_back(store.rules[i].owner);
+        std::sort(owners.begin(),owners.end());
+        return static_cast<int32_t>(std::unique(owners.begin(),owners.end())-owners.begin());
+    };
+    ASSERT_EQ(poolOwnerCount(gl::JoinRuleStore::kPoolLocal),19);
+    ASSERT_EQ(poolOwnerCount(gl::JoinRuleStore::kPoolNewLocal),19);
     ASSERT_TRUE(((engine.body).lbMemory).unaryComposition.pending.empty());
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_EQ(((((engine.body).overallHashMemory)).originals).count(),39);
     ASSERT_EQ(((engine.body).ruleStagingArmDepth),0);
     ASSERT_TRUE(gl::ruleStagings().slotIsEmpty(gl::HashRuleIndex::currentGenSlot()));
@@ -420,7 +415,7 @@ TEST(unary_composition, joins_use_deepest_comparable_scope) {
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])","main",{1});
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])",leftName,{2});
     installUnary(engine,"(in2[1,2,u_13])","(in2[1,2,u_14])",rightName,{3});
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])",leftName));
     ASSERT_FALSE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])","main"));
     ASSERT_FALSE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_14])",rightName));
@@ -437,15 +432,14 @@ TEST(unary_composition, removal_rebuilds_from_roots_without_cyclic_support) {
     const std::string first=installChain(engine,premises,"(in2[1,2,u_12])");
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])");
     installUnary(engine,"(in2[1,2,u_13])","(in2[1,2,u_11])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     gl::LbArena arena(&gl::staticMemory());
     gl::DirtyState dirty=gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&arena,&dirty);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropped(&arena,&dirty);
-    engine.hashRuleInstaller.removeRuleFromHashMemory(engine.body,((engine.body).overallHashMemory),
-        gl::StrSpan(first),gl::StrSpan("main",4),visited,dropped);
-    engine.hashRuleInstaller.finishRuleRemovals(((engine.body).overallHashMemory),dropped,arena);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.hashRuleInstaller.removeRuleFromHashMemory(engine.body,gl::JoinRuleStore::kPoolAll,
+        gl::StrSpan(first),gl::StrSpan("main",4),visited);
+    engine.hashRuleInstaller.finishRuleRemovals(engine.body,arena);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_FALSE(containsUnary(engine,expected,"(in2[1,2,u_13])"));
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_11])"));
     }
@@ -467,7 +461,7 @@ TEST(unary_composition, admission_transfer_preserves_instruction_and_both_arriva
         if(demandFirst)((((memory).overallHashMemory)).admissionMapIntegration).assignRun(key,{entry});
         engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(memory);
         installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])");
-        engine.unaryIntegrationProcessor.drainUnaryComposition(memory);
+        engine.unaryIntegrationProcessor.drainUnaryComposition(memory, memory.sameIterationInternalMail);
         engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(memory);
         if(!demandFirst)((((memory).overallHashMemory)).admissionMapIntegration).assignRun(key,{entry});
         engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(memory);
@@ -503,7 +497,7 @@ TEST(unary_composition, admission_transfer_walk_skips_only_unchanged_key_sets) {
             && key!=0 && ((((memory).overallHashMemory)).admissionMap).lookup(key)!=0;
     };
     const std::string first=installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(memory);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(memory, memory.sameIterationInternalMail);
     engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(memory);
     ASSERT_EQ(store.admissionTransfers.count(),0);
     // A demand arriving after a walk is transferred by the next call.
@@ -523,13 +517,13 @@ TEST(unary_composition, admission_transfer_walk_skips_only_unchanged_key_sets) {
     ASSERT_EQ(store.transferRuleEpoch,store.rules.insertEpoch());
     // A rule arriving after a walk meets the standing demand.
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(memory);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(memory, memory.sameIterationInternalMail);
     ASSERT_FALSE(transferred("(in2[14,marker,12])"));
     engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(memory);
     ASSERT_TRUE(transferred("(in2[14,marker,12])"));
     // A closure rebuild clears the receipts; the next call walks again.
     engine.unaryMemory.forgetUnaryImplication(memory,gl::StrSpan(first),gl::StrSpan("main"));
-    engine.unaryIntegrationProcessor.drainUnaryComposition(memory);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(memory, memory.sameIterationInternalMail);
     ASSERT_EQ(store.admissionTransfers.count(),0);
     engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(memory);
     ASSERT_TRUE(store.admissionTransfers.count()>0);
@@ -540,10 +534,10 @@ TEST(unary_composition, independent_support_survives_generated_owner_rebuild) {
     addIntegrationDemand(engine);
     const std::string first=installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])");
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])");
     engine.unaryMemory.forgetUnaryImplication(engine.body,gl::StrSpan(first),gl::StrSpan("main"));
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])"));
     ASSERT_TRUE(((((engine.body).overallHashMemory)).originals).count()>0);
 }
@@ -554,7 +548,7 @@ TEST(unary_composition, supporting_level_variants_remain_distinct) {
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])","main",{3});
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])","main",{5});
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])","main",{7});
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     std::set<std::vector<int32_t>> supports;
     const auto& store=((engine.body).lbMemory).unaryComposition;
     for(int i=0;i<store.ruleInfo.size();++i) {
@@ -577,10 +571,10 @@ TEST(unary_composition, scope_cleanup_retires_only_scoped_support) {
     const std::string scope=names.decode(child);
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])");
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])",scope);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])",scope));
     engine.body.wipeSubtree(child);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_FALSE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])",scope));
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])"));
 }
@@ -614,17 +608,16 @@ TEST(unary_composition, admission_payload_keeps_numeric_placeholder_and_fixed_ar
         gl::StrSpan("it_0_lev_0_1"),gl::StrSpan("(in2[repl_lev_4_4,marker,11])"),gl::StrSpan("main")));
 }
 
-TEST(unary_composition, shared_premise_composition_keeps_request_keys) {
+// Composing two unary rules that share a premise records the composed rule in
+// the unary memory and adds no statement.
+TEST(unary_composition, shared_premise_composition_adds_no_statement) {
     gl::tests::ProverFixture engine(std::string("Peano"));
     addIntegrationDemand(engine);
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])");
     installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])");
-    auto& hash=((engine.body).overallHashMemory);
-    const int before=((hash).normalizedEncodedKeys).count();
     const int statements=((engine.body).intEncodedStatements).size();
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_13])"));
-    ASSERT_EQ(((hash).normalizedEncodedKeys).count(),before);
     ASSERT_EQ(((engine.body).intEncodedStatements).size(),statements);
 }
 
@@ -660,7 +653,7 @@ TEST(unary_composition, composed_rule_history_ships_without_a_statement_delta) {
     const auto first=installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])");
     const auto second=installUnary(engine,"(in2[1,2,u_12])","(in2[1,2,u_13])");
     const int before=((engine.body).intLocalEncodedStatementsDelta).size();
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_EQ(((engine.body).intLocalEncodedStatementsDelta).size(),before);
     const auto rows=gl::decodeMailOutOrigins(((engine.body).mailOut),((engine.body).mailOutInterner));
     bool found=false;
@@ -685,17 +678,16 @@ TEST(unary_composition, canonical_source_reinstallation_retires_old_derived_rule
     addIntegrationDemand(engine,"c");
     const auto original=installUnary(engine,"(in2[1,2,u_z])","(in2[1,2,u_b])");
     installUnary(engine,"(in2[1,2,u_b])","(in2[1,2,u_c])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_z])","(in2[1,2,u_c])"));
     gl::LbArena arena(&gl::staticMemory());
     gl::DirtyState dirty=gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&arena,&dirty);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropped(&arena,&dirty);
-    engine.hashRuleInstaller.removeRuleFromHashMemory(engine.body,((engine.body).overallHashMemory),
-        gl::StrSpan(original),gl::StrSpan("main"),visited,dropped);
-    engine.hashRuleInstaller.finishRuleRemovals(((engine.body).overallHashMemory),dropped,arena);
+    engine.hashRuleInstaller.removeRuleFromHashMemory(engine.body,gl::JoinRuleStore::kPoolAll,
+        gl::StrSpan(original),gl::StrSpan("main"),visited);
+    engine.hashRuleInstaller.finishRuleRemovals(engine.body,arena);
     installUnary(engine,"(in2[1,2,u_a])","(in2[1,2,u_b])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_FALSE(containsUnary(engine,"(in2[1,2,u_z])","(in2[1,2,u_c])"));
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_a])","(in2[1,2,u_c])"));
 }
@@ -753,6 +745,28 @@ TEST(unary_composition, demand_gates_equality_copy_and_preserves_instruction) {
         ASSERT_EQ(before.size(),after.size());
         ASSERT_TRUE(gl::Codec<gl::IntegrationEntry>::serialize(before[0])==gl::Codec<gl::IntegrationEntry>::serialize(after[0]));
     }
+}
+
+// In a join batch the demand that requests the alias above requests
+// nothing, and the instruction stays as it was: the join binds two variables
+// to one name (D-863).
+TEST(unary_composition, in_a_join_batch_a_demand_requests_no_equality_copy) {
+    gl::tests::ProverFixture engine(std::string("Peano"));
+    engine.parameters.ban_disintegration=false;
+    engine.parameters.trackHistory=true;
+    engine.parameters.inference_engine=gl::InferenceEngine::join;
+    auto& memory=engine.body;
+    const int64_t key=addIntegrationDemand(engine);
+    installChain(engine,{"(=[1,u_12])","(=[2,u_10])"},"(in2[2,1,u_13])");
+    const auto before=((((memory).overallHashMemory)).admissionMapIntegration).recordsAt(
+        ((((memory).overallHashMemory)).admissionMapIntegration).lookup(key));
+    engine.unaryIntegrationProcessor.transferUnaryIntegrationDemands(memory);
+    ASSERT_TRUE(((memory).sameIterationInternalMail).statements_.empty());
+    ASSERT_EQ(((memory).nameMap).lookup(std::string("(=[12,12_copy])")),0);
+    const auto after=((((memory).overallHashMemory)).admissionMapIntegration).recordsAt(
+        ((((memory).overallHashMemory)).admissionMapIntegration).lookup(key));
+    ASSERT_EQ(before.size(),after.size());
+    ASSERT_TRUE(gl::Codec<gl::IntegrationEntry>::serialize(before[0])==gl::Codec<gl::IntegrationEntry>::serialize(after[0]));
 }
 
 TEST(unary_composition, copy_requires_positive_marker_equality_and_exact_head_demand) {
@@ -817,8 +831,9 @@ TEST(unary_composition, copied_value_fires_only_with_the_other_endpoint_premise)
         gl::SealedPageSet pages;
         pages.bind(&gl::staticMemory());
         std::atomic<int64_t> doomLine{gl::kNoDoomLine};
-        gl::BurstSink sink{&engine.ruleEvaluator,&memory,0u,&pages,&doomLine,0,gl::SealedRecordCursor<gl::FiringRecord>(pages)};
-        engine.requestGenerator.generateEncodedRequestsStatic(memory,((memory).overallHashMemory),nullptr,0,gl::SplitStumpRef{},0u,sink);
+        gl::JoinFiring join(engine.parameters,engine.ruleEvaluator,engine.canonicalizer,engine.requestGenerator);
+        join.fireBlock(memory,0u,pages,doomLine);
+        gl::genScratchArenas().forSlot(0).releaseAll();
         pages.seal();
         bool fired=false;
         pages.forEachRecord<gl::FiringRecord>([&](const gl::FiringRecord& record) {
@@ -878,12 +893,12 @@ TEST(unary_composition, goal_enables_composition_and_cnfe_copy_in_either_order) 
         if(goalFirst)depositGoal(engine,"(in2[14,9,13])");
         installChain(engine,{"(=[1,u_12])","(=[2,u_9])"},"(in2[1,2,u_10])");
         installUnary(engine,"(in2[1,2,u_10])","(in2[u_14,2,u_13])");
-        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
         if(!goalFirst) {
             ASSERT_FALSE(containsUnary(engine,"(=[1,u_12])\n(=[2,u_9])","(in2[u_14,2,u_13])"));
             ASSERT_FALSE(knownMain(engine,"(=[9,9_copy])") || knownMain(engine,"(=[9_copy,9])"));
             depositGoal(engine,"(in2[14,9,13])");
-            engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+            engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
         }
         ASSERT_TRUE(containsUnary(engine,"(=[1,u_12])\n(=[2,u_9])","(in2[u_14,2,u_13])"));
         ASSERT_TRUE(knownMain(engine,"(=[9,9_copy])") || knownMain(engine,"(=[9_copy,9])"));
@@ -907,7 +922,7 @@ TEST(unary_composition, closed_goal_stops_goal_composition) {
     ((engine.body).intToBeProved).eraseSet(goal);
     ASSERT_FALSE(engine.unaryMemory.unaryCompositionGoalOpen(engine.body,1,gl::NameMap::MAIN_ID));
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_FALSE(containsUnary(engine,"(in2[1,2,u_11])","(in2[u_14,2,u_13])"));
     const auto scoped=registerGoal(engine,"(in2[14,9,13])",leftName);
     ASSERT_TRUE(engine.unaryMemory.indexUnaryCompositionGoal(engine.body,1,scoped));
@@ -918,7 +933,7 @@ TEST(unary_composition, closed_goal_stops_goal_composition) {
 TEST(unary_composition, returning_goal_wakes_its_consumers_again) {
     gl::tests::ProverFixture engine(std::string("Peano"));
     installUnary(engine,"(in2[1,2,u_12])","(in2[u_14,2,u_13])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     auto& store=((engine.body).lbMemory).unaryComposition;
     ASSERT_EQ(store.consumerGoals.lookup(1),0);
     const auto goal=registerGoal(engine,"(in2[14,9,13])");
@@ -927,18 +942,109 @@ TEST(unary_composition, returning_goal_wakes_its_consumers_again) {
     ASSERT_EQ(store.pending[0],1);
     ASSERT_EQ(store.observedGoals.count(),1);
     ASSERT_TRUE(store.consumerGoals.lookup(1)!=0);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     engine.unaryMemory.wakeUnaryCompositionGoals(engine.body);
     ASSERT_TRUE(store.pending.empty());
     ((engine.body).intToBeProved).eraseSet(goal);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(store.observedGoals.empty());
     registerGoal(engine,"(in2[14,9,13])");
     engine.unaryMemory.wakeUnaryCompositionGoals(engine.body);
     ASSERT_EQ(store.pending.size(),1);
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     registerGoal(engine,"(in2[14,7,13])");
     installUnary(engine,"(in2[1,2,u_11])","(in2[1,2,u_12])");
-    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body);
+    engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body, engine.body.sameIterationInternalMail);
     ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_11])","(in2[u_14,2,u_13])"));
+}
+
+namespace {
+    // Opens an implication subproof below @p parent the way the integration
+    // preparation does: prepared key at the parent, pushed scope.
+    gl::NameId openSubproof(gl::tests::ProverFixture& engine, const std::string& payload,
+        const std::string& parent="main") {
+        auto& memory=engine.body;
+        memory.integrationPrepared.mint(gl::mintTemplateKey(memory.templateInterner,memory.nameMap,payload,parent));
+        return memory.nameMap.encodePush(memory.nameMap.encode(parent),payload);
+    }
+
+    // What the processing call's internal output mail holds for one compact:
+    // whether it carries the statement and its compilation rows' citations.
+    struct PublishedCompact { bool statement=false; std::vector<std::string> rows; };
+
+    PublishedCompact publishedCompact(gl::tests::ProverFixture& engine, const std::string& compact,
+        const std::string& scope="main") {
+        auto& memory=engine.body;
+        const gl::Mail mail=gl::makeHeapMail(memory.sameIterationInternalMail,memory.nameMap,memory.originInterner);
+        PublishedCompact result;
+        for(const auto& entry:mail.statements)
+            result.statement=result.statement||(entry.first.original==compact&&entry.first.validityName==scope);
+        for(const auto& entry:mail.exprOriginMap) {
+            if(entry.first.original!=compact||entry.first.validityName!=scope)continue;
+            for(const auto& row:entry.second) {
+                std::string text=row.first;
+                for(const auto& dependency:row.second)text+="|"+dependency.original+"@"+dependency.validityName;
+                result.rows.push_back(text);
+            }
+        }
+        return result;
+    }
+
+    // Composes (in2[1,2,u_13]) -> (in[2,u_1]), the rule form of the compact
+    // (implication1[13,1]) (Peano: in2[1,2,u_1] -> in[2,u_2]), at @p scope;
+    // the open goal (in[7,1]) at main admits the composition.
+    void composeImplicationOne(gl::tests::ProverFixture& engine, const std::string& scope="main") {
+        registerGoal(engine,"(in[7,1])");
+        installUnary(engine,"(in2[1,2,u_14])","(in[2,u_1])",scope);
+        installUnary(engine,"(in2[1,2,u_13])","(in2[1,2,u_14])",scope);
+        engine.unaryIntegrationProcessor.drainUnaryComposition(engine.body,engine.body.sameIterationInternalMail);
+        ASSERT_TRUE(containsUnary(engine,"(in2[1,2,u_13])","(in[2,u_1])",scope));
+    }
+}
+
+// publishSubproofCompact — the composed implication is the rule form of an open
+// implication subproof's compact, bare or goal-driven: the compact is published
+// at the composition's scope with one compilation row citing the composition.
+TEST(unary_composition, composed_implication_publishes_open_subproof_compact) {
+    for(const std::string payload:{"(in[7,1])_subproof_(implication1[13,1])","(implication1[13,1])"}) {
+        gl::tests::ProverFixture engine(std::string("Peano"));
+        openSubproof(engine,payload);
+        composeImplicationOne(engine);
+        const PublishedCompact published=publishedCompact(engine,"(implication1[13,1])");
+        ASSERT_TRUE(published.statement);
+        ASSERT_EQ(published.rows.size(),static_cast<std::size_t>(1));
+        ASSERT_EQ(published.rows[0],std::string("compilation|(>[1,2](in2[1,2,u_13])(in[2,u_1]))@main"));
+        bool recorded=false;
+        for(const auto& [expression,origins]:gl::decodeOriginMapSorted(engine.body.exprOriginMap,engine.body.originInterner))
+            for(const auto& row:origins)
+                recorded=recorded||(expression.first=="(implication1[13,1])"&&expression.second=="main"
+                    &&row.first=="compilation"&&row.second.size()==1
+                    &&row.second[0].original=="(>[1,2](in2[1,2,u_13])(in[2,u_1]))");
+        ASSERT_TRUE(recorded);
+    }
+}
+
+// publishSubproofCompact — nothing is published without an open subproof of
+// that compact: no subproof, another implication's subproof, a prepared
+// template without a scope, a subproof queued for the wipe, or a subproof
+// whose parent lies above the composition's scope.
+TEST(unary_composition, composed_implication_without_open_subproof_publishes_nothing) {
+    for(int variant=0;variant<5;++variant) {
+        gl::tests::ProverFixture engine(std::string("Peano"));
+        auto& memory=engine.body;
+        std::string scope="main";
+        if(variant==1)openSubproof(engine,"(in[7,1])_subproof_(implication0[13,1])");
+        if(variant==2)memory.integrationPrepared.mint(gl::mintTemplateKey(memory.templateInterner,memory.nameMap,
+            std::string("(implication1[13,1])"),std::string("main")));
+        if(variant==3)memory.pendingWipeScopes.mint(openSubproof(engine,"(implication1[13,1])"));
+        if(variant==4) {
+            openSubproof(engine,"(implication1[13,1])");
+            scope=memory.nameMap.decode(memory.nameMap.encodePush(gl::NameMap::MAIN_ID,"left"));
+        }
+        composeImplicationOne(engine,scope);
+        const PublishedCompact published=publishedCompact(engine,"(implication1[13,1])",scope);
+        ASSERT_FALSE(published.statement);
+        ASSERT_TRUE(published.rows.empty());
+        ASSERT_FALSE(publishedCompact(engine,"(implication1[13,1])").statement);
+    }
 }

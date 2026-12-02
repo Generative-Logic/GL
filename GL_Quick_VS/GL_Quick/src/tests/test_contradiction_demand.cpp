@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 // Unit tests for the contradiction-scope demand
 // (D-560): the derived fact index, the fact keys,
 // the candidate verdict with its park and revival, the arrival staging, the
@@ -51,13 +34,13 @@ struct ContradictionDemandFixture {
         return ContradictionDemand::negatedInput(fact, strings);
     }
     static void fileFact(ContradictionDemand& d, Memory& mb, int64_t fact) { d.fileFact(mb, fact); }
-    static void matchFact(ContradictionDemand& d, Memory& mb, NameId scope, int64_t fact,
+    static bool matchFact(ContradictionDemand& d, Memory& mb, NameId scope, int64_t fact,
                           int32_t first, int32_t last) {
-        d.matchFact(mb, scope, fact, first, last);
+        return d.matchFact(mb, scope, fact, first, last, 1, 0);
     }
-    static void decideCandidate(ContradictionDemand& d, Memory& mb, NameId scope, int32_t chain,
+    static bool decideCandidate(ContradictionDemand& d, Memory& mb, NameId scope, int32_t chain,
                                 StrSpan input) {
-        d.decideCandidate(mb, scope, chain, input);
+        return d.decideCandidate(mb, mb, scope, chain, input);
     }
 };
 }
@@ -86,7 +69,7 @@ namespace {
             chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
         const int lv[1] = { 0 };
         ea.hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-            ea.body, ea.body.overallHashMemory, lv, 1, gl::StrSpan(impl),
+            ea.body, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl),
             ea.parameters.maxIterationNumberVariable,
             ea.parameters.standardMaxSecondaryNumber, false,
             ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -331,6 +314,28 @@ TEST(contradiction_demand, negated_compound_contradiction_registers_its_scope) {
     ASSERT_EQ(m.lbMemory.contradictionScopes.count(), 1);
 }
 
+// A compressor node proves its head directly (D-695):
+// in compressor mode a negated compound goal opens no reductio scope and an
+// atomic goal registers no integration task. Outside it the same negated
+// compound goal opens its reductio.
+TEST(contradiction_demand, compressor_mode_prepares_no_reductio_and_no_integration) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory& m = ea.body;
+    const std::string unchangeable = "N";
+    const gl::StrSpan run[1] = { gl::StrSpan(unchangeable) };
+    const int32_t names = m.nameMap.stackSize();
+    ea.parameters.compressor_mode = true;
+    ea.integrationProcessor.prepareIntegration(sp("!(and0[1,2,3,4,5,6,7,8])"), run, 1, m, sp("main"), gl::StrSpan());
+    ea.integrationProcessor.prepareIntegration(sp("(in[b,N])"), run, 1, m, sp("main"), gl::StrSpan());
+    ASSERT_EQ(m.lbMemory.contradictionScopes.count(), 0);
+    ASSERT_EQ(m.integrationPreparedMarker.count(), 0);
+    ASSERT_EQ(m.integrationStartIntMap.count(), 0);
+    ASSERT_EQ(m.nameMap.stackSize(), names);
+    ea.parameters.compressor_mode = false;
+    ea.integrationProcessor.prepareIntegration(sp("!(and0[1,2,3,4,5,6,7,8])"), run, 1, m, sp("main"), gl::StrSpan());
+    ASSERT_EQ(m.lbMemory.contradictionScopes.count(), 1);
+}
+
 // A scope takes part while it and its ancestors are not filtered for wiping;
 // the wipe takes it out of the registry, and its parks with it.
 TEST(contradiction_demand, scope_close_drops_the_scope_and_its_parks) {
@@ -364,7 +369,8 @@ TEST(contradiction_demand, negated_input_flips_the_sign_and_prefixes) {
 
 // fileFact files a known fact under its keys once; matchFact and
 // decideCandidate leave a chain without a demandable premise and a chain with
-// an unbound premise alone, and park a determined candidate.
+// an unbound premise alone (no candidate: false), and park a determined
+// candidate (true).
 TEST(contradiction_demand, file_match_and_decide) {
     gl::tests::ProverFixture ea("Peano");
     registerTestAnd(ea);
@@ -381,18 +387,67 @@ TEST(contradiction_demand, file_match_and_decide) {
     install(ea, "(>[1,2](and9101[1,2,u_3])!(in[1,u_1]))");         // premise left unbound
     install(ea, "(>[1](and9101[1,u_5,u_6])!(in[1,u_1]))");         // determined
     ea.integrationProcessor.ensureOriginalsHeadIndexBuilt(m);
-    Fixture::matchFact(ea.contradictionDemand, m, s, fact, 1, 2);
+    ASSERT_FALSE(Fixture::matchFact(ea.contradictionDemand, m, s, fact, 1, 2));
     ASSERT_TRUE(m.overallHashMemory.rejectedMapSubproof.empty());
-    Fixture::matchFact(ea.contradictionDemand, m, s, fact, 1, 3);
+    ASSERT_TRUE(Fixture::matchFact(ea.contradictionDemand, m, s, fact, 1, 3));
     ASSERT_EQ(parksUnder(m, "(in2[9,5,6])", s).size(), static_cast<std::size_t>(1));
 
     gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
     gl::ScratchScope frame(strings);
+    const gl::StrSpan input = Fixture::negatedInput(sp("(in[9,1])"), strings);
+    ASSERT_FALSE(Fixture::decideCandidate(ea.contradictionDemand, m, s, 1, input));
+    ASSERT_FALSE(Fixture::decideCandidate(ea.contradictionDemand, m, s, 2, input));
     makeKnown(m, "(in2[9,5,6])", s);
-    Fixture::decideCandidate(ea.contradictionDemand, m, s, 3, Fixture::negatedInput(sp("(in[9,1])"), strings));
+    ASSERT_TRUE(Fixture::decideCandidate(ea.contradictionDemand, m, s, 3, input));
     const auto staged = stagedDemands(m);
     ASSERT_EQ(staged.size(), static_cast<std::size_t>(1));
     ASSERT_EQ(staged[0].first, std::string("(and9101[9,5,6])"));
+}
+
+// A fact two new scopes see is decided for each of them, and so is an
+// arrival two served scopes see: the drain leaves a fact after its first scope
+// only when it has no candidate.
+TEST(contradiction_demand, drain_decides_a_shared_fact_for_every_scope) {
+    gl::tests::ProverFixture ea("Peano");
+    registerTestAnd(ea);
+    gl::Memory& m = ea.body;
+    install(ea, "(>[1](in3[1,u_7,u_8,u_4])!(in[1,u_1]))");          // no demandable premise
+    install(ea, "(>[1](and9101[1,u_5,u_6])!(in[1,u_1]))");         // determined
+    makeKnown(m, "(in[9,1])", gl::NameMap::MAIN_ID);
+    const gl::NameId s1 = openScope(ea, "contradiction_!(in[q,q])");
+    const gl::NameId s2 = openScope(ea, "contradiction_!(in[r,r])");
+    ea.contradictionDemand.drainContradictionDemands(m);
+    ASSERT_EQ(*m.lbMemory.contradictionScopes.find(static_cast<int64_t>(s1)), 1);
+    ASSERT_EQ(*m.lbMemory.contradictionScopes.find(static_cast<int64_t>(s2)), 1);
+    ASSERT_EQ(parksUnder(m, "(in2[9,5,6])", s1).size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(parksUnder(m, "(in2[9,5,6])", s2).size(), static_cast<std::size_t>(1));
+
+    publishKnown(m, "(in[7,1])", gl::NameMap::MAIN_ID);
+    ea.contradictionDemand.drainContradictionDemands(m);
+    ASSERT_EQ(parksUnder(m, "(in2[7,5,6])", s1).size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(parksUnder(m, "(in2[7,5,6])", s2).size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(m.pendingContradictionDemands.size(), 0);
+}
+
+// A fact whose matching chains offer no candidate is left for every scope, in
+// the bootstrap and as an arrival.
+TEST(contradiction_demand, drain_leaves_a_fact_without_candidate_for_every_scope) {
+    gl::tests::ProverFixture ea("Peano");
+    registerTestAnd(ea);
+    gl::Memory& m = ea.body;
+    install(ea, "(>[1](in3[1,u_7,u_8,u_4])!(in[1,u_1]))");          // no demandable premise
+    install(ea, "(>[1,2](and9101[1,2,u_3])!(in[1,u_1]))");         // premise left unbound
+    makeKnown(m, "(in[9,1])", gl::NameMap::MAIN_ID);
+    const gl::NameId s1 = openScope(ea, "contradiction_!(in[q,q])");
+    const gl::NameId s2 = openScope(ea, "contradiction_!(in[r,r])");
+    ea.contradictionDemand.drainContradictionDemands(m);
+    ASSERT_EQ(*m.lbMemory.contradictionScopes.find(static_cast<int64_t>(s1)), 1);
+    ASSERT_EQ(*m.lbMemory.contradictionScopes.find(static_cast<int64_t>(s2)), 1);
+    publishKnown(m, "(in[7,1])", gl::NameMap::MAIN_ID);
+    ea.contradictionDemand.drainContradictionDemands(m);
+    ASSERT_TRUE(m.overallHashMemory.rejectedMapSubproof.empty());
+    ASSERT_EQ(m.pendingContradictionDemands.size(), 0);
+    ASSERT_EQ(m.pendingContradictionArrivals.size(), 0);
 }
 
 // The drain end to end on the stalled shape of FTA2 row 10 (`minimum` is an
@@ -467,12 +522,11 @@ TEST(contradiction_demand, owner_less_sweep_remaps_the_chain_floor) {
     gl::LbArena sets(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
     gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
     hm.contradictionChainMark = 2;
-    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(ea.body, hm, gl::StrSpan(r1),
-        sp("main"), visited, dropSet));
-    gl::HashRuleInstaller::finishRuleRemovals(hm, dropSet, gArena);
+    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(ea.body, gl::JoinRuleStore::kPoolAll,
+        gl::StrSpan(r1), sp("main"), visited));
+    gl::HashRuleInstaller::finishRuleRemovals(ea.body, gArena);
     ASSERT_EQ(hm.originals.count(), 1);
     ASSERT_EQ(hm.contradictionChainMark, 1);
     hm.clear();

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -105,7 +88,7 @@ namespace gl {
     /// @param hash Full `coldKeyHash` digest.
     /// @return The tag value, below 2^18.
     inline constexpr uint32_t coldKeyTag(uint64_t hash) {
-        return static_cast<uint32_t>(hash >> 46);
+        return coldTagOf(hash);
     }
 
     /// @brief Build a location record from a key's start, length and digest.
@@ -573,6 +556,50 @@ namespace gl {
         ///
         /// @return `true` when `count() == 0`.
         bool empty() const { return locations_.empty(); }
+
+        /// @brief The location column — the single-format read door.
+        ///
+        /// @details
+        /// Position `id - 1` holds key `id`'s `ColdStringLocation`. Its start is
+        /// an own byte-pool index (`>= 0`), a batch-dictionary byte position
+        /// (`< 0`, entry starts at `-start - 1`), or, in a store bound to a
+        /// block's `SharedBytePool`, a positive pool payload identifier. Every
+        /// field is an element index, so a page-span copy (`copyRunTo`) is a
+        /// flat array readable without page translation (D-635).
+        ///
+        /// @return Const reference to the paged location column.
+        /// @see byteColumn, sharedPool, equalStored.
+        const PagedVector<ColdStringLocation>& locationColumn() const { return locations_; }
+
+        /// @brief The own byte pool — the single-format read door for key bytes.
+        ///
+        /// @details
+        /// Holds every local key's bytes at its location start, each inside one
+        /// page (page tails padded), so a flat page-span copy keeps every start
+        /// valid. Empty in a store bound to a `SharedBytePool`.
+        ///
+        /// @return Const reference to the paged byte pool.
+        /// @see locationColumn.
+        const PagedVector<char>& byteColumn() const { return bytePool_; }
+
+        /// @brief The block pool whose payload identifiers this store's
+        ///        locations name, or null for an own-pool store.
+        ///
+        /// @details A defined two-way answer: both bindings are part of the
+        /// store's contract (`bindSharedBytes`).
+        ///
+        /// @return The bound shared pool; `nullptr` when keys live in the own pool.
+        /// @see bindSharedBytes, locationColumn.
+        const SharedBytePool* sharedPool() const { return shared_; }
+
+        /// @brief Whether the own pool is prefix-packed (`bindPrefixes` with
+        ///        packed rows), so a location covers only a key suffix.
+        ///
+        /// @details A prefix-packed store cannot be read as flat columns.
+        ///
+        /// @return `true` when prefix rows are active.
+        /// @see bindPrefixes, packPrefixes.
+        bool prefixPacked() const { return prefixes_ != nullptr && !prefixes_->rows.empty(); }
 
         /// @brief Approximate live byte footprint (key content + location
         ///        index).
@@ -1337,6 +1364,16 @@ namespace gl {
         /// @return `true` when `count() == 0`.
         bool empty() const { return keys_.empty(); }
 
+        /// @brief The dense key column — the single-format read door.
+        ///
+        /// @details Position `id - 1` holds key `id`; the owning index probes
+        /// by `hashSpan` over the key's raw bytes, so a page-span copy is the
+        /// flat key array (D-635).
+        ///
+        /// @return Const reference to the paged key column.
+        /// @see equalStored, hashStored.
+        const PagedVector<K>& keyColumn() const { return keys_; }
+
         /// @brief Approximate live byte footprint (the key column).
         ///
         /// @return Live bytes the keys occupy.
@@ -1592,6 +1629,16 @@ namespace gl {
         ///
         /// @return Live bytes the values occupy.
         int64_t valuesLiveBytes() const { return peak_snapshot::measure("values_", values_, [&] { return values_.liveBytes(); }); }
+
+        /// @brief The value column — the single-format read door.
+        ///
+        /// @details Position `id - 1` holds key `id`'s value, so a page-span
+        /// copy is the flat value array beside the key column
+        /// (D-635).
+        ///
+        /// @return Const reference to the paged value column.
+        /// @see valueAt.
+        const PagedVector<V>& valueColumn() const { return values_; }
 
         /// @brief Append one value at the next id — the `insert` value half.
         ///
@@ -1890,6 +1937,24 @@ namespace gl {
         ///
         /// @return Value count.
         int32_t valueCount() const { return values_.size(); }
+
+        /// @brief The run-start column — the single-format read door.
+        ///
+        /// @details Position `id - 1` holds the first value index of key
+        /// `id`'s sorted-unique run; the run ends at the next key's start or
+        /// at `valueCount()` (D-635).
+        ///
+        /// @return Const reference to the paged run-start column.
+        /// @see valueColumn, runLen.
+        const PagedVector<int32_t>& runStartColumn() const { return runStarts_; }
+
+        /// @brief The concatenated value column — the single-format read door.
+        ///
+        /// @details All runs in key-id order, each sorted and unique.
+        ///
+        /// @return Const reference to the paged value column.
+        /// @see runStartColumn, valueAt.
+        const PagedVector<V>& valueColumn() const { return values_; }
 
         /// @brief Number of values in key `id`'s run — DERIVED from the CSR
         ///        offsets (next key's start, or the value total for the last
@@ -2216,6 +2281,58 @@ namespace gl {
         ///
         /// @return Pool byte count.
         int32_t poolByteCount() const { return shared_ ? sharedLogicalBytes_ : blobPool_.size(); }
+
+        /// @brief The run-start column — the single-format read door.
+        ///
+        /// @details Position `id - 1` holds the first blob index of key `id`'s
+        /// run; the run ends at the next key's start or at `blobCount()`
+        /// (D-635).
+        ///
+        /// @return Const reference to the paged run-start column.
+        /// @see blobStartColumn, runLen.
+        const PagedVector<int32_t>& runStartColumn() const { return runStarts_; }
+
+        /// @brief The blob-start column — the single-format read door.
+        ///
+        /// @details Blob `b` spans `[start(b), start(b + 1))`, the last blob
+        /// ending at `poolByteCount()`. In an own-pool store the starts are
+        /// physical `blobPoolColumn()` offsets; in a shared store they are
+        /// logical offsets that give lengths only.
+        ///
+        /// @return Const reference to the paged blob-start column.
+        /// @see blobEnd, blobPoolColumn.
+        const PagedVector<int32_t>& blobStartColumn() const { return blobStarts_; }
+
+        /// @brief The blob pool — the single-format read door for value bytes.
+        ///
+        /// @details An own-pool store holds the record bytes at their starts.
+        /// A store bound to a `SharedBytePool` holds one `int32` handle per blob
+        /// at byte `4 * b`: a positive pool payload identifier, or `-start - 1`
+        /// naming the record at `oversizedColumn()[start]`.
+        ///
+        /// @return Const reference to the paged blob pool.
+        /// @see blobChunk, oversizedColumn.
+        const PagedVector<char>& blobPoolColumn() const { return blobPool_; }
+
+        /// @brief Private records longer than one shared page — the
+        ///        single-format read door for oversized values.
+        ///
+        /// @details Records sit densely and may cross pages; a flat page-span
+        /// copy keeps every handle's start valid.
+        ///
+        /// @return Const reference to the paged oversized-record column.
+        /// @see blobPoolColumn.
+        const PagedVector<char>& oversizedColumn() const { return oversized_; }
+
+        /// @brief The block pool this store's blob handles name, or null for an
+        ///        own-pool store.
+        ///
+        /// @details A defined two-way answer: both bindings are part of the
+        /// store's contract (`bindSharedBlobs`).
+        ///
+        /// @return The bound shared pool; `nullptr` for record bytes in the own pool.
+        /// @see bindSharedBlobs, blobPoolColumn.
+        const SharedBytePool* sharedPool() const { return shared_; }
 
         /// @brief Number of blobs in key `id`'s run — DERIVED from the run-start
         ///        offsets (next key's start, or the blob total for the last key).
@@ -2628,16 +2745,29 @@ namespace gl {
         /// pending range first, so the columns stay in id order). A key uses
         /// one of the two forms (asserted); a key that emits nothing gets an
         /// empty run. The sink is valid only inside the rebuild it belongs to.
+        ///
+        /// In shared mode `blob` does not intern: it copies the record into the
+        /// deferred buffer and writes a placeholder handle, and @ref
+        /// internDeferred interns the records in emission order after the last
+        /// key is emitted. The emitter may hold views into the store's current
+        /// runs, which live in the shared pool, and an intern can move the
+        /// pool's bytes (a sub-page slot that grows copies its bytes and
+        /// poisons the old slot).
         class RebuildSink {
         public:
-            /// @brief Bind the sink to the store being rebuilt and the three
-            ///        new columns; the emitter never constructs one.
+            /// @brief Bind the sink to the store being rebuilt, the three new
+            ///        columns and the shared-mode deferred buffer; the emitter
+            ///        never constructs one.
             RebuildSink(BlobCsrValueStore& store, PagedVector<int32_t>& newRunStarts,
                         PagedVector<int32_t>& newBlobStarts,
-                        PagedVector<char>& newPool, int32_t storedKeys)
+                        PagedVector<char>& newPool, int32_t storedKeys,
+                        PagedVector<char>& deferredBytes,
+                        PagedVector<int32_t>& deferredLens,
+                        PagedVector<int32_t>& deferredBlobs)
                 : store_(store), newRunStarts_(newRunStarts),
                   newBlobStarts_(newBlobStarts), newPool_(newPool),
-                  storedKeys_(storedKeys) {}
+                  storedKeys_(storedKeys), deferredBytes_(deferredBytes),
+                  deferredLens_(deferredLens), deferredBlobs_(deferredBlobs) {}
 
             /// @brief Append one record to the current key's run.
             /// @param bytes The record bytes; read only when `len > 0`.
@@ -2655,10 +2785,73 @@ namespace gl {
                 newBlobStarts_.push_back(logicalSize());
                 if (store_.shared_ != nullptr) {
                     assert(len > 0 && sharedBytes_ <= INT32_MAX - len);
-                    const int32_t id = store_.internSharedBlob(StrSpan(bytes, len));
-                    newPool_.appendRun(reinterpret_cast<const char*>(&id), sizeof(id));
+                    // Interned by internDeferred after the emit pass: the
+                    // emitter may still hold views into the pool.
+                    deferredBlobs_.push_back(newBlobStarts_.size() - 1);
+                    deferredLens_.push_back(len);
+                    deferredBytes_.appendRun(bytes, len);
+                    const int32_t placeholder = 0;
+                    newPool_.appendRun(reinterpret_cast<const char*>(&placeholder),
+                                       sizeof(placeholder));
                     sharedBytes_ += len;
                 } else if (len > 0) newPool_.appendRun(bytes, len);
+            }
+
+            /// @brief Intern the records the emit pass deferred and write their
+            ///        pool handles into the new handle column.
+            ///
+            /// @details
+            /// Shared mode only; a no-op otherwise. `blob` copied each produced
+            /// record into the deferred buffer and wrote a zero placeholder
+            /// handle. This pass runs once, after the last key is emitted and
+            /// before the refill: it interns the records in emission order
+            /// (`internSharedBlob`, the pool or the private large-record store)
+            /// and writes each handle over its placeholder. Interning after the
+            /// emit pass keeps every view the emitter took into the store's
+            /// current runs valid while it produced, since an intern can move the
+            /// pool's bytes (a sub-page slot that grows copies its bytes and
+            /// poisons the old slot). A record that does not lie on one buffer
+            /// page is assembled on the byte tier of @p scratch and popped at
+            /// once; no emitter mark is open on @p scratch any more.
+            ///
+            /// @param scratch The rebuild's scratch arena, which holds the
+            ///                deferred buffer.
+            /// @return Nothing.
+            /// @invariant The handle column keeps four bytes per blob, and every
+            ///            produced blob's handle resolves to the bytes emitted
+            ///            for it.
+            /// @see blob, BlobCsrValueStore::rebuildRunsGenerated,
+            ///      BlobCsrValueStore::internSharedBlob.
+            void internDeferred(LbArena& scratch) {
+                if (store_.shared_ == nullptr) {
+                    assert(deferredLens_.empty()
+                        && "RebuildSink::internDeferred: records deferred without a shared pool");
+                    return;
+                }
+                assert(newPool_.size() == 4 * newBlobStarts_.size()
+                    && "RebuildSink::internDeferred: the handle column lost its four bytes per blob");
+                assert(deferredBlobs_.size() == deferredLens_.size());
+                int32_t at = 0;
+                for (int32_t i = 0; i < deferredLens_.size(); ++i) {
+                    const int32_t len = deferredLens_[i];
+                    int32_t run = 0;
+                    const char* bytes = deferredBytes_.contiguousRun(at, run);
+                    const ArenaOffset mark = scratch.cursor();
+                    if (run < len) {
+                        char* copy = scratch.resolve(scratch.alloc(len, 1));
+                        deferredBytes_.copyRunTo(at, len, copy);
+                        bytes = copy;
+                    }
+                    const int32_t id = store_.internSharedBlob(StrSpan(bytes, len));
+                    assert(id != 0 && "RebuildSink::internDeferred: a record interned to no handle");
+                    const char* handle = reinterpret_cast<const char*>(&id);
+                    const int32_t blob = deferredBlobs_[i];
+                    for (int32_t b = 0; b < 4; ++b) newPool_.setAt(4 * blob + b, handle[b]);
+                    scratch.popTo(mark);
+                    at += len;
+                }
+                assert(at == deferredBytes_.size()
+                    && "RebuildSink::internDeferred: deferred bytes and lengths diverge");
             }
 
             /// @brief Carry the stored run of key @p id over verbatim as the
@@ -2766,6 +2959,9 @@ namespace gl {
             PagedVector<int32_t>& newBlobStarts_;
             PagedVector<char>& newPool_;
             int32_t storedKeys_;
+            PagedVector<char>& deferredBytes_;    // shared mode: produced records, emission order
+            PagedVector<int32_t>& deferredLens_;  // their lengths
+            PagedVector<int32_t>& deferredBlobs_; // their blob indices in the new columns
             int32_t curId_ = 0;
             bool curStarted_ = false;
             bool curUnchanged_ = false;
@@ -2784,7 +2980,10 @@ namespace gl {
         /// complete final run — record by record (`blob`) or, for a key whose
         /// stored run is unchanged, as one wholesale copy (`unchanged`); the
         /// emitter may read this store's CURRENT runs while it produces (the
-        /// old columns stay intact until the last key is emitted). The new
+        /// old columns stay intact until the last key is emitted, and in shared
+        /// mode nothing is interned into the pool before then:
+        /// `RebuildSink::internDeferred` interns the produced records after
+        /// the emit pass, since an intern can move the pool's bytes). The new
         /// columns are built on @p scratch in their final absolute form (run
         /// starts, blob starts, the pool), then the three dense CSR columns
         /// are refilled from them in page-sized chunks. The result is
@@ -2824,7 +3023,11 @@ namespace gl {
             PagedVector<int32_t> newRunStarts(&scratch, &scratchDirty);
             PagedVector<int32_t> newBlobStarts(&scratch, &scratchDirty);
             PagedVector<char> newPool(&scratch, &scratchDirty);
-            RebuildSink sink(*this, newRunStarts, newBlobStarts, newPool, storedKeys);
+            PagedVector<char> deferredBytes(&scratch, &scratchDirty);
+            PagedVector<int32_t> deferredLens(&scratch, &scratchDirty);
+            PagedVector<int32_t> deferredBlobs(&scratch, &scratchDirty);
+            RebuildSink sink(*this, newRunStarts, newBlobStarts, newPool, storedKeys,
+                             deferredBytes, deferredLens, deferredBlobs);
             {
                 RT_SCOPE_HERE("CSR_REBUILD_EMIT");   // iter = keys walked
                 RT_NOTE_ITERATIONS_HERE(keyCount);
@@ -2834,6 +3037,7 @@ namespace gl {
                     sink.endKey();
                 }
                 sink.finish();
+                sink.internDeferred(scratch);
             }
             {
                 RT_SCOPE_HERE("CSR_REBUILD_REFILL");   // iter = pool bytes copied back
@@ -2847,6 +3051,9 @@ namespace gl {
                 && blobStarts_.size() == newBlobStarts.size()
                 && blobPool_.size() == newPool.size()
                 && "BlobCsrValueStore::rebuildRunsGenerated: rebuilt columns diverge");
+            deferredBlobs.clear();
+            deferredLens.clear();
+            deferredBytes.clear();
             newPool.clear();
             newBlobStarts.clear();
             newRunStarts.clear();
@@ -3507,6 +3714,31 @@ namespace gl {
         ///
         /// @return Const reference to the owned key store.
         const KeyStore& keyStore() const { return ks_; }
+
+        /// @brief The open-addressing index — the single-format read door.
+        ///
+        /// @details
+        /// A power-of-two slot array (capacity 0 before the first key) of key
+        /// ids, `0` = empty, probed linearly from the low bits of the key
+        /// store's digest (`coldKeyHash` for byte keys, `hashSpan` for
+        /// fixed-size keys) and rebuilt at 3/4 load. A page-span copy
+        /// (`PagedHashIndex::copyRunTo`) is a flat table probed by the same
+        /// rule (D-635). The layout stays unobservable (I-117).
+        ///
+        /// @return Const reference to the index.
+        /// @see probeHashed, rebuildIndex.
+        const PagedHashIndex& hashIndex() const { return buckets_; }
+
+        /// @brief The value-store policy object — the single-format read door
+        ///        for the value columns.
+        ///
+        /// @details The store is this map's private base; the const view only
+        /// exposes its read accessors (`runStartColumn`, `valueColumn`,
+        /// `blobStartColumn`, ...).
+        ///
+        /// @return Const reference to the value store.
+        /// @see hashIndex, keyStore.
+        const ValueStore& valueStore() const { return *this; }
 
         /// @brief Where a probe for an absent key ended — the bucket a following
         ///        insert of that key takes, valid while the key set is unchanged.
@@ -4365,7 +4597,7 @@ namespace gl {
         ///        fast path.
         ///
         /// @details
-        /// The hot insert path (`addToHashMemory`'s encodedMap RMW) used to grow
+        /// A hot insert path used to grow
         /// a key's run by reading the whole run (`recordsAt`), pushing one
         /// record, and re-`assignRun`ing it — O(run) decode + O(run) re-encode
         /// per insert, ~O(run^2) over a key's lifetime. This instead splices the
@@ -5768,6 +6000,15 @@ namespace gl {
     ///
     /// @return The payload key store.
     BytesKeyStore& payloadStore() { return contents_.keyStore(); }
+    /// @brief Const payload store — the single-format read door for the pool.
+    ///
+    /// @details Row `id - 1` of its location column resolves payload `id`:
+    /// a start `>= 0` names its own byte pool, a negative start a batch
+    /// dictionary byte position (D-635).
+    ///
+    /// @return The payload key store.
+    /// @see view, BytesKeyStore::locationColumn.
+    const BytesKeyStore& payloadStore() const { return contents_.keyStore(); }
     /// @brief Report number of retained distinct payloads.
     ///
     /// @details Read-only accounting includes retained payload until the next quiescent collection.
@@ -6430,6 +6671,18 @@ namespace gl {
         ///
         /// @return Entry count.
         int32_t count() const { return contents_.count(); }
+
+        /// @brief The entry byte pool — the single-format read door.
+        ///
+        /// @details A reference `r < 0` names the entry starting at byte
+        /// `-r - 1`; each entry sits inside one page. The pool only grows, at
+        /// `promoteNominations`, and entries never move, so a page-span copy
+        /// stays valid and is extended by the new tail after each barrier
+        /// (D-635).
+        ///
+        /// @return Const reference to the paged entry bytes.
+        /// @see bytesAt, promoteNominations.
+        const PagedVector<char>& byteColumn() const { return contents_.keyStore().bytePool_; }
 
         /// @brief Sum of all entry lengths.
         ///

@@ -1,26 +1,9 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
-#
-# ------------------------------------------------------------------------------
-#
-# This software is also available under a commercial license. For details,
-# see: https://generative-logic.com/license
-#
-# Contributions to this project must be made under the terms of the
-# Contributor License Agreement (CLA). See the project's CONTRIBUTING.md file.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 
 
@@ -42,6 +25,10 @@ if hasattr(sys.stderr, "reconfigure"):
 
 import os
 import subprocess
+from pathlib import Path
+
+# The pipeline's Python modules live in python/ beside this file.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "python"))
 
 from assertion_guard import require_assertions
 import run_modes
@@ -84,29 +71,22 @@ def _configure_peak_snapshot() -> None:
         os.environ["GL_PEAK_PYTHON"] = interpreter
 
 
-def _run_unit_test_gate(phase2_backend):
-    """Run the in-tree C++ unit-test harness for the run's route; abort on any failure.
+def _run_unit_test_gate():
+    """Run the in-tree C++ unit-test harness; abort on any failure.
 
-    @brief Gate a pipeline run on the native unit tests of the route it uses.
+    @brief Gate a pipeline run on the native unit tests.
 
     @details
-    Invokes ``gl_quick --unit-tests --phase2-backend <route>``. The harness
-    runs entirely on synthetic in-memory inputs — no config-file reads, no
-    real proof runs — and the first failure aborts main.py before any
+    Invokes ``gl_quick --unit-tests``. The harness
+    runs synthetic proof inputs with configuration-backed fixtures, without
+    a real pipeline proof run. The first failure aborts main.py before any
     pipeline work, so regressions are caught before the prover starts.
-    The processor-route gate (``cpu``) leaves out the CUDA-route tests,
-    which need a CUDA device, so the default run works on a PC without a
-    GPU; the CUDA-route gate (``cuda``, a ``--GPU`` run) runs every test.
 
     Skipped silently when the binary does not exist yet (typical fresh
     clone before first build) so the bootstrap-cycle isn't blocked.
 
-    @param phase2_backend ``"cpu"`` for a processor run, ``"cuda"`` for a run
-        that selects the CUDA route for every batch.
     @return None; a failing gate exits the process with the harness's code.
     """
-    assert phase2_backend in ("cpu", "cuda"), \
-        "the unit-test gate needs the run's Phase 2 route, cpu or cuda"
     if not os.path.exists(_GL_QUICK_EXE):
         print(
             f"[main.py] {_GL_QUICK_EXE} not found; skipping unit-test gate.",
@@ -114,7 +94,7 @@ def _run_unit_test_gate(phase2_backend):
         )
         return
     proc = subprocess.run(
-        [_GL_QUICK_EXE, "--unit-tests", "--phase2-backend", phase2_backend],
+        [_GL_QUICK_EXE, "--unit-tests"],
         check=False)
     if proc.returncode != 0:
         print(
@@ -201,10 +181,21 @@ def main():
         print(f"Generative Logic {_read_version()}")
         return
 
-    # --shortcut replays the input captured immediately before FTA by a full
-    # run. Registry, theorem channels and prior proof chapters are identical;
-    # replay output lives under files/shortcut/.
+    # --shortcut runs the last batches of one branch of the run's tree again
+    # (as many as its tip's shortcut_batches, chosen in the run configurator),
+    # each in its own subfolder files/runs/<run>/<batch>/, from the subfolders
+    # of the batches before them, which must still be what the run builds now;
+    # it then writes the run's books without a Lean export.
     shortcut_mode = "--shortcut" in sys.argv[1:]
+
+    # `--shortcut <batch>` names the batch a development step is about; the
+    # shortcut checks it against the run before anything changes.
+    shortcut_batch = _shortcut_batch(sys.argv) if shortcut_mode else None
+
+    # --branch <tip>: only the root path of that tip runs (a branch run), and
+    # its finalization writes the run's books; with --shortcut it names the
+    # branch whose shortcut runs (needed when the run has several branches).
+    branch = _option_value(sys.argv, "--branch")
 
     # --fresh-lean removes Lake's build folder before the Lean kernel check, so
     # every module is rebuilt; by default Lake rebuilds only the modules whose
@@ -214,36 +205,10 @@ def main():
     assert not (fresh_lean and shortcut_mode), \
         "--fresh-lean applies to full runs; the shortcut exports no Lean"
 
-    # --GPU: run every batch of this run on the CUDA Phase 2 route. The
-    # processor route is the default for every run (a customer PC needs no
-    # GPU); --GPU is the one switch users and agents pass for a GPU run, and
-    # it is exactly `--phase2-backend cuda` applied to the whole run. A CUDA
-    # route that finds its device, driver or runtime missing asserts — no
-    # fallback. `--phase2-backend cpu|cuda` stays as the explicit oracle
-    # override; naming both is a contradiction and is refused.
-    gpu_flag_count = sys.argv[1:].count("--GPU")
-    assert gpu_flag_count <= 1, "--GPU must be supplied at most once"
-    gpu_mode = gpu_flag_count == 1
-
-    backend_positions = [
-        index for index, argument in enumerate(sys.argv)
-        if argument == "--phase2-backend"
-    ]
-    assert len(backend_positions) <= 1, \
-        "--phase2-backend must be supplied at most once"
-    if backend_positions:
-        backend_position = backend_positions[0]
-        assert backend_position + 1 < len(sys.argv), \
-            "--phase2-backend requires cpu or cuda"
-        phase2_backend = sys.argv[backend_position + 1]
-    else:
-        phase2_backend = None
-    assert phase2_backend is None or phase2_backend in ("cpu", "cuda"), \
-        "--phase2-backend requires cpu or cuda"
-    assert not (gpu_mode and phase2_backend is not None), \
-        "--GPU and --phase2-backend name the same choice; pass only one"
-    if gpu_mode:
-        phase2_backend = "cuda"
+    # Phase 2 runs on the processor; there is no route to choose. A command
+    # line that names one is refused rather than ignored.
+    assert "--GPU" not in sys.argv[1:] and "--phase2-backend" not in sys.argv[1:], \
+        "Phase 2 runs on the processor: main.py takes neither --GPU nor --phase2-backend"
 
     descriptor_positions = [
         index for index, argument in enumerate(sys.argv)
@@ -262,6 +227,21 @@ def main():
         character.isalnum() or character in "-_"
         for character in run_descriptor
     ), "run descriptor must contain only letters, digits, hyphens, or underscores"
+
+    # --run <run file>: the run configuration (files/runs/<run>/run.json,
+    # written by the run configurator, python python/gui.py). It names the batches
+    # in order and the folder of their compiled configs. Without --run the
+    # shipped main run is used.
+    run_positions = [
+        index for index, argument in enumerate(sys.argv)
+        if argument == "--run"
+    ]
+    assert len(run_positions) <= 1, "--run must be supplied at most once"
+    if run_positions:
+        assert run_positions[0] + 1 < len(sys.argv), "--run requires a run file"
+        run_file = sys.argv[run_positions[0] + 1]
+    else:
+        run_file = DEFAULT_RUN_FILE
 
     start_time = time.time()
 
@@ -321,23 +301,21 @@ def main():
 
     # C++ unit-test gate. Synthetic in-memory inputs, no real proof runs;
     # safe to run pre-pipeline. First failure aborts main.py before any
-    # proof work. A run without an explicit CUDA selection runs on the
-    # processor (no shipped configuration pins a batch to CUDA), so its gate
-    # leaves out the CUDA-route tests and needs no GPU.
+    # proof work.
     _configure_peak_snapshot()
     with StageTimer("python.unit_tests.cpp", parent="run.total"):
-        _run_unit_test_gate(phase2_backend or "cpu")
+        _run_unit_test_gate()
 
     # Python verifier-side unit-test gate. Runs with the C++ gate, before the
     # pipeline: its fixtures are the frozen, test-owned tests/fixtures/ copies
-    # (independent of the live files/GL_binaries/ the pipeline regenerates), so
-    # the gate no longer waits on a populated files/GL_binaries/. First failure
+    # (independent of the live run's GL_binaries/ the pipeline regenerates), so
+    # the gate no longer waits on a populated GL_binaries/. First failure
     # aborts main.py before any 10-60-minute proof work.
     with StageTimer("python.unit_tests.verifier", parent="run.total"):
         _run_verifier_unit_test_gate()
 
     # One diagnostics log per pipeline run: the prover processes append
-    # observation-only telemetry ([GPU-*], [PHASE2-TIMING], [PHASE13-*],
+    # observation-only telemetry ([PHASE2-TIMING], [PHASE13-*],
     # [DELOAD], [SPLIT]) with batch and hashburst markers; truncating here
     # keeps exactly this run's telemetry in the file.
     diagnostics_log = os.path.join(
@@ -364,16 +342,22 @@ def main():
     with open(audit_log, "w", encoding="utf-8"):
         pass
 
+    # The run's batch order and its compiled configs: checked against the run
+    # file, then every Python stage and native process of the pipeline reads
+    # the configs from the run's folder (GL_CONFIG_DIR) and writes below its
+    # output root (GL_OUTPUT_DIR). The unit-test gates above select their
+    # stable tests/fixtures/native_config inputs inside the native test
+    # process; run selection sets the production configs, and the run's
+    # memory limits with its memory status file for the prover.
+    run = _select_run(run_file, run_descriptor)
+
     with StageTimer("python.pipeline", parent="run.total"):
         if shortcut_mode:
-            # The shortcut, like the full run, defaults to the processor
-            # route; `--GPU` (or the explicit `--phase2-backend cuda`)
-            # selects CUDA.
             verifier_failures = run_modes.shortcut_run(
-                phase2_backend=phase2_backend or "cpu")
+                batches=run["batches"], branch=branch, named=shortcut_batch)
         else:
-            verifier_failures = run_modes.full_run(phase2_backend=phase2_backend,
-                                                   fresh_lean=fresh_lean)
+            verifier_failures = run_modes.full_run(fresh_lean=fresh_lean,
+                                                   batches=run["batches"], branch=branch)
 
     end_time = time.time()
     record_frame_timing(
@@ -386,6 +370,122 @@ def main():
     _exit_on_verifier_failures(verifier_failures)
 
 
+
+
+DEFAULT_RUN_FILE = "files/runs/main/run.json"
+
+
+def _select_run(run_file: str, run_descriptor: str | None = None) -> dict:
+    """@brief Check a run's compiled configs and point the pipeline at the run's folder and memory limits.
+
+    @details
+    Loads the run file and its MPL folder's interfaces, asserts that the run's
+    config folder holds exactly what the run compiles to
+    (``configurator.compiler.check_compiled``) and that every MPL the run
+    uses compiles (``configurator.mpl_check``), and sets, for every later
+    Python stage and native process, ``GL_CONFIG_DIR`` to the run's config
+    folder ``files/runs/<run>/configs`` and ``GL_OUTPUT_DIR`` to the run's
+    folder ``files/runs/<run>``, below which each batch runs in its own
+    subfolder (``run_tree``), for the full run and the shortcut alike.  Runs
+    therefore never overwrite each other's outputs.  The run file must be
+    ``files/runs/<run>/run.json``.
+
+    The run's memory limits are run settings, never batch settings: they
+    reach the prover as ``GL_RAM_LIMIT_BYTES`` and
+    ``GL_SSD_DELOAD_LIMIT_BYTES`` (decimal byte counts), and
+    ``GL_MEMORY_STATUS_PATH`` names the file the prover writes its memory,
+    and CPU load to, which the GUI shows as the run's System load
+    (``configurator.model.memory_environment``).  They are set after the
+    unit-test gates, so a unit-test process never writes the GUI's file.
+    The run's memory summary starts empty here
+    (``configurator.model.reset_memory_summary``); every batch's final
+    status joins it when the batch ends.
+    Whether this computer can hold the limits is the GUI's check; the
+    command line runs what the run file says.
+
+    @param run_file Run file path, relative to the project root or absolute.
+    @param run_descriptor The run descriptor, naming the memory status file
+            ``.debug/memory_status_<descriptor>.json``; ``main`` always passes
+            one (by default the run's start time), None (a caller that names
+            none) gives ``.debug/memory_status.json``.
+    @return Dict: ``name`` and ``batches`` (the run file's batches, the nodes of
+            the run's tree: ``name``, ``config``, optional ``parent`` and, on a
+            tip, ``shortcut_batches``).
+    """
+    from configurator import compiler, model, mpl_check
+    path = Path(run_file)
+    path = (path if path.is_absolute() else model.PROJECT_ROOT / path).resolve()
+    run_name = path.parent.name
+    assert path == (model.run_dir(run_name) / "run.json").resolve(), \
+        f"a run file is files/runs/<run>/run.json, found {run_file}"
+    run = model.load_run(run_name)
+    order = compiler.check_compiled(run, model.folder_interfaces(model.mpl_folder(run)))
+    failing = mpl_check.failing_uses(mpl_check.check_saved_folder(model.mpl_folder(run)),
+                                     sorted({u["name"] for c in run["configs"] for u in c["mpls"]}))
+    assert not failing, f"run {run_name} uses MPLs that do not compile: {', '.join(failing)}; "                         "open its MPL folder in the MPL editor and Compile"
+    folder = model.compiled_dir(run_name).relative_to(model.PROJECT_ROOT).as_posix()
+    os.environ["GL_CONFIG_DIR"] = folder
+    os.environ["GL_OUTPUT_DIR"] = model.run_dir(run_name).relative_to(model.PROJECT_ROOT).as_posix()
+    os.environ.update(model.memory_environment(run, run_descriptor))
+    model.reset_memory_summary(Path(os.environ["GL_MEMORY_STATUS_PATH"]))
+    print(f"[run] {run_name}: {', '.join(order)} (configs in {folder}, outputs in {os.environ['GL_OUTPUT_DIR']})")
+    print(f"[memory] RAM limit {model.memory_limit_gib(run, model.RAM_LIMIT_KEY)} GiB, SSD deload limit "
+          f"{model.memory_limit_gib(run, model.SSD_LIMIT_KEY)} GiB; status file {os.environ['GL_MEMORY_STATUS_PATH']}")
+    return {"name": run_name, "batches": run["batches"]}
+
+
+def _option_value(argv: list, option: str) -> str | None:
+    """@brief Read the value of a command-line option that takes one, such as ``--branch <tip>``.
+
+    @details
+    The option may appear at most once, and when it does, its value follows
+    it: a word that is no other option.  ``main.py --branch HWD1`` runs the
+    branch that ends at HWD1; ``main.py --branch --shortcut`` is refused,
+    since it names no branch.
+
+    @param argv The command line, program name first (``sys.argv``).
+    @param option The option, with its two dashes.
+    @return The value, or None when the command line does not hold the option.
+    @invariant The option appears at most once and is followed by its value (asserted).
+    """
+    positions = [index for index, argument in enumerate(argv) if argument == option]
+    assert len(positions) <= 1, f"{option} must be supplied at most once"
+    if not positions:
+        return None
+    position = positions[0]
+    assert position + 1 < len(argv) and not argv[position + 1].startswith("--"), f"{option} requires a value"
+    return argv[position + 1]
+
+
+def _shortcut_batch(argv: list) -> str | None:
+    """@brief Read the batch named after ``--shortcut``.
+
+    @details
+    ``main.py --shortcut <batch>`` names the batch a development iteration is
+    about (FTA2 or ENT1); before the shortcut changes anything, the branch
+    must hold it and the shortcut must run it, as one of the branch's last
+    ``shortcut_batches`` batches (``run_modes.shortcut_run``,
+    ``run_tree.replay_for_shortcut``). The argument after ``--shortcut``
+    names the batch unless it is missing or another option (``--branch``,
+    ``--run-descriptor`` and the like): ``main.py --shortcut --branch ENT2`` names
+    none, and the shortcut runs the run file's choice as always. After a
+    named batch only an option may follow, so a second batch or a typo is
+    never silently ignored.
+
+    @param argv The command line, program name first (``sys.argv``).
+    @return The named batch, or None when the command names none.
+    @invariant ``--shortcut`` appears exactly once; no stray argument follows
+               a named batch (asserted).
+    """
+    assert argv[1:].count("--shortcut") == 1, "--shortcut must be supplied exactly once"
+    position = argv.index("--shortcut", 1)
+    following = argv[position + 1] if position + 1 < len(argv) else None
+    if following is None or following.startswith("--"):
+        return None
+    stray = argv[position + 2] if position + 2 < len(argv) else None
+    assert stray is None or stray.startswith("--"), \
+        f"--shortcut {following}: stray argument {stray}; name at most one batch"
+    return following
 
 
 def _exit_on_verifier_failures(failures: int) -> None:

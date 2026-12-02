@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for `PositionedFile` — the one-file positioned-I/O
@@ -44,6 +27,7 @@
 #include "test_harness.hpp"
 
 #include "../memory_infra/extent_file.hpp"
+#include "../memory_infra/deload_disk_budget.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -132,35 +116,45 @@ TEST(extent_file, preallocate_then_grow_tracks_size) {
     f.close();
 }
 
-// The ceiling admits every total up to 50 GiB and refuses one byte more.
-TEST(extent_file, deload_ceiling_is_fifty_gibibytes) {
-    ASSERT_EQ(gl::PositionedFile::kMaxDeloadBytes, int64_t(50) << 30);
-    ASSERT_TRUE(gl::PositionedFile::deloadWithinCeiling(0));
-    ASSERT_TRUE(gl::PositionedFile::deloadWithinCeiling(gl::PositionedFile::kMaxDeloadBytes));
-    ASSERT_FALSE(gl::PositionedFile::deloadWithinCeiling(gl::PositionedFile::kMaxDeloadBytes + 1));
+// The default SSD deload limit admits every total up to 50 GiB and refuses
+// one byte more.
+TEST(extent_file, default_deload_limit_is_fifty_gibibytes) {
+    const gl::DeloadDiskBudget budget;
+    ASSERT_EQ(budget.limitBytes(), int64_t(50) << 30);
+    ASSERT_EQ(gl::DeloadDiskBudget::kDefaultLimitBytes, int64_t(50) << 30);
+    ASSERT_TRUE(budget.withinLimit(0));
+    ASSERT_TRUE(budget.withinLimit(gl::DeloadDiskBudget::kDefaultLimitBytes));
+    ASSERT_FALSE(budget.withinLimit(gl::DeloadDiskBudget::kDefaultLimitBytes + 1));
 }
 
 // The process total follows every sizing of an open file and drops the
-// file's bytes at close; a direct resize moves it both ways.
-TEST(extent_file, open_deload_bytes_follow_sizing_and_close) {
-    const int64_t base = gl::PositionedFile::openDeloadBytes();
-    ASSERT_EQ(gl::PositionedFile::accountDeloadResize(0, 4096), base + 4096);
-    ASSERT_EQ(gl::PositionedFile::openDeloadBytes(), base + 4096);
-    ASSERT_EQ(gl::PositionedFile::accountDeloadResize(4096, 0), base);
+// file's bytes at close, where the file is truncated to zero on disk; a
+// write marks deload data written.
+TEST(extent_file, deload_bytes_follow_sizing_and_close_truncates) {
+    gl::DeloadDiskBudget& budget = gl::deloadDiskBudget();
+    const int64_t base = budget.usedBytes();
+    ASSERT_EQ(budget.accountResize(0, 4096), base + 4096);
+    ASSERT_EQ(budget.usedBytes(), base + 4096);
+    ASSERT_EQ(budget.accountResize(4096, 0), base);
 
+    const std::filesystem::path path = freshExtent("deload_total");
     gl::PositionedFile f;
-    f.open(freshExtent("deload_total"));
-    ASSERT_EQ(gl::PositionedFile::openDeloadBytes(), base);
+    f.open(path);
+    ASSERT_EQ(budget.usedBytes(), base);
     f.preallocate(1 << 20);
-    ASSERT_EQ(gl::PositionedFile::openDeloadBytes(), base + (1 << 20));
+    ASSERT_EQ(budget.usedBytes(), base + (1 << 20));
     f.grow(3 << 20);
-    ASSERT_EQ(gl::PositionedFile::openDeloadBytes(), base + (3 << 20));
+    ASSERT_EQ(budget.usedBytes(), base + (3 << 20));
     f.preallocate(0);
-    ASSERT_EQ(gl::PositionedFile::openDeloadBytes(), base);
+    ASSERT_EQ(budget.usedBytes(), base);
     f.preallocate(2 << 20);
-    ASSERT_EQ(gl::PositionedFile::openDeloadBytes(), base + (2 << 20));
+    ASSERT_EQ(budget.usedBytes(), base + (2 << 20));
+    const char data[16] = { 1, 2, 3 };
+    f.writeAt(0, data, sizeof(data));
+    ASSERT_TRUE(budget.dataWritten());
     f.close();
-    ASSERT_EQ(gl::PositionedFile::openDeloadBytes(), base);
+    ASSERT_EQ(budget.usedBytes(), base);
+    ASSERT_EQ(static_cast<int64_t>(std::filesystem::file_size(path)), int64_t(0));
 }
 
 TEST(extent_file, reopen_reuses_thread_handle_across_generation) {

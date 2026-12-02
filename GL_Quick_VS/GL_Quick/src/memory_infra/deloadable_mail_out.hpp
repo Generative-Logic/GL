@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -169,18 +152,14 @@ namespace gl {
         /// the pair via `packOriginKey` (the `Memory::setMailOutStatementFlag`
         /// wrapper), matching the `ColdMail::setDisintegrationSignal`
         /// caller-packs convention. Absent key ⇒ flag none at the receiver.
-        /// The from-premise bit is sticky (D-522).
         ///
         /// @param key         The packed `(expression id, validity id)` pair
         ///                    (ids in `strings_`).
         /// @param flagCode    The flag code (`kMailStatementFlag*`).
         /// @param iteration   The sender disintegration's witness-generation
         ///                    stamp; -1 = none.
-        /// @param fromPremise Whether the statement is a product of the
-        ///                    sender's forced disintegration.
-        void setStatementFlag(int64_t key, int32_t flagCode,
-            int32_t iteration, bool fromPremise = false) {
-            const int32_t packed = packMailStatementFlag(flagCode, iteration, fromPremise);
+        void setStatementFlag(int64_t key, int32_t flagCode, int32_t iteration) {
+            const int32_t packed = packMailStatementFlag(flagCode, iteration);
             const int32_t id = statementFlags_.lookup(key);
             if (id != 0) {
                 statementFlags_.upsert(key,

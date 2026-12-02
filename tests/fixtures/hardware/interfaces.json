@@ -1,0 +1,350 @@
+{
+  "format": "gl-interfaces-1",
+  "description": "Interfaces of the HWD rung 1.1-1.2 definitions, copied from the MPL folder of sandbox/HWD_ladder1_rung1 (test fixture).",
+  "interfaces": [
+    {
+      "name": "xorGate",
+      "args": [
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "c"
+        }
+      ],
+      "notation": {
+        "reads": "{c} = {a} \\operatorname{xor} {b}",
+        "negated": "{c} \\ne {a} \\operatorname{xor} {b}"
+      }
+    },
+    {
+      "name": "andGate",
+      "args": [
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "c"
+        }
+      ],
+      "notation": {
+        "reads": "{c} = {a} \\operatorname{and} {b}",
+        "negated": "{c} \\ne {a} \\operatorname{and} {b}"
+      }
+    },
+    {
+      "name": "orGate",
+      "args": [
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "c"
+        }
+      ],
+      "notation": {
+        "reads": "{c} = {a} \\operatorname{or} {b}",
+        "negated": "{c} \\ne {a} \\operatorname{or} {b}"
+      }
+    },
+    {
+      "name": "fullAdder",
+      "args": [
+        {
+          "name": "i0",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "i1",
+          "type": "(1)",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "induction": false,
+          "preferred_name": "c"
+        },
+        {
+          "name": "x",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "x"
+        },
+        {
+          "name": "y",
+          "type": "(1)",
+          "combinable": true,
+          "role": "",
+          "unique": true,
+          "induction": false,
+          "preferred_name": "y"
+        }
+      ],
+      "notation": {
+        "reads": "\\operatorname{FA}({a}, {b}, {c}) = ({x}, {y})",
+        "negated": "\\operatorname{FA}({a}, {b}, {c}) \\ne ({x}, {y})"
+      }
+    },
+    {
+      "name": "mac",
+      "args": [
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "p",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "p"
+        },
+        {
+          "name": "d",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "d"
+        },
+        {
+          "name": "w",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "u"
+        },
+        {
+          "name": "e",
+          "type": "(1)",
+          "combinable": true,
+          "role": "output",
+          "unique": true,
+          "preferred_name": "e"
+        }
+      ],
+      "notation": {
+        "reads": "{p} + {d} \\cdot {w} = {e}",
+        "negated": "{p} + {d} \\cdot {w} \\ne {e}"
+      }
+    },
+    {
+      "name": "adderEq",
+      "args": [
+        {
+          "name": "+",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "*",
+          "type": "P(x(1)(x(1)(1)))",
+          "combinable": false,
+          "role": "",
+          "unique": false
+        },
+        {
+          "name": "a",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "a"
+        },
+        {
+          "name": "b",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "b"
+        },
+        {
+          "name": "c",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "c"
+        },
+        {
+          "name": "x",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "x"
+        },
+        {
+          "name": "y",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "y"
+        },
+        {
+          "name": "w",
+          "type": "(1)",
+          "combinable": true,
+          "role": "input",
+          "unique": false,
+          "preferred_name": "u"
+        }
+      ],
+      "notation": {
+        "reads": "{a} + {b} + {c} = {x} + {y} \\cdot {w}",
+        "negated": "{a} + {b} + {c} \\ne {x} + {y} \\cdot {w}"
+      }
+    }
+  ]
+}

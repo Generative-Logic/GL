@@ -1,27 +1,11 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "proof_barrier.hpp"
+#include "../logical_block/shared_fact_store.hpp"
 #include "../project_paths.hpp"
 #include "../infra/peak_heap.hpp"
 #include "../infra/phase2_trace.hpp"
@@ -30,16 +14,12 @@
 #include "../parameters.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../infra/rt_tracker.hpp"
+#include "../infra/kernel_timing.hpp"
 #include "../infra/memory_census.hpp"
 #include "../memory_infra/global_memory_manager.hpp"
 #include "../memory_infra/scratch_arena.hpp"
 #include "../memory_infra/lb_deload.hpp"
 #include "../memory_infra/deload_stats.hpp"
-#include "../gpu/phase2_projection.hpp"
-#ifdef GL_CUDA
-#include "../gpu/phase2_cuda.hpp"
-#include "../gpu/phase2_sealing.hpp"
-#endif
 #include <iostream>
 #include <fstream>
 #include <array>
@@ -69,7 +49,6 @@ namespace gl {
 /// @param body Borrowed Memory interface or state; must outlive this component.
 /// @param updateGlobalTuples Borrowed std::vector interface or state; must outlive this component.
 /// @param inductionMemoryBlocks Borrowed std::vector interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param mailLog Borrowed MailLog interface or state; must outlive this component.
 /// @param rollingMailHistoryEnabled Borrowed bool interface or state; must outlive this component.
@@ -90,17 +69,12 @@ namespace gl {
 /// @param theoremPublisher Borrowed TheoremPublisher interface or state; must outlive this component.
 /// @param orTheoremBuilder Borrowed OrTheoremBuilder interface or state; must outlive this component.
 /// @param orEliminationBuilder Borrowed OrEliminationBuilder interface or state; must outlive this component.
+/// @param theoremStore The theorem store the compaction drain installs each compact into; must outlive this component.
 /// @return None; construction binds the supplied references.
-ProofBarrier::ProofBarrier(const ProverParameters& parameters, Memory& body, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, std::vector<Memory*>& inductionMemoryBlocks, bool& ceFilteringActive, const CompiledDefinitionRegistry& definitions, MailLog& mailLog, bool& rollingMailHistoryEnabled, int64_t& peakDeloadableMailOutBytes, SimpleMapStore& simpleMapStore, LbArena& dischargeScratch, std::vector<std::tuple<std::string, int, int>>& pendingCompactionQueue, std::vector<Memory*>& pendingDischarge, std::unique_ptr<MemorySteward>& steward, StructuralCompiler& structuralCompiler, OrRuleCompiler& orRuleCompiler, bool& deactivationSweepOwed, AdmissionMemory& admissionMemory, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, BlockMailProcessor& blockMailProcessor, AnchorScopeQueries& anchorScopeQueries, TheoremPublisher& theoremPublisher, OrTheoremBuilder& orTheoremBuilder, OrEliminationBuilder& orEliminationBuilder) : parameters(parameters), body(body), updateGlobalTuples(updateGlobalTuples), inductionMemoryBlocks(inductionMemoryBlocks), ceFilteringActive(ceFilteringActive), definitions(definitions), mailLog(mailLog), rollingMailHistoryEnabled(rollingMailHistoryEnabled), peakDeloadableMailOutBytes(peakDeloadableMailOutBytes), simpleMapStore(simpleMapStore), dischargeScratch(dischargeScratch), pendingCompactionQueue(pendingCompactionQueue), pendingDischarge(pendingDischarge), steward(steward), structuralCompiler(structuralCompiler), orRuleCompiler(orRuleCompiler), deactivationSweepOwed(deactivationSweepOwed), admissionMemory(admissionMemory), proofHistory(proofHistory), scopeLifecycle(scopeLifecycle), blockMailProcessor(blockMailProcessor), anchorScopeQueries(anchorScopeQueries), theoremPublisher(theoremPublisher), orTheoremBuilder(orTheoremBuilder), orEliminationBuilder(orEliminationBuilder) {}
+ProofBarrier::ProofBarrier(const ProverParameters& parameters, Memory& body, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples, std::vector<Memory*>& inductionMemoryBlocks, const CompiledDefinitionRegistry& definitions, MailLog& mailLog, bool& rollingMailHistoryEnabled, int64_t& peakDeloadableMailOutBytes, SimpleMapStore& simpleMapStore, LbArena& dischargeScratch, std::vector<std::tuple<std::string, int, int>>& pendingCompactionQueue, std::vector<Memory*>& pendingDischarge, std::unique_ptr<MemorySteward>& steward, StructuralCompiler& structuralCompiler, OrRuleCompiler& orRuleCompiler, bool& deactivationSweepOwed, AdmissionMemory& admissionMemory, ProofHistory& proofHistory, ScopeLifecycle& scopeLifecycle, BlockMailProcessor& blockMailProcessor, AnchorScopeQueries& anchorScopeQueries, TheoremPublisher& theoremPublisher, OrTheoremBuilder& orTheoremBuilder, OrEliminationBuilder& orEliminationBuilder, TheoremStore& theoremStore) : parameters(parameters), body(body), updateGlobalTuples(updateGlobalTuples), inductionMemoryBlocks(inductionMemoryBlocks), definitions(definitions), mailLog(mailLog), rollingMailHistoryEnabled(rollingMailHistoryEnabled), peakDeloadableMailOutBytes(peakDeloadableMailOutBytes), simpleMapStore(simpleMapStore), dischargeScratch(dischargeScratch), pendingCompactionQueue(pendingCompactionQueue), pendingDischarge(pendingDischarge), steward(steward), structuralCompiler(structuralCompiler), orRuleCompiler(orRuleCompiler), deactivationSweepOwed(deactivationSweepOwed), admissionMemory(admissionMemory), proofHistory(proofHistory), scopeLifecycle(scopeLifecycle), blockMailProcessor(blockMailProcessor), anchorScopeQueries(anchorScopeQueries), theoremPublisher(theoremPublisher), orTheoremBuilder(orTheoremBuilder), orEliminationBuilder(orEliminationBuilder), theoremStore(theoremStore) {}
 
 //#pragma optimize("", off)
 
-
-// loadFactsForCEFiltering(), addConjectureForCEFiltering(),
-// releaseCEBatchMemory() — moved to filter.cpp.
-
-
-// filterConjecturesWithCE() — moved to filter.cpp.
 void ProofBarrier::activateZeroCondition(Memory& memoryBlock) {
     std::vector<std::string> args0 = ce::getArgs(memoryBlock.exprKey());
     std::string zeroArgName = anchorScopeQueries.findZeroArgName(memoryBlock);
@@ -120,9 +94,6 @@ void ProofBarrier::activateZeroCondition(Memory& memoryBlock) {
             // induction zero block into the active set bypassing every mailbox,
             // so it must be marked dirty to be swept its first burst.
             zeroChild->hasWork = true;
-            // First active burst processes a full backlog with no prior submatch
-            // history — split it preemptively this iteration (D-201).
-            zeroChild->justActivated = true;
         }
     }
 }
@@ -244,7 +215,9 @@ void ProofBarrier::settleUselessSteps(const std::vector<Memory*>& bodies) {
 /// @param seamScratchSlot Reserved single-threaded scratch slot selected at burst entry.
 /// @return No value.
 /// @invariant Called only after every phase-three worker has joined.
-void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<Memory*>& active, unsigned workers, unsigned seamScratchSlot) {
+BarrierTiming ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<Memory*>& active, unsigned workers, unsigned seamScratchSlot) {
+    // Observation-only step walls of this barrier (BarrierTiming).
+    const auto barrierStarted = std::chrono::steady_clock::now();
     int64_t deloadableMailOutBytes = 0;
     for (const Memory* lb : bodies) {
         if (lb != nullptr) deloadableMailOutBytes += lb->mailOutLiveBytes;
@@ -261,7 +234,7 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
     // grid-build policy is fixed for the whole execution batch: any initially
     // dormant LB keeps full history and the matching global-id space even if it
     // later activates (I-162).
-    if (!parameters.compressor_mode && !ceFilteringActive
+    if (!parameters.compressor_mode
         && rollingMailHistoryEnabled) {
         for (const Memory* lb : bodies) {
             assert(lb == nullptr || lb->mailIn.empty()
@@ -272,22 +245,21 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
     }
 
     // New mail system (D-137): the commit barrier. Each LB's
-    // mailOut -- this step's fillMailOut output, plus (for the root) the
-    // post-join updateGlobal*/D-76 drains from the PREVIOUS iteration -- becomes
-    // one appended batch in its log; mailOut is then cleared. Single-threaded
-    // (post pool.join), so the logs are frozen for the next iteration's parallel
-    // phase-1 pulls. Replaces the per-step smashMail.
+    // mailOut -- this step's fillMailOut output -- becomes one appended batch
+    // in its log; mailOut is then cleared. Single-threaded (post pool.join), so
+    // the logs are frozen for the next iteration's parallel phase-1 pulls.
+    // Replaces the per-step smashMail.
     //
-    // Iterates `bodies`, not just the active set: the post-join updateGlobal* /
-    // D-76 drains below append to the ROOT's mailOut after this barrier, and the
-    // root can itself deactivate (the deactivation predicate fires once all its
-    // children are done), so an active-only barrier could strand the root's
-    // proven-rule mail. The empty-mailOut skip keeps inactive / produced-nothing
-    // LBs from accruing empty batches. Anything written to an LB's mailOut AFTER
-    // this point rides the NEXT iteration's commit -- a one-iteration delay,
-    // matching the old post-smashMail sendMail timing. The compressor's LBs are
-    // flat and never registered, so it is gated out.
-    if (!parameters.compressor_mode && !ceFilteringActive) {
+    // Iterates `bodies`, not just the active set: an LB that deactivated this
+    // iteration still ships its last batch. The empty-mailOut skip keeps
+    // inactive / produced-nothing LBs from accruing empty batches. The
+    // post-join drains below write the proven theorems into the ROOT's mailOut
+    // (and, in incubator mode, the anchor LB's) after this sweep; those two
+    // mailboxes are committed again at the end of the drain window
+    // (D-654), so a theorem reaches its
+    // recipients in the next iteration like ordinary phase mail. The
+    // compressor's LBs are flat and never registered, so it is gated out.
+    if (!parameters.compressor_mode) {
         // BARRIER SEAM WINDOW A (D-196): the commit sweep
         // is a linear walk over `bodies`, so it gets a dispatch-style pager
         // window like a phase — the planner prefetches ahead of the commit
@@ -323,7 +295,13 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
                                          lbdeload::kDeloadDirectory);
             assert(!lb->mailOut.empty()
                 && "mailOutPending set for an empty outgoing mailbox");
-            this->mailLog.commit(lb, lb->mailOut);
+            // The anchor block of a batch with shared anchor facts commits
+            // its rule carriers and equalities; its facts go to the shared
+            // store (D-868).
+            if (parameters.shared_anchor_facts && lb == blockMailProcessor.incubatorAnchorLb())
+                gl::commitAnchorMailThroughStore(*lb, this->mailLog, definitions);
+            else
+                this->mailLog.commit(lb, lb->mailOut);
             lb->clearMailOut();
             lb->stewardClaim.store(
                 static_cast<uint8_t>(Memory::StewardClaim::Idle),
@@ -334,6 +312,7 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
 
     // Sort thread-collected vectors for deterministic processing order (the
     // closed step blocks are sorted by settleStepWins).
+    const auto mailFinished = std::chrono::steady_clock::now();
     std::sort(updateGlobalTuples.begin(), updateGlobalTuples.end());
 
     // BARRIER SEAM WINDOW B (D-196): the post-join drains
@@ -364,7 +343,8 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
     settleUselessSteps(bodies);
 
     // I-28 detect-and-defer (trial): replay the cross-LB ancestor admission
-    // seeds the parallel phase-1/phase-3 workers deferred, single-threaded here.
+    // seeds the parallel workers (phases 1 and 3, the phase-2 finalize pool)
+    // deferred, single-threaded here.
     admissionMemory.drainDeferredAncestorAdmissions();
 
     for (const std::tuple<int, uint64_t, int>& t : updateGlobalTuples)
@@ -412,6 +392,12 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
     // theorem's broadcast rides the compaction drain just below.
     orEliminationBuilder.constructOrEliminationInRun();
 
+    // Joined tables this burst's blocks asked for
+    // (D-807): compiled here, single-threaded and in key
+    // order; their reduced ORs follow at the preMintReducedOrs call below,
+    // and the asking blocks find the entries in the next burst.
+    structuralCompiler.compileRequestedTableJoins();
+
     // Deferred compaction drain (D-76,
     // Option A). Single-threaded, post-pool.join(): sorting makes the
     // implication<N> allocation a deterministic function of the broadcast
@@ -419,8 +405,8 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
     // compiledExpressions / compilationReuse.entries() mutation is injective and
     // reproducible instead of the racy parallel allocation that violated
     // I-28 and broke determinism. Each compact form is then merged into the
-    // root's mailOut, shipped by the MailLog commit barrier -- a two-iteration
-    // delay vs the producing burst, matching the old post-smashMail timing.
+    // root's mailOut, which the same-barrier commit at the end of this drain
+    // window ships, so descendants pull it in the next iteration.
     std::sort(pendingCompactionQueue.begin(), pendingCompactionQueue.end());
     {
         std::map<int, Mail> compactionMailByCore;
@@ -432,12 +418,27 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
         std::map<int, Mail> nestedMailByCore;
         Memory* const nestedStore = (parameters.incubator_mode && !pendingCompactionQueue.empty())
             ? blockMailProcessor.incubatorAnchorLb() : nullptr;
+        const bool installSharedTheorems = !parameters.compressor_mode;
+        if (installSharedTheorems) theoremStore.beginInstallWindow();
         for (const std::tuple<std::string, int, int>& e : pendingCompactionQueue)
         {
             const std::string& original = std::get<0>(e);
             const int cId = std::get<2>(e);
             const bool nested = nestedStore != nullptr && !blockMailProcessor.anchorOnlyRule(original);
             const std::string compactImpl = structuralCompiler.compileImplicationToCompact(original);
+            // Each stream's theorem store holds the compact's rules once
+            // (D-663), installed here in the drain's
+            // sorted order, before the same-barrier commit below ships the
+            // compact; outside the prover's own bursts nothing is committed,
+            // so nothing is installed.
+            if (installSharedTheorems) {
+                theoremStore.install(this->body, StrSpan(compactImpl), StrSpan(original));
+                theoremStore.notePublicationTag(this->body, StrSpan(compactImpl), OriginTag::theorem);
+                if (nested) {
+                    theoremStore.install(*nestedStore, StrSpan(compactImpl), StrSpan(original));
+                    theoremStore.notePublicationTag(*nestedStore, StrSpan(compactImpl), OriginTag::theorem);
+                }
+            }
             // Level set MUST be empty. The implication rule always
             // deposits std::set<int>() for its levels.
             // The receiver-side addToHashMemory call propagates these levels
@@ -510,6 +511,10 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
                 proofHistory.addOrigin(m.exprOriginMap, compactEv,
                     std::make_pair("compilation", std::vector<ExpressionWithValidity>{ ExpressionWithValidity(canonicalOriginal, "main") }),
                     (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
+                // A block expands the compact from its stored elements, so its
+                // theorem line cites this canonical spelling, not `original`
+                // (D-769).
+                if (installSharedTheorems) theoremPublisher.recordBroadcast(canonicalOriginal);
             }
             if (nested) {
                 Mail& nm = nestedMailByCore[cId];
@@ -526,6 +531,7 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
                 }
             }
         }
+        if (installSharedTheorems) theoremStore.endInstallWindow();
         if (!compactionMailByCore.empty()) {
             steward->claimAndLoadForWork(this->body, /*phase=*/4,
                                          lbdeload::kDeloadDirectory);
@@ -533,15 +539,13 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
         for (std::map<int, Mail>::iterator mit = compactionMailByCore.begin(); mit != compactionMailByCore.end(); ++mit) {
             // New mail system (D-137): the D-76 compact
             // (implication<N>[...]) forms target the root's descendants, so merge
-            // every per-core batch into the root's mailOut. The NEXT commit
-            // barrier ships them into the root's log; descendants pull and recover
-            // the rule via status=3 disintegration. This preserves the old
-            // post-smashMail TWO-iteration compact-implication latency -- the
-            // drain runs after the barrier, so its mail rides the next barrier and
-            // is pulled the cycle after, exactly the old timing (G-49:
-            // contradiction LBs are sensitive to this delay; it is unchanged). The
-            // per-core key no longer routes anything; the assert stays as a
-            // tripwire for a corrupt core id (Rule 19).
+            // every per-core batch into the root's mailOut. The same-barrier
+            // commit at the end of this drain window ships them into the root's
+            // log; descendants pull them in the next iteration's phase 1 and
+            // recover the rule via status=3 disintegration (G-49: contradiction
+            // LBs are sensitive to this delay). The per-core key no longer routes
+            // anything; the assert stays as a tripwire for a corrupt core id
+            // (Rule 19).
             assert(mit->first >= -1);
             mergeBatchIntoMailOut(mit->second, this->body);
         }
@@ -571,11 +575,43 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
     // iteration's bursts (idempotent; D-268).
     orRuleCompiler.preMintReducedOrs();
 
+    // Same-barrier theorem delivery (D-654).
+    // The theorem drains, the or seams and the compaction drain above wrote
+    // this iteration's proven theorems (history rows and compact
+    // implications) into the root's mailOut, and in incubator mode the
+    // nested compacts into the anchor LB's, after the commit sweep. Commit
+    // these two mailboxes again through the sweep's claim door, so every
+    // recipient pulls a theorem proved in this iteration in the next
+    // iteration's phase 1, like ordinary phase mail. Nothing written into a
+    // mailbox later in this barrier exists: the discharge block below writes
+    // no mail.
+    if (!parameters.compressor_mode) {
+        const auto commitDrainMail = [&](Memory& lb) {
+            if (!lb.mailOutPending) return;
+            steward->claimAndLoadForWork(lb, /*phase=*/4,
+                                         lbdeload::kDeloadDirectory);
+            assert(!lb.mailOut.empty()
+                && "mailOutPending set for an empty outgoing mailbox");
+            if (parameters.shared_anchor_facts && &lb == blockMailProcessor.incubatorAnchorLb())
+                gl::commitAnchorMailThroughStore(lb, this->mailLog, definitions);
+            else
+                this->mailLog.commit(&lb, lb.mailOut);
+            lb.clearMailOut();
+            lb.stewardClaim.store(
+                static_cast<uint8_t>(Memory::StewardClaim::Idle),
+                std::memory_order_release);
+        };
+        commitDrainMail(this->body);
+        if (parameters.incubator_mode)
+            commitDrainMail(*blockMailProcessor.incubatorAnchorLb());
+    }
+
         // Close the barrier seam window: the drains are done; the discharge
         // barrier block below quiesces the steward before reading any state.
         steward->endPhaseWindow();
     }
 
+    const auto drainFinished = std::chrono::steady_clock::now();
     deloadableMailOutBytes = 0;
     for (const Memory* lb : bodies) {
         if (lb != nullptr) deloadableMailOutBytes += lb->mailOutLiveBytes;
@@ -627,6 +663,8 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
     // of the monotone grant ledger); only the dumping thread and its
     // timing vary (unobservable). The pool stays the hard bound
     // (exhaustion still asserts).
+    std::chrono::steady_clock::time_point quiesceFinished;
+    std::chrono::steady_clock::time_point dischargeFinished;
     {
         assert(steward && "proveKernel barrier without a steward scope");
         // The barrier drains are done with the reserved seam slot: return its
@@ -654,6 +692,7 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
                        std::chrono::steady_clock::now() - promotionStarted).count()
                 << std::endl;
         }
+        quiesceFinished = std::chrono::steady_clock::now();
         bool dumpedSomething = false;
         // Fold + clear the list the steward drained since the last
         // barrier (its content was handed over by a previous install).
@@ -741,8 +780,10 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
         if (!pendingDischarge.empty()) {
             steward->installDischargeWork(pendingDischarge,
                                           lbdeload::kDeloadDirectory);
+            // Used = capacity minus free, so the never-deloaded pools' share
+            // of the shared RAM budget counts toward the watermark too.
             const int64_t totalBlocks = staticMemory().totalBlocks();
-            const int64_t usedNow = staticMemory().blocksInUse();
+            const int64_t usedNow = totalBlocks - staticMemory().freeBlocks();
             if (!parameters.incubator_mode
                     || usedNow * steward::kWakeDen >= totalBlocks * steward::kWakeNum) {
                 steward->wake();
@@ -758,6 +799,7 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
                                                [s]() { s->wake(); });
             }
         }
+        dischargeFinished = std::chrono::steady_clock::now();
         staticMemory().resetGrantLedger();
         if (dumpedSomething)
             lbdeload::rewriteRegistry(staticMemory().deloadRegistry(),
@@ -786,6 +828,18 @@ void ProofBarrier::finish(const std::vector<Memory*>& bodies, const std::vector<
             lbdeload::kDeloadDirectory);
     }
     gl::memory_census::markPhase(gl::PoolPhase::Outside);
+    const auto barrierFinished = std::chrono::steady_clock::now();
+    const auto seconds = [](std::chrono::steady_clock::time_point from,
+                            std::chrono::steady_clock::time_point to) {
+        return std::chrono::duration<double>(to - from).count(); };
+    BarrierTiming timing;
+    timing.mail = seconds(barrierStarted, mailFinished);
+    timing.drain = seconds(mailFinished, drainFinished);
+    timing.quiesce = seconds(drainFinished, quiesceFinished);
+    timing.discharge = seconds(quiesceFinished, dischargeFinished);
+    timing.tail = seconds(dischargeFinished, barrierFinished);
+    timing.total = seconds(barrierStarted, barrierFinished);
+    return timing;
 }
 
 }

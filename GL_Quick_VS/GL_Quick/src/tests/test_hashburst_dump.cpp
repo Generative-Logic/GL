@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../memory.hpp"
 #include <cstddef>
 #include <utility>
@@ -117,9 +100,9 @@ TEST(hashburst_dump, phase2_upload_section_lists_sent_and_withheld_rows) {
         "-- phase2.statementUpload (0 uploads, 0 sent, 0 withheld by the premise patterns):\n"));
 }
 
-// An admission-integration instruction line ends with the instruction's path
-// list when it has one; an instruction without a list keeps the plain line
-// (D-529).
+// An admission-integration instruction line carries the instruction's path
+// list when it has one (D-529) and ends with its original goal
+// (D-777).
 TEST(hashburst_dump, integration_instruction_line_carries_its_path_list) {
     gl::tests::IsolatedTestDirectory directory("hashburst_dump_path_test");
     gl::Memory root;
@@ -138,9 +121,11 @@ TEST(hashburst_dump, integration_instruction_line_carries_its_path_list) {
     entity.definedSet = values.encode("N");
     listed.data.push_back(entity);
     listed.markedGoal = values.encode("(fold[a,marker])");
+    listed.goal = values.encode("(power[c,n,marker])");
     listed.pathVariables = values.encode("[R,rec]");
     gl::IntInstruction plain = listed;
     plain.markedGoal = values.encode("(sum[a,marker])");
+    plain.goal = plain.markedGoal;
     plain.pathVariables = 0;
     auto& integration = ((block).overallHashMemory).admissionMapIntegration;
     gl::IntegrationEntryMap entries = gl::admissionIntegrationRecordsAt(integration, pk, values);
@@ -152,9 +137,43 @@ TEST(hashburst_dump, integration_instruction_line_carries_its_path_list) {
     std::ifstream input(".debug/hashburst_trace.txt");
     ASSERT_TRUE(input.is_open());
     const std::string dump((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    ASSERT_TRUE(dump.find("] markedGoal=(fold[a,marker]) | data.size=1 | payload=0 | path=[R,rec]\n")
+    ASSERT_TRUE(dump.find("] markedGoal=(fold[a,marker]) | data.size=1 | payload=0 | path=[R,rec]"
+        " | goal=(power[c,n,marker])\n") != std::string::npos);
+    ASSERT_TRUE(dump.find("] markedGoal=(sum[a,marker]) | data.size=1 | payload=0 | goal=(sum[a,marker])\n")
         != std::string::npos);
-    ASSERT_TRUE(dump.find("] markedGoal=(sum[a,marker]) | data.size=1 | payload=0\n") != std::string::npos);
+}
+
+// A subproof park's line ends with the goal its instruction serves
+// (D-777).
+TEST(hashburst_dump, subproof_park_line_carries_its_goal) {
+    gl::tests::IsolatedTestDirectory directory("hashburst_dump_park_goal_test");
+    gl::Memory root;
+    gl::Memory block;
+    ((block).parentMemory) = &root;
+    block.setExprKey("(fixture[u_1])");
+    gl::ValueInterner& values = ((block).valueInterner);
+    const int64_t pk = gl::mintTemplateKey(((block).templateInterner), ((block).nameMap),
+        "(in2[u_1,u_2,u_3])", "main");
+    gl::IntInstruction park;
+    gl::IntLogicalEntity entity;
+    entity.category = values.encode("implication");
+    entity.signature = values.encode("(implication90[u_1,u_2])");
+    entity.elements = { values.encode("(=[u_1,X])"), values.encode("(=[u_2,X])") };
+    entity.arity = 2;
+    entity.definedSet = values.encode("N");
+    park.data.push_back(entity);
+    park.markedGoal = values.encode("(goal90[1,2])");
+    park.goal = values.encode("(power[c,n,15])");
+    auto& parks = ((block).overallHashMemory).rejectedMapSubproof;
+    gl::IntegrationEntryMap entries = gl::admissionIntegrationRecordsAt(parks, pk, values);
+    gl::payloadAt(entries, park, values);
+    parks.assignRun(pk, gl::flattenIntegrationEntryMap(entries));
+    std::filesystem::create_directories(".debug");
+    gl::hashburst_dump::dumpExit(block);
+    std::ifstream input(".debug/hashburst_trace.txt");
+    ASSERT_TRUE(input.is_open());
+    const std::string dump((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    ASSERT_TRUE(dump.find("] rootGoal=(goal90[1,2]) | data.size=1 | goal=(power[c,n,15])\n") != std::string::npos);
 }
 
 // A copy bound to one premise prints its two forbidden sets as ascending
@@ -178,10 +197,12 @@ TEST(hashburst_dump, integration_instruction_line_carries_its_forbidden_sets) {
     entity.definedSet = values.encode("N");
     split.data.push_back(entity);
     split.markedGoal = values.encode("(fold[a,marker])");
+    split.goal = split.markedGoal;
     split.forbidden.variables = (uint64_t{1} << 12) | (uint64_t{1} << 40);
     split.forbidden.levels = uint64_t{1} << 2;
     gl::IntInstruction plain = split;
     plain.markedGoal = values.encode("(sum[a,marker])");
+    plain.goal = plain.markedGoal;
     plain.forbidden = gl::IntegrationForbiddenSets{};
     auto& integration = ((block).overallHashMemory).admissionMapIntegration;
     gl::IntegrationEntryMap entries = gl::admissionIntegrationRecordsAt(integration, pk, values);
@@ -194,6 +215,7 @@ TEST(hashburst_dump, integration_instruction_line_carries_its_forbidden_sets) {
     ASSERT_TRUE(input.is_open());
     const std::string dump((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
     ASSERT_TRUE(dump.find("] markedGoal=(fold[a,marker]) | data.size=1 | payload=0"
-        " | forbiddenVariables=[12,40] | forbiddenLevels=[2]\n") != std::string::npos);
-    ASSERT_TRUE(dump.find("] markedGoal=(sum[a,marker]) | data.size=1 | payload=0\n") != std::string::npos);
+        " | forbiddenVariables=[12,40] | forbiddenLevels=[2] | goal=(fold[a,marker])\n") != std::string::npos);
+    ASSERT_TRUE(dump.find("] markedGoal=(sum[a,marker]) | data.size=1 | payload=0 | goal=(sum[a,marker])\n")
+        != std::string::npos);
 }

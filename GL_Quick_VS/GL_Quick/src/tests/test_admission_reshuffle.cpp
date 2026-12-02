@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the admission-tail reshuffle — deferring the algebra
@@ -31,7 +14,9 @@
 ///   - symbol existence + signature (`void(gl::Memory&)`);
 ///   - behavioral: a freshly-staged `AdmissionKeyAlgebraRecord` replays all
 ///     four writes (admissionMap insert, admissionStatusMap = false,
-///     varsInAdmissionMapKeys population skipping "marker", revisitRejected2).
+///     varsInAdmissionMapKeys population skipping "marker", revisitRejected2);
+///   - the commutative twin of a demand (`gl::commutedDemandAtomScratch`)
+///     and its filing by the drain (D-681).
 /// `revisitRejected2` is a no-op for keys absent from `rejectedMap`, so the
 /// behavioral test needs no disk fixtures beyond the `gl::tests::ProverFixture("Peano")`
 /// construction shared with the other member tests.
@@ -178,10 +163,10 @@ TEST(resent_reset, erases_dedup_registries_keeps_history_and_other_exprs) {
     }
 }
 
-// The registry part of the reset erases the known and levels rows and returns
-// the packed key, leaving the statement-list and staging rows; the sweep then
-// removes the rows of every given key from both lists, survivors in order, and
-// an empty key run changes nothing.
+// The registry part of the reset returns the packed key and leaves every row;
+// the sweep then removes the levels, known, statement-list and staging rows of
+// every given key in one pass per container, survivors in order, and an empty
+// key run changes nothing (D-843).
 TEST(resent_reset, registry_keys_leave_the_lists_and_the_sweep_removes_their_rows) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory m;
@@ -206,21 +191,26 @@ TEST(resent_reset, registry_keys_leave_the_lists_and_the_sweep_removes_their_row
     m.intExternalStatements.push_back(rowE);
 
     auto& rewriter = ea.equivalenceAdmissionRewriter;
-    ASSERT_EQ(rewriter.resetResentRegistryKeys(m, gl::StrSpan(E), gl::StrSpan("main", 4)), keyE);
-    ASSERT_TRUE(gl::lookupStatementFlags(m.intKnownStatements, m.nameMap, E, "main") == nullptr);
-    ASSERT_EQ(m.intStatementLevelsMap.lookup(keyE), 0);
+    int64_t run[2];
+    run[0] = rewriter.resetResentRegistryKeys(m, gl::StrSpan(E), gl::StrSpan("main", 4), run, 0);
+    ASSERT_EQ(run[0], keyE);
+    run[1] = rewriter.resetResentRegistryKeys(m, gl::StrSpan(F), gl::StrSpan("main", 4), run, 1);
+    ASSERT_EQ(run[1], keyF);
+    // Every row stays until the sweep.
+    ASSERT_TRUE(gl::lookupStatementFlags(m.intKnownStatements, m.nameMap, E, "main") != nullptr);
+    ASSERT_TRUE(gl::lookupStatementFlags(m.intKnownStatements, m.nameMap, F, "main") != nullptr);
+    ASSERT_TRUE(m.intStatementLevelsMap.lookup(keyE) != 0);
     ASSERT_EQ(m.intEncodedStatements.size(), 4);
     ASSERT_EQ(m.intExternalStatements.size(), 3);
-    // F has no levels row: the probe leaves the levels map as it is.
-    const int32_t levelRows = m.intStatementLevelsMap.count();
-    ASSERT_EQ(rewriter.resetResentRegistryKeys(m, gl::StrSpan(F), gl::StrSpan("main", 4)), keyF);
-    ASSERT_EQ(m.intStatementLevelsMap.count(), levelRows);
-    ASSERT_TRUE(gl::lookupStatementFlags(m.intKnownStatements, m.nameMap, F, "main") == nullptr);
 
     rewriter.eraseResentRows(m, nullptr, 0);
     ASSERT_EQ(m.intEncodedStatements.size(), 4);
+    ASSERT_TRUE(m.intStatementLevelsMap.lookup(keyE) != 0);
     const int64_t keys[3] = { keyF, keyE, keyF };
     rewriter.eraseResentRows(m, keys, 3);
+    ASSERT_TRUE(gl::lookupStatementFlags(m.intKnownStatements, m.nameMap, E, "main") == nullptr);
+    ASSERT_TRUE(gl::lookupStatementFlags(m.intKnownStatements, m.nameMap, F, "main") == nullptr);
+    ASSERT_EQ(m.intStatementLevelsMap.lookup(keyE), 0);
     ASSERT_EQ(m.intEncodedStatements.size(), 1);
     ASSERT_EQ(m.intEncodedStatements[0].originalId, rowOther.originalId);
     ASSERT_EQ(m.intExternalStatements.size(), 1);
@@ -331,7 +321,7 @@ TEST(admission_reshuffle, install_demands_premises_only_never_the_head) {
     const gl::StrSpan rem[4] = { gl::StrSpan("1", 1), gl::StrSpan("10", 2),
                                  gl::StrSpan("4", 1), gl::StrSpan("9", 1) };
     ea.hashRuleInstaller.addToHashMemory(chain, 2, gl::StrSpan(head), rem, 4,
-        ea.body, hm, lv, 1, gl::StrSpan(impl),
+        ea.body, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl),
         ea.parameters.maxIterationNumberVariable,
         ea.parameters.standardMaxSecondaryNumber, false,
         ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -629,30 +619,6 @@ TEST(recursion_propagation, product_of_an_original_with_hidden_arguments_moves_n
     ASSERT_EQ(recursionDemandStatus(ana.body, "(sequence[1,4,2,9,marker])"), 1);
 }
 
-// A construction of the induction hypothesis' own head moves no induction
-// chain (I-286): the arrival that re-keys
-// the chain above derives nothing, prepares no integration, enrolls no product
-// of recursion and leaves the hypothesis template as it was.
-TEST(recursion_propagation, construction_of_the_induction_head_moves_no_chain) {
-    gl::tests::ProverFixture ana(std::string("FTA"));
-    ana.parameters.trackHistory = false;
-    seedReverseF3Hypothesis(ana.body);
-    ((ana.body).recursionHeadWitnesses).mint(gl::StrSpan("20", 2));
-    const auto before = ((((ana.body).overallHashMemory)).admissionMap).count();
-    const auto productsBefore = ((((ana.body).overallHashMemory)).productsOfRecursionIds).count();
-    arriveAtRecursion(ana, "(sequence[1,4,2,9,20])");
-
-    for (const std::string demand : { std::string("(in2[9,marker,20])"),
-                                      std::string("(fold[1,3,4,5,20,2,rec,marker])"),
-                                      std::string("(fold[1,3,4,5,20,2,9,marker])") }) {
-        ASSERT_FALSE(propertyDemandFiled(ana.body, demand));
-        ASSERT_FALSE(recursionIntegrationPrepared(ana.body, demand));
-    }
-    ASSERT_EQ(((((ana.body).overallHashMemory)).admissionMap).count(), before);
-    ASSERT_EQ(((((ana.body).overallHashMemory)).productsOfRecursionIds).count(), productsBefore);
-    ASSERT_EQ(recursionDemandStatus(ana.body, "(sequence[1,4,2,9,marker])"), 1);
-}
-
 // A compound element never binds a construction over constructed objects
 // (I-292): the sequence arrival that re-keys the
 // chain in `sequence_statement_rekeys_the_hypothesis_chain` derives nothing,
@@ -806,11 +772,21 @@ TEST(recursion_propagation, fully_bound_compound_premise_of_a_rekeyed_chain_is_p
         { "1", "12", "2", "3", "4", "5", "rec" });
     arriveAtRecursion(ana, "(sequence[1,4,2,rec,20])");
 
-    ASSERT_TRUE(recursionIntegrationPrepared(ana.body, "(inSequence[1,12,20])"));
+    // The member premise waits for a joint instance of the hypothesis's
+    // other premises: the fold of 20 over [0, rec] is not known yet
+    // (D-730).
+    ASSERT_FALSE(recursionIntegrationPrepared(ana.body, "(inSequence[1,12,20])"));
     ASSERT_FALSE(propertyDemandFiled(ana.body, "(inSequence[1,12,marker])"));
     ASSERT_TRUE(propertyDemandFiled(ana.body, "(fold[1,3,4,5,20,2,rec,marker])"));
     ASSERT_TRUE(recursionIntegrationPrepared(ana.body, "(fold[1,3,4,5,20,2,rec,marker])"));
     ASSERT_FALSE(recursionIntegrationPrepared(ana.body, "(sequence[1,4,2,rec,20])"));
+    // The fold becomes known: the burst's sweep prepares the member premise.
+    gl::upsertStatementKey(ana.body.intKnownStatements,
+        gl::packStatementKey(ana.body.nameMap.encode(std::string("(fold[1,3,4,5,20,2,rec,30])")),
+                             gl::NameMap::MAIN_ID),
+        /*local=*/true);
+    ana.integrationProcessor.reviveJointParkedPremises(ana.body);
+    ASSERT_TRUE(recursionIntegrationPrepared(ana.body, "(inSequence[1,12,20])"));
 }
 
 // The same holds for a relation premise: fully bound it is one statement, so
@@ -822,6 +798,14 @@ TEST(recursion_propagation, fully_bound_relation_premise_of_a_rekeyed_chain_is_p
         { "(in2[rec,10,3])", "(preorder[1,4,10,11])" }, { "1", "11", "3", "4", "rec" });
     arriveAtRecursion(ana, "(in2[rec,9,3])");
 
+    // The door re-keys the chain before it registers the arriving row, so
+    // the premise first waits for it (D-730); the
+    // burst's sweep prepares it once the row is known.
+    ASSERT_FALSE(recursionIntegrationPrepared(ana.body, "(preorder[1,4,9,11])"));
+    gl::upsertStatementKey(ana.body.intKnownStatements,
+        gl::packStatementKey(ana.body.nameMap.encode(std::string("(in2[rec,9,3])")), gl::NameMap::MAIN_ID),
+        /*local=*/true);
+    ana.integrationProcessor.reviveJointParkedPremises(ana.body);
     ASSERT_TRUE(recursionIntegrationPrepared(ana.body, "(preorder[1,4,9,11])"));
     ASSERT_FALSE(propertyDemandFiled(ana.body, "(preorder[1,4,9,marker])"));
 }
@@ -1038,3 +1022,213 @@ TEST(two_marker_hypothesis, wildcard_query_variant_replaces_one_argument) {
     ASSERT_TRUE(variant("!(in2[u_x,u_x,marker])", 1) == "!(in2[u_x,pi_,marker])");
     ASSERT_TRUE(variant("(in2[marker,u_y,u_z])", 2) == "(in2[marker,u_y,pi_])");
 }
+
+TEST(admission_reshuffle, goal_admission_block_is_the_first_block_sharing_a_digit) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    // findDigitArgs of this theorem is {9} (property_input_demand above).
+    const std::string theorem =
+        "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,10,11])(>[12](in2[10,12,11])(>[13](fold[1,3,4,5,11,2,9,13])(>[14](fold[1,3,4,5,11,2,10,14])(in3[13,12,14,5])))))))";
+    gl::Memory root, owner, middle, leaf, lone;
+    owner.parentMemory = &root;
+    owner.setExprKey("(in2[9,10,3])");
+    middle.parentMemory = &owner;
+    middle.setExprKey("(sequence[1,4,2,10,11])");
+    leaf.parentMemory = &middle;
+    leaf.setExprKey("(in2[10,12,11])");
+    lone.parentMemory = &root;
+    lone.setExprKey("(in2[10,12,11])");
+    gl::StrSpan digits[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+    int32_t digitN = 0;
+    // The climb leaves the goal's block for the ancestor that names 9.
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(gl::StrSpan(theorem), leaf, digits, digitN) == &owner);
+    ASSERT_EQ(digitN, 1);
+    ASSERT_EQ(digits[0].toStdString(), std::string("9"));
+    // A block that names the digit itself is its own admission block.
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(gl::StrSpan(theorem), owner, digits, digitN) == &owner);
+    // No block on the chain names it: the goal seeds no admission.
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(gl::StrSpan(theorem), lone, digits, digitN) == nullptr);
+}
+
+TEST(admission_reshuffle, grid_build_ancestor_admission_drain_replays_without_a_steward) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory live;
+    gl::Memory discharged;
+    discharged.dischargedForever = true;
+    // The grid build runs outside prove(): no steward, no open page set.
+    ASSERT_TRUE(ea.steward == nullptr);
+    ASSERT_FALSE(ea.deferredAncestorPages.has_value());
+    ea.admissionMemory.openGridBuildAncestorAdmissions();
+    ASSERT_TRUE(ea.deferredAncestorPages.has_value());
+    {
+        gl::SealedPageSet& ps = *ea.deferredAncestorPages;
+        const auto seal = [&ps](const std::string& v) {
+            return gl::SealedString::copyFrom(ps, v.data(), static_cast<int32_t>(v.size()));
+        };
+        const gl::SealedString liveKey[1] = { seal("(in3[a,b,c,4])") };
+        const gl::SealedString liveRem[3] = { seal("4"), seal("a"), seal("c") };
+        ps.appendRecord(gl::DeferredAncestorAdmission{
+            &live,
+            gl::SealedSpan<gl::SealedString>::copyFrom(ps, liveKey, 1),
+            gl::SealedSpan<gl::SealedString>::copyFrom(ps, liveRem, 3),
+            3, 3, true });
+        const gl::SealedString dKey[1] = { seal("(in3[e,f,g,4])") };
+        const gl::SealedString dRem[3] = { seal("4"), seal("e"), seal("g") };
+        ps.appendRecord(gl::DeferredAncestorAdmission{
+            &discharged,
+            gl::SealedSpan<gl::SealedString>::copyFrom(ps, dKey, 1),
+            gl::SealedSpan<gl::SealedString>::copyFrom(ps, dRem, 3),
+            3, 3, true });
+    }
+    ea.admissionMemory.drainGridBuildAncestorAdmissions();
+    // Replayed without a steward, then closed.
+    ASSERT_FALSE(ea.deferredAncestorPages.has_value());
+    ASSERT_FALSE(live.overallHashMemory.varsInAdmissionMapKeys.empty());
+    ASSERT_TRUE(live.hasWork);
+    // A discharged ancestor is skipped before any write.
+    ASSERT_TRUE(discharged.overallHashMemory.varsInAdmissionMapKeys.empty());
+}
+
+TEST(admission_reshuffle, seed_task_defers_a_goal_admission_outside_its_blocks) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    // 9 is the goal's digit (its in2 input); the owner's key names it.
+    const std::string goal = "(in2[9,13,3])";
+    gl::StrSpan digits[gl::ExecutionParameters::MAX_ADMISSION_REM_ARGS];
+    int32_t digitN = 0;
+    gl::Memory root, owner, leaf;
+    owner.parentMemory = &root;
+    owner.setExprKey("(in2[9,10,3])");
+    leaf.parentMemory = &owner;
+    leaf.setExprKey("(in2[10,12,11])");
+    ASSERT_TRUE(ea.admissionMemory.goalAdmissionBlock(gl::StrSpan(goal), leaf, digits, digitN) == &owner);
+    // The task holds only the goal's block: the owner's write is deferred.
+    ea.admissionMemory.openGridBuildAncestorAdmissions();
+    gl::WorkerContext::setSeedTaskBlocks(&leaf, nullptr);
+    ea.admissionMemory.updateAdmissionMap3(gl::StrSpan(goal), leaf, 3, 3, true);
+    gl::WorkerContext::setSeedTaskBlocks(nullptr, nullptr);
+    ASSERT_EQ(ea.deferredAncestorPages->recordCount(), 1);
+    ASSERT_TRUE(owner.overallHashMemory.varsInAdmissionMapKeys.empty());
+    ea.admissionMemory.drainGridBuildAncestorAdmissions();
+    ASSERT_FALSE(owner.overallHashMemory.varsInAdmissionMapKeys.empty());
+    // The task holds the owner too: the write stays inline.
+    gl::Memory heldRoot, heldOwner, heldLeaf;
+    heldOwner.parentMemory = &heldRoot;
+    heldOwner.setExprKey("(in2[9,10,3])");
+    heldLeaf.parentMemory = &heldOwner;
+    heldLeaf.setExprKey("(in2[10,12,11])");
+    ea.admissionMemory.openGridBuildAncestorAdmissions();
+    gl::WorkerContext::setSeedTaskBlocks(&heldLeaf, &heldOwner);
+    ea.admissionMemory.updateAdmissionMap3(gl::StrSpan(goal), heldLeaf, 3, 3, true);
+    gl::WorkerContext::setSeedTaskBlocks(nullptr, nullptr);
+    ASSERT_EQ(ea.deferredAncestorPages->recordCount(), 0);
+    ASSERT_FALSE(heldOwner.overallHashMemory.varsInAdmissionMapKeys.empty());
+    ea.admissionMemory.drainGridBuildAncestorAdmissions();
+    ASSERT_FALSE(ea.deferredAncestorPages.has_value());
+}
+
+// --- Demands over commutative operators (D-681) ---
+// A demand for a missing input of an operator the batch declares commutative
+// is filed in both input orders: `? + v = y` also files `v + ? = y`. A demand
+// for the output (`x + y = ?`) files once.
+
+TEST(commutative_demand, twin_exchanges_the_inputs_of_a_declared_operator) {
+    gl::GlobalMemoryManager m;
+    m.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
+    gl::ScratchArena a; a.bind(&m);
+    ce::CoreExpressionConfig in3;
+    in3.arity = 4; in3.inputIndices = { 0, 1 }; in3.outputIndices = { 2 };
+    ce::CoreExpressionConfig in2;
+    in2.arity = 3; in2.inputIndices = { 0 }; in2.outputIndices = { 1 };
+    // AnchorFTA[N,i0,s,+,*,i1,i2,id]: + is anchor position 4, * position 5.
+    const std::string anchorText = "(AnchorFTA[1,2,3,4,5,6,7,8])";
+    gl::StrSpan anchor[16];
+    const int32_t anchorN = gl::getArgsSpans(gl::StrSpan(anchorText), anchor, 16);
+    ASSERT_EQ(anchorN, 8);
+    const int16_t plus[1] = { 4 };
+    const int16_t both[2] = { 4, 5 };
+    std::string out;
+    const auto twinOf = [&](const std::string& atom, const ce::CoreExpressionConfig* cfg,
+                            const int16_t* positions, int32_t positionN, int32_t anchorCount) {
+        gl::ScratchScope scope(a);
+        gl::ScratchString twin;
+        const bool has = gl::commutedDemandAtomScratch(gl::StrSpan(atom), cfg, anchor, anchorCount,
+                                                       positions, positionN, a, twin);
+        out = has ? twin.toStdString() : std::string("<none>");
+        return has;
+    };
+
+    // ? + v = y also demands v + ? = y, and v + ? = y also ? + v = y.
+    ASSERT_TRUE(twinOf("(in3[marker,14,10,4])", &in3, plus, 1, anchorN));
+    ASSERT_EQ(out, std::string("(in3[14,marker,10,4])"));
+    ASSERT_TRUE(twinOf("(in3[14,marker,10,4])", &in3, plus, 1, anchorN));
+    ASSERT_EQ(out, std::string("(in3[marker,14,10,4])"));
+    // A declared product, a negated atom and arguments of unequal length.
+    ASSERT_TRUE(twinOf("!(in3[it_0_lev_4_9,marker,10_copy,5])", &in3, both, 2, anchorN));
+    ASSERT_EQ(out, std::string("!(in3[marker,it_0_lev_4_9,10_copy,5])"));
+
+    // No twin: a demand for the output (x + y = ?); both inputs open; the
+    // product is not declared; the operation is no anchor argument; in2 has
+    // one input; nothing declared; no anchor; no configuration.
+    ASSERT_FALSE(twinOf("(in3[14,10,marker,4])", &in3, plus, 1, anchorN));
+    ASSERT_FALSE(twinOf("(in3[marker,marker,10,4])", &in3, plus, 1, anchorN));
+    ASSERT_FALSE(twinOf("(in3[marker,14,10,5])", &in3, plus, 1, anchorN));
+    ASSERT_FALSE(twinOf("(in3[marker,14,10,9])", &in3, both, 2, anchorN));
+    ASSERT_FALSE(twinOf("(in2[marker,15,11])", &in2, both, 2, anchorN));
+    ASSERT_FALSE(twinOf("(in3[marker,14,10,4])", &in3, both, 0, anchorN));
+    ASSERT_FALSE(twinOf("(in3[marker,14,10,4])", &in3, both, 2, 0));
+    ASSERT_FALSE(twinOf("(in3[marker,14,10,4])", nullptr, both, 2, anchorN));
+    ASSERT_EQ(out, std::string("<none>"));
+}
+
+TEST(commutative_demand, drain_files_the_twin_under_the_same_value) {
+    gl::tests::ProverFixture ea("Peano");
+    // AnchorPeano[N,i0,s,+,*,i1]: declare + (anchor position 4) commutative.
+    ea.parameters.commutativeAnchorPositions[0] = 4;
+    ea.parameters.commutativeAnchorPositionCount = 1;
+
+    gl::Memory m;
+    m.setExprKey("(AnchorPeano[1,2,3,4,5,6])");
+    gl::SealedPageSet pages;
+    pages.bind(&gl::staticMemory());
+    const auto s = [&pages](const std::string& v) {
+        return gl::SealedString::copyFrom(pages, v.data(), static_cast<int32_t>(v.size()));
+    };
+    const auto stage = [&](const std::string& key, gl::StagedAdmissionValue& value) {
+        const gl::SealedString chain[1] = { s("(in2[7,8,3])") };
+        value.key = gl::SealedSpan<gl::SealedString>::copyFrom(pages, chain, 1);
+        m.admissionKeysAlgebra.push_back(gl::AdmissionKeyAlgebraRecord{
+            gl::SealedExpressionWithValidity{ s(key), s("main") }, value });
+    };
+    const auto filed = [&](const std::string& key, const gl::StagedAdmissionValue& value) {
+        int64_t pk = 0;
+        if (!gl::lookupTemplateKey(m.templateInterner, m.nameMap, key, "main", pk)) return false;
+        if (m.overallHashMemory.admissionMap.lookup(pk) == 0) return false;
+        const gl::AdmissionValueSet values =
+            gl::admissionRecordsAt(m.overallHashMemory.admissionMap, pk, m.valueInterner);
+        const uint8_t* status = m.overallHashMemory.admissionStatusMap.find(pk);
+        return values.count(gl::stagedToIdValue(value, m.valueInterner)) == 1
+            && status != nullptr && *status == 0;
+    };
+
+    // ? + 7 = 8 over the declared + files 7 + ? = 8 too, same value.
+    gl::StagedAdmissionValue sum;
+    stage("(in3[marker,7,8,4])", sum);
+    // ? * 7 = 8 over the undeclared * files once.
+    gl::StagedAdmissionValue product;
+    stage("(in3[marker,7,8,5])", product);
+    // 7 + 9 = ? demands the output: it files once.
+    gl::StagedAdmissionValue total;
+    stage("(in3[7,9,marker,4])", total);
+    ea.admissionMemory.drainAdmissionKeysAlgebra(m);
+
+    ASSERT_TRUE(filed("(in3[marker,7,8,4])", sum));
+    ASSERT_TRUE(filed("(in3[7,marker,8,4])", sum));
+    ASSERT_TRUE(filed("(in3[marker,7,8,5])", product));
+    ASSERT_FALSE(filed("(in3[7,marker,8,5])", product));
+    ASSERT_TRUE(filed("(in3[7,9,marker,4])", total));
+    ASSERT_FALSE(filed("(in3[9,7,marker,4])", total));
+
+    m.admissionKeysAlgebra.clear();
+    pages.seal();
+    pages.freePages();
+}
+

@@ -1,0 +1,32 @@
+(=[f,g])	main	implication	(>[](implication75[f,g])(>[](implication75[g,f])(=[f,g])))	main	(implication75[f,g])	main	(implication75[g,f])	main
+(implication75[f,g])	main	validity name	(in2[x,y,g])	main_boundary_(=[f,g])_subproof_(implication75[f,g])
+(implication75[g,f])	main	validity name	(in2[z,t,f])	main_boundary_(=[f,g])_subproof_(implication75[g,f])
+(>[](implication75[f,g])(>[](implication75[g,f])(=[f,g])))	main	expansion	(implication7769[f,g])	main
+(implication7769[f,g])	main	reformulation for integration and	(&(implication75[f,g])(implication75[g,f]))_integration_goal	main
+(&(implication75[f,g])(implication75[g,f]))_integration_goal	main	expansion for integration	(=[f,g])_integration_goal	main
+(in2[x,y,g])	main_boundary_(=[f,g])_subproof_(implication75[f,g])	implication	(>[x̃](=[x̃,i0])(>[ỹ](=[ỹ,b])(in2[x̃,ỹ,g])))	main	(=[x,i0])	main_boundary_(=[f,g])_subproof_(implication75[f,g])	(=[y,b])	main_boundary_(=[f,g])_subproof_(implication75[f,g])
+(=[x,i0])	main_boundary_(=[f,g])_subproof_(implication75[f,g])	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(=[x̃,i0]))	main	(in2[x,y,f])	main_boundary_(=[f,g])_subproof_(implication75[f,g])
+(=[y,b])	main_boundary_(=[f,g])_subproof_(implication75[f,g])	implication	(>[x̃,ỹ](in2[x̃,ỹ,f])(=[ỹ,b]))	main	(in2[x,y,f])	main_boundary_(=[f,g])_subproof_(implication75[f,g])
+(in2[x,y,f])	main_boundary_(=[f,g])_subproof_(implication75[f,g])	premise element	(>[x,y](in2[x,y,f])(in2[x,y,g]))_integration_goal	main
+(>[x,y](in2[x,y,f])(in2[x,y,g]))_integration_goal	main	expansion for integration	(implication75[f,g])_integration_goal	main
+(in2[z,t,f])	main_boundary_(=[f,g])_subproof_(implication75[g,f])	implication	(>[x̃](=[x̃,i0])(>[ỹ](=[ỹ,b])(in2[x̃,ỹ,f])))	main	(=[z,i0])	main_boundary_(=[f,g])_subproof_(implication75[g,f])	(=[t,b])	main_boundary_(=[f,g])_subproof_(implication75[g,f])
+(=[z,i0])	main_boundary_(=[f,g])_subproof_(implication75[g,f])	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(=[x̃,i0]))	main	(in2[z,t,g])	main_boundary_(=[f,g])_subproof_(implication75[g,f])
+(=[t,b])	main_boundary_(=[f,g])_subproof_(implication75[g,f])	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(=[ỹ,b]))	main	(in2[z,t,g])	main_boundary_(=[f,g])_subproof_(implication75[g,f])
+(in2[z,t,g])	main_boundary_(=[f,g])_subproof_(implication75[g,f])	premise element	(>[z,t](in2[z,t,g])(in2[z,t,f]))_integration_goal	main
+(>[z,t](in2[z,t,g])(in2[z,t,f]))_integration_goal	main	expansion for integration	(implication75[g,f])_integration_goal	main
+(>[x̃](=[x̃,i0])(>[ỹ](=[ỹ,b])(in2[x̃,ỹ,g])))	main	expansion	(implication6886[i0,b,g])	main
+(implication6886[i0,b,g])	main	disintegration	(&(&(implication6884[g,i0])(implication6885[g,b]))(implication6886[i0,b,g]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(=[x̃,i0]))	main	expansion	(implication6884[g,i0])	main
+(implication6884[g,i0])	main	disintegration	(&(&(implication6884[g,i0])(implication6885[g,b]))(implication6886[i0,b,g]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(=[ỹ,b]))	main	expansion	(implication6885[g,b])	main
+(implication6885[g,b])	main	disintegration	(&(&(implication6884[g,i0])(implication6885[g,b]))(implication6886[i0,b,g]))	main
+(&(&(implication6884[g,i0])(implication6885[g,b]))(implication6886[i0,b,g]))	main	expansion	(EnumerationRelationSet1[i0,b,g])	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(=[x̃,i0]))	main	expansion	(implication6884[f,i0])	main
+(implication6884[f,i0])	main	disintegration	(&(&(implication6884[f,i0])(implication6885[f,b]))(implication6886[i0,b,f]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,f])(=[ỹ,b]))	main	expansion	(implication6885[f,b])	main
+(implication6885[f,b])	main	disintegration	(&(&(implication6884[f,i0])(implication6885[f,b]))(implication6886[i0,b,f]))	main
+(>[x̃](=[x̃,i0])(>[ỹ](=[ỹ,b])(in2[x̃,ỹ,f])))	main	expansion	(implication6886[i0,b,f])	main
+(implication6886[i0,b,f])	main	disintegration	(&(&(implication6884[f,i0])(implication6885[f,b]))(implication6886[i0,b,f]))	main
+(&(&(implication6884[f,i0])(implication6885[f,b]))(implication6886[i0,b,f]))	main	expansion	(EnumerationRelationSet1[i0,b,f])	main
+(EnumerationRelationSet1[i0,b,g])	main	task formulation
+(EnumerationRelationSet1[i0,b,f])	main	task formulation

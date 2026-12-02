@@ -1,0 +1,9 @@
+(in3[e,a,c₁,*])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(>[ẽ,c̃₁](in3[ã,ẽ,c̃₁,*])(>[d̃](in3[b̃,d̃,ẽ,*])(in3[c̃,d̃,c̃₁,*])))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[b,a,c,*])	main	(in3[d,b,e,*])	main	(in3[d,c,c₁,*])	main
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(>[e,c₁](in3[a,e,c₁,*])(>[d](in3[b,d,e,*])(in3[c,d,c₁,*])))))	main	theorem
+(in3[d,c,c₁,*])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(in3[b̃,ã,c̃,*])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[c,d,c₁,*])	main
+(in3[b,a,c,*])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(in3[b̃,ã,c̃,*])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,c,*])	main
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(in3[b,a,c,*])))	main	theorem
+(in3[d,b,e,*])	main	task formulation
+(in3[a,b,c,*])	main	task formulation
+(in3[c,d,c₁,*])	main	task formulation
+(AnchorPeano[N,i0,s,+,*,i1])	main	task formulation

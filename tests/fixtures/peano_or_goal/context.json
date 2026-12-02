@@ -1,0 +1,2632 @@
+{
+ "note": "Inputs of the Peano certificate of chapter 118 (the supplied OR conclusion) of release 16's scratch run r16scope, view ENT2, restricted to the chapter's definition closure and its six cited theorems.",
+ "binary_entries": {
+  "=": {
+   "arity": 2,
+   "category": "atomic",
+   "definedSet": "",
+   "elements": [
+    ""
+   ],
+   "signature": "(=[u_1,u_2])"
+  },
+  "AnchorPeano": {
+   "head": "AnchorPeano",
+   "arity": 6,
+   "category": "and",
+   "elements": [
+    "(NaturalNumbers[u_1,u_2,u_3,u_4,u_5])",
+    "(in2[u_2,u_6,u_3])"
+   ],
+   "signature": "(AnchorPeano[u_1,u_2,u_3,u_4,u_5,u_6])",
+   "definition_source": "expansion_action"
+  },
+  "NaturalNumbers": {
+   "head": "NaturalNumbers",
+   "arity": 5,
+   "category": "and",
+   "elements": [
+    "(in[u_2,u_1])",
+    "(fXY[u_3,u_1,u_1])",
+    "(implication9[u_1,u_2,u_3])",
+    "(implication10[u_1,u_3])",
+    "(fXYZ[u_4,u_1,u_1,u_1])",
+    "(implication21[u_1,u_2,u_4])",
+    "(implication22[u_1,u_2,u_4])",
+    "(implication23[u_1,u_3,u_4])",
+    "(implication24[u_1,u_3,u_4])",
+    "(fXYZ[u_5,u_1,u_1,u_1])",
+    "(implication25[u_1,u_2,u_5])",
+    "(implication26[u_2,u_1,u_5])",
+    "(implication27[u_1,u_3,u_5,u_4])",
+    "(implication28[u_1,u_3,u_5,u_4])"
+   ],
+   "signature": "(NaturalNumbers[u_1,u_2,u_3,u_4,u_5])",
+   "definition_source": "expansion_action"
+  },
+  "and7": {
+   "arity": 3,
+   "category": "and",
+   "conjunction_refutations": {
+    "prepared": true,
+    "rules": [
+     [
+      "(in[u_1,u_2])",
+      "(implication390[u_1,u_2,u_3])"
+     ],
+     [
+      "!(=[u_1,u_3])",
+      "(implication391[u_1,u_3,u_2])"
+     ]
+    ],
+    "version": 1
+   },
+   "contraposition": {
+    "auxiliary": true,
+    "prepared": true,
+    "rules": [],
+    "version": 1
+   },
+   "definedSet": "",
+   "elements": [
+    "(in[u_1,u_2])",
+    "!(=[u_1,u_3])"
+   ],
+   "integration_implications": [
+    {
+     "cites": -1,
+     "compact": "(implication114[u_1,u_2,u_3])",
+     "kind": "one_level"
+    }
+   ],
+   "signature": "(and7[u_1,u_2,u_3])"
+  },
+  "existence0": {
+   "head": "existence0",
+   "arity": 3,
+   "category": "existence",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[u_2,1,u_3])"
+   ],
+   "signature": "(existence0[u_1,u_2,u_3])",
+   "definition_source": "expansion_action"
+  },
+  "existence1": {
+   "head": "existence1",
+   "arity": 4,
+   "category": "existence",
+   "elements": [
+    "(in[1,u_1])",
+    "(in3[u_2,u_3,1,u_4])"
+   ],
+   "signature": "(existence1[u_1,u_2,u_3,u_4])",
+   "definition_source": "expansion_action"
+  },
+  "fXY": {
+   "arity": 3,
+   "category": "and",
+   "conjunction_refutations": {
+    "prepared": true,
+    "rules": [
+     [
+      "(implication0[u_1,u_2])",
+      "(implication411[u_1,u_2,u_3])"
+     ],
+     [
+      "(implication1[u_1,u_3])",
+      "(implication412[u_1,u_3,u_2])"
+     ],
+     [
+      "(implication6[u_2,u_3,u_1])",
+      "(implication413[u_2,u_3,u_1])"
+     ],
+     [
+      "(implication7[u_2,u_1])",
+      "(implication414[u_2,u_1,u_3])"
+     ]
+    ],
+    "version": 1
+   },
+   "contraposition": {
+    "auxiliary": false,
+    "prepared": true,
+    "rules": [
+     {
+      "reverse": "(implication185[u_2,u_3,u_1])",
+      "source": "(implication184[u_1,u_2,u_3])",
+      "sources": [
+       "(implication0[u_1,u_2])",
+       "(implication1[u_1,u_3])"
+      ]
+     },
+     {
+      "reverse": "(implication181[u_3,u_1,u_2])",
+      "source": "(implication6[u_2,u_3,u_1])",
+      "sources": [
+       "(implication6[u_2,u_3,u_1])"
+      ]
+     }
+    ],
+    "version": 1
+   },
+   "definedSet": "",
+   "elements": [
+    "(implication0[u_1,u_2])",
+    "(implication1[u_1,u_3])",
+    "(implication6[u_2,u_3,u_1])",
+    "(implication7[u_2,u_1])"
+   ],
+   "integration_implications": [
+    {
+     "cites": -1,
+     "compact": "(implication8[u_1,u_2,u_3])",
+     "kind": "one_level"
+    }
+   ],
+   "signature": "(fXY[u_1,u_2,u_3])"
+  },
+  "fXYZ": {
+   "arity": 4,
+   "category": "and",
+   "conjunction_refutations": {
+    "prepared": true,
+    "rules": [
+     [
+      "(implication11[u_1,u_2])",
+      "(implication415[u_1,u_2,u_3,u_4])"
+     ],
+     [
+      "(implication12[u_1,u_3])",
+      "(implication416[u_1,u_3,u_2,u_4])"
+     ],
+     [
+      "(implication13[u_1,u_4])",
+      "(implication417[u_1,u_4,u_2,u_3])"
+     ],
+     [
+      "(implication18[u_2,u_3,u_4,u_1])",
+      "(implication418[u_2,u_3,u_4,u_1])"
+     ],
+     [
+      "(implication19[u_2,u_3,u_1])",
+      "(implication419[u_2,u_3,u_1,u_4])"
+     ]
+    ],
+    "version": 1
+   },
+   "contraposition": {
+    "auxiliary": false,
+    "prepared": true,
+    "rules": [
+     {
+      "reverse": "(implication188[u_2,u_3,u_4,u_1])",
+      "source": "(implication187[u_1,u_2,u_3,u_4])",
+      "sources": [
+       "(implication11[u_1,u_2])",
+       "(implication12[u_1,u_3])",
+       "(implication13[u_1,u_4])"
+      ]
+     }
+    ],
+    "version": 1
+   },
+   "definedSet": "",
+   "elements": [
+    "(implication11[u_1,u_2])",
+    "(implication12[u_1,u_3])",
+    "(implication13[u_1,u_4])",
+    "(implication18[u_2,u_3,u_4,u_1])",
+    "(implication19[u_2,u_3,u_1])"
+   ],
+   "integration_implications": [
+    {
+     "cites": -1,
+     "compact": "(implication20[u_1,u_2,u_3,u_4])",
+     "kind": "one_level"
+    }
+   ],
+   "signature": "(fXYZ[u_1,u_2,u_3,u_4])"
+  },
+  "implication0": {
+   "head": "implication0",
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in2[1,2,u_1])",
+    "(in[1,u_2])"
+   ],
+   "signature": "(implication0[u_1,u_2])",
+   "definition_source": "expansion_action"
+  },
+  "implication1": {
+   "head": "implication1",
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in2[1,2,u_1])",
+    "(in[2,u_2])"
+   ],
+   "signature": "(implication1[u_1,u_2])",
+   "definition_source": "expansion_action"
+  },
+  "implication10": {
+   "head": "implication10",
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[2,1,u_2])",
+    "(in2[3,1,u_2])",
+    "(=[2,3])"
+   ],
+   "signature": "(implication10[u_1,u_2])",
+   "definition_source": "expansion_action"
+  },
+  "implication11": {
+   "head": "implication11",
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in3[1,2,3,u_1])",
+    "(in[1,u_2])"
+   ],
+   "signature": "(implication11[u_1,u_2])",
+   "definition_source": "expansion_action"
+  },
+  "implication12": {
+   "head": "implication12",
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in3[1,2,3,u_1])",
+    "(in[2,u_2])"
+   ],
+   "signature": "(implication12[u_1,u_2])",
+   "definition_source": "expansion_action"
+  },
+  "implication13": {
+   "head": "implication13",
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in3[1,2,3,u_1])",
+    "(in[3,u_2])"
+   ],
+   "signature": "(implication13[u_1,u_2])",
+   "definition_source": "expansion_action"
+  },
+  "implication18": {
+   "arity": 4,
+   "category": "implication",
+   "contraposition": {
+    "auxiliary": false,
+    "prepared": true,
+    "rules": [],
+    "version": 1
+   },
+   "definedSet": "",
+   "elements": [
+    "(in[1,u_1])",
+    "(in[2,u_2])",
+    "(existence1[u_3,1,2,u_4])"
+   ],
+   "signature": "(implication18[u_1,u_2,u_3,u_4])",
+   "supporting_implications": {
+    "auxiliary": false,
+    "composed_rules": [],
+    "prepared": true,
+    "rules": [],
+    "version": 2
+   }
+  },
+  "implication19": {
+   "arity": 3,
+   "category": "implication",
+   "contraposition": {
+    "auxiliary": false,
+    "prepared": true,
+    "rules": [],
+    "version": 1
+   },
+   "definedSet": "",
+   "elements": [
+    "(in[1,u_1])",
+    "(in[2,u_2])",
+    "(in3[1,2,3,u_3])",
+    "(in3[1,2,4,u_3])",
+    "(=[3,4])"
+   ],
+   "signature": "(implication19[u_1,u_2,u_3])",
+   "supporting_implications": {
+    "auxiliary": false,
+    "composed_rules": [],
+    "prepared": true,
+    "rules": [],
+    "version": 2
+   }
+  },
+  "implication21": {
+   "head": "implication21",
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in3[1,u_2,2,u_3])",
+    "(=[1,2])"
+   ],
+   "signature": "(implication21[u_1,u_2,u_3])",
+   "definition_source": "expansion_action"
+  },
+  "implication22": {
+   "head": "implication22",
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(=[1,2])",
+    "(in[1,u_1])",
+    "(in[2,u_1])",
+    "(in3[1,u_2,2,u_3])"
+   ],
+   "signature": "(implication22[u_1,u_2,u_3])",
+   "definition_source": "expansion_action"
+  },
+  "implication23": {
+   "head": "implication23",
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in3[3,1,4,u_3])",
+    "(in3[3,2,5,u_3])",
+    "(in2[4,5,u_2])"
+   ],
+   "signature": "(implication23[u_1,u_2,u_3])",
+   "definition_source": "expansion_action"
+  },
+  "implication24": {
+   "head": "implication24",
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in3[3,1,4,u_3])",
+    "(in2[4,5,u_2])",
+    "(in3[3,2,5,u_3])"
+   ],
+   "signature": "(implication24[u_1,u_2,u_3])",
+   "definition_source": "expansion_action"
+  },
+  "implication25": {
+   "head": "implication25",
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in3[1,u_2,2,u_3])",
+    "(=[2,u_2])"
+   ],
+   "signature": "(implication25[u_1,u_2,u_3])",
+   "definition_source": "expansion_action"
+  },
+  "implication26": {
+   "head": "implication26",
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(=[1,u_1])",
+    "(in[2,u_2])",
+    "(in[1,u_2])",
+    "(in3[2,u_1,1,u_3])"
+   ],
+   "signature": "(implication26[u_1,u_2,u_3])",
+   "definition_source": "expansion_action"
+  },
+  "implication27": {
+   "head": "implication27",
+   "arity": 4,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in3[3,1,4,u_3])",
+    "(in3[4,3,5,u_4])",
+    "(in3[3,2,5,u_3])"
+   ],
+   "signature": "(implication27[u_1,u_2,u_3,u_4])",
+   "definition_source": "expansion_action"
+  },
+  "implication28": {
+   "head": "implication28",
+   "arity": 4,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in3[3,1,4,u_3])",
+    "(in3[3,2,5,u_3])",
+    "(in3[4,3,5,u_4])"
+   ],
+   "signature": "(implication28[u_1,u_2,u_3,u_4])",
+   "definition_source": "expansion_action"
+  },
+  "implication5105": {
+   "head": "implication5105",
+   "arity": 4,
+   "category": "implication",
+   "elements": [
+    "!(=[u_1,u_2])",
+    "(inSequence[u_3,u_2,u_4])"
+   ],
+   "signature": "(implication5105[u_1,u_2,u_3,u_4])",
+   "definition_source": "expansion_action"
+  },
+  "implication6": {
+   "arity": 3,
+   "category": "implication",
+   "contraposition": {
+    "auxiliary": false,
+    "prepared": true,
+    "rules": [
+     {
+      "reverse": "(implication181[u_2,u_3,u_1])",
+      "source": "(implication6[u_1,u_2,u_3])",
+      "sources": [
+       "(implication6[u_1,u_2,u_3])"
+      ]
+     }
+    ],
+    "version": 1
+   },
+   "definedSet": "",
+   "elements": [
+    "(in[1,u_1])",
+    "(existence0[u_2,1,u_3])"
+   ],
+   "signature": "(implication6[u_1,u_2,u_3])",
+   "supporting_implications": {
+    "auxiliary": false,
+    "composed_rules": [],
+    "prepared": true,
+    "rules": [],
+    "version": 2
+   }
+  },
+  "implication7": {
+   "head": "implication7",
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in2[1,3,u_2])",
+    "(=[2,3])"
+   ],
+   "signature": "(implication7[u_1,u_2])",
+   "definition_source": "expansion_action"
+  },
+  "implication9": {
+   "head": "implication9",
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "!(in2[1,u_2,u_3])"
+   ],
+   "signature": "(implication9[u_1,u_2,u_3])",
+   "definition_source": "expansion_action"
+  },
+  "in": {
+   "arity": 2,
+   "category": "atomic",
+   "definedSet": "",
+   "elements": [
+    ""
+   ],
+   "signature": "(in[u_1,u_2])"
+  },
+  "in2": {
+   "arity": 3,
+   "category": "atomic",
+   "definedSet": "",
+   "elements": [
+    ""
+   ],
+   "signature": "(in2[u_1,u_2,u_3])"
+  },
+  "in3": {
+   "arity": 4,
+   "category": "atomic",
+   "definedSet": "",
+   "elements": [
+    ""
+   ],
+   "signature": "(in3[u_1,u_2,u_3,u_4])"
+  },
+  "inSequence": {
+   "head": "inSequence",
+   "arity": 3,
+   "category": "existence",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,u_2,u_3])"
+   ],
+   "signature": "(inSequence[u_1,u_2,u_3])",
+   "definition_source": "expansion_action"
+  },
+  "or1": {
+   "arity": 4,
+   "category": "or",
+   "definedSet": "",
+   "elements": [
+    "(and7[u_1,u_2,u_3])",
+    "(=[u_4,u_1])"
+   ],
+   "implications": [
+    "(implication5085[u_4,u_1,u_2,u_3])",
+    "(implication5086[u_1,u_2,u_3,u_4])"
+   ],
+   "signature": "(or1[u_1,u_2,u_3,u_4])"
+  },
+  "or4": {
+   "head": "or4",
+   "arity": 4,
+   "category": "or",
+   "elements": [
+    "(inSequence[u_1,u_2,u_3])",
+    "(=[u_4,u_2])"
+   ],
+   "arguments": [
+    "N",
+    "p",
+    "s",
+    "i0"
+   ],
+   "signature": "(or4[u_1,u_2,u_3,u_4])",
+   "definition_source": "or_theorem_action"
+  }
+ },
+ "signatures": {
+  "=": [
+   "element",
+   "element"
+  ],
+  "AnchorPeano": [
+   "set",
+   "element",
+   "binary_relation",
+   "ternary_relation",
+   "ternary_relation",
+   "element"
+  ],
+  "NaturalNumbers": [
+   "set",
+   "element",
+   "binary_relation",
+   "ternary_relation",
+   "ternary_relation"
+  ],
+  "and7": [
+   "element",
+   "set",
+   "element"
+  ],
+  "existence0": [
+   "set",
+   "element",
+   "binary_relation"
+  ],
+  "existence1": [
+   "set",
+   "element",
+   "element",
+   "ternary_relation"
+  ],
+  "fXY": [
+   "binary_relation",
+   "set",
+   "set"
+  ],
+  "fXYZ": [
+   "ternary_relation",
+   "set",
+   "set",
+   "set"
+  ],
+  "implication0": [
+   "binary_relation",
+   "set"
+  ],
+  "implication1": [
+   "binary_relation",
+   "set"
+  ],
+  "implication10": [
+   "set",
+   "binary_relation"
+  ],
+  "implication11": [
+   "ternary_relation",
+   "set"
+  ],
+  "implication12": [
+   "ternary_relation",
+   "set"
+  ],
+  "implication13": [
+   "ternary_relation",
+   "set"
+  ],
+  "implication18": [
+   "set",
+   "set",
+   "set",
+   "ternary_relation"
+  ],
+  "implication19": [
+   "set",
+   "set",
+   "ternary_relation"
+  ],
+  "implication21": [
+   "set",
+   "element",
+   "ternary_relation"
+  ],
+  "implication22": [
+   "set",
+   "element",
+   "ternary_relation"
+  ],
+  "implication23": [
+   "set",
+   "binary_relation",
+   "ternary_relation"
+  ],
+  "implication24": [
+   "set",
+   "binary_relation",
+   "ternary_relation"
+  ],
+  "implication25": [
+   "set",
+   "element",
+   "ternary_relation"
+  ],
+  "implication26": [
+   "element",
+   "set",
+   "ternary_relation"
+  ],
+  "implication27": [
+   "set",
+   "binary_relation",
+   "ternary_relation",
+   "ternary_relation"
+  ],
+  "implication28": [
+   "set",
+   "binary_relation",
+   "ternary_relation",
+   "ternary_relation"
+  ],
+  "implication5105": [
+   "element",
+   "element",
+   "set",
+   "binary_relation"
+  ],
+  "implication6": [
+   "set",
+   "set",
+   "binary_relation"
+  ],
+  "implication7": [
+   "set",
+   "binary_relation"
+  ],
+  "implication9": [
+   "set",
+   "element",
+   "binary_relation"
+  ],
+  "in": [
+   "element",
+   "set"
+  ],
+  "in2": [
+   "element",
+   "element",
+   "binary_relation"
+  ],
+  "in3": [
+   "element",
+   "element",
+   "element",
+   "ternary_relation"
+  ],
+  "inSequence": [
+   "set",
+   "element",
+   "binary_relation"
+  ],
+  "or1": [
+   "element",
+   "set",
+   "element",
+   "element"
+  ],
+  "or4": [
+   "set",
+   "element",
+   "binary_relation",
+   "element"
+  ]
+ },
+ "theorem_references": [
+  {
+   "theorem_id": "peano_source_015",
+   "source_index": 15,
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "a",
+      "c"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "a",
+       "i0",
+       "c",
+       "+"
+      ],
+      "mpl": "(in3[a,i0,c,+])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "=",
+      "arguments": [
+       "a",
+       "c"
+      ],
+      "mpl": "(=[a,c])"
+     },
+     "mpl": "(>[a,c](in3[a,i0,c,+])(=[a,c]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,+])(=[a,c])))"
+   }
+  },
+  {
+   "theorem_id": "peano_source_016",
+   "source_index": 16,
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "x",
+      "y"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in2",
+      "arguments": [
+       "x",
+       "y",
+       "s"
+      ],
+      "mpl": "(in2[x,y,s])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "x",
+       "i1",
+       "y",
+       "+"
+      ],
+      "mpl": "(in3[x,i1,y,+])"
+     },
+     "mpl": "(>[x,y](in2[x,y,s])(in3[x,i1,y,+]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(in3[x,i1,y,+])))"
+   }
+  },
+  {
+   "theorem_id": "peano_source_028",
+   "source_index": 28,
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "a",
+      "c"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "a",
+       "i0",
+       "c",
+       "+"
+      ],
+      "mpl": "(in3[a,i0,c,+])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "i0",
+       "a",
+       "c",
+       "+"
+      ],
+      "mpl": "(in3[i0,a,c,+])"
+     },
+     "mpl": "(>[a,c](in3[a,i0,c,+])(in3[i0,a,c,+]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,+])(in3[i0,a,c,+])))"
+   }
+  },
+  {
+   "theorem_id": "peano_source_047",
+   "source_index": 47,
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "a",
+      "b"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "a",
+       "b",
+       "i0",
+       "+"
+      ],
+      "mpl": "(in3[a,b,i0,+])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "=",
+      "arguments": [
+       "i0",
+       "b"
+      ],
+      "mpl": "(=[i0,b])"
+     },
+     "mpl": "(>[a,b](in3[a,b,i0,+])(=[i0,b]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,+])(=[i0,b])))"
+   }
+  },
+  {
+   "theorem_id": "peano_source_056",
+   "source_index": 56,
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "p"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in",
+      "arguments": [
+       "p",
+       "N"
+      ],
+      "mpl": "(in[p,N])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "or4",
+      "arguments": [
+       "N",
+       "p",
+       "s",
+       "i0"
+      ],
+      "mpl": "(or4[N,p,s,i0])"
+     },
+     "mpl": "(>[p](in[p,N])(or4[N,p,s,i0]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[p](in[p,N])(or4[N,p,s,i0])))"
+   }
+  },
+  {
+   "theorem_id": "peano_source_057",
+   "source_index": 57,
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "a",
+      "c"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "a",
+       "i0",
+       "c",
+       "*"
+      ],
+      "mpl": "(in3[a,i0,c,*])"
+     },
+     "conclusion": {
+      "kind": "implication",
+      "bound_variables": [],
+      "premise": {
+       "kind": "negation",
+       "inner": {
+        "kind": "atom",
+        "head": "=",
+        "arguments": [
+         "i0",
+         "c"
+        ],
+        "mpl": "(=[i0,c])"
+       },
+       "mpl": "!(=[i0,c])"
+      },
+      "conclusion": {
+       "kind": "negation",
+       "inner": {
+        "kind": "atom",
+        "head": "=",
+        "arguments": [
+         "a",
+         "c"
+        ],
+        "mpl": "(=[a,c])"
+       },
+       "mpl": "!(=[a,c])"
+      },
+      "mpl": "(>[]!(=[i0,c])!(=[a,c]))"
+     },
+     "mpl": "(>[a,c](in3[a,i0,c,*])(>[]!(=[i0,c])!(=[a,c])))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,*])(>[]!(=[i0,c])!(=[a,c]))))"
+   }
+  }
+ ],
+ "theorem": {
+  "id": "peano_source_058",
+  "name": "Peano source 58",
+  "source_index": 58,
+  "method": "single chapter proof",
+  "induction_variable": null,
+  "theorem": {
+   "kind": "implication",
+   "bound_variables": [
+    "N",
+    "i0",
+    "s",
+    "+",
+    "*",
+    "i1"
+   ],
+   "premise": {
+    "kind": "atom",
+    "head": "AnchorPeano",
+    "arguments": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+   },
+   "conclusion": {
+    "kind": "implication",
+    "bound_variables": [
+     "x",
+     "y"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "in2",
+     "arguments": [
+      "x",
+      "y",
+      "s"
+     ],
+     "mpl": "(in2[x,y,s])"
+    },
+    "conclusion": {
+     "kind": "atom",
+     "head": "or1",
+     "arguments": [
+      "y",
+      "N",
+      "i0",
+      "x"
+     ],
+     "mpl": "(or1[y,N,i0,x])"
+    },
+    "mpl": "(>[x,y](in2[x,y,s])(or1[y,N,i0,x]))"
+   },
+   "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(or1[y,N,i0,x])))"
+  },
+  "variable_types": {
+   "*": "ternary_relation",
+   "+": "ternary_relation",
+   "N": "set",
+   "i0": "element",
+   "i1": "element",
+   "s": "binary_relation",
+   "x": "element",
+   "y": "element"
+  },
+  "source_tags": [
+   "contradiction",
+   "disintegration",
+   "equality1",
+   "equality2",
+   "expansion",
+   "implication",
+   "or branch assumption",
+   "or branch proven",
+   "or convergence",
+   "or disintegration",
+   "symmetry of equality",
+   "symmetry of inequality",
+   "task formulation",
+   "theorem",
+   "zoom in"
+  ],
+  "theorem_dependencies": [
+   {
+    "theorem_id": "peano_source_015",
+    "source_index": 15,
+    "theorem": {
+     "kind": "implication",
+     "bound_variables": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "AnchorPeano",
+      "arguments": [
+       "N",
+       "i0",
+       "s",
+       "+",
+       "*",
+       "i1"
+      ],
+      "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+     },
+     "conclusion": {
+      "kind": "implication",
+      "bound_variables": [
+       "a",
+       "c"
+      ],
+      "premise": {
+       "kind": "atom",
+       "head": "in3",
+       "arguments": [
+        "a",
+        "i0",
+        "c",
+        "+"
+       ],
+       "mpl": "(in3[a,i0,c,+])"
+      },
+      "conclusion": {
+       "kind": "atom",
+       "head": "=",
+       "arguments": [
+        "a",
+        "c"
+       ],
+       "mpl": "(=[a,c])"
+      },
+      "mpl": "(>[a,c](in3[a,i0,c,+])(=[a,c]))"
+     },
+     "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,+])(=[a,c])))"
+    }
+   },
+   {
+    "theorem_id": "peano_source_016",
+    "source_index": 16,
+    "theorem": {
+     "kind": "implication",
+     "bound_variables": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "AnchorPeano",
+      "arguments": [
+       "N",
+       "i0",
+       "s",
+       "+",
+       "*",
+       "i1"
+      ],
+      "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+     },
+     "conclusion": {
+      "kind": "implication",
+      "bound_variables": [
+       "x",
+       "y"
+      ],
+      "premise": {
+       "kind": "atom",
+       "head": "in2",
+       "arguments": [
+        "x",
+        "y",
+        "s"
+       ],
+       "mpl": "(in2[x,y,s])"
+      },
+      "conclusion": {
+       "kind": "atom",
+       "head": "in3",
+       "arguments": [
+        "x",
+        "i1",
+        "y",
+        "+"
+       ],
+       "mpl": "(in3[x,i1,y,+])"
+      },
+      "mpl": "(>[x,y](in2[x,y,s])(in3[x,i1,y,+]))"
+     },
+     "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(in3[x,i1,y,+])))"
+    }
+   },
+   {
+    "theorem_id": "peano_source_028",
+    "source_index": 28,
+    "theorem": {
+     "kind": "implication",
+     "bound_variables": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "AnchorPeano",
+      "arguments": [
+       "N",
+       "i0",
+       "s",
+       "+",
+       "*",
+       "i1"
+      ],
+      "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+     },
+     "conclusion": {
+      "kind": "implication",
+      "bound_variables": [
+       "a",
+       "c"
+      ],
+      "premise": {
+       "kind": "atom",
+       "head": "in3",
+       "arguments": [
+        "a",
+        "i0",
+        "c",
+        "+"
+       ],
+       "mpl": "(in3[a,i0,c,+])"
+      },
+      "conclusion": {
+       "kind": "atom",
+       "head": "in3",
+       "arguments": [
+        "i0",
+        "a",
+        "c",
+        "+"
+       ],
+       "mpl": "(in3[i0,a,c,+])"
+      },
+      "mpl": "(>[a,c](in3[a,i0,c,+])(in3[i0,a,c,+]))"
+     },
+     "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,+])(in3[i0,a,c,+])))"
+    }
+   },
+   {
+    "theorem_id": "peano_source_047",
+    "source_index": 47,
+    "theorem": {
+     "kind": "implication",
+     "bound_variables": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "AnchorPeano",
+      "arguments": [
+       "N",
+       "i0",
+       "s",
+       "+",
+       "*",
+       "i1"
+      ],
+      "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+     },
+     "conclusion": {
+      "kind": "implication",
+      "bound_variables": [
+       "a",
+       "b"
+      ],
+      "premise": {
+       "kind": "atom",
+       "head": "in3",
+       "arguments": [
+        "a",
+        "b",
+        "i0",
+        "+"
+       ],
+       "mpl": "(in3[a,b,i0,+])"
+      },
+      "conclusion": {
+       "kind": "atom",
+       "head": "=",
+       "arguments": [
+        "i0",
+        "b"
+       ],
+       "mpl": "(=[i0,b])"
+      },
+      "mpl": "(>[a,b](in3[a,b,i0,+])(=[i0,b]))"
+     },
+     "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,+])(=[i0,b])))"
+    }
+   },
+   {
+    "theorem_id": "peano_source_056",
+    "source_index": 56,
+    "theorem": {
+     "kind": "implication",
+     "bound_variables": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "AnchorPeano",
+      "arguments": [
+       "N",
+       "i0",
+       "s",
+       "+",
+       "*",
+       "i1"
+      ],
+      "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+     },
+     "conclusion": {
+      "kind": "implication",
+      "bound_variables": [
+       "p"
+      ],
+      "premise": {
+       "kind": "atom",
+       "head": "in",
+       "arguments": [
+        "p",
+        "N"
+       ],
+       "mpl": "(in[p,N])"
+      },
+      "conclusion": {
+       "kind": "atom",
+       "head": "or4",
+       "arguments": [
+        "N",
+        "p",
+        "s",
+        "i0"
+       ],
+       "mpl": "(or4[N,p,s,i0])"
+      },
+      "mpl": "(>[p](in[p,N])(or4[N,p,s,i0]))"
+     },
+     "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[p](in[p,N])(or4[N,p,s,i0])))"
+    }
+   },
+   {
+    "theorem_id": "peano_source_057",
+    "source_index": 57,
+    "theorem": {
+     "kind": "implication",
+     "bound_variables": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "AnchorPeano",
+      "arguments": [
+       "N",
+       "i0",
+       "s",
+       "+",
+       "*",
+       "i1"
+      ],
+      "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+     },
+     "conclusion": {
+      "kind": "implication",
+      "bound_variables": [
+       "a",
+       "c"
+      ],
+      "premise": {
+       "kind": "atom",
+       "head": "in3",
+       "arguments": [
+        "a",
+        "i0",
+        "c",
+        "*"
+       ],
+       "mpl": "(in3[a,i0,c,*])"
+      },
+      "conclusion": {
+       "kind": "implication",
+       "bound_variables": [],
+       "premise": {
+        "kind": "negation",
+        "inner": {
+         "kind": "atom",
+         "head": "=",
+         "arguments": [
+          "i0",
+          "c"
+         ],
+         "mpl": "(=[i0,c])"
+        },
+        "mpl": "!(=[i0,c])"
+       },
+       "conclusion": {
+        "kind": "negation",
+        "inner": {
+         "kind": "atom",
+         "head": "=",
+         "arguments": [
+          "a",
+          "c"
+         ],
+         "mpl": "(=[a,c])"
+        },
+        "mpl": "!(=[a,c])"
+       },
+       "mpl": "(>[]!(=[i0,c])!(=[a,c]))"
+      },
+      "mpl": "(>[a,c](in3[a,i0,c,*])(>[]!(=[i0,c])!(=[a,c])))"
+     },
+     "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,*])(>[]!(=[i0,c])!(=[a,c]))))"
+    }
+   }
+  ],
+  "external_dependencies": []
+ },
+ "cited_theorems": [
+  {
+   "id": "peano_source_015",
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "a",
+      "c"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "a",
+       "i0",
+       "c",
+       "+"
+      ],
+      "mpl": "(in3[a,i0,c,+])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "=",
+      "arguments": [
+       "a",
+       "c"
+      ],
+      "mpl": "(=[a,c])"
+     },
+     "mpl": "(>[a,c](in3[a,i0,c,+])(=[a,c]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,+])(=[a,c])))"
+   },
+   "variable_types": {
+    "*": "ternary_relation",
+    "+": "ternary_relation",
+    "N": "set",
+    "a": "element",
+    "c": "element",
+    "i0": "element",
+    "i1": "element",
+    "s": "binary_relation"
+   }
+  },
+  {
+   "id": "peano_source_057",
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "a",
+      "c"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "a",
+       "i0",
+       "c",
+       "*"
+      ],
+      "mpl": "(in3[a,i0,c,*])"
+     },
+     "conclusion": {
+      "kind": "implication",
+      "bound_variables": [],
+      "premise": {
+       "kind": "negation",
+       "inner": {
+        "kind": "atom",
+        "head": "=",
+        "arguments": [
+         "i0",
+         "c"
+        ],
+        "mpl": "(=[i0,c])"
+       },
+       "mpl": "!(=[i0,c])"
+      },
+      "conclusion": {
+       "kind": "negation",
+       "inner": {
+        "kind": "atom",
+        "head": "=",
+        "arguments": [
+         "a",
+         "c"
+        ],
+        "mpl": "(=[a,c])"
+       },
+       "mpl": "!(=[a,c])"
+      },
+      "mpl": "(>[]!(=[i0,c])!(=[a,c]))"
+     },
+     "mpl": "(>[a,c](in3[a,i0,c,*])(>[]!(=[i0,c])!(=[a,c])))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,*])(>[]!(=[i0,c])!(=[a,c]))))"
+   },
+   "variable_types": {
+    "*": "ternary_relation",
+    "+": "ternary_relation",
+    "N": "set",
+    "a": "element",
+    "c": "element",
+    "i0": "element",
+    "i1": "element",
+    "s": "binary_relation"
+   }
+  },
+  {
+   "id": "peano_source_016",
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "x",
+      "y"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in2",
+      "arguments": [
+       "x",
+       "y",
+       "s"
+      ],
+      "mpl": "(in2[x,y,s])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "x",
+       "i1",
+       "y",
+       "+"
+      ],
+      "mpl": "(in3[x,i1,y,+])"
+     },
+     "mpl": "(>[x,y](in2[x,y,s])(in3[x,i1,y,+]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[x,y](in2[x,y,s])(in3[x,i1,y,+])))"
+   },
+   "variable_types": {
+    "*": "ternary_relation",
+    "+": "ternary_relation",
+    "N": "set",
+    "i0": "element",
+    "i1": "element",
+    "s": "binary_relation",
+    "x": "element",
+    "y": "element"
+   }
+  },
+  {
+   "id": "peano_source_028",
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "a",
+      "c"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "a",
+       "i0",
+       "c",
+       "+"
+      ],
+      "mpl": "(in3[a,i0,c,+])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "i0",
+       "a",
+       "c",
+       "+"
+      ],
+      "mpl": "(in3[i0,a,c,+])"
+     },
+     "mpl": "(>[a,c](in3[a,i0,c,+])(in3[i0,a,c,+]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,c](in3[a,i0,c,+])(in3[i0,a,c,+])))"
+   },
+   "variable_types": {
+    "*": "ternary_relation",
+    "+": "ternary_relation",
+    "N": "set",
+    "a": "element",
+    "c": "element",
+    "i0": "element",
+    "i1": "element",
+    "s": "binary_relation"
+   }
+  },
+  {
+   "id": "peano_source_047",
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "a",
+      "b"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in3",
+      "arguments": [
+       "a",
+       "b",
+       "i0",
+       "+"
+      ],
+      "mpl": "(in3[a,b,i0,+])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "=",
+      "arguments": [
+       "i0",
+       "b"
+      ],
+      "mpl": "(=[i0,b])"
+     },
+     "mpl": "(>[a,b](in3[a,b,i0,+])(=[i0,b]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b](in3[a,b,i0,+])(=[i0,b])))"
+   },
+   "variable_types": {
+    "*": "ternary_relation",
+    "+": "ternary_relation",
+    "N": "set",
+    "a": "element",
+    "b": "element",
+    "i0": "element",
+    "i1": "element",
+    "s": "binary_relation"
+   }
+  },
+  {
+   "id": "peano_source_056",
+   "theorem": {
+    "kind": "implication",
+    "bound_variables": [
+     "N",
+     "i0",
+     "s",
+     "+",
+     "*",
+     "i1"
+    ],
+    "premise": {
+     "kind": "atom",
+     "head": "AnchorPeano",
+     "arguments": [
+      "N",
+      "i0",
+      "s",
+      "+",
+      "*",
+      "i1"
+     ],
+     "mpl": "(AnchorPeano[N,i0,s,+,*,i1])"
+    },
+    "conclusion": {
+     "kind": "implication",
+     "bound_variables": [
+      "p"
+     ],
+     "premise": {
+      "kind": "atom",
+      "head": "in",
+      "arguments": [
+       "p",
+       "N"
+      ],
+      "mpl": "(in[p,N])"
+     },
+     "conclusion": {
+      "kind": "atom",
+      "head": "or4",
+      "arguments": [
+       "N",
+       "p",
+       "s",
+       "i0"
+      ],
+      "mpl": "(or4[N,p,s,i0])"
+     },
+     "mpl": "(>[p](in[p,N])(or4[N,p,s,i0]))"
+    },
+    "mpl": "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[p](in[p,N])(or4[N,p,s,i0])))"
+   },
+   "variable_types": {
+    "*": "ternary_relation",
+    "+": "ternary_relation",
+    "N": "set",
+    "i0": "element",
+    "i1": "element",
+    "p": "element",
+    "s": "binary_relation"
+   }
+  }
+ ],
+ "binary_definitions": {
+  "AnchorPeano": {
+   "arity": 6,
+   "category": "and",
+   "elements": [
+    "(NaturalNumbers[u_1,u_2,u_3,u_4,u_5])",
+    "(in2[u_2,u_6,u_3])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "binary_relation",
+    "ternary_relation",
+    "ternary_relation",
+    "element"
+   ]
+  },
+  "NaturalNumbers": {
+   "arity": 5,
+   "category": "and",
+   "elements": [
+    "(in[u_2,u_1])",
+    "(fXY[u_3,u_1,u_1])",
+    "(implication9[u_1,u_2,u_3])",
+    "(implication10[u_1,u_3])",
+    "(fXYZ[u_4,u_1,u_1,u_1])",
+    "(implication21[u_1,u_2,u_4])",
+    "(implication22[u_1,u_2,u_4])",
+    "(implication23[u_1,u_3,u_4])",
+    "(implication24[u_1,u_3,u_4])",
+    "(fXYZ[u_5,u_1,u_1,u_1])",
+    "(implication25[u_1,u_2,u_5])",
+    "(implication26[u_2,u_1,u_5])",
+    "(implication27[u_1,u_3,u_5,u_4])",
+    "(implication28[u_1,u_3,u_5,u_4])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "binary_relation",
+    "ternary_relation",
+    "ternary_relation"
+   ]
+  },
+  "and7": {
+   "arity": 3,
+   "category": "and",
+   "elements": [
+    "(in[u_1,u_2])",
+    "!(=[u_1,u_3])"
+   ],
+   "signature": [
+    "element",
+    "set",
+    "element"
+   ]
+  },
+  "existence0": {
+   "arity": 3,
+   "category": "existence",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[u_2,1,u_3])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "binary_relation"
+   ]
+  },
+  "existence1": {
+   "arity": 4,
+   "category": "existence",
+   "elements": [
+    "(in[1,u_1])",
+    "(in3[u_2,u_3,1,u_4])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "element",
+    "ternary_relation"
+   ]
+  },
+  "fXY": {
+   "arity": 3,
+   "category": "and",
+   "elements": [
+    "(implication0[u_1,u_2])",
+    "(implication1[u_1,u_3])",
+    "(implication6[u_2,u_3,u_1])",
+    "(implication7[u_2,u_1])"
+   ],
+   "signature": [
+    "binary_relation",
+    "set",
+    "set"
+   ]
+  },
+  "fXYZ": {
+   "arity": 4,
+   "category": "and",
+   "elements": [
+    "(implication11[u_1,u_2])",
+    "(implication12[u_1,u_3])",
+    "(implication13[u_1,u_4])",
+    "(implication18[u_2,u_3,u_4,u_1])",
+    "(implication19[u_2,u_3,u_1])"
+   ],
+   "signature": [
+    "ternary_relation",
+    "set",
+    "set",
+    "set"
+   ]
+  },
+  "implication0": {
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in2[1,2,u_1])",
+    "(in[1,u_2])"
+   ],
+   "signature": [
+    "binary_relation",
+    "set"
+   ]
+  },
+  "implication1": {
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in2[1,2,u_1])",
+    "(in[2,u_2])"
+   ],
+   "signature": [
+    "binary_relation",
+    "set"
+   ]
+  },
+  "implication10": {
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[2,1,u_2])",
+    "(in2[3,1,u_2])",
+    "(=[2,3])"
+   ],
+   "signature": [
+    "set",
+    "binary_relation"
+   ]
+  },
+  "implication11": {
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in3[1,2,3,u_1])",
+    "(in[1,u_2])"
+   ],
+   "signature": [
+    "ternary_relation",
+    "set"
+   ]
+  },
+  "implication12": {
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in3[1,2,3,u_1])",
+    "(in[2,u_2])"
+   ],
+   "signature": [
+    "ternary_relation",
+    "set"
+   ]
+  },
+  "implication13": {
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in3[1,2,3,u_1])",
+    "(in[3,u_2])"
+   ],
+   "signature": [
+    "ternary_relation",
+    "set"
+   ]
+  },
+  "implication18": {
+   "arity": 4,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in[2,u_2])",
+    "(existence1[u_3,1,2,u_4])"
+   ],
+   "signature": [
+    "set",
+    "set",
+    "set",
+    "ternary_relation"
+   ]
+  },
+  "implication19": {
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in[2,u_2])",
+    "(in3[1,2,3,u_3])",
+    "(in3[1,2,4,u_3])",
+    "(=[3,4])"
+   ],
+   "signature": [
+    "set",
+    "set",
+    "ternary_relation"
+   ]
+  },
+  "implication21": {
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in3[1,u_2,2,u_3])",
+    "(=[1,2])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "ternary_relation"
+   ]
+  },
+  "implication22": {
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(=[1,2])",
+    "(in[1,u_1])",
+    "(in[2,u_1])",
+    "(in3[1,u_2,2,u_3])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "ternary_relation"
+   ]
+  },
+  "implication23": {
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in3[3,1,4,u_3])",
+    "(in3[3,2,5,u_3])",
+    "(in2[4,5,u_2])"
+   ],
+   "signature": [
+    "set",
+    "binary_relation",
+    "ternary_relation"
+   ]
+  },
+  "implication24": {
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in3[3,1,4,u_3])",
+    "(in2[4,5,u_2])",
+    "(in3[3,2,5,u_3])"
+   ],
+   "signature": [
+    "set",
+    "binary_relation",
+    "ternary_relation"
+   ]
+  },
+  "implication25": {
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in3[1,u_2,2,u_3])",
+    "(=[2,u_2])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "ternary_relation"
+   ]
+  },
+  "implication26": {
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(=[1,u_1])",
+    "(in[2,u_2])",
+    "(in[1,u_2])",
+    "(in3[2,u_1,1,u_3])"
+   ],
+   "signature": [
+    "element",
+    "set",
+    "ternary_relation"
+   ]
+  },
+  "implication27": {
+   "arity": 4,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in3[3,1,4,u_3])",
+    "(in3[4,3,5,u_4])",
+    "(in3[3,2,5,u_3])"
+   ],
+   "signature": [
+    "set",
+    "binary_relation",
+    "ternary_relation",
+    "ternary_relation"
+   ]
+  },
+  "implication28": {
+   "arity": 4,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in3[3,1,4,u_3])",
+    "(in3[3,2,5,u_3])",
+    "(in3[4,3,5,u_4])"
+   ],
+   "signature": [
+    "set",
+    "binary_relation",
+    "ternary_relation",
+    "ternary_relation"
+   ]
+  },
+  "implication5105": {
+   "arity": 4,
+   "category": "implication",
+   "elements": [
+    "!(=[u_1,u_2])",
+    "(inSequence[u_3,u_2,u_4])"
+   ],
+   "signature": [
+    "element",
+    "element",
+    "set",
+    "binary_relation"
+   ]
+  },
+  "implication6": {
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(existence0[u_2,1,u_3])"
+   ],
+   "signature": [
+    "set",
+    "set",
+    "binary_relation"
+   ]
+  },
+  "implication7": {
+   "arity": 2,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,2,u_2])",
+    "(in2[1,3,u_2])",
+    "(=[2,3])"
+   ],
+   "signature": [
+    "set",
+    "binary_relation"
+   ]
+  },
+  "implication9": {
+   "arity": 3,
+   "category": "implication",
+   "elements": [
+    "(in[1,u_1])",
+    "!(in2[1,u_2,u_3])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "binary_relation"
+   ]
+  },
+  "inSequence": {
+   "arity": 3,
+   "category": "existence",
+   "elements": [
+    "(in[1,u_1])",
+    "(in2[1,u_2,u_3])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "binary_relation"
+   ]
+  },
+  "or1": {
+   "arity": 4,
+   "category": "or",
+   "elements": [
+    "(and7[u_1,u_2,u_3])",
+    "(=[u_4,u_1])"
+   ],
+   "signature": [
+    "element",
+    "set",
+    "element",
+    "element"
+   ]
+  },
+  "or4": {
+   "arity": 4,
+   "category": "or",
+   "elements": [
+    "(inSequence[u_1,u_2,u_3])",
+    "(=[u_4,u_2])"
+   ],
+   "signature": [
+    "set",
+    "element",
+    "binary_relation",
+    "element"
+   ]
+  }
+ },
+ "types": {
+  "=": [
+   "element",
+   "element"
+  ],
+  "AnchorPeano": [
+   "set",
+   "element",
+   "binary_relation",
+   "ternary_relation",
+   "ternary_relation",
+   "element"
+  ],
+  "NaturalNumbers": [
+   "set",
+   "element",
+   "binary_relation",
+   "ternary_relation",
+   "ternary_relation"
+  ],
+  "and7": [
+   "element",
+   "set",
+   "element"
+  ],
+  "existence0": [
+   "set",
+   "element",
+   "binary_relation"
+  ],
+  "existence1": [
+   "set",
+   "element",
+   "element",
+   "ternary_relation"
+  ],
+  "fXY": [
+   "binary_relation",
+   "set",
+   "set"
+  ],
+  "fXYZ": [
+   "ternary_relation",
+   "set",
+   "set",
+   "set"
+  ],
+  "implication0": [
+   "binary_relation",
+   "set"
+  ],
+  "implication1": [
+   "binary_relation",
+   "set"
+  ],
+  "implication10": [
+   "set",
+   "binary_relation"
+  ],
+  "implication11": [
+   "ternary_relation",
+   "set"
+  ],
+  "implication12": [
+   "ternary_relation",
+   "set"
+  ],
+  "implication13": [
+   "ternary_relation",
+   "set"
+  ],
+  "implication18": [
+   "set",
+   "set",
+   "set",
+   "ternary_relation"
+  ],
+  "implication19": [
+   "set",
+   "set",
+   "ternary_relation"
+  ],
+  "implication21": [
+   "set",
+   "element",
+   "ternary_relation"
+  ],
+  "implication22": [
+   "set",
+   "element",
+   "ternary_relation"
+  ],
+  "implication23": [
+   "set",
+   "binary_relation",
+   "ternary_relation"
+  ],
+  "implication24": [
+   "set",
+   "binary_relation",
+   "ternary_relation"
+  ],
+  "implication25": [
+   "set",
+   "element",
+   "ternary_relation"
+  ],
+  "implication26": [
+   "element",
+   "set",
+   "ternary_relation"
+  ],
+  "implication27": [
+   "set",
+   "binary_relation",
+   "ternary_relation",
+   "ternary_relation"
+  ],
+  "implication28": [
+   "set",
+   "binary_relation",
+   "ternary_relation",
+   "ternary_relation"
+  ],
+  "implication5105": [
+   "element",
+   "element",
+   "set",
+   "binary_relation"
+  ],
+  "implication6": [
+   "set",
+   "set",
+   "binary_relation"
+  ],
+  "implication7": [
+   "set",
+   "binary_relation"
+  ],
+  "implication9": [
+   "set",
+   "element",
+   "binary_relation"
+  ],
+  "in": [
+   "element",
+   "set"
+  ],
+  "in2": [
+   "element",
+   "element",
+   "binary_relation"
+  ],
+  "in3": [
+   "element",
+   "element",
+   "element",
+   "ternary_relation"
+  ],
+  "inSequence": [
+   "set",
+   "element",
+   "binary_relation"
+  ],
+  "or1": [
+   "element",
+   "set",
+   "element",
+   "element"
+  ],
+  "or4": [
+   "set",
+   "element",
+   "binary_relation",
+   "element"
+  ]
+ }
+}

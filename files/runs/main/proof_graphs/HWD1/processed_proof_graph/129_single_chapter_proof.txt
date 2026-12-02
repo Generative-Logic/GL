@@ -1,0 +1,25 @@
+(preorder[N,*,x,i1])	main	implication	(>[b](in[b,N])(>[](in3[x,b,i1,*])(preorder[N,*,x,i1])))	main	(in3[x,c,i1,*])	main	(in[c,N])	main
+(>[b](in[b,N])(>[](in3[x,b,i1,*])(preorder[N,*,x,i1])))	main	expansion	(implication39[N,x,i1,*])	main
+(implication39[N,x,i1,*])	main	reformulation for integration >[bound]	!(>[d](in[d,N])!(in3[x,d,i1,*]))_integration_goal	main
+!(>[d](in[d,N])!(in3[x,d,i1,*]))_integration_goal	main	expansion for integration	(preorder[N,*,x,i1])_integration_goal	main
+(in3[x,c,i1,*])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[z̃,ỹ,t̃](in3[z̃,ỹ,t̃,*])(>[x̃](in2[x̃,ỹ,s])(>[](in2[z̃,t̃,s])(in3[z̃,x̃,i1,*])))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in2[x,y,s])	main	(in2[c,z,s])	main	(in3[x,z,y,*])	main
+(in[c,N])	main	disintegration	!(>[c](in[c,N])!(in2[c,z,s]))	main
+(in2[c,z,s])	main	disintegration	!(>[c](in[c,N])!(in2[c,z,s]))	main
+!(>[c](in[c,N])!(in2[c,z,s]))	main	expansion	(inSequence[N,z,s])	main
+(inSequence[N,z,s])	main	implication	(>[]!(=[i0,z])(inSequence[N,z,s]))	main	!(=[i0,z])	main
+(>[]!(=[i0,z])(inSequence[N,z,s]))	main	expansion	(implication5099[i0,z,N,s])	main
+(implication5099[i0,z,N,s])	main	disintegration	!(&!(inSequence[N,z,s])!(=[i0,z]))	main
+!(&!(inSequence[N,z,s])!(=[i0,z]))	main	expansion	(or3[N,z,s,i0])	main
+(or3[N,z,s,i0])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[p̃](in[p̃,N])(or3[N,p̃,s,i0])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in[z,N])	main
+!(=[i0,z])	main	symmetry of inequality	!(=[z,i0])	main
+!(=[z,i0])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(>[]!(=[c̃,i0])!(=[b̃,i0]))))	main	!(=[y,i0])	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[x,z,y,*])	main
+(in[z,N])	main	disintegration	!(>[z](in[z,N])!(in3[x,z,y,*]))	main
+(in3[x,z,y,*])	main	disintegration	!(>[z](in[z,N])!(in3[x,z,y,*]))	main
+!(>[z](in[z,N])!(in3[x,z,y,*]))	main	expansion	(preorder[N,*,x,y])	main
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[z,y,t](in3[z,y,t,*])(>[x](in2[x,y,s])(>[](in2[z,t,s])(in3[z,x,i1,*])))))	main	theorem
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[p](in[p,N])(or3[N,p,s,i0])))	main	theorem
+(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[a,b,c](in3[a,b,c,*])(>[]!(=[c,i0])!(=[b,i0]))))	main	theorem
+!(=[y,i0])	main	task formulation
+(in2[x,y,s])	main	task formulation
+(preorder[N,*,x,y])	main	task formulation
+(AnchorPeano[N,i0,s,+,*,i1])	main	task formulation

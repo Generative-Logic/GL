@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "canonical_template_matcher.hpp"
 #include "../project_paths.hpp"
@@ -39,7 +22,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -137,7 +120,9 @@ private:
         /// whole body is one implication (`subset`, `primeseq`; D-467) — is
         /// integrated through its own subproof and never gates. An element
         /// with a bound variable or a `pi_` / `marker` pattern argument is not
-        /// a statement and never gates.
+        /// a ground statement and never gates here; one whose only non-fixed
+        /// arguments are open variables may gate as an open element
+        /// (`isOpenGateElement`, D-641).
         ///
         /// @param element     One element of an and entity of a rewritten
         ///                    integration instruction (flat MPL, at least one
@@ -149,6 +134,79 @@ private:
         /// @see openImplicationSubproof, parkImplicationSubproof,
         ///      CompiledDefinitionRegistry::isConfiguredImplication.
 static bool isSubproofGateElement(StrSpan element, const CompiledDefinitionRegistry& definitions);
+
+private:
+/// @brief Whether a flat text carries an open variable of its integration
+        ///        instruction as one of its arguments: the `marker` or a
+        ///        `pi_` variable bound by one of the instruction's existences.
+        ///
+        /// @details
+        /// The token test that tells an open gate from a ground one, on the
+        /// rewritten instruction element and on its clean park text alike:
+        /// some argument of @p text is exactly `marker` or starts with `pi_`.
+        /// A longer name that merely contains the letters `marker` is no open
+        /// variable; known rows never carry a `pi_` name.
+        ///
+        /// @param text Flat MPL text with at least one argument.
+        /// @return True iff an argument of @p text is an open variable.
+        /// @invariant Pure; allocates nothing.
+        /// @see isOpenGateElement, gateElementKnownAtOrAbove,
+        ///      drainSubproofArrivals.
+static bool hasOpenVariable(StrSpan text);
+
+private:
+/// @brief Whether one element of an and gates the and's implication
+        ///        subproofs through the instruction's open variables
+        ///        (D-641).
+        ///
+        /// @details
+        /// An open gate element is a non-implication element of the and,
+        /// other than an equality, whose every argument is fixed
+        /// (`u_`-prefixed) or an open variable of the instruction (its
+        /// `marker` or a `pi_` variable bound by one of its existences), with
+        /// at least one open variable. It is known when some values of its
+        /// open variables make it a known row (`openElementKnownAtOrAbove`):
+        /// an implication whose and also needs such a part waits until the
+        /// part holds for some values, since without them the instance cannot
+        /// be completed. An implication element never gates, as in
+        /// `isSubproofGateElement`; an element with any other non-fixed
+        /// argument (a variable bound by an implication) never gates; an
+        /// equality with an open variable never gates, because the value it
+        /// names satisfies it.
+        ///
+        /// @param element     One element of an and entity of a rewritten
+        ///                    integration instruction (flat MPL, at least one
+        ///                    argument).
+        /// @param definitions The compiled registry naming the configured
+        ///                    implication definitions.
+        /// @return True iff @p element gates the and's implication subproofs
+        ///         as an open element.
+        /// @invariant Pure; allocates nothing.
+        /// @see isSubproofGateElement, gateElementKnownAtOrAbove,
+        ///      openImplicationSubproof.
+static bool isOpenGateElement(StrSpan element, const CompiledDefinitionRegistry& definitions);
+
+private:
+/// @brief Whether a clean gate text is known at a scope or an ancestor:
+        ///        a ground gate literally or up to the scope's classes, an
+        ///        open gate for some values of its open variables
+        ///        (D-406, D-641).
+        ///
+        /// @details
+        /// The one known test of the implication gate, used where a gate
+        /// first decides and where a parked gate is revisited. A gate whose
+        /// text carries an open variable (`hasOpenVariable`) is asked through
+        /// `EquivalenceQueries::openElementKnownAtOrAbove`; every other gate
+        /// through `EquivalenceQueries::elementKnownAtOrAbove`.
+        ///
+        /// @param gate    Clean (u_-stripped) gate text on caller-owned
+        ///                storage.
+        /// @param scopeId Minted scope where the gate is needed.
+        /// @param mb      Owning block.
+        /// @return True iff the gate is known at @p scopeId or an ancestor.
+        /// @invariant Creates no proof row.
+        /// @see openImplicationSubproof, revisitRejectedSubproof.
+bool gateElementKnownAtOrAbove(StrSpan gate, NameId scopeId, Memory& mb);
 
 private:
 /// @brief Whether entity @p p of @p wi is an and that lists
@@ -183,7 +241,8 @@ private:
         /// (category, signature, defined set, arity, elements with the head
         /// last); entities 1..k are the ands of @p wi that list the
         /// implication's signature, verbatim and in instruction order; the
-        /// marked goal is @p rootGoal. The record keeps the instruction's own
+        /// marked goal is @p rootGoal and the original goal is the one @p wi
+        /// serves (D-777). The record keeps the instruction's own
         /// text — the text the and's integration rule was installed with —
         /// while the key is canonical: the clean gate text normalized through
         /// the complete classes of @p validityName, so class-equal gates share
@@ -207,11 +266,49 @@ void parkImplicationSubproof(const WorkInstruction& wi, int32_t entity,
             StrSpan gate, Memory& mb, StrSpan validityName, StrSpan rootGoal);
 
 public:
+/// @brief Park a whole integration instruction in `rejectedMapSubproof`
+///        until the operator output it waits for is known
+///        (D-784).
+///
+/// @details
+/// `IntegrationProcessor::prepareIntegrationCore2` holds the consumers of
+/// an existence variable while the element that has the variable as its
+/// configured output is not known; when that producer is ground, the
+/// instruction is parked here under it. The record is entity 0 of category
+/// `kOutputParkCategory`, whose signature and one element are @p gate,
+/// followed by every entity of @p wi verbatim, with @p wi's marked goal,
+/// path list and forbidden sets. The key is the clean gate normalized
+/// through the complete classes of @p validityName, as for every park of
+/// this map, and the record is filed through the canonical
+/// read-modify-write, which deduplicates a repeated park.
+/// `IntegrationProcessor::reviveUnprovedOutputParks` prepares the stored
+/// instruction again once the gate is known; `revisitRejectedSubproof`
+/// keeps such records.
+///
+/// @param wi           The rewritten instruction (fills and canonical texts
+///                     applied); read only.
+/// @param gate         Clean (u_-stripped) text of the ground producer that
+///                     is not known.
+/// @param mb           Owning block; receives the park.
+/// @param validityName Registered preparing scope (the park scope).
+/// @return Nothing.
+/// @invariant Mints the key into templateInterner / nameMap and the record
+///            into valueInterner; opens no scope.
+/// @see IntegrationProcessor::holdConsumersOfUnprovedOutputs,
+///      IntegrationProcessor::reviveUnprovedOutputParks,
+///      revisitRejectedSubproof.
+void parkUnprovedOutput(const WorkInstruction& wi, StrSpan gate, Memory& mb,
+            StrSpan validityName);
+
+public:
 /// @brief Open the boundary subproof of one implication entity of an
         ///        integration instruction — Case A of `prepareIntegrationCore2`.
         ///
         /// @details
         /// The one opening path of an implication element. In order:
+        /// 0. Settled goals: in a block whose own goals are all proved
+        ///    (`ownGoalsSettled`) nothing is opened, prepared or parked:
+        ///    `Refused` (D-792).
         /// 1. Known part: the clean (u_-stripped) signature that is already a
         ///    known statement at the preparing scope, up to the scope's
         ///    complete classes (I-254), needs no subproof under any goal.
@@ -229,7 +326,10 @@ public:
         /// 3. Gate (D-406): for every and of @p wi
         ///    that lists the implication, each gate element
         ///    (`isSubproofGateElement`) must be known at the scope or an
-        ///    ancestor (`elementKnownAtOrAbove`). The first unknown one, in
+        ///    ancestor (`elementKnownAtOrAbove`), and each open gate
+        ///    element (`isOpenGateElement`) for some values of its open
+        ///    variables (`openElementKnownAtOrAbove`,
+        ///    D-641). The first unknown one, in
         ///    instruction order, parks the implication in
         ///    `rejectedMapSubproof` (`parkImplicationSubproof`); the drain of
         ///    known-row arrivals reopens it through this function.
@@ -312,6 +412,10 @@ ImplicationSubproofOutcome openImplicationSubproof(const WorkInstruction& wi,
         /// payload already minted in `integrationPrepared` at
         /// @p validityName (the scope exists or was already discharged).
         ///
+        /// Never reached in compressor mode (asserted): a compressor node
+        /// proves its head directly and opens no reductio
+        /// (D-695).
+        ///
         /// The seed's history row is `task formulation` (empty antecedents)
         /// at the contradiction scope — the primed-`__contradiction__` seed
         /// contract. The mail-side origin mirror rides `addMailOutOrigin`
@@ -375,6 +479,18 @@ static constexpr const char* kReductioParkCategory = "reductio";
 /// @brief Category of a parked contradiction-scope demand candidate in
 ///        `rejectedMapSubproof` (D-560).
 static constexpr const char* kContradictionDemandParkCategory = "contradiction_demand";
+
+/// @brief Category of a premise parked until its partner premises hold: a
+///        positive induction-hypothesis premise waiting for a joint instance
+///        of the hypothesis's other premises (D-730), or a
+///        determined compound premise of a goal's matched chain waiting for
+///        the chain's determined atomic premises (D-731).
+static constexpr const char* kJointParkCategory = "hypothesis_joint";
+
+/// @brief Category of an integration instruction parked until the operator
+///        output its consumers wait for is known
+///        (D-784).
+static constexpr const char* kOutputParkCategory = "operator_output";
 
 public:
 /// @brief The verdict on one contradiction-scope demand candidate
@@ -539,7 +655,8 @@ private:
         /// The revival of `rejectedMapSubproof`. A key without records (erased
         /// earlier in the same drain, or wiped with its scope) and a gate that
         /// is still not known at the park scope or an ancestor
-        /// (`elementKnownAtOrAbove`) are defined no-ops; the park stands.
+        /// (`gateElementKnownAtOrAbove`: an open gate for some values of its
+        /// open variables) are defined no-ops; the park stands.
         /// Otherwise the records are snapshotted in decoded order and the key
         /// is erased. A parked negated-premise reductio (category `reductio`)
         /// opens its `contradiction_` scope once every positive premise it
@@ -547,7 +664,10 @@ private:
         /// (`deferPremiseReductio`). A parked contradiction-scope demand
         /// candidate (category `contradiction_demand`) is decided again
         /// (`deferContradictionDemand`), and a ready one is staged for the
-        /// demand drain (`stageContradictionDemand`). Each other record is
+        /// demand drain (`stageContradictionDemand`). A parked instruction
+        /// waiting for an operator output (category `operator_output`)
+        /// stays under the key for `IntegrationProcessor::reviveUnprovedOutputParks`
+        /// (D-784). Each other record is
         /// then dropped when its root goal is no
         /// longer a main-level goal or when one of its parent ands is itself
         /// known; every other record is handed to `openImplicationSubproof`
@@ -581,7 +701,10 @@ public:
         /// arrival visits the park scopes of its shape (`scopesByShape` of
         /// the park index) that are A or below A and collects, through the
         /// canonical template index, the park keys that equal the row
-        /// literally or up to that park scope's classes. Both queues are
+        /// literally or up to that park scope's classes, and the park keys
+        /// of its shape there whose gate carries an open variable and that the
+        /// row fills (`EquivalenceQueries::openElementMatches`,
+        /// D-641). Both queues are
         /// detached before the revisits, which run in decoded
         /// key-then-scope order; work caused by a reopened subproof waits for
         /// the next drain. Parks under a Phase-3-ignored scope are skipped.
@@ -627,22 +750,31 @@ public:
 ///        became class-equal the one with more statements survives.
 ///
 /// @details
-/// Candidates are the OPEN implication subproofs with a bare payload:
-/// `prepareIntegrationCore2` Case A scopes opened by an arriving
-/// statement (admission and marker replays) or nested below another
-/// scope. The prepared key at the parent names the payload; the
-/// scope is `<parent>_boundary_<payload>`, found by a non-minting
-/// lookup. A scope in `intValidityNamesToFilter` (already wiped) or
-/// queued on `pendingWipeScopes`, itself or through an ancestor, is
-/// not open. Goal-driven subproofs (`<goal>_subproof_` payloads)
-/// follow their goal's lifecycle and are not candidates: disproof
-/// cleanup relies on each goal owning its own copy.
+/// Candidates are the OPEN implication subproofs: those with a bare
+/// payload — `prepareIntegrationCore2` Case A scopes opened by an
+/// arriving statement (admission and marker replays) or nested below
+/// another scope — and the goal-driven ones (`<goal>_subproof_`
+/// payloads, whose implication follows the prefix). The prepared key
+/// at the parent names the payload; the scope is
+/// `<parent>_boundary_<payload>`, found by a non-minting lookup. A
+/// scope in `intValidityNamesToFilter` (already wiped) or queued on
+/// `pendingWipeScopes`, itself or through an ancestor, is not open.
 ///
-/// Three retirements, all queued on `pendingWipeScopes` so this
+/// Four retirements, all queued on `pendingWipeScopes` so this
 /// burst's wipe drain removes them:
-/// 1. Known part: the payload is a known statement at the parent
+/// 0. Settled goals: in a block whose own goals are all proved
+///    (`ownGoalsSettled`), every open candidate, bare or goal-driven —
+///    the block stays alive only for its descendants, which receive
+///    `main` facts alone (D-792).
+/// 1. Known part: the implication is a known statement at the parent
 ///    scope, exactly or through the parent's complete classes
 ///    (`compactKnownUpToEquality`) — the subproof can add nothing.
+///    This is the one retirement of a goal-driven subproof: a composed
+///    implication publishes its compact
+///    (`UnaryIntegrationProcessor::publishSubproofCompact`), and the
+///    goal uses the compact directly. Otherwise a goal-driven subproof
+///    follows its goal's lifecycle: disproof cleanup relies on each
+///    goal owning its own copy, so steps 2 and 3 skip it.
 /// 2. Refuted: outside a primed contradiction block, the negated
 ///    payload is known at the parent scope or an ancestor, literally
 ///    or through the parent's complete classes
@@ -686,6 +818,30 @@ public:
 ///      scopeSubtreeStatementCount; retireSubproofReductios — the
 ///      reductio scopes of the retired subproofs.
 void retireSettledImplicationSubproofs(Memory& body);
+
+public:
+/// @brief Whether a block's own goals are all proved: a goal was once
+///        registered at its `main` scope and none is left there.
+///
+/// @details
+/// Such a block stays alive only as the ancestor of active blocks, and
+/// its descendants receive its `main` facts alone (I-26). An implication
+/// subproof there serves no goal of the block: `openImplicationSubproof`
+/// refuses to open one, and `retireSettledImplicationSubproofs` retires
+/// the open ones (D-792). A block whose `main`
+/// never held a goal (a premise block, the anchor block) is never
+/// settled, and neither is a primed contradiction block, whose goal is
+/// the contradiction itself. The survey counts `main` goals with
+/// `ScopeLifecycle::mainGoalCount` (the I-48 survey); the goal registry
+/// lives in the persistent pool, so no residency door is needed (I-108).
+///
+/// @param body The block to examine.
+/// @return True when `body.hadMainGoal` is set, `body` is not primed for
+///         contradiction and no goal is left at its `main` scope.
+/// @see Memory::hadMainGoal — set by the goal door;
+///      ScopeLifecycle::mainGoalCount; retireSettledImplicationSubproofs;
+///      openImplicationSubproof.
+static bool ownGoalsSettled(const Memory& body);
 
 public:
 /// @brief Queue the reductio scope of every closed or queued bare implication
@@ -850,7 +1006,9 @@ namespace gl {
         /// whole body is one implication (`subset`, `primeseq`; D-467) — is
         /// integrated through its own subproof and never gates. An element
         /// with a bound variable or a `pi_` / `marker` pattern argument is not
-        /// a statement and never gates.
+        /// a ground statement and never gates here; one whose only non-fixed
+        /// arguments are open variables may gate as an open element
+        /// (`isOpenGateElement`, D-641).
         ///
         /// @param element     One element of an and entity of a rewritten
         ///                    integration instruction (flat MPL, at least one
@@ -873,6 +1031,106 @@ inline bool ImplicationSubproofs::isSubproofGateElement(StrSpan element,
                 if (!(args[a].len >= 2 && args[a].ptr[0] == 'u' && args[a].ptr[1] == '_'))
                     return false;
             return true;
+        }
+
+/// @brief Whether a flat text carries an open variable of its integration
+        ///        instruction as one of its arguments: the `marker` or a
+        ///        `pi_` variable bound by one of the instruction's existences.
+        ///
+        /// @details
+        /// The token test that tells an open gate from a ground one, on the
+        /// rewritten instruction element and on its clean park text alike:
+        /// some argument of @p text is exactly `marker` or starts with `pi_`.
+        /// A longer name that merely contains the letters `marker` is no open
+        /// variable; known rows never carry a `pi_` name.
+        ///
+        /// @param text Flat MPL text with at least one argument.
+        /// @return True iff an argument of @p text is an open variable.
+        /// @invariant Pure; allocates nothing.
+        /// @see isOpenGateElement, gateElementKnownAtOrAbove,
+        ///      drainSubproofArrivals.
+inline bool ImplicationSubproofs::hasOpenVariable(StrSpan text) {
+            StrSpan args[ExecutionParameters::MAX_ARITY];
+            const int32_t argN = getArgsSpans(text, args, ExecutionParameters::MAX_ARITY);
+            assert(argN > 0 && "hasOpenVariable: the text carries arguments");
+            for (int32_t a = 0; a < argN; ++a)
+                if (equalSpans(args[a], StrSpan("marker", 6)) || startsWithSpan(args[a], "pi_", 3)) return true;
+            return false;
+        }
+
+/// @brief Whether one element of an and gates the and's implication
+        ///        subproofs through the instruction's open variables
+        ///        (D-641).
+        ///
+        /// @details
+        /// An open gate element is a non-implication element of the and,
+        /// other than an equality, whose every argument is fixed
+        /// (`u_`-prefixed) or an open variable of the instruction (its
+        /// `marker` or a `pi_` variable bound by one of its existences), with
+        /// at least one open variable. It is known when some values of its
+        /// open variables make it a known row (`openElementKnownAtOrAbove`):
+        /// an implication whose and also needs such a part waits until the
+        /// part holds for some values, since without them the instance cannot
+        /// be completed. An implication element never gates, as in
+        /// `isSubproofGateElement`; an element with any other non-fixed
+        /// argument (a variable bound by an implication) never gates; an
+        /// equality with an open variable never gates, because the value it
+        /// names satisfies it.
+        ///
+        /// @param element     One element of an and entity of a rewritten
+        ///                    integration instruction (flat MPL, at least one
+        ///                    argument).
+        /// @param definitions The compiled registry naming the configured
+        ///                    implication definitions.
+        /// @return True iff @p element gates the and's implication subproofs
+        ///         as an open element.
+        /// @invariant Pure; allocates nothing.
+        /// @see isSubproofGateElement, gateElementKnownAtOrAbove,
+        ///      openImplicationSubproof.
+inline bool ImplicationSubproofs::isOpenGateElement(StrSpan element,
+            const CompiledDefinitionRegistry& definitions) {
+            if (startsWithSpan(element, "(implication", 12)
+                || startsWithSpan(element, "(=[", 3) || startsWithSpan(element, "!(=[", 4)
+                || definitions.isConfiguredImplication(element))
+                return false;
+            StrSpan args[ExecutionParameters::MAX_ARITY];
+            const int32_t argN = getArgsSpans(element, args, ExecutionParameters::MAX_ARITY);
+            assert(argN > 0 && "isOpenGateElement: an and element carries arguments");
+            bool open = false;
+            for (int32_t a = 0; a < argN; ++a) {
+                if (equalSpans(args[a], StrSpan("marker", 6)) || startsWithSpan(args[a], "pi_", 3)) {
+                    open = true;
+                    continue;
+                }
+                if (!(args[a].len >= 2 && args[a].ptr[0] == 'u' && args[a].ptr[1] == '_'))
+                    return false;
+            }
+            return open;
+        }
+
+/// @brief Whether a clean gate text is known at a scope or an ancestor:
+        ///        a ground gate literally or up to the scope's classes, an
+        ///        open gate for some values of its open variables
+        ///        (D-406, D-641).
+        ///
+        /// @details
+        /// The one known test of the implication gate, used where a gate
+        /// first decides and where a parked gate is revisited. A gate whose
+        /// text carries an open variable (`hasOpenVariable`) is asked through
+        /// `EquivalenceQueries::openElementKnownAtOrAbove`; every other gate
+        /// through `EquivalenceQueries::elementKnownAtOrAbove`.
+        ///
+        /// @param gate    Clean (u_-stripped) gate text on caller-owned
+        ///                storage.
+        /// @param scopeId Minted scope where the gate is needed.
+        /// @param mb      Owning block.
+        /// @return True iff the gate is known at @p scopeId or an ancestor.
+        /// @invariant Creates no proof row.
+        /// @see openImplicationSubproof, revisitRejectedSubproof.
+inline bool ImplicationSubproofs::gateElementKnownAtOrAbove(StrSpan gate, NameId scopeId, Memory& mb) {
+            return hasOpenVariable(gate)
+                ? equivalenceQueries.openElementKnownAtOrAbove(gate, scopeId, mb)
+                : equivalenceQueries.elementKnownAtOrAbove(gate, scopeId, mb);
         }
 
 /// @brief Whether entity @p p of @p wi is an and that lists
@@ -911,7 +1169,8 @@ inline bool ImplicationSubproofs::isParentAndOf(const WorkInstruction& wi, int32
         /// (category, signature, defined set, arity, elements with the head
         /// last); entities 1..k are the ands of @p wi that list the
         /// implication's signature, verbatim and in instruction order; the
-        /// marked goal is @p rootGoal. The record keeps the instruction's own
+        /// marked goal is @p rootGoal and the original goal is the one @p wi
+        /// serves (D-777). The record keeps the instruction's own
         /// text — the text the and's integration rule was installed with —
         /// while the key is canonical: the clean gate text normalized through
         /// the complete classes of @p validityName, so class-equal gates share
@@ -955,6 +1214,79 @@ inline void ImplicationSubproofs::parkImplicationSubproof(const WorkInstruction&
                 if (isParentAndOf(wi, p, signature)) copyEntity(p);
             assert(record.entityCount() > 1 && "parkImplicationSubproof: a park needs a parent and");
             record.setMarkedGoal(rootGoal);
+            // The park keeps the goal its instruction serves
+            // (D-777).
+            record.setGoal(wi.goal());
+            const int64_t pk = mintTemplateKey(mb.templateInterner, mb.nameMap,
+                StrSpan(canonicalGate), validityName);
+            ArenaIntegrationMap parks(&arena, &mb.valueInterner);
+            parks.buildFromCold(mb.overallHashMemory.rejectedMapSubproof, pk);
+            const int32_t before = parks.entries.size();
+            parks.findOrEmplaceWork(record, mb.valueInterner);
+            if (parks.entries.size() != before)
+                parks.writeToCold(mb.overallHashMemory.rejectedMapSubproof, pk);
+        }
+
+/// @brief Park a whole integration instruction in `rejectedMapSubproof`
+///        until the operator output it waits for is known
+///        (D-784).
+///
+/// @details
+/// `IntegrationProcessor::prepareIntegrationCore2` holds the consumers of
+/// an existence variable while the element that has the variable as its
+/// configured output is not known; when that producer is ground, the
+/// instruction is parked here under it. The record is entity 0 of category
+/// `kOutputParkCategory`, whose signature and one element are @p gate,
+/// followed by every entity of @p wi verbatim, with @p wi's marked goal,
+/// path list and forbidden sets. The key is the clean gate normalized
+/// through the complete classes of @p validityName, as for every park of
+/// this map, and the record is filed through the canonical
+/// read-modify-write, which deduplicates a repeated park.
+/// `IntegrationProcessor::reviveUnprovedOutputParks` prepares the stored
+/// instruction again once the gate is known; `revisitRejectedSubproof`
+/// keeps such records.
+///
+/// @param wi           The rewritten instruction (fills and canonical texts
+///                     applied); read only.
+/// @param gate         Clean (u_-stripped) text of the ground producer that
+///                     is not known.
+/// @param mb           Owning block; receives the park.
+/// @param validityName Registered preparing scope (the park scope).
+/// @return Nothing.
+/// @invariant Mints the key into templateInterner / nameMap and the record
+///            into valueInterner; opens no scope.
+/// @see IntegrationProcessor::holdConsumersOfUnprovedOutputs,
+///      IntegrationProcessor::reviveUnprovedOutputParks,
+///      revisitRejectedSubproof.
+inline void ImplicationSubproofs::parkUnprovedOutput(const WorkInstruction& wi, StrSpan gate, Memory& mb,
+            StrSpan validityName) {
+            assert(wi.entityCount() > 0 && "parkUnprovedOutput: an instruction without entities");
+            assert(gate.len > 0 && "parkUnprovedOutput: an empty gate");
+            const unsigned slot = gl::WorkerContext::coreId() >= 0
+                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+            ScratchArena& arena = genScratchArenas().forSlot(slot);
+            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchScope frame(arena), textFrame(strings);
+            const NameId scopeId = mb.nameMap.lookup(validityName);
+            assert(scopeId != 0 && "parkUnprovedOutput: expected a registered scope");
+            const ScratchString canonicalGate =
+                canonicalTemplates.canonicalAdmissionText(mb, gate, scopeId, strings, true);
+            WorkInstruction record(&arena);
+            {
+                const int32_t mark = record.elemMark();
+                record.addElement(gate);
+                record.commitEntity(StrSpan(kOutputParkCategory, static_cast<int32_t>(std::strlen(kOutputParkCategory))),
+                                    gate, StrSpan("", 0), 0, mark);
+            }
+            for (int32_t e = 0; e < wi.entityCount(); ++e) {
+                const int32_t mark = record.elemMark();
+                for (int32_t j = 0; j < wi.elemCount(e); ++j) record.addElement(wi.elemAt(e, j));
+                record.commitEntity(wi.category(e), wi.signature(e), wi.definedSet(e), wi.arity(e), mark);
+            }
+            record.setMarkedGoal(wi.markedGoal());
+            record.setGoal(wi.goal());
+            record.setPathVariables(wi.pathVariables());
+            record.forbidden = wi.forbidden;
             const int64_t pk = mintTemplateKey(mb.templateInterner, mb.nameMap,
                 StrSpan(canonicalGate), validityName);
             ArenaIntegrationMap parks(&arena, &mb.valueInterner);
@@ -970,6 +1302,9 @@ inline void ImplicationSubproofs::parkImplicationSubproof(const WorkInstruction&
         ///
         /// @details
         /// The one opening path of an implication element. In order:
+        /// 0. Settled goals: in a block whose own goals are all proved
+        ///    (`ownGoalsSettled`) nothing is opened, prepared or parked:
+        ///    `Refused` (D-792).
         /// 1. Known part: the clean (u_-stripped) signature that is already a
         ///    known statement at the preparing scope, up to the scope's
         ///    complete classes (I-254), needs no subproof under any goal.
@@ -987,7 +1322,10 @@ inline void ImplicationSubproofs::parkImplicationSubproof(const WorkInstruction&
         /// 3. Gate (D-406): for every and of @p wi
         ///    that lists the implication, each gate element
         ///    (`isSubproofGateElement`) must be known at the scope or an
-        ///    ancestor (`elementKnownAtOrAbove`). The first unknown one, in
+        ///    ancestor (`elementKnownAtOrAbove`), and each open gate
+        ///    element (`isOpenGateElement`) for some values of its open
+        ///    variables (`openElementKnownAtOrAbove`,
+        ///    D-641). The first unknown one, in
         ///    instruction order, parks the implication in
         ///    `rejectedMapSubproof` (`parkImplicationSubproof`); the drain of
         ///    known-row arrivals reopens it through this function.
@@ -1042,6 +1380,12 @@ inline ImplicationSubproofOutcome ImplicationSubproofs::openImplicationSubproof(
                 && "openImplicationSubproof: entity is not an implication");
             assert(!gl::ScopeSyntax::atOrBelowRestrictedScope(mb.nameMap, mb.nameMap.lookup(validityName))
                 && "openImplicationSubproof: no subproof opens inside a restricted scope");
+            // A block whose own goals are all proved opens no subproof
+            // (D-792).
+            if (ownGoalsSettled(mb)) {
+                RT_SCOPE_HERE("REFUSE_SETTLED_GOALS_SUBPROOF");
+                return ImplicationSubproofOutcome::Refused;
+            }
             const StrSpan leSignatureSpan = wi.signature(entity);
             {
                 StrSpan sigArgs[ExecutionParameters::MAX_ARITY];
@@ -1125,10 +1469,11 @@ inline ImplicationSubproofOutcome ImplicationSubproofs::openImplicationSubproof(
             if (hasBuiltOnListedArgument(StrSpan(cleanSignatureS), mb.nameMap.lookup(validityName), mb))
                 return ImplicationSubproofOutcome::Refused;
 
-            // Gate (D-406): an implication listed by
-            // an and waits until every gate element of that and is known at
-            // the scope or an ancestor. The first unknown one, in instruction
-            // order, keys the park; nothing is prepared or opened.
+            // Gate (D-406, D-641): an implication listed by an
+            // and waits until every gate element of that and is known at the
+            // scope or an ancestor, an open one for some values of its open
+            // variables. The first unknown one, in instruction order, keys the
+            // park; nothing is prepared or opened.
             {
                 const NameId scopeId = mb.nameMap.lookup(validityName);
                 assert(scopeId != 0 && "openImplicationSubproof: expected a registered scope");
@@ -1136,9 +1481,11 @@ inline ImplicationSubproofOutcome ImplicationSubproofs::openImplicationSubproof(
                     if (!isParentAndOf(wi, p, leSignatureSpan)) continue;
                     for (int32_t j = 0; j < wi.elemCount(p); ++j) {
                         const StrSpan element = wi.elemAt(p, j);
-                        if (!isSubproofGateElement(element, definitions)) continue;
+                        if (!isSubproofGateElement(element, definitions)
+                                && !isOpenGateElement(element, definitions))
+                            continue;
                         const ScratchString gateS = gl::DefinitionExpansion::removeUPrefixScratch(coreArena, element);
-                        if (equivalenceQueries.elementKnownAtOrAbove(StrSpan(gateS), scopeId, mb)) continue;
+                        if (gateElementKnownAtOrAbove(StrSpan(gateS), scopeId, mb)) continue;
                         parkImplicationSubproof(wi, entity, StrSpan(gateS), mb, validityName,
                                                 embedGoal ? rootGoal : StrSpan());
                         return ImplicationSubproofOutcome::Parked;
@@ -1255,8 +1602,10 @@ inline ImplicationSubproofOutcome ImplicationSubproofs::openImplicationSubproof(
             // on insertion): a later class rewrite of its toBeProved entry
             // closes the subproof in another spelling, and the closure cites
             // this one (D-557).
-            mb.subproofGoals.upsert(static_cast<int64_t>(scopeValId),
-                static_cast<int64_t>(mb.nameMap.encode(renamedChain[renamedChainN - 1])));
+            // History only: the closure's citation is its single reader.
+            if (parameters.trackHistory)
+                mb.subproofGoals.upsert(static_cast<int64_t>(scopeValId),
+                    static_cast<int64_t>(mb.nameMap.encode(renamedChain[renamedChainN - 1])));
 
             // Reductio beside a bare numbered subproof: the implication,
             // assumed in a contradiction scope, fires on the parent's facts;
@@ -1307,6 +1656,10 @@ inline ImplicationSubproofOutcome ImplicationSubproofs::openImplicationSubproof(
         /// payload already minted in `integrationPrepared` at
         /// @p validityName (the scope exists or was already discharged).
         ///
+        /// Never reached in compressor mode (asserted): a compressor node
+        /// proves its head directly and opens no reductio
+        /// (D-695).
+        ///
         /// The seed's history row is `task formulation` (empty antecedents)
         /// at the contradiction scope — the primed-`__contradiction__` seed
         /// contract. The mail-side origin mirror rides `addMailOutOrigin`
@@ -1332,6 +1685,8 @@ inline void ImplicationSubproofs::prepareNegatedCompoundContradiction(StrSpan ex
             assert(expression.len >= 2 && expression.ptr[0] == '!'
                 && expression.ptr[1] == '('
                 && "prepareNegatedCompoundContradiction: input must be a negated compact");
+            assert(!parameters.compressor_mode
+                && "prepareNegatedCompoundContradiction: a compressor node proves directly, no reductio (D-695)");
 
             // Product already proven — at this scope or at main.
             {
@@ -1457,6 +1812,7 @@ inline bool ImplicationSubproofs::deferPremiseReductio(StrSpan negated, const St
                                     static_cast<int32_t>(std::strlen(kReductioParkCategory))),
                                 negated, StrSpan("", 0), 0, mark);
             record.setMarkedGoal(StrSpan("", 0));
+            record.setGoal(StrSpan("", 0));
             const int64_t pk = mintTemplateKey(mb.templateInterner, mb.nameMap,
                 StrSpan(canonicalGate), validityName);
             ArenaIntegrationMap parks(&arena, &mb.valueInterner);
@@ -1643,6 +1999,7 @@ inline ImplicationSubproofs::ContradictionDemandVerdict ImplicationSubproofs::de
                                     static_cast<int32_t>(std::strlen(kContradictionDemandParkCategory))),
                                 StrSpan("", 0), StrSpan("", 0), 0, mark);
             record.setMarkedGoal(StrSpan("", 0));
+            record.setGoal(StrSpan("", 0));
             const int64_t pk = mintTemplateKey(mb.templateInterner, mb.nameMap,
                 StrSpan(canonical), StrSpan(scope));
             ArenaIntegrationMap parks(&arena, &mb.valueInterner);
@@ -1714,8 +2071,8 @@ inline int64_t ImplicationSubproofs::rekeySubproofPark(int64_t key, Memory& mb) 
             const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
             ArenaIntegrationMap moved(&arena, &mb.valueInterner);
             moved.buildFromCold(parks, key);
-            int32_t order[ExecutionParameters::MAX_INTEGRATION_ENTRIES];
-            const int32_t n = moved.sortedIndices(order, ExecutionParameters::MAX_INTEGRATION_ENTRIES);
+            int32_t n = 0;
+            const int32_t* order = moved.sortedIndexArray(n);
             parks.eraseBlobIf([key](int64_t k) { return k == key; });
             const int64_t target = mintTemplateKey(mb.templateInterner, mb.nameMap,
                 StrSpan(canonical), StrSpan(scope));
@@ -1797,7 +2154,8 @@ inline void ImplicationSubproofs::eraseGoalSubproofParks(Memory& mb, StrSpan goa
         /// The revival of `rejectedMapSubproof`. A key without records (erased
         /// earlier in the same drain, or wiped with its scope) and a gate that
         /// is still not known at the park scope or an ancestor
-        /// (`elementKnownAtOrAbove`) are defined no-ops; the park stands.
+        /// (`gateElementKnownAtOrAbove`: an open gate for some values of its
+        /// open variables) are defined no-ops; the park stands.
         /// Otherwise the records are snapshotted in decoded order and the key
         /// is erased. A parked negated-premise reductio (category `reductio`)
         /// opens its `contradiction_` scope once every positive premise it
@@ -1805,7 +2163,10 @@ inline void ImplicationSubproofs::eraseGoalSubproofParks(Memory& mb, StrSpan goa
         /// (`deferPremiseReductio`). A parked contradiction-scope demand
         /// candidate (category `contradiction_demand`) is decided again
         /// (`deferContradictionDemand`), and a ready one is staged for the
-        /// demand drain (`stageContradictionDemand`). Each other record is
+        /// demand drain (`stageContradictionDemand`). A parked instruction
+        /// waiting for an operator output (category `operator_output`)
+        /// stays under the key for `IntegrationProcessor::reviveUnprovedOutputParks`
+        /// (D-784). Each other record is
         /// then dropped when its root goal is no
         /// longer a main-level goal or when one of its parent ands is itself
         /// known; every other record is handed to `openImplicationSubproof`
@@ -1833,7 +2194,7 @@ inline void ImplicationSubproofs::revisitRejectedSubproof(int64_t parkKey, Memor
             const StatementKey key = Codec<StatementKey>::decode(parkKey);
             const StrSpan gateView = mb.templateInterner.decodeView(key.orig);
             const ScratchString gate = ScratchString::copyFrom(strings, gateView.ptr, gateView.len);
-            if (!equivalenceQueries.elementKnownAtOrAbove(StrSpan(gate), key.validity, mb)) return;
+            if (!gateElementKnownAtOrAbove(StrSpan(gate), key.validity, mb)) return;
 
             auto& guard = mb.overallHashMemory.subproofRevisitInProgress;
             assert(!guard.contains(parkKey) && "revisitRejectedSubproof: re-entered for one key");
@@ -1842,14 +2203,24 @@ inline void ImplicationSubproofs::revisitRejectedSubproof(int64_t parkKey, Memor
             const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
             ArenaIntegrationMap snapshot(&arena, &mb.valueInterner);
             snapshot.buildFromCold(parks, parkKey);
-            int32_t order[ExecutionParameters::MAX_INTEGRATION_ENTRIES];
-            const int32_t n = snapshot.sortedIndices(order, ExecutionParameters::MAX_INTEGRATION_ENTRIES);
+            int32_t n = 0;
+            const int32_t* order = snapshot.sortedIndexArray(n);
             parks.eraseBlobIf([parkKey](int64_t k) { return k == parkKey; });
 
+            // Instructions waiting for an operator output stay parked under
+            // this key: `IntegrationProcessor::reviveUnprovedOutputParks`
+            // prepares them again in phase 3
+            // (D-784).
+            ArenaIntegrationMap keptOutput(&arena, &mb.valueInterner);
             for (int32_t i = 0; i < n; ++i) {
                 ScratchScope recordFrame(strings);
                 WorkInstruction record(&arena);
                 snapshot.loadInstructionInto(order[i], record, mb.valueInterner);
+                if (equalSpans(record.category(0), StrSpan(kOutputParkCategory,
+                        static_cast<int32_t>(std::strlen(kOutputParkCategory))))) {
+                    keptOutput.findOrEmplaceWork(record, mb.valueInterner);
+                    continue;
+                }
                 if (equalSpans(record.category(0), StrSpan(kReductioParkCategory,
                         static_cast<int32_t>(std::strlen(kReductioParkCategory))))) {
                     // A parked negated-premise reductio: it opens once every
@@ -1864,6 +2235,11 @@ inline void ImplicationSubproofs::revisitRejectedSubproof(int64_t parkKey, Memor
                         prepareNegatedCompoundContradiction(record.signature(0), mb, StrSpan(scope));
                     continue;
                 }
+                // A parked hypothesis premise whose own text arrived: it is
+                // known and needs no preparation (D-730).
+                if (equalSpans(record.category(0), StrSpan(kJointParkCategory,
+                        static_cast<int32_t>(std::strlen(kJointParkCategory)))))
+                    continue;
                 if (equalSpans(record.category(0), StrSpan(kContradictionDemandParkCategory,
                         static_cast<int32_t>(std::strlen(kContradictionDemandParkCategory))))) {
                     // A parked contradiction-scope demand candidate: decided
@@ -1896,6 +2272,17 @@ inline void ImplicationSubproofs::revisitRejectedSubproof(int64_t parkKey, Memor
                 if (parentKnown) continue;
                 (void)openImplicationSubproof(record, 0, mb, StrSpan(scope), rootGoal);
             }
+            if (keptOutput.entries.size() > 0) {
+                // Merged with whatever an opening above parked under the key.
+                ArenaIntegrationMap merged(&arena, &mb.valueInterner);
+                merged.buildFromCold(parks, parkKey);
+                for (int32_t i = 0; i < keptOutput.entries.size(); ++i) {
+                    WorkInstruction record(&arena);
+                    keptOutput.loadInstructionInto(i, record, mb.valueInterner);
+                    merged.findOrEmplaceWork(record, mb.valueInterner);
+                }
+                merged.writeToCold(parks, parkKey);
+            }
             guard.erase(parkKey);
         }
 
@@ -1913,7 +2300,10 @@ inline void ImplicationSubproofs::revisitRejectedSubproof(int64_t parkKey, Memor
         /// arrival visits the park scopes of its shape (`scopesByShape` of
         /// the park index) that are A or below A and collects, through the
         /// canonical template index, the park keys that equal the row
-        /// literally or up to that park scope's classes. Both queues are
+        /// literally or up to that park scope's classes, and the park keys
+        /// of its shape there whose gate carries an open variable and that the
+        /// row fills (`EquivalenceQueries::openElementMatches`,
+        /// D-641). Both queues are
         /// detached before the revisits, which run in decoded
         /// key-then-scope order; work caused by a reopened subproof waits for
         /// the next drain. Parks under a Phase-3-ignored scope are skipped.
@@ -1991,6 +2381,17 @@ inline void ImplicationSubproofs::drainSubproofArrivals(Memory& mb) {
                         PagedVector<int64_t> found(&arena, &dirty);
                         canonicalTemplates.matchingCanonicalTemplates(mb, parks, index, query, parkScope, parkScope, found, arena);
                         for (int32_t k = 0; k < found.size(); ++k) selected.mint(found[k]);
+                        // A park under an open gate holds the gate text with its
+                        // open variables; a row that fills it, with one value
+                        // per open variable, reopens it (D-641).
+                        index.keysByShape.forEach(packInt32Pair(label, parkScope), [&](int64_t parkKey) {
+                            if (parks.lookup(parkKey) == 0) return;
+                            const StrSpan gate = mb.templateInterner.decodeView(
+                                Codec<StatementKey>::decode(parkKey).orig);
+                            if (hasOpenVariable(gate)
+                                    && equivalenceQueries.openElementMatches(gate, query, parkScope, mb))
+                                selected.mint(parkKey);
+                        });
                     }
                 }
             }

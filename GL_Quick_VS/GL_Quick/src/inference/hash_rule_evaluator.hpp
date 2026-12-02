@@ -1,29 +1,11 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
-#include "gpu_evaluation_usage.hpp"
 #include "hash_key_builder.hpp"
 #include "../logical_block/admission_policy.hpp"
 #include "../logical_block/logic_block_identity.hpp"
@@ -31,6 +13,60 @@
 #include "../compiler/definition_expansion.hpp"
 #include "../infra/rt_tracker.hpp"
 namespace gl {
+class BracketOpeningProcessor;
+class IfScopeIdentity;
+/// @brief The premises of one firing and what the firing gates derive from
+///        them.
+///
+/// @details
+/// Filled by `HashRuleEvaluator::prepareFiringPremises` for one request of
+/// the hash engine or one complete binding of the join engine, and read by
+/// `HashRuleEvaluator::fireRuleRecord` for every rule record fired on these
+/// premises. `premise` holds one pointer per rule premise in the caller's
+/// order; one statement may stand for two premises. `combinedLevels` points
+/// into the caller's gen-scratch arena and lives until the caller pops it.
+/// The premises' sealed texts (`sealed`, in the origin order of a head
+/// record) are made on the first head record (`premisesSealed`).
+/// @brief Citation strings shared by the firing records of one block's join
+///        in one burst.
+///
+/// @details
+/// The original and scope of each row are sealed onto the burst's page set
+/// once, on the first record that cites the row; the rule being joined has
+/// one cell until the join moves to the next rule, and so has a marker rule's
+/// sorted remaining arguments; the scope `main` and the tag `implication` are
+/// sealed once. A record owns its dependency array and
+/// refers to string bytes on the same page set, which outlives every record
+/// (D-874). Only the join fills a premise set's
+/// cache pointer; the hash engine seals every record's strings itself.
+struct JoinCitationCache {
+    SealedExpressionWithValidity* rows = nullptr;  ///< one cell per block row, empty until sealed
+    const int32_t* rowOf = nullptr;                ///< per rule premise, its row (the current binding)
+    SealedExpressionWithValidity rule;             ///< the current rule's citation, empty until sealed
+    SealedSpan<SealedString> remaining;            ///< the current marker rule's sorted remaining arguments
+    bool remainingSealed = false;                  ///< whether `remaining` holds the current rule's
+    SealedString mainScope;                        ///< the scope `main`, empty until sealed
+    SealedString implicationTag;                   ///< the tag `implication`, empty until sealed
+};
+
+struct FiringPremises {
+    static constexpr int32_t kMaxPremises = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS;
+    const IntEncodedExpr* premise[kMaxPremises];
+    int32_t count = 0;
+    NameId consensusValidityId = 0;
+    StrSpan validityView;
+    bool pure = false;
+    int32_t iteration = 0;
+    const int* combinedLevels = nullptr;
+    int32_t combinedCount = 0;
+    bool premisesSealed = false;
+    int32_t sealedCount = 0;
+    SealedExpressionWithValidity sealed[kMaxPremises];
+    JoinCitationCache* citations = nullptr;  ///< the join's shared citations; nullptr in the hash engine
+    int32_t joinChunk = 0;                   ///< the join's chunk of the binding, copied into every record it fires
+    bool skipKnownHead = false;              ///< the join's rule: a head known at `main` is not recorded
+    bool dropKnownHead = false;              ///< a main batch's join: a head known at its scope is not recorded, apart from the kept heads (`knownHeadKept`)
+};
 /// @brief Evaluate hash rules and apply their ordered firing records.
 /// @details Owns this algorithm boundary; logical blocks retain their physical stores.
 class HashRuleEvaluator {
@@ -41,63 +77,46 @@ public:
 /// @param definitions Existing definitions interface or settings.
 /// @param admissionPolicy Existing admissionPolicy interface or settings.
 /// @param blockIdentity Existing blockIdentity interface or settings.
+/// @param ifScopeIdentity The `_if_` scope identity the firing drain refuses
+///        a repeated hypothesis instance with (D-724).
+/// @param bracketOpening The bracket opening the firing drain asks whether a
+///        bracket lemma's head is forced (D-881).
 /// @return None; construction binds the supplied references.
-HashRuleEvaluator(const ProverParameters& parameters, const CompiledDefinitionRegistry& definitions, AdmissionPolicy& admissionPolicy, const LogicBlockIdentity& blockIdentity);
-/// @brief Read the current worker's rule-evaluation census.
-/// @details The reference remains worker-local and is observed after evaluation.
-/// @return Read-only evaluation counters.
-static const GpuEvaluationUsage& evaluationUsage() { return g_gpuEvaluationUsage; }
-/// @brief Clear the worker evaluation census at task entry.
-/// @details Retains the original per-task reset point and zero initialization.
-/// @return Nothing.
-static void resetEvaluationUsage() { g_gpuEvaluationUsage = GpuEvaluationUsage{}; }
-/// @brief Count an emitted request before its dependency check.
-/// @details Records observation only; no proof branch reads this count.
-/// @return Nothing.
-static void noteRequest() { ++g_gpuEvaluationUsage.requests; }
-/// @brief Count a request whose dependencies are known.
-/// @details Records observation only; the caller then evaluates the request.
-/// @return Nothing.
-static void noteDependencyPassRequest() { ++g_gpuEvaluationUsage.dependencyPassRequests; }
+HashRuleEvaluator(const ProverParameters& parameters, const CompiledDefinitionRegistry& definitions, AdmissionPolicy& admissionPolicy, const LogicBlockIdentity& blockIdentity, const IfScopeIdentity& ifScopeIdentity, BracketOpeningProcessor& bracketOpening);
 
 public:
 /// @brief Phase-2 early-exit predicate: does this freshly-fired head
         ///        prove the LB is doomed, so its hashburst can stop now?
         ///
         /// @details
-        /// The LB-split phase-2 hashburst (`performElem2`) generates and checks
-        /// requests one at a time. Contradiction / induction-goal LBs become
-        /// determinably doomed the moment a single head fires; continuing to
-        /// generate the rest of their requests is the incubator's dominant
-        /// wasted runtime. Run on each non-marker head `FiringRecord` the check
-        /// just produced, this predicate reports whether the LB is now doomed so
-        /// the executor can lower the LB's external doom line and the burst
-        /// stops.
+        /// The join (`JoinFiring::fireBlock`, run by `performElem2`) fires a
+        /// block's bindings one at a time. Contradiction / induction-goal LBs
+        /// become determinably doomed the moment a single head fires;
+        /// continuing to fire the rest of their bindings is the incubator's
+        /// dominant wasted runtime. Run on each non-marker head `FiringRecord`
+        /// a binding just produced, this predicate reports whether the LB is
+        /// now doomed so the join can lower the LB's external doom line and
+        /// the burst stops.
         ///
         /// It is a pure detection mirror of the phase-3 discharge sites — it
         /// emits nothing and mutates nothing. The reasons match
-        /// `dischargeContradiction` (contradiction, vacuous truth, CE-filter
-        /// refutation) and `dischargeToBeProved` (toBeProved reached) exactly, so
+        /// `dischargeContradiction` (contradiction, vacuous truth) and
+        /// `dischargeToBeProved` (toBeProved reached) exactly, so
         /// a `true` here
         /// is always confirmed by the authoritative phase-3 discharge: the
         /// triggering head — appended to the task's sealed-page record chain
         /// before this runs — is
         /// deposited by the still-`isActive` finalize and found by phase 3.
-        /// CE-filter refutations are included (a non-negative `contradictionIndex`
-        /// whose fired head negates a loaded fact); the post-burst
-        /// `dischargeContradiction` CE branch then records the result.
         ///
         /// Read-only on `body` and on the shared `NameMap`: it uses
         /// `NameMap::lookup` (never the minting `encode`) and only reads
         /// `intKnownStatements` / `intToBeProved`, so it is safe to call from the
         /// parallel part-threads sharing one LB (D-116).
-        /// `body` is non-const only to match the established parallel idiom
-        /// (`checkLocalEncodedMemoryStatic`); no member is written.
+        /// No member of `body` is written.
         ///
         /// @param body The LB whose part is firing. Inspected read-only:
-        ///        `primedForContradiction`, `isPartOfRecursion`,
-        ///        `contradictionIndex`, `nameMap`, `intKnownStatements`,
-        ///        `toBeProved`.
+        ///        `primedForContradiction`, `isPartOfRecursion`, `nameMap`,
+        ///        `intKnownStatements`, `toBeProved`.
         /// @param fr The head firing record just produced. Must be a head
         ///        (`!fr.isMarker && !fr.isOrdis2Demand`); markers and
         ///        ordis2-demand records never deactivate (a demand's
@@ -107,8 +126,8 @@ public:
         /// @invariant Mutates nothing; never mints in the `NameMap`.
         /// @see `dischargeContradiction` / `dischargeToBeProved` — the phase-3
         ///      sites this predicate mirrors and that perform the real discharge.
-        /// @see `BurstSink` — the phase-2 consumer that, on a hit, lowers the
-        ///      external per-LB doom line so the burst stops.
+        /// @see `JoinFiring::fireBlock` — the phase-2 caller that, on a hit,
+        ///      lowers the external per-LB doom line so the burst stops.
 bool burstDeactivates(const Memory& body, const FiringRecord& fr) {
             assert(!fr.isMarker && !fr.isOrdis2Demand
                 && "burstDeactivates inspects head records only");
@@ -152,11 +171,7 @@ bool burstDeactivates(const Memory& body, const FiringRecord& fr) {
             // one of their LB-role preconditions can hold.
             const bool primed = body.primedForContradiction;
             const bool vacuousCandidate = body.isPartOfRecursion;
-            // CE-filter LB: a non-negative contradictionIndex marks a conjecture
-            // under test; it is refuted the instant a fired head's negation is a
-            // loaded fact (CE LBs are never primed or recursion).
-            const bool ceCandidate = body.contradictionIndex >= 0;
-            if (!primed && !vacuousCandidate && !ceCandidate) return false;
+            if (!primed && !vacuousCandidate) return false;
 
             // Non-minting main-scope negation probe, mirroring
             // dischargeContradiction's detection. lookup returns 0 for an
@@ -168,85 +183,100 @@ bool burstDeactivates(const Memory& body, const FiringRecord& fr) {
                     StatementKey{ negId, NameMap::MAIN_ID });
             if (mainNegation == nullptr) return false;
 
-            // Reason "contradiction" (incubator __contradiction__ LB),
-            // "contradiction in vacuous truth" (induction step), or CE-filter
-            // conjecture refuted (fired head's negation is a loaded fact).
-            return primed || vacuousCandidate || ceCandidate;
+            // Reason "contradiction" (incubator __contradiction__ LB) or
+            // "contradiction in vacuous truth" (induction step).
+            return primed || vacuousCandidate;
         }
 
 public:
-// ------------------------------------------------------------------
-    // Hash-engine lookup-and-fire. The largest single body in the cluster
-    // (~300 LOC). Consumes one StaticRequest produced by the request generator
-    // above and either fires the matched rule (path 1, head LMV) or installs
-    // the marker admission (path 2, marker LMV).
-    // ------------------------------------------------------------------
-
-    /// @brief Static-pipeline rule lookup — given a `StaticRequest` keyed on
-    /// an `IntNormalizedKey`, find matching LMVs in `localHashMemory` and
-    /// dispatch the head-firing path.
-    ///
-    /// @details
-    /// This is the consumer of the LMVs that `addToHashMemory` installed.
-    /// The function executes int-only fast pre-hit checks before any string
-    /// work, then on a hit decodes the relevant pieces and walks the
-    /// admission / OR / equivalence-class machinery.
-    ///
-    /// Phase outline:
-    /// 1. **Validity-id consensus.** Iterate `req.intExprs[i]->validityId`
-    ///    for each request element; require pairwise `nm.comparable` so a
-    ///    consensus deepest scope can be picked. A divergent set returns
-    ///    early (the request cannot fire under any single scope).
-    /// 2. **encodedMap lookup.** Probe `memoryBlock.localHashMemory.encodedMap[tple]`.
-    ///    Each candidate `LocalMemoryValue` is then admitted against:
-    ///    - the request's max-iteration (`req.maxIteration + 1` cap),
-    ///    - level-set admissibility (`lmv.levels`),
-    ///    - the `productOfDisintegration` D-32 marker (gates OR firing),
-    ///    - and per-LMV equivalence-class state. The equivalence-class
-    ///      gate routes through `applyEquivalenceClass` and emits
-    ///      `equality1`/`equality2` per
-    ///      [I-32](../../docs/agentic_swdd/30_invariants.md#i-32) /
-    ///      [I-34](../../docs/agentic_swdd/30_invariants.md#i-34).
-    /// 3. **Head emit.** Each surviving LMV produces a head-firing event:
-    ///    `addExprToMemoryBlock` for the head, `mailOut` for any
-    ///    cross-scope deposits per [I-26](../../docs/agentic_swdd/30_invariants.md#i-26),
-    ///    origin record under the LMV's `justification` tag.
-    /// 4. **Admission record-keeping.** Each negative outcome (rejected
-    ///    head, exhausted depth) is recorded in `rejectedMap` so the same
-    ///    rejection isn't re-emitted next iteration.
-    ///
-    /// `coreId` is the per-core mailbox identifier; combined with the
-    /// receiver's `Memory*` it picks the per-core slot of `mailOut` so
-    /// `proveKernel`'s parallel phase does not need cross-LB locks
-    /// ([I-28](../../docs/agentic_swdd/30_invariants.md#i-28)).
-    ///
-    /// @param req          The static request to look up.
-    /// @param memoryBlock  Owning LB.
-    /// @param coreId       Logical core id of the calling thread.
-    ///
-    /// @pre  `req.normalizedKey.data` references a live gen scratch arena allocation on the
-    ///       per-slot gen scratch arena.
-    /// @post `memoryBlock.localHashMemory` may have new origin entries;
-    ///       `memoryBlock.mailOut[coreId]` may have new pending deposits;
-    ///       `memoryBlock.overallHashMemory.admissionStatusMap` /
-    ///       `rejectedMap` may have new rejection records.
-    /// @invariant [I-12](../../docs/agentic_swdd/30_invariants.md#i-12) — `addStatement`
-    ///            applies equivalence classes to `!(=[a,b])` one-sidedly;
-    ///            this function honours that on the head-emit path.
-    /// @invariant [I-26](../../docs/agentic_swdd/30_invariants.md#i-26) — mail-out
-    ///            implications/statements MAIN-ONLY; exprOriginMap
-    ///            ALL-SCOPES.
-    /// @invariant [I-28](../../docs/agentic_swdd/30_invariants.md#i-28) — cross-LB
-    ///            writes during the parallel phase forbidden; the head
-    ///            emit defers to post-`pool.join()` collectors via
-    ///            `mailOut`.
-    /// @see `inference/hash_rule_evaluator.hpp::addToHashMemory` — installer of the LMVs read here.
-    /// @see `inference/hash_rule_evaluator.hpp::addExprToMemoryBlock` — head-emit consumer.
-    /// @see `inference/hash_rule_evaluator.hpp::applyEquivalenceClass` — class-gated rewrite.
-void checkLocalEncodedMemoryStatic(
-            const StaticRequest& req,
-            const Memory& memoryBlock,
-            unsigned coreId,
+/// @brief Check one premise set against the firing gates and gather what
+///        every rule record fired on it reads.
+///
+/// @details
+/// The prelude of a firing of the join engine's complete bindings: the
+/// consensus scope (the firing
+/// join of the premises' scopes, D-732), the `_hypo_` rule, the closed-scope
+/// filter, purity, the witness-generation stamp and the premises' sorted
+/// level run.
+///
+/// @param memoryBlock The firing block (read-only, phase 2).
+/// @param premises    One pointer per premise; a statement may stand for
+///                    two premises.
+/// @param count       How many premises there are (1 to
+///                    `FiringPremises::kMaxPremises`).
+/// @param genArena    The slot's gen-scratch arena: the level run is
+///                    allocated there, only when the gates pass.
+/// @param fp          Receives the premises and what the gates derive.
+/// @return True when the premises may fire; false when a gate rejects them
+///         (nothing allocated then).
+/// @see fireRuleRecord.
+bool prepareFiringPremises(const Memory& memoryBlock,
+            const IntEncodedExpr* const* premises, int32_t count,
+            ScratchArena& genArena, FiringPremises& fp) const;
+/// @brief Seal the premises' texts onto a task's pages in the origin order
+///        of a head record.
+///
+/// @details
+/// Sorted by decoded text, then decoded scope; a premise standing for two
+/// rule premises is cited twice. Called once per premise set, on its first
+/// head record.
+///
+/// @param memoryBlock The firing block (its name map decodes the texts).
+/// @param fp          The premise set; its sealed texts are filled.
+/// @param sealedPages The task's page set the texts are sealed onto.
+static void sealFiringPremises(const Memory& memoryBlock, FiringPremises& fp,
+            SealedPageSet& sealedPages);
+/// @brief Whether a fired head the block already knows is still recorded
+///        when the join drops known heads.
+///
+/// @details
+/// The join of a main batch drops a binding whose head the block knows at
+/// the head's scope or an ancestor (`join_drop_known_heads`, D-796). Kept:
+/// the head of an
+/// induction-hypothesis rule, an application of the anchor, a firing of a
+/// gated OR copy, and a head that ends the block's burst (at `main`, the
+/// sole remaining goal, or a head whose negation is known at `main` in a
+/// primed or recursion block).
+///
+/// @param memoryBlock   The firing block (read-only, phase 2).
+/// @param head          The fired head's text.
+/// @param headId        The head's name id in the block, 0 when the block
+///                      knows the head without holding its name.
+/// @param scopeId       The scope the head is fired at.
+/// @param recursionHead The rule is an induction-hypothesis rule of the
+///                      block.
+/// @param ruleText      The fired rule's text as installed.
+/// @param scratchArena  The worker's scratch arena, for the negated head's
+///                      bytes (released on return).
+/// @return True when the record is kept; false when it is dropped.
+/// @invariant Mutates nothing; never mints in the `NameMap`; a compressor
+///            batch keeps every derivation (asserted).
+/// @see fireRuleRecord, burstDeactivates.
+bool knownHeadKept(const Memory& memoryBlock, StrSpan head, NameId headId, NameId scopeId,
+            bool recursionHead, StrSpan ruleText, ScratchArena& scratchArena) const;
+/// @brief Fire one rule record on one premise set.
+///
+/// @details
+/// The record half of a firing, shared by the hash engine and the join
+/// engine: the head template instantiated through @p brPairs, the deposit
+/// scope (I-38), and the demand, head or marker record with its gates,
+/// appended to @p sealedPages; nothing when a gate of the record rejects
+/// it.
+///
+/// @param memoryBlock The firing block (read-only, phase 2).
+/// @param fp          The premise set (`prepareFiringPremises`).
+/// @param lmv         The rule record's data.
+/// @param ruleIn      The interner of the record's ids (the block's, or the
+///                    theorem store's for a store rule).
+/// @param fromStore   The record is a theorem store rule (D-663).
+/// @param brPairs     Per variable, its decimal and its name.
+/// @param numNormVars How many variables @p brPairs holds.
+/// @param coreId      The worker's scratch slot.
+/// @param sealedPages The task's page set the record is appended to.
+/// @see prepareFiringPremises, applyFiringRecords.
+void fireRuleRecord(const Memory& memoryBlock, FiringPremises& fp,
+            const LmvBlobView& lmv, const ValueInterner& ruleIn, bool fromStore,
+            const StrReplacement* brPairs, NameId numNormVars, unsigned coreId,
             SealedPageSet& sealedPages);
 
 public:
@@ -254,9 +284,8 @@ public:
         ///        then apply their deposits to the LB.
         ///
         /// @details
-        /// Consumer of the `FiringRecord`s produced by
-        /// `checkLocalEncodedMemoryStatic` across one static request-evaluation
-        /// pass — handed in as the LB's sealed part sets in part order, each
+        /// Consumer of the `FiringRecord`s of one block's Phase 2 — written by
+        /// `fireRuleRecord` (the join) — handed in as the LB's sealed part sets in part order, each
         /// carrying its records on its own record chain
         /// (`SealedPageSet::forEachRecord`, append order). Sorting before
         /// applying makes the cap-bounded `addOrigin`
@@ -274,29 +303,34 @@ public:
         /// records deposit, when not already known,
         /// `sameIterationInternalMail.statements` + `.exprOriginMap` +
         /// `.disintegrationSignals`. Marker records feed `deferredIntegrationPreps`,
-        /// `admissionKeysAlgebra`.
+        /// `admissionKeysAlgebra`. In a strong step block, a head fired by a
+        /// strong-step copy cites the copy's original rule
+        /// (`DemandBuiltRuleRegistry::citedRule`, D-628).
         ///
         /// @param memoryBlock LB whose containers receive the deposits.
         /// @param parts     The LB's sealed part sets in part order; each set's
         ///                  record chain is read in append order (never
         ///                  mutated).
         /// @param partCount Number of part sets (`>= 0`; 0 deposits nothing).
-        /// @param firingRecordsCanonical Whether the concatenated record chains
-        ///                  already carry the exact canonical content order. The
-        ///                  processor producer passes `false`; the GPU sealing
-        ///                  adapter passes `true` only after device ordering and
-        ///                  doom-prefix compaction.
-        /// @see `memory.cpp::checkLocalEncodedMemoryStatic` — the producer.
+        /// @param lastJoinChunk The last chunk of the join's enumeration whose
+        ///                  records are applied: a record with a higher
+        ///                  `FiringRecord::joinChunk` is left out. The finalize
+        ///                  of a block the join stopped early passes the stop
+        ///                  line's chunk, so the applied records are those of
+        ///                  the unsplit block whichever part fired them; every
+        ///                  other caller keeps the default (every record).
+        /// @see `fireRuleRecord` — the records' producer.
         /// @see `FiringRecord` — the record shape.
         /// @see `D-117`.
 void applyFiringRecords(Memory& memoryBlock,
             SealedPageSet* const* parts, int32_t partCount,
-            bool firingRecordsCanonical);
+            int32_t lastJoinChunk = INT32_MAX);
 private:
 const ProverParameters& parameters;
 const CompiledDefinitionRegistry& definitions;
 AdmissionPolicy& admissionPolicy;
 const LogicBlockIdentity& blockIdentity;
-static thread_local GpuEvaluationUsage g_gpuEvaluationUsage;
+const IfScopeIdentity& ifScopeIdentity;
+BracketOpeningProcessor& bracketOpening;
 };
 }

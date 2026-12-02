@@ -1,26 +1,9 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
-#
-# ------------------------------------------------------------------------------
-#
-# This software is also available under a commercial license. For details,
-# see: https://generative-logic.com/license
-#
-# Contributions to this project must be made under the terms of the
-# Contributor License Agreement (CLA). See the project's CONTRIBUTING.md file.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 """Failure tests for disintegration / expansion / recursion / anchor handling.
 
@@ -33,6 +16,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 from tests.test_harness import (  # noqa: E402
     register, make_state_minimal, make_state_with_binaries,
@@ -203,16 +187,41 @@ def test_negated_interval_expansion_requires_exact_constituents_and_scope():
 
 
 @register
-def test_negated_and_expansion_rejects_short_definitions():
-    for elements, compound in [([], '!(&)'), (['(in[u_1,u_2])'], '!(in[a,N])')]:
-        entry = {'category': 'and', 'signature': '(bundle[u_1,u_2])', 'elements': elements}
+def test_negated_and_expansion_rejects_an_empty_definition():
+    entry = {'category': 'and', 'signature': '(bundle[u_1,u_2])', 'elements': []}
+    state = make_state_minimal()
+    state.current_gl_binary = {'bundle': entry}
+    state.gl_binaries = {'Test': state.current_gl_binary}
+    compact = '!(bundle[a,N])'
+    source = make_proof_line(compact, 'main', 'premise')
+    row = make_proof_line('!(&)', 'main', 'expansion', compact, 'main')
+    assert_failure(check_expansion, row, [source, row], state)
+
+
+@register
+def test_negated_one_element_definition_expands_to_its_complemented_element():
+    # A one-element definition is an alias of its element: its negation
+    # expands to the element's complement, double negation cancelled
+    # (D-786).
+    for element, compound, wrong in [('(in[u_1,u_2])', '!(in[a,N])', '(in[a,N])'),
+                                     ('!(in[u_1,u_2])', '(in[a,N])', '!!(in[a,N])')]:
+        entry = {'category': 'and', 'signature': '(bundle[u_1,u_2])', 'elements': [element]}
         state = make_state_minimal()
         state.current_gl_binary = {'bundle': entry}
         state.gl_binaries = {'Test': state.current_gl_binary}
         compact = '!(bundle[a,N])'
-        source = make_proof_line(compact, 'main', 'premise')
-        row = make_proof_line(compound, 'main', 'expansion', compact, 'main')
-        assert_failure(check_expansion, row, [source, row], state)
+        for scope in ['main', 'main_boundary_branch']:
+            source = make_proof_line(compact, scope, 'premise')
+            row = make_proof_line(compound, scope, 'expansion', compact, scope)
+            assert_pass(check_expansion, row, [source, row], state)
+            assert_failure(check_expansion, row, [row], state)
+            bad = make_proof_line(wrong, scope, 'expansion', compact, scope)
+            assert_failure(check_expansion, bad, [source, bad], state)
+            swapped = make_proof_line(compound.replace('a,N', 'N,a'), scope, 'expansion', compact, scope)
+            assert_failure(check_expansion, swapped, [source, swapped], state)
+        bad_scope = make_proof_line(compound, 'main_boundary_child', 'expansion', compact, 'main')
+        assert_failure(check_expansion, bad_scope,
+                       [make_proof_line(compact, 'main', 'premise'), bad_scope], state)
 
 
 @register
@@ -625,9 +634,11 @@ def test_disintegration_single_exclusion_negated_disjunct_positive_premise():
 
 
 @register
-def test_disintegration_single_exclusion_wrong_reduced_order():
-    """The reduced head's disjunct list must equal the parent's minus the
-    excluded one ORDER PRESERVED — a swapped order rejects."""
+def test_disintegration_single_exclusion_swapped_reduced_order():
+    """The reduced head's disjuncts are the parent's minus the excluded one
+    as a multiset: a swapped order is accepted (a disjunction is order-free,
+    one or serves every disjunct order, I-323); a survivor the parent does
+    not hold rejects."""
     state = make_state_with_binaries(("Peano",))
     state.gl_binaries = dict(state.gl_binaries)
     state.gl_binaries["Peano"] = dict(state.gl_binaries["Peano"])
@@ -651,8 +662,14 @@ def test_disintegration_single_exclusion_wrong_reduced_order():
         "(some_compound[a,b,c])", "main", "expansion",
         "(or71[a,b,c])", "main",
     )
-    assert_failure(check_disintegration, disint_line,
-                   [disint_line, expansion_line], state)
+    assert_pass(check_disintegration, disint_line,
+                [disint_line, expansion_line], state)
+    foreign = make_proof_line(
+        "(>[]!(eq[a])(or72[c,a]))", "main", "disintegration",
+        "(some_compound[a,b,c])", "main",
+    )
+    assert_failure(check_disintegration, foreign,
+                   [foreign, expansion_line], state)
 
 
 @register
@@ -731,6 +748,33 @@ def test_disintegration_subset_exclusion_permuted_premises_accepted():
     )
     assert_pass(check_disintegration, disint_line,
                 [disint_line, expansion_line], state)
+
+
+@register
+def test_disintegration_subset_exclusion_permuted_head_leaves_accepted():
+    """k=4, j=2: the reduced or lists the survivors in the other order —
+    accepted, a disjunction is order-free (one or serves every disjunct
+    order, I-323): the head or78 is (eq[d]) or (eq[b])."""
+    state, expansion_line = _subset_exclusion_state()
+    state.gl_binaries["Peano"]["or78"] = {
+        "category": "or",
+        "signature": "(or78[u_1,u_2])",
+        "arity": 2,
+        "elements": ["(eq[u_2])", "(eq[u_1])"],
+    }
+    disint_line = make_proof_line(
+        "(>[]!(eq[a])(>[](eq[c])(or78[b,d])))", "main", "disintegration",
+        "(some_compound[a,b,c,d])", "main",
+    )
+    assert_pass(check_disintegration, disint_line,
+                [disint_line, expansion_line], state)
+    # A survivor the parent does not hold still rejects.
+    wrong = make_proof_line(
+        "(>[]!(eq[a])(>[](eq[c])(or78[b,a])))", "main", "disintegration",
+        "(some_compound[a,b,c,d])", "main",
+    )
+    assert_failure(check_disintegration, wrong,
+                   [wrong, expansion_line], state)
 
 
 @register
@@ -1156,6 +1200,30 @@ def test_recursion_strong_rejects_fixed_other_argument():
         "strong induction",
         "(>[w1,w2](in3[w1,w2,v2,+])(>[]!(=[w1,v2])(>[](in[v1,N])"
         "(>[](in[w1,N])(>[](coprime[N,i0,s,*,v1,w1])(bez1[N,+,*,i1,v1,w1]))))))")
+
+
+@register
+def test_recursion_strong_catcher_rejects_swapped_factors():
+    """The catcher names m as the second factor, as the prover builds it: a
+    row bounding the first factor instead fails, as does the catcher bound on
+    a (v1) in place of b."""
+    _strong_step_failure(
+        "strong induction",
+        "(>[w1,w2](in3[w1,w2,v2,*])(>[]!(=[w1,v2])(>[w3](in[w3,N])"
+        "(>[](in[w1,N])(>[](coprime[N,i0,s,*,w3,w1])(bez1[N,+,*,i1,w3,w1]))))))")
+    _strong_step_failure(
+        "strong induction",
+        "(>[w1,w2](in3[w1,w2,v1,*])(>[]!(=[w2,v1])(>[w3](in[w3,N])"
+        "(>[](in[w2,N])(>[](coprime[N,i0,s,*,w3,w2])(bez1[N,+,*,i1,w3,w2]))))))")
+
+
+@register
+def test_recursion_weak_rejects_multiplication_catcher():
+    """The multiplication catcher under the weak label fails."""
+    _strong_step_failure(
+        "induction",
+        "(>[w1,w2](in3[w1,w2,v2,*])(>[]!(=[w2,v2])(>[w3](in[w3,N])"
+        "(>[](in[w2,N])(>[](coprime[N,i0,s,*,w3,w2])(bez1[N,+,*,i1,w3,w2]))))))")
 
 
 @register

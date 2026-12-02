@@ -1,0 +1,41 @@
+{
+ "schema": 1,
+ "batches": [
+  {
+   "batch": "IncubatorPeano1",
+   "id": "39dcec9eff2f399ec96a553052ac61279439f603a71736e13385c6dab7f882b2",
+   "position": 0,
+   "rows": 4316
+  },
+  {
+   "batch": "IncubatorPeano2",
+   "id": "6ce914d70a26076b5cc8e97e3463b05abd2056bc25d73c81a07ef8acbc35d985",
+   "position": 1,
+   "rows": 162
+  },
+  {
+   "batch": "IncubatorGauss1",
+   "id": "a275fff8780c6d7d0316098c1a080607da211dd45a8239c27b5e12f2a6a98334",
+   "position": 3,
+   "rows": 631
+  },
+  {
+   "batch": "IncubatorGauss2",
+   "id": "7d430ee0f9ffe4f69e84679efdc1a32808754fc10c307e4dc02132a111c1147d",
+   "position": 4,
+   "rows": 52
+  },
+  {
+   "batch": "IncubatorGauss3",
+   "id": "bbab7ae82251cd709e9da184709d197755a295efb605d2527d8a12c7a80848ca",
+   "position": 5,
+   "rows": 8
+  },
+  {
+   "batch": "IncubatorFTA1",
+   "id": "07faf5d7d1db3f06f86e819238b9115309979c5bce4a9efc5046ddb6b84a225f",
+   "position": 7,
+   "rows": 769
+  }
+ ]
+}

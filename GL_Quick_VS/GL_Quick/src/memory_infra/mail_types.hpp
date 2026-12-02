@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -302,12 +285,6 @@ namespace gl {
     ///        with proof work opens its case split unconditionally (route (b))
     ///        (D-528).
     constexpr int32_t kMailStatementFlagUnconditionalOrdis = 6;
-    /// @brief Mail-statement "from premise" bit — the statement is a product of
-    ///        the sender's forced disintegration (a status-0 seed or a
-    ///        hypothesis shot), so the receiver lists it among its own forced
-    ///        products (D-522). Orthogonal to the flag
-    ///        code; bit 30 of the packed value.
-    constexpr int32_t kMailStatementFromPremiseBit = int32_t{1} << 30;
 
     /// @brief Pack a mail-statement flag code plus its witness-generation
     ///        stamp into the side-column value.
@@ -317,29 +294,23 @@ namespace gl {
     /// `kMailStatementFlagExternalDisintegrate` or
     /// `kMailStatementFlagUnconditionalOrdis`); bits 3-29 carry
     /// `iteration + 1`, so the all-zero value keeps meaning
-    /// "nothing carried" (flag none, iteration -1, not from a premise); bit
-    /// 30 is the from-premise bit (`kMailStatementFromPremiseBit`). The
-    /// iteration is the sender-side disintegration's witness-generation
+    /// "nothing carried" (flag none, iteration -1). The iteration is the sender-side disintegration's witness-generation
     /// stamp (I-171), carried across the cross-LB seam so a flag-5 receiver
     /// mints its `it_` witnesses at the same generation the sender's
     /// disintegration used; a flag-6 statement carries none.
     ///
-    /// @param flagCode    The flag code; one of the three constants above.
-    /// @param iteration   The witness-generation stamp; `>= -1` (-1 = none).
-    /// @param fromPremise Whether the statement is a product of the sender's
-    ///                    forced disintegration.
+    /// @param flagCode  The flag code; one of the three constants above.
+    /// @param iteration The witness-generation stamp; `>= -1` (-1 = none).
     /// @return The packed int32 side-column value.
-    /// @see unpackMailStatementFlagCode, unpackMailStatementFlagIteration,
-    ///      unpackMailStatementFromPremise.
-    inline int32_t packMailStatementFlag(int32_t flagCode, int32_t iteration,
-                                         bool fromPremise = false) {
+    /// @see unpackMailStatementFlagCode, unpackMailStatementFlagIteration.
+    inline int32_t packMailStatementFlag(int32_t flagCode, int32_t iteration) {
         assert((flagCode == kMailStatementFlagNone
                 || flagCode == kMailStatementFlagExternalDisintegrate
                 || flagCode == kMailStatementFlagUnconditionalOrdis)
             && "packMailStatementFlag: unknown flag code");
         assert(iteration >= -1 && "packMailStatementFlag: iteration below -1");
         assert(iteration < (int32_t{1} << 27) - 1 && "packMailStatementFlag: iteration capacity exceeded");
-        return flagCode | ((iteration + 1) << 3) | (fromPremise ? kMailStatementFromPremiseBit : 0);
+        return flagCode | ((iteration + 1) << 3);
     }
 
     /// @brief Unpack the flag-code half of a packed mail-statement flag value.
@@ -355,21 +326,7 @@ namespace gl {
     /// @return The witness-generation stamp (`-1` when the writer carried none).
     /// @see packMailStatementFlag.
     inline int32_t unpackMailStatementFlagIteration(int32_t packed) {
-        return ((packed & ~kMailStatementFromPremiseBit) >> 3) - 1;
-    }
-
-    /// @brief Unpack the from-premise bit of a packed mail-statement flag
-    ///        value (D-522).
-    ///
-    /// @details The bit marks a product of the sender's forced disintegration
-    /// (a status-0 seed or a hypothesis shot); it is independent of the flag
-    /// code and the iteration.
-    ///
-    /// @param packed The stored int32.
-    /// @return True iff the from-premise bit is set.
-    /// @see packMailStatementFlag, kMailStatementFromPremiseBit.
-    inline bool unpackMailStatementFromPremise(int32_t packed) {
-        return (packed & kMailStatementFromPremiseBit) != 0;
+        return (packed >> 3) - 1;
     }
 
     /// @brief Merge a new packed mail-statement flag value onto an existing one.
@@ -382,7 +339,6 @@ namespace gl {
     /// any real one — the same order-free deterministic fold
     /// `ColdMail::setDisintegrationSignal` applies, so multiple ancestors'
     /// blobs folding into one inbox yield a write-order-independent value.
-    /// The from-premise bit is sticky: set on either side, it stays set.
     ///
     /// @param oldPacked The stored value.
     /// @param newPacked The incoming value.
@@ -401,8 +357,7 @@ namespace gl {
             (oldIt == -1) ? newIt
             : (newIt == -1) ? oldIt
             : (oldIt < newIt ? oldIt : newIt);
-        return packMailStatementFlag(code, mergedIt,
-            unpackMailStatementFromPremise(oldPacked) || unpackMailStatementFromPremise(newPacked));
+        return packMailStatementFlag(code, mergedIt);
     }
 
     /// @brief Id-form of one mail origin line -- `(tag, packed dependency keys)`,

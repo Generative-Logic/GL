@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 
 User-oriented SwDD — Chapter 1: Overview.
 -->
@@ -13,7 +14,7 @@ User-oriented SwDD — Chapter 1: Overview.
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GL Prover User SwDD — 1 · Overview</title>
 <meta name="copyright" content="© 2025-2026 Generative Logic UG">
-<meta name="license" content="AGPL-3.0-or-later">
+<meta name="license" content="BUSL-1.1">
 <meta name="robots" content="noindex, nofollow, noai, noimageai">
 <link rel="stylesheet" href="assets/swdd.css">
 </head>
@@ -38,7 +39,6 @@ User-oriented SwDD — Chapter 1: Overview.
       <ul>
         <li><a href="prover.html#life">Life of a run</a></li>
         <li><a href="prover.html#cycles">Cycles</a></li>
-        <li><a href="prover.html#cuda-filter-classes">CUDA filter classes</a></li>
         <li><a href="prover.html#enter">How a theorem enters</a></li>
         <li><a href="prover.html#status">Status modes</a></li>
         <li><a href="prover.html#deactivate">Deactivation cascade</a></li>
@@ -48,7 +48,7 @@ User-oriented SwDD — Chapter 1: Overview.
     <li><a href="substrate.html">The substrate</a>
       <ul>
         <li><a href="substrate.html#lb">Logic blocks</a></li>
-        <li><a href="substrate.html#hash">Hash engine</a></li>
+        <li><a href="substrate.html#hash">Rule store &amp; join</a></li>
         <li><a href="substrate.html#mail">Mail</a></li>
         <li><a href="substrate.html#scope">Scope &amp; validity</a></li>
         <li><a href="substrate.html#compile">Compilation</a></li>
@@ -63,7 +63,7 @@ User-oriented SwDD — Chapter 1: Overview.
         <li><a href="mechanisms.html#integ">Integration</a></li>
         <li><a href="mechanisms.html#branch">Branching &amp; contradiction</a></li>
         <li><a href="mechanisms.html#induct">Induction</a></li>
-        <li><a href="mechanisms.html#fan5">Request-generation fan-out</a></li>
+        <li><a href="mechanisms.html#fan5">Rule-pool fan-out</a></li>
         <li><a href="mechanisms.html#cascade">Pending-rejection cascade</a></li>
       </ul>
     </li>
@@ -108,7 +108,7 @@ User-oriented SwDD — Chapter 1: Overview.
         <li><a href="compilation.html#names">The five name families</a></li>
         <li><a href="compilation.html#counters">Counters &amp; registry</a></li>
         <li><a href="compilation.html#namemap">NameMap &amp; scopes</a></li>
-        <li><a href="compilation.html#encoded">EncodedExpression → IntNormalizedKey</a></li>
+        <li><a href="compilation.html#encoded">EncodedExpression → integer key</a></li>
         <li><a href="compilation.html#pool">The static-memory floor</a></li>
         <li><a href="compilation.html#fail">Failure modes</a></li>
       </ul>
@@ -141,11 +141,23 @@ User-oriented SwDD — Chapter 1: Overview.
       <ul>
         <li><a href="auxiliary.html#engine">Same engine, two modes</a></li>
         <li><a href="auxiliary.html#ce">Counterexample filter</a></li>
-        <li><a href="auxiliary.html#j">The j-copy trick</a></li>
+        <li><a href="auxiliary.html#j">One name, fact-row search</a></li>
         <li><a href="auxiliary.html#comp">Compressor — throwaway trees</a></li>
         <li><a href="auxiliary.html#p1">Phase 1 — dependency graphs</a></li>
         <li><a href="auxiliary.html#p2">Phase 2 — greedy elimination</a></li>
         <li><a href="auxiliary.html#out">What lands on disk</a></li>
+      </ul>
+    </li>
+    <li><a href="hardware.html">Hardware compiler</a>
+      <ul>
+        <li><a href="hardware.html#what">What it does</a></li>
+        <li><a href="hardware.html#close">A close translation</a></li>
+        <li><a href="hardware.html#table">Truth tables</a></li>
+        <li><a href="hardware.html#structure">Structures</a></li>
+        <li><a href="hardware.html#refuse">What it refuses</a></li>
+        <li><a href="hardware.html#files">The two files</a></li>
+        <li><a href="hardware.html#view">The hardware view</a></li>
+        <li><a href="hardware.html#reverse">Reverse compilation</a></li>
       </ul>
     </li>
   </ol>
@@ -176,7 +188,7 @@ every later one assumes it.</p>
 <p>
 <b>Generative Logic (GL)</b> is a deterministic machine for automated mathematical
 reasoning. From a few axioms in MPL it enumerates conjectures in their deductive
-neighbourhood, rejects those refuted by finite-model counterexamples, and attempts
+neighbourhood, rejects those refuted by counterexamples among small numerals, and attempts
 to prove the survivors by hash inference over a grid of logic blocks. All human
 steering is confined to the pre-start phase — choosing the MPL axioms and writing
 the batch configuration that carves out the region of exploration; once the run
@@ -200,15 +212,21 @@ ordered; the last entry of an ordered sequence is at most every entry; appending
 at most the last entry keeps a sequence ordered), after the first
 OR-branching milestone
 (<code>{0,1} = [0,1]</code> — the set equality of enumerated and interval forms).
+The FTA batch has begun to discover its lemmas itself, simplest first: its
+conjecturer now generates the first four, <code>0 ≤ a</code>,
+<code>a = b ⇒ a ≤ b</code>, <code>a ≤ a + b</code> and
+<code>a ≤ b, c ≰ b ⇒ a ≠ c</code> (the last through a switch that lets it negate
+a conclusion), which are no longer supplied.
 </p>
 
 <div class="key">
 <b>The bet, precisely.</b> Inference is a <b>memory-access</b> problem, not a search
-problem. Every implication is stored as a hash rule keyed by its <i>premise
-pattern</i>: <code>premise_signature → conclusion_template</code>. Every known fact
-is stored by its structural signature. A proof step is: form a request from known
-facts, hash-look it up, and if it hits, bind and fire the conclusion — the local
-rule lookup is O(1) amortised, with no backtracking on the step itself. Exploration is by <i>breadth</i>: many blocks fire in
+problem. Every implication is stored as a rule record: its <i>premise atoms</i> and its
+<code>conclusion_template</code>. Every known fact
+is stored by its structural signature, and for matching as a row of a sorted integer
+table. A proof step is: join a rule's premises over the block's sorted facts — each
+premise found by binary search — and fire the conclusion of every complete binding.
+Exploration is by <i>breadth</i>: many blocks fire in
 the same cycle and exchange results through mail at cycle boundaries.
 </div>
 
@@ -325,7 +343,25 @@ Each stage's on-disk artefact is named so a claim can be checked at the file lev
   <path d="M168 68 L160 68 L160 532 L168 532" fill="none" stroke="#B084EB" stroke-width="1.5"/>
   <text x="154" y="300" fill="#B084EB" font-size="11" text-anchor="middle" transform="rotate(-90 154 300)">Python — run_modes.full_run() (batch orchestrator)</text>
 </svg>
-<p>The main proof book keeps each subproof in its own section. Processing orders
+<p>Processing names every variable by the letters its MPL slot gives, in order of
+preference (a,b,c,d,e for the slots of in3: a + b = c; f,g,h for a function): the first
+letter no other name holds, then the list again with an index (a₁, b₁, …). The slots of
+in and = name a variable only when no other slot does, and a numbered compiled expression
+passes on the letters of the slots inside its definition. There is no default letter: a
+variable no slot names stops the processing, naming its slots so the MPL editor can give
+one of them letters, and an internal name on a page stops the books. A proof keeps its
+theorem's names and names its own variables the same way; a variable bound inside one
+statement carries a tilde in the processed text (ã), displayed as a hat in common
+notation (â). The verifier, the Lean export and the books read exactly these names.</p>
+<p>The main proof book keeps each subproof in its own section. Every chapter part
+opens with what it is given: the anchor, the axioms its disintegration hands to the
+proof, the theorem's premises in the order the theorem states them, the induction
+assumptions, and last the assumption of a proof by contradiction. Common notation does
+not mention the anchor: an <b>Axiomatic foundations used in this proof</b> card lists the facts, rules and
+witnesses the proof uses, while mixed notation keeps the anchor row and its explicit
+disintegration. Each notation numbers its own steps: common notation counts the card's
+items first and then only the rows it shows, so its numbers run without gaps, and a
+proof line citing an axiom reads (axiom 2); mixed notation numbers every row. Processing orders
 facts before their local uses inside each section. Ordering preserves row
 content, scopes and citations; compaction shortens explicitly justified derivations. The same processed rows feed both the GL verifier and
 the connected Lean export; HTML reads each section in that dependency order.
@@ -341,10 +377,11 @@ An equality rewrite can also disappear when it changes only arguments irrelevant
 to the selected property, or when an earlier direct equality proves the same
 substitution in one step. Each shortcut retains explicit same-scope evidence.
 The main book also places cited chapters before their consumers, keeping induction
-parts together. It keeps the proof order of the anchor families, Peano, then Gauss,
-then FTA, and improves the layout only inside each family's stretch of chapters;
-each stretch ends with its deepest theorem, the one resting on the most earlier
-chapters. Lean checks exact complete theorem selections for each family. Equivalent theorem copies keep the same cited proof.
+parts together. Every batch's chapters stay together as the book's section of that
+batch, in the order of the run's path (Peano, Gauss, FTA1, FTA2, then the branch's
+batches): no batch cites a later batch, and the layout improves only inside each
+section; each section ends with its deepest theorem, the one resting on the most
+earlier chapters. Lean checks exact complete theorem selections for each family. Equivalent theorem copies keep the same cited proof.
 Private helper chains are placed close to their consumers when this improves
 the fixed layout cost. Distance, helper gaps, unfinished proof facts and crossing
 links are measured together; a losing candidate keeps the existing valid order.
@@ -359,10 +396,11 @@ resulting chapter, and Lean checks the corresponding proof terms.</p>
 <figcaption><b>Overall batch orchestration — the eight-stage main pipeline and its artefacts.</b> The conjecturer feeds
 candidates in, or a batch reads supplied conjectures; the prover decides them; everything after packages, compresses, and
 independently re-checks. Canonical user-authored inputs are
-<code>files/definitions/</code>, <code>files/config/</code>, and
-<code>externally_provided_theorems.txt</code>; CE simple-fact tables are usually
-incubator output but may also be supplied directly for a counterexample-filter
-run.</figcaption>
+<code>files/definitions/</code> (the MPL folder, with its <code>interfaces.json</code> and
+conjectures files) and the run file <code>files/runs/&lt;run&gt;/run.json</code>, compiled into the
+run's own folder <code>files/runs/&lt;run&gt;/configs/</code>; every artefact the run writes lies in
+that folder too. CE simple-fact tables are usually incubator output but may also be supplied
+directly for a counterexample-filter run.</figcaption>
 </figure>
 
 <p>
@@ -373,7 +411,12 @@ Two orchestrators with the same name, different languages: Python
 stages 6&ndash;8 itself. Inside the second invocation, C++
 <code>run_modes::fullRun(anchor)</code> is the in-binary sub-orchestrator
 chaining CE filter → prover → compressor → raw proof-graph emission for
-generated batches. Supplied-only FTA skips the conjecturer and compressor.
+generated batches. Before the prover opens a conjecture's blocks it drops every
+conjecture that restates a theorem an earlier batch proved: the batch would
+only prove it again through that theorem. FTA compresses like the other main batches
+(Chapter&nbsp;11.5); its conjecturer adds generated
+conjectures to the supplied list, and an FTA incubator group that formulates no
+conjectures writes the fact table its CE filter reads.
 <code>run_modes.full_run()</code> also chains batches forward, threading earlier
 batches' <code>theorems.txt</code> into later ones — directly within
 a track (as proved theorems), and as <i>external</i> rules when crossing from a
@@ -385,7 +428,7 @@ by its configuration and, when generation is disabled, its supplied conjecture l
 The <b>incubator</b> runs a similar pipeline but with two fewer stages — no CE
 filter (the incubator's job is to <i>produce</i> the fact tables that feed CE
 filters, not consume them) and no compressor (its output is intentionally huge
-— compression would discard finite-model facts that downstream main batches
+— compression would discard ground facts that downstream main batches
 still need). The resulting six-stage shape is below.
 </p>
 
@@ -459,7 +502,7 @@ still need). The resulting six-stage shape is below.
 </figure>
 
 <figure>
-<svg viewBox="0 0 760 560" role="img" aria-label="Overall orchestration — two parallel tracks. Incubator track runs IncubatorPeano then IncubatorGauss; main track runs Peano, main Gauss, then FTA with supplied conjectures and both weak and strong induction. Within each track the next batch consumes the previous one's theorems directly as proved theorems. Across tracks: main batches deliver theorems directly to the next incubator batch (which loads them as external rules); incubators deliver only simple_facts indirectly via the CE filter; incubator-proved theorems never enter the main pipeline.">
+<svg viewBox="0 0 760 560" role="img" aria-label="Overall orchestration — two parallel tracks. Incubator track runs IncubatorPeano then IncubatorGauss; main track runs Peano, main Gauss, then FTA with generated and supplied conjectures and both weak and strong induction; an FTA incubator group that formulates no conjectures writes the simple_facts FTA's CE filter reads. Within each track the next batch consumes the previous one's theorems directly as proved theorems. Across tracks: main batches deliver theorems directly to the next incubator batch (which loads them as external rules); incubators deliver only simple_facts indirectly via the CE filter; incubator-proved theorems never enter the main pipeline.">
   <defs>
     <marker id="oo-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/>
@@ -519,7 +562,9 @@ still need). The resulting six-stage shape is below.
   <path d="M580 360 V402" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#oo-ar)"/>
   <rect x="480" y="404" width="200" height="60" rx="9" fill="#262938" stroke="#5DCAA5"/>
   <text x="580" y="428" fill="#5DCAA5" font-size="13" font-weight="bold" text-anchor="middle">FTA</text>
-  <text x="580" y="450" fill="#8B8FA5" font-size="11" text-anchor="middle">supplied conjectures, weak + strong induction</text>
+  <text x="580" y="450" fill="#8B8FA5" font-size="11" text-anchor="middle">generated + supplied, weak + strong induction</text>
+  <path d="M680 125 H736 V434 H684" stroke="#EF9F27" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#oo-ar-orange)"/>
+  <text x="750" y="280" fill="#EF9F27" font-size="11" text-anchor="middle" transform="rotate(90 750 280)">simple_facts (via an empty FTA incubator)</text>
   <text x="380" y="484" fill="#B084EB" font-size="11" text-anchor="middle">Peano + Gauss + FTA → one Lean project</text>
 </svg>
 <figcaption><b>Overall orchestration.</b> Two parallel tracks (incubator + main) run interleaved by <code>run_modes.full_run()</code> in Python (the entry point <code>main.py</code> is a thin wrapper around it). Within each track, the next batch consumes the previous one's proved theorems directly. Across tracks: main delivers its theorems directly to the next incubator batch, where they are loaded as <i>external</i> rules; incubators deliver only their <code>simple_facts/*.txt</code> to the next main batch — indirectly, via the CE filter, never to the prover. "External" is specifically the term the incubator uses for main-track theorems it loads; within-track inputs are simply proved theorems. Incubator-proved theorems stay inside the incubator track.</figcaption>
@@ -554,41 +599,61 @@ still need). The resulting six-stage shape is below.
 <figcaption><b>Independent output finalization.</b> The incubator book is arranged once, in its own process, while the main graph is processed; between the batches the run writes only the incubator's theorem list, which the simple-fact conversion reads. Both processed graphs are complete before the HTML paths start. Each process owns its renderer state and output directory. Main HTML renders while Lake kernel-checks the Lean export; the run then waits for the check and fails if it fails. Lake keeps its build folder between runs and rebuilds only changed modules (<code>python main.py --fresh-lean</code> rebuilds everything). The parent retains the child logs, waits for every child and for Lake even when its own work fails, and rejects a failed child process.</figcaption>
 </figure>
 
-<p>
-The <b>shortcut mode</b> (<code>python main.py --shortcut --GPU</code>) replays
-FTA from the same starting state as the full pipeline. Immediately before full
-FTA starts, the pipeline saves its compiler registry, supplied conjectures,
-proved and external theorem pools, fact tables and preceding proof chapters in
-<code>files/shortcut/full_input.zip</code>. The shortcut restores that input and
-uses the same GPU capacities. Earlier theorems keep their original role as
-proved theorems; they are not recompiled from an independent external snapshot.
+<p id="shortcut">
+The <b>shortcut</b> (Shortcut in the run page's drop-down beside Run, or
+<code>python main.py --shortcut</code>) runs the last batches of one branch of the
+run's tree again from the same starting state as the full run: the branch whose Branch
+box is ticked (<code>--branch &lt;tip&gt;</code>), or the only branch of a run with one
+(<a href="#run-tree">§1.3, the tree</a>). Which batches is part of the run: the branch's
+Shortcut boxes always tick its tip, and ticking a batch above it runs that batch and
+every one below it on the branch again, so the choice has no gaps (run main's branch ENT2
+ticks ENT1 and ENT2). Every batch keeps its own outputs in its own folder
+<code>files/runs/&lt;run&gt;/&lt;batch&gt;/</code>, and a batch's input is composed from
+the folders of the batches above it (<a href="#artefacts">§1.4</a>). So the shortcut
+needs no saved copy: it runs the ticked batches again in their own folders, from the
+folders the full run left for the batches above them,
+each from its current configuration and supplied conjectures, exactly as the full run
+prepares them. Earlier theorems keep their original role as proved theorems; they are
+not recompiled from an independent external snapshot.
 </p>
 <figure>
-<svg viewBox="0 0 760 185" role="img" aria-label="Full execution and shortcut replay share exactly the same FTA input">
+<svg viewBox="0 0 760 185" role="img" aria-label="Full run and shortcut run the ticked batches from the same folders of the batches above them">
   <rect x="15" y="20" width="180" height="50" rx="8" fill="#183E38" stroke="#5DCAA5"/>
-  <text x="105" y="50" fill="#F0E8DC" text-anchor="middle">Peano → Gauss</text>
+  <text x="105" y="50" fill="#F0E8DC" text-anchor="middle">Earlier batches</text>
   <path d="M195 45 H225" stroke="#5DCAA5" stroke-width="2"/>
   <rect x="225" y="15" width="280" height="105" rx="8" fill="#282039" stroke="#B084EB"/>
-  <text x="365" y="43" fill="#F0E8DC" text-anchor="middle">Saved FTA input</text>
-  <text x="365" y="68" fill="#D1C8BB" font-size="12" text-anchor="middle">Registry + goals + theorem roles</text>
-  <text x="365" y="92" fill="#D1C8BB" font-size="12" text-anchor="middle">Fact tables + prior proof chapters</text>
+  <text x="365" y="43" fill="#F0E8DC" text-anchor="middle">Their folders</text>
+  <text x="365" y="68" fill="#D1C8BB" font-size="12" text-anchor="middle">Registries + pools + theorem roles</text>
+  <text x="365" y="92" fill="#D1C8BB" font-size="12" text-anchor="middle">Fact tables + build records</text>
   <path d="M505 45 H545 M505 95 H525 V145 H545" stroke="#B084EB" stroke-width="2" fill="none"/>
   <rect x="545" y="20" width="200" height="50" rx="8" fill="#183E38" stroke="#5DCAA5"/>
-  <text x="645" y="50" fill="#F0E8DC" text-anchor="middle">Full FTA</text>
+  <text x="645" y="42" fill="#F0E8DC" text-anchor="middle">Full run</text>
+  <text x="645" y="60" fill="#D1C8BB" font-size="12" text-anchor="middle">the ticked batches</text>
   <rect x="545" y="120" width="200" height="50" rx="8" fill="#183E38" stroke="#5DCAA5"/>
-  <text x="645" y="150" fill="#F0E8DC" text-anchor="middle">Shortcut FTA</text>
+  <text x="645" y="142" fill="#F0E8DC" text-anchor="middle">Shortcut</text>
+  <text x="645" y="160" fill="#D1C8BB" font-size="12" text-anchor="middle">the same batches</text>
 </svg>
 <figcaption><b>One input, two execution paths.</b> The shortcut skips recomputing
-Peano and Gauss. FTA performs the same proof work in either path.</figcaption>
+the batches before the ticked ones (for run main: the incubators, Peano and Gauss);
+their folders hold the input both paths compose. The ticked batches perform the same
+proof work in either path, each from its current configuration and supplied
+conjectures.</figcaption>
 </figure>
 <p>
-A missing archive or changed definitions, configurations or conjectures require
-<code>python main.py --GPU</code> to refresh the input. Each archive member is
-checked before replay. Shortcut theorem, processed graph, HTML and verifier
-outputs remain under <code>files/shortcut/</code>; the main proof outputs remain
-available. The full pipeline provides the connected Lean export and concrete
-Nat instances. Shortcut replay produces its proof graphs and verifier report
-without running Lean certification.
+The run page says before Run whether the shortcut can run and, if not, why: a batch
+above the ticked ones has no build record (it has not run since every batch got its
+own folder, or it did not finish), or it was built from other definitions, another
+configuration, other supplied conjectures or another proof-book configuration than
+the run has now, or after other batches. Each case asks for a full run first;
+started from the command line, the shortcut stops with the same reason before it
+touches a file. The configurations and supplied conjectures of the ticked batches
+may change between shortcuts, because the shortcut prepares those batches from them
+again. <code>python main.py --shortcut FTA2</code> names the batch a
+development step is about: the shortcut stops if its branch's shortcut does not run
+that batch. The shortcut writes the run's proof books, which then show its branch and
+every other branch still up to date, and its verifier report, like the full run. The full pipeline provides the connected Lean export and concrete Nat
+instances; the shortcut runs no Lean certification and removes the run's Lean
+export, which would no longer match the books.
 </p>
 
 <h2 id="deductive">1.3 &nbsp;The deductive neighbourhood — what a batch explores</h2>
@@ -645,9 +710,32 @@ Peano explores commutativity / associativity; Gauss adds one further
 constant (<code>i2</code>) and the identity operator (<code>id</code>); Incubator widens the slot
 count for ground-fact harvest.</li>
 <li><b>Shape filters.</b> Prohibition tables in the config
-(<code>prohibited_combinations</code>, <code>prohibited_heads</code>) mark
-which expression shapes are uninteresting and get skipped. Most of a run's
-conjecture-time discipline is encoded here.</li>
+(<code>prohibited_combinations</code>, <code>prohibited_heads</code>) and the
+exclusion patterns mark which expression shapes are uninteresting and get
+skipped. Most of a run's conjecture-time discipline is encoded here. A person
+sets them as readable rules in the run configurator &mdash; "this slot never
+takes 0", "at most three operation atoms", a Unity-style matrix of MPLs that
+may not meet &mdash; and the configurator compiles them into the tables and
+patterns. The slot rules also go to the step that gives a conjecture's open
+arguments their values (0, 1, +, &middot;, ...): it assigns a slot only the values
+its rule admits, instead of building every assignment and rejecting the
+barred ones afterwards. A slot rule can also bar the negated atom alone ("never &not;(0 &le; x)"),
+since the conjecturer checks the patterns on its negated variants too. Further
+rules of this kind: no nested terms (the result of one operation atom is never
+the input of another), the same value in one slot of every atom (one operation
+per conjecture), a value as conclusion only beside the typing premise and
+never as a premise (<code>0 &le; x</code> only from <code>x &isin; &#8469;</code>,
+and never assumed), and an MPL
+that is a premise only when negated (<code>a &ne; b</code>, never
+<code>a = b</code>). Three
+rules need no setting: the conjecturer drops a conjecture with a premise that
+a definition settles through another premise (<code>a + p = c</code> beside
+<code>a &le; c</code> or <code>&not;(a &le; c)</code>), a four-atom conjecture with
+more comparisons between two variables than operation atoms, and a
+conjecture about two terms that share nothing (<code>x + y = z</code> and
+<code>u + v = w</code>, joined only through comparisons of their parts), which
+combines two statements about one term each and whose counterexample check
+would have to try every pair of the two terms. A batch that declares the units and zeros of its operators (0 for +, 1 and 0 for &middot;) also loses every conjecture that a smaller one already says: one whose conclusion holds for every number beside another premise (<code>a &middot; b = c, 1 &le; d &rArr; 1 &mid; d</code>), one with a premise that holds for every number (<code>1 &mid; c</code>), and one whose conclusion a premise settles beside further premises (<code>a &middot; b = c, b &le; a &rArr; a &mid; c</code>).</li>
 </ul>
 
 <div class="note">
@@ -657,6 +745,221 @@ fits a reasonable wall-clock budget. Splitting into Peano / Gauss / FTA
 rungs is the way GL keeps the deductive scan tractable while building
 mathematics layer by layer.
 </div>
+
+<h3 id="run-configurator">Configuring a run</h3>
+<p>A run is a folder, <code>files/runs/&lt;run&gt;/</code>, holding everything that
+belongs to it, so many runs coexist without touching each other: its run file
+<code>run.json</code> — its configs, its tree of batches with each branch's shortcut choice,
+and its MPL folder —, the batch configs compiled from it in <code>configs/</code>, one per batch,
+and every output of its runs: one folder per batch with that batch's own outputs, a view per
+branch and the two proof books (<a href="#artefacts">§1.4</a>). An MPL folder
+holds the definitions a run may use, one file <code>&lt;Name&gt;.mpl</code> per MPL,
+and its <code>interfaces.json</code>. Every MPL definition names its own slots in its
+first line, as in the paper &mdash; <code>(NaturalNumbers[N,i0,s,+,*]) :=</code>
+&mdash; and the folder's <code>interfaces.json</code> gives each slot a type and says
+whether the generator may join atoms through it and whether GL may induct on a variable in it
+(the slots of a gate's bits, 0 or 1, are marked never); every run on the folder shares it. The
+project's folder is <code>files/definitions</code>; a run chooses its folder when it is
+created. The <b>MPL editor</b> (it opens over the run configurator, in the same browser tab; the same switcher, Run | MPL editor, sits at the top left of both pages)
+edits a folder in several tabs, with indentation that follows the brackets, a Lay out command, and each MPL's
+interface under its code, every slot's type computed from the body and shown with its
+definition set (number with definition set: N), the letters, in order of preference, each slot gives the variables of the
+proofs (its names in proofs, such as a,b,c,d,e, never v, V, w or W; the atomic MPLs in, =, in2 and in3 get theirs on a page of their own), and the MPL's common notation &mdash; a
+template in a small LaTeX subset over its slot names, such as
+<code>\gcd({a}, {b}) = {g}</code>, which every MPL must have and through which the proof books read
+it; its Compile reads every definition in common notation as the books lay out a formula, with its
+quantifiers and every conjunct, alternative (&or;) and premise on a line of its own in brackets (gcd(a, b) = g :&hArr; &hellip;), and checks every
+MPL of the folder &mdash; the interface line, the brackets and the grammar, that an MPL
+uses only the atomic MPLs and the other MPLs of its folder, not itself, and its variables
+&mdash; and lists the problems under the editor, each a link to its place and to the MPL
+it conflicts with. The folder also holds the <b>conjectures</b> batches are given besides the
+ones they generate, in conjectures files such as <code>peano.conjectures</code>: complete MPL
+formulas with variables named freely, laid out as the definition files are and free in form
+past the batch's anchor (an AND or OR conclusion, an existence premise &mdash; forms the
+conjecture generator never writes), which the editor checks (among the checks: each variable stands in a slot that has names in
+proofs, so the proof book can name it) and reads in common notation right
+beside each conjecture, again after every pause in typing; Compile and Save also have the
+pipeline's own compiler compile every conjecture, so one it cannot compile shows its problem at
+its place, and every run checks its batches' conjectures so before the first batch starts; a config chooses its file on the run page, and the run's compile numbers the variables
+for each batch of the config. A run starts only when the MPLs it uses compile, and the batch configs
+name the run's MPL folder, so every stage reads its definitions there. The run configurator
+(<code>python python/gui.py</code>, a page in the browser in this book's colours) edits the run,
+shows on every change what it compiles to, and writes the run with its batch configs when you press Save
+(Undo steps back one change at a time, Redo forward again, Undo all returns to the last
+save). It refuses a run file holding a setting it does not know, naming the setting, rather than drop
+it unseen; a run saved by the previous version opens converted and counts as unsaved until Save writes
+it in the current format, and a run whose batch configs a change in its MPL folder left out of date (a batch's
+conjectures file saved in the MPL editor) counts as unsaved until Save compiles it again: the status names
+the out-of-date files and says when they are up to date again without that Save, and Run compiles them
+first. Save and Run also have the native compiler compile each batch's supplied conjectures under that
+batch's own configuration, as the run does at its start, so a batch whose definitions or conjectures do not
+compile leaves the run a draft with the reason on the page before any batch starts. A batch must also use every MPL
+that its MPLs use (the anchor's natural numbers, for example); the page names the one that is missing. The MPL editor names every
+run its folder's change left out of date, also runs the run page does not
+show, so that a file several runs read reaches all of them. Its menu
+saves a run with everything that belongs to it into a folder of your choice and loads
+such a folder back; once installed — a double-click on <b>Install Generative Logic</b> in the GL folder, or <code>python python/gui.py --install-shortcut</code> —
+it starts from a <b>Generative Logic</b> icon in the GL folder (GL puts no icon on the desktop or in a menu). <code>python main.py --run files/runs/&lt;run&gt;/run.json</code>,
+or the page's Run button (with Stop to end a run early; the run's log streams into the console at the bottom of both pages, a failure's lines in red; a finished run pops up its per-batch run times and opens the run's proof books; a failed run pops up its failure instead: the log's last lines, the whole log one click away, and a proof book only as a secondary link that says whether this run wrote it or an earlier one), runs exactly those configs and refuses configs that
+differ from what the run compiles to. A drop-down beside Run chooses the full run, the default, or
+a branch's shortcut (<code>--shortcut</code>), which runs the batches ticked in the branch's
+Shortcut boxes again (below). Every run compiles into its own <code>files/runs/&lt;run&gt;/configs/</code>;
+the shipped run is <code>main</code>, and deleting a run in the configurator deletes its folder.
+The run card also holds the run's two <b>memory limits</b>, plain whole numbers of GiB: the RAM limit
+(16 by default), beyond which GL moves logic-block state to the SSD, and the SSD deload limit (50),
+beyond which a run stops rather than fill the disk. The page checks them against the computer it runs
+on and shows its RAM and free disk beside them; a limit the computer cannot hold is listed under
+Problems and keeps Run from starting, while Save keeps it, so a run can be prepared for another
+computer. <code>main.py</code> hands both limits to the prover directly, never through the batch
+configs. While a run goes, a one-line <b>System load</b> window in the bottom-right corner shows GL's
+RAM, CPU (with the whole machine's beside it) and SSD use; a click opens its popup with the
+details, which also opens by itself once per run when the run starts moving state to the SSD to
+stay within its RAM limit (unless <i>Do not show again</i> is ticked; finished logic blocks written
+to the SSD do not count) and shrinks back into the window when closed. A limit
+this computer cannot hold is named with the largest value that fits. Between two batches and after
+the run, the window says so; a run that stopped on memory has its failure named there: RAM or
+SSD exhausted.</p>
+
+<p id="run-tree">
+A run is a <b>tree of batches</b>. Its run file names <b>configs</b> &mdash; each holds everything a
+batch config says: its anchor, its MPLs, its conjecture filters, its limits and its prover &mdash; and a
+tree of batches, each using one config; two batches may use one config, also on one branch. The run
+page shows the configs as cards, which open with a click, and below them the tree, laid out from the
+root at the top down to the tips, siblings left to right in the order they run. A config card dragged
+onto a batch makes a new batch of that config below it, named in a short dialog; below a batch that
+already has a child, the tree forks into a new branch. A drag from a batch's port, the dot at its
+bottom, onto another batch makes the second a child of the first; each batch's buttons move it among
+its siblings, disconnect it, rename it or remove it (its children move up to its parent). While a drag
+nears the top or the bottom of the window, the page scrolls, as does the mouse wheel. A batch builds on
+the batches of its root path, its precursors: their folders compose its input, and a law one of them
+was supplied is not supplied to it again. A <b>full run</b> runs every batch once, in tree order
+&mdash; down each branch, the branches left to right &mdash; so the batches the branches share run once
+for all of them, and then finishes every branch: its proof graph, its verifier and its Lean check. The
+run's two proof books then show every branch: a section per batch in tree order, one chapter
+numbering across the tree, and the tree on top of each book's index
+(<a href="#proof-books">§1.4, the proof books</a>). A tip's Branch box runs that branch alone, its
+root path (<code>main.py --branch &lt;tip&gt;</code>); the books then show it and every other branch
+whose batches did not change since, the others grey in the tree. The <b>shortcut</b>
+belongs to one branch, the ticked one or the only one, and its Shortcut boxes tick the batches it runs
+again (<a href="#shortcut">§1.2, the shortcut</a>). Run's dialog names what Run runs: the whole tree,
+one branch, or the shortcut of a branch. A run file saved by the previous version opens as one branch:
+each batch's settings become a config of its name, used by a batch of its name, each batch the child
+of the one before.
+</p>
+
+<figure>
+<svg viewBox="0 0 760 406" role="img" aria-label="The run page's tree editor: config cards on the left; the tree on the right, from IncubatorPeano1 down to FTA2, which forks into the branches ENT1 to ENT2 and HWD1; a drag of config HWD1's card onto FTA2 made batch HWD1 below it; ENT2's Branch box is ticked, its path drawn in amber, and its Shortcut boxes tick ENT1 and ENT2">
+  <defs><marker id="te-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#B084EB"/></marker></defs>
+  <g font-size="12">
+    <text x="115" y="26" fill="#D1C8BB" text-anchor="middle">Configs</text>
+    <rect x="20" y="38" width="190" height="42" rx="10" fill="#282039" stroke="#B084EB"/>
+    <text x="34" y="56" fill="#F0E8DC">Peano</text>
+    <text x="34" y="72" fill="#8B8FA5" font-size="10.5">AnchorPeano &middot; 1 batch</text>
+    <rect x="20" y="90" width="190" height="42" rx="10" fill="#282039" stroke="#B084EB"/>
+    <text x="34" y="108" fill="#F0E8DC">FTA2</text>
+    <text x="34" y="124" fill="#8B8FA5" font-size="10.5">AnchorFTA &middot; 1 batch</text>
+    <rect x="20" y="142" width="190" height="42" rx="10" fill="#282039" stroke="#B084EB"/>
+    <text x="34" y="160" fill="#F0E8DC">ENT1</text>
+    <text x="34" y="176" fill="#8B8FA5" font-size="10.5">AnchorFTA &middot; 1 batch</text>
+    <rect x="20" y="194" width="190" height="42" rx="10" fill="#282039" stroke="#B084EB" stroke-width="2"/>
+    <text x="34" y="212" fill="#F0E8DC">HWD1</text>
+    <text x="34" y="228" fill="#8B8FA5" font-size="10.5">a copy of HWD1 (another run)</text>
+    <text x="115" y="262" fill="#8B8FA5" font-size="10.5" text-anchor="middle">New config&hellip; adds a card: empty,</text>
+    <text x="115" y="277" fill="#8B8FA5" font-size="10.5" text-anchor="middle">or a copy of a config of this</text>
+    <text x="115" y="292" fill="#8B8FA5" font-size="10.5" text-anchor="middle">run or of another run</text>
+
+    <rect x="250" y="12" width="490" height="384" rx="12" fill="#1C1F2B" stroke="#8B8FA5"/>
+    <text x="264" y="32" fill="#D1C8BB">Tree</text>
+    <path d="M480 84 V104 M480 142 V162 M480 200 V220 M390 324 V344" stroke="#EF9F27" stroke-width="2"/>
+    <path d="M480 258 C480 272, 390 272, 390 286" stroke="#EF9F27" stroke-width="2" fill="none"/>
+    <path d="M480 258 C480 272, 600 272, 600 286" stroke="#5DCAA5" stroke-width="2" fill="none"/>
+
+    <rect x="395" y="46" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <text x="407" y="62" fill="#F0E8DC">IncubatorPeano1 &hellip; Gauss</text>
+    <text x="407" y="77" fill="#8B8FA5" font-size="10.5">seven batches</text>
+    <rect x="395" y="104" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <text x="407" y="120" fill="#F0E8DC">IncubatorFTA1</text>
+    <text x="407" y="135" fill="#8B8FA5" font-size="10.5">AnchorIncubator15</text>
+    <rect x="395" y="162" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <text x="407" y="178" fill="#F0E8DC">FTA1</text>
+    <text x="407" y="193" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+    <rect x="395" y="220" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <rect x="389" y="214" width="182" height="50" rx="11" fill="none" stroke="#B084EB" stroke-dasharray="5 4"/>
+    <text x="407" y="236" fill="#F0E8DC">FTA2</text>
+    <text x="407" y="251" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+    <circle cx="480" cy="258" r="4" fill="#5DCAA5"/>
+    <rect x="305" y="286" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <text x="317" y="302" fill="#F0E8DC">ENT1</text>
+    <text x="317" y="317" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+    <text x="467" y="302" fill="#EF9F27" font-size="10.5" text-anchor="end">&#10003; shortcut</text>
+    <rect x="305" y="344" width="170" height="38" rx="8" fill="#183E38" stroke="#EF9F27"/>
+    <text x="317" y="360" fill="#F0E8DC">ENT2</text>
+    <text x="317" y="375" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+    <text x="467" y="360" fill="#EF9F27" font-size="10.5" text-anchor="end">&#9745; branch</text>
+    <text x="467" y="375" fill="#EF9F27" font-size="10.5" text-anchor="end">&#10003; shortcut</text>
+    <rect x="515" y="286" width="170" height="38" rx="8" fill="#183E38" stroke="#B084EB" stroke-dasharray="5 4"/>
+    <text x="527" y="302" fill="#F0E8DC">HWD1</text>
+    <text x="527" y="317" fill="#8B8FA5" font-size="10.5">AnchorFTA</text>
+    <text x="677" y="302" fill="#D1C8BB" font-size="10.5" text-anchor="end">&#9744; branch</text>
+
+    <path d="M210 215 C300 215, 320 239, 386 239" stroke="#B084EB" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#te-ar)"/>
+    <text x="300" y="206" fill="#B084EB" font-size="10.5" text-anchor="middle">drag onto FTA2</text>
+  </g>
+</svg>
+<figcaption><b>The tree editor.</b> The configs as cards (left) and the run's tree (right) on the
+run page. Dropping config HWD1's card onto FTA2 made batch HWD1 below it, so FTA2 forks into the
+branches ENT1&nbsp;&rarr;&nbsp;ENT2 and HWD1. ENT2's ticked Branch box marks its root path, which Run then
+runs alone; its Shortcut boxes tick ENT1 and ENT2, the batches its shortcut runs again. With no Branch
+box ticked, Run runs the whole tree: every batch once, the ten of the common part, ENT1 and ENT2 first,
+then HWD1 on the folders FTA2 left; it checks both branches, and the books show both, a section
+per batch.</figcaption>
+</figure>
+
+<figure>
+<svg viewBox="0 0 760 236" role="img" aria-label="Run configuration: the MPL folder (definitions with interface lines, interfaces.json and conjectures files) is edited in the MPL editor, the run file in the run configurator, which compiles one config per batch naming the MPL folder, and its supplied conjectures numbered; main.py --run checks and runs them">
+  <defs>
+    <marker id="arc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/>
+    </marker>
+  </defs>
+  <g font-size="12">
+    <rect x="20" y="16" width="165" height="46" rx="7" fill="#20232F" stroke="#8B8FA5"/>
+    <text x="102" y="36" fill="#F0E8DC" text-anchor="middle">&lt;Name&gt;.mpl</text>
+    <text x="102" y="53" fill="#8B8FA5" font-size="10.5" text-anchor="middle">first line (Name[slots]) :=</text>
+    <rect x="205" y="16" width="165" height="46" rx="7" fill="#20232F" stroke="#8B8FA5"/>
+    <text x="287" y="36" fill="#F0E8DC" text-anchor="middle">interfaces.json</text>
+    <text x="287" y="53" fill="#8B8FA5" font-size="10.5" text-anchor="middle">slot types, roles, notation</text>
+    <rect x="390" y="16" width="165" height="46" rx="7" fill="#20232F" stroke="#8B8FA5"/>
+    <text x="472" y="36" fill="#F0E8DC" text-anchor="middle">&lt;name&gt;.conjectures</text>
+    <text x="472" y="53" fill="#8B8FA5" font-size="10.5" text-anchor="middle">supplied, named variables</text>
+    <rect x="575" y="16" width="165" height="46" rx="7" fill="#20232F" stroke="#8B8FA5"/>
+    <text x="657" y="36" fill="#F0E8DC" text-anchor="middle">runs/&lt;run&gt;/run.json</text>
+    <text x="657" y="53" fill="#8B8FA5" font-size="10.5" text-anchor="middle">MPL folder, configs, tree</text>
+    <text x="287" y="10" fill="#8B8FA5" font-size="10.5" text-anchor="middle">MPL folder</text>
+    <path d="M102 62 L280 94" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#arc)"/>
+    <path d="M287 62 L340 92" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#arc)"/>
+    <path d="M472 62 L420 92" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#arc)"/>
+    <path d="M657 62 L480 94" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#arc)"/>
+    <rect x="182" y="96" width="396" height="40" rx="8" fill="#262938" stroke="#5DCAA5"/>
+    <text x="380" y="114" fill="#F0E8DC" text-anchor="middle">MPL editor + run configurator (gui.py)</text>
+    <text x="380" y="129" fill="#8B8FA5" font-size="10.5" text-anchor="middle">Compile checks every MPL and conjecture; Save writes and compiles</text>
+    <path d="M380 136 L380 158" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#arc)"/>
+    <rect x="182" y="160" width="396" height="30" rx="7" fill="#20232F" stroke="#8B8FA5"/>
+    <text x="380" y="180" fill="#F0E8DC" text-anchor="middle">per batch Config&lt;Batch&gt;.json + Conjectures&lt;Batch&gt;.txt</text>
+    <path d="M578 175 L598 175" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#arc)"/>
+    <rect x="600" y="158" width="140" height="34" rx="7" fill="#262938" stroke="#EF9F27"/>
+    <text x="670" y="179" fill="#F0E8DC" text-anchor="middle">main.py --run</text>
+    <text x="380" y="220" fill="#8B8FA5" font-size="10.5" text-anchor="middle">Regular expressions are compile output: a person sets readable rules, never writes a pattern.</text>
+  </g>
+</svg>
+<figcaption><b>From an MPL folder and a run file to the batch configs.</b> The MPL editor
+keeps the folder's definitions, interfaces and conjectures files; the configurator compiles the
+configs, each naming the run's MPL folder, and a batch's supplied conjectures with their variables
+numbered, into the run's folder <code>files/runs/&lt;run&gt;/configs/</code>; <code>main.py --run</code>
+checks that they are exactly what the run compiles to and that the MPLs it uses compile, points the
+pipeline at them and at the run's folder for every output, and runs every batch of the run's tree once,
+in tree order.</figcaption>
+</figure>
 
 <h2 id="artefacts">1.4 &nbsp;Artefacts on disk — main artefacts</h2>
 <p>
@@ -668,27 +971,190 @@ document, with role and consumer; a handful of intermediates that only matter
 inside one stage are deferred to the owning chapter.
 </p>
 
+<p>
+Every batch writes into its own folder <code>files/runs/&lt;run&gt;/&lt;batch&gt;/</code>
+and nowhere else. Before it runs, the run makes that folder fresh and writes into
+it what the batches above it in the run's tree left for it: the theorem pool of its theorems folder,
+the theorems it is given, the fact tables and the compiled-operator registry, all in
+their current names. Afterwards the folder keeps only what the batch itself wrote,
+and its build record <code>batch.json</code> says what the batch was built from.
+After its batches the run joins, for every branch, the folders of the branch's
+batches into one view, <code>files/runs/&lt;run&gt;/proof_graphs/&lt;tip&gt;/</code>, laid out as
+one folder of the branch would be; it checks every branch from its own view and makes the two
+proof books from the views of every branch that is up to date
+(<a href="#proof-books">the proof books</a>, below). A batch
+whose config names a Theorems folder of its own keeps its conjecture and theorem
+lists, its counterexample filter's lists included, in that folder of its own folder
+instead of <code>theorems</code>, and the proof book takes that batch's proved
+theorems and external theorems from there. A main batch whose Raw proof graph folder
+is its own writes its proof chapters there, and the proof book joins the raw folders
+in the order of each folder's first batch. Compared in the view, every batch folder
+is a folder of its own: no folder the run keeps something else in (the MPL, config,
+registry, fact-table and proof-book folders), never one folder for both theorem lists
+and proof chapters, and no folder inside another. The incubator batches keep the
+incubator folders; no batch names a background theorems folder, the run page offers
+none, and it opens a run file that still names one without it, saying so. The run
+page refuses other folders and batch names that would collide with the run folder's
+own entries, fills in the incubator folders for a new incubator config, and a run
+stops at its start on a folder it cannot use.
+</p>
+
+<figure>
+<svg viewBox="0 0 760 300" role="img" aria-label="Every batch writes its own folder from the input the batches before it composed; the view joins the folders; the books come from the view">
+  <defs><marker id="tree-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <text x="380" y="22" text-anchor="middle" fill="#D1C8BB" font-size="12">files/runs/main/ — one folder per batch, in run order</text>
+  <rect x="20" y="36" width="120" height="54" rx="8" fill="#183E38" stroke="#5DCAA5"/>
+  <text x="80" y="59" text-anchor="middle" fill="#F0E8DC" font-size="13">IncubatorPeano1/</text>
+  <text x="80" y="78" text-anchor="middle" fill="#D1C8BB" font-size="11">own outputs</text>
+  <rect x="170" y="36" width="120" height="54" rx="8" fill="#183E38" stroke="#5DCAA5"/>
+  <text x="230" y="59" text-anchor="middle" fill="#F0E8DC" font-size="13">Peano/</text>
+  <text x="230" y="78" text-anchor="middle" fill="#D1C8BB" font-size="11">own outputs</text>
+  <rect x="320" y="36" width="120" height="54" rx="8" fill="#183E38" stroke="#5DCAA5"/>
+  <text x="380" y="59" text-anchor="middle" fill="#F0E8DC" font-size="13">Gauss/</text>
+  <text x="380" y="78" text-anchor="middle" fill="#D1C8BB" font-size="11">own outputs</text>
+  <rect x="470" y="36" width="120" height="54" rx="8" fill="#183E38" stroke="#5DCAA5"/>
+  <text x="530" y="59" text-anchor="middle" fill="#F0E8DC" font-size="13">FTA2/</text>
+  <text x="530" y="78" text-anchor="middle" fill="#D1C8BB" font-size="11">own outputs</text>
+  <rect x="620" y="36" width="120" height="54" rx="8" fill="#183E38" stroke="#5DCAA5"/>
+  <text x="680" y="59" text-anchor="middle" fill="#F0E8DC" font-size="13">ENT2/</text>
+  <text x="680" y="78" text-anchor="middle" fill="#D1C8BB" font-size="11">own outputs</text>
+  <path d="M140 63 H168 M290 63 H318 M440 63 H468 M590 63 H618" stroke="#5DCAA5" stroke-width="2" marker-end="url(#tree-ar)"/>
+  <text x="380" y="114" text-anchor="middle" fill="#D1C8BB" font-size="11">each batch starts from the input the batches before it composed, and writes batch.json last</text>
+  <path d="M80 90 V146 M230 90 V146 M380 122 V146 M530 90 V146 M680 90 V146" stroke="#B084EB" stroke-width="2" marker-end="url(#tree-ar)"/>
+  <rect x="20" y="150" width="720" height="50" rx="8" fill="#282039" stroke="#B084EB"/>
+  <text x="380" y="172" text-anchor="middle" fill="#F0E8DC" font-size="14">proof_graphs/ENT2/ — the view</text>
+  <text x="380" y="190" text-anchor="middle" fill="#D1C8BB" font-size="11">every batch's outputs joined as one folder of the whole run: pools, chapters, registries, fact tables</text>
+  <path d="M240 200 V236 M520 200 V236" stroke="#EF9F27" stroke-width="2" marker-end="url(#tree-ar)"/>
+  <rect x="120" y="240" width="240" height="46" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
+  <text x="240" y="261" text-anchor="middle" fill="#F0E8DC" font-size="13">full_proof_graph/</text>
+  <text x="240" y="278" text-anchor="middle" fill="#D1C8BB" font-size="11">the main book, Lean export</text>
+  <rect x="400" y="240" width="240" height="46" rx="8" fill="#1C1F2B" stroke="#EF9F27"/>
+  <text x="520" y="261" text-anchor="middle" fill="#F0E8DC" font-size="13">incubator/full_proof_graph/</text>
+  <text x="520" y="278" text-anchor="middle" fill="#D1C8BB" font-size="11">the incubator book</text>
+</svg>
+<figcaption><b>The run's folder.</b> Run main has thirteen batches in a tree; five of its first branch are drawn. A batch's
+folder holds only what the batch wrote: an appending batch's theorem pool holds only its
+own theorems, a compressing batch's its whole kept pool. The theorems a batch builds on
+come from the folders of the batches before it, composed afresh for every run of the
+batch, so the shortcut can run the last batches again from the folders of the earlier
+ones. The view is laid out as a single folder of the branch, and the books, the
+verifier and the Lean export read it; in a run with several branches every branch has its
+view, and the folders of the batches the branches share serve all of them.</figcaption>
+</figure>
+
+<p>A run's files lie in its folder <code>files/runs/&lt;run&gt;/</code>, written
+<code>&lt;run&gt;/</code> in the table; run main's are in <code>files/runs/main/</code>. A
+batch's own outputs lie in its folder <code>&lt;run&gt;/&lt;batch&gt;/</code>, written
+<code>&lt;batch&gt;/</code>, and the view of the whole run in
+<code>&lt;run&gt;/proof_graphs/&lt;last batch&gt;/</code>, written <code>&lt;view&gt;/</code>; the
+view holds the same <code>&lt;batch&gt;/</code> paths for the run as a whole.</p>
+<h3 id="proof-books">The proof books of a run's tree</h3>
+<p>
+A run has two proof books, the main book <code>full_proof_graph/</code> and the incubator book
+<code>incubator/full_proof_graph/</code>. Each has one <b>section per batch</b> of its kind, in tree
+order &mdash; the batches the branches share first, then each branch's own &mdash; and one chapter
+numbering across the whole tree: run main's main book has Peano, Gauss, FTA1, FTA2, ENT1, ENT2 and HWD1,
+chapters 0 to 602, its incubator book the six incubator batches, chapters 0 to 1722. Processing keeps
+every batch's chapters together: the view records which batch added which theorem, the book order
+places cited theorems first and improves the layout only inside a batch's section, and no batch cites
+a later one. A section is drawn once, from the first branch whose path holds it; a section the branches
+share must hold the same theorems in the same order in each branch's graph, or the books stop. A
+branch's own chapters cite and are cited in the book's numbering, and a chapter's "used by" list joins
+every branch. The index opens with the run's tree: every batch is a node naming its chapter count; a
+node of the book opens its section, a node of the other book opens that book at the batch's section
+(dashed). A branch is in the books only while it is up to date: each of its batches was built on the
+current build of the batches above it, and its view was processed from exactly those builds. A branch
+whose batches ran again since, with other results, is left out and its own batches are drawn grey, the
+tooltip saying why (for example <i>out of date: HWD1 was built on an earlier FTA2; run branch HWD1</i>).
+Each section heading carries its number, the batch, its config when the name differs, its anchor and
+its chapter range; every chapter names its section. Each branch's Lean export lies in the main book,
+<code>lean_export/</code> for the first branch and <code>lean_export_&lt;tip&gt;/</code> for the others,
+and a chapter's Lean twin links the export of the branch it was drawn from.
+<code>python python/tree_books.py &lt;run&gt;</code> rebuilds the two books from the current views;
+with <code>--finalize</code> it first finishes every up-to-date branch again (processing, verifier, Lean).
+</p>
+
+<figure>
+<svg viewBox="0 0 760 340" role="img" aria-label="A proof book's index: the run's tree at the top, every batch a node with its chapter count; below it the sections in tree order with their chapter ranges">
+  <text x="20" y="22" fill="#D1C8BB" font-size="12">full_proof_graph/index.html — the main book</text>
+  <g font-size="11" text-anchor="middle">
+    <rect x="120" y="36" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#8B8FA5" stroke-dasharray="5 3"/>
+    <text x="185" y="51" fill="#F0E8DC">IncubatorFTA1</text><text x="185" y="64" fill="#8B8FA5">244 chapters</text>
+    <path d="M185 70 V84" stroke="#8B8FA5"/>
+    <rect x="120" y="84" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
+    <text x="185" y="99" fill="#F0E8DC">FTA1</text><text x="185" y="112" fill="#8B8FA5">324 chapters</text>
+    <path d="M185 118 V132" stroke="#8B8FA5"/>
+    <rect x="120" y="132" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
+    <text x="185" y="147" fill="#F0E8DC">FTA2</text><text x="185" y="160" fill="#8B8FA5">80 chapters</text>
+    <path d="M185 166 C185 176, 115 176, 115 186 M185 166 C185 176, 255 176, 255 186" stroke="#8B8FA5" fill="none"/>
+    <rect x="50" y="186" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
+    <text x="115" y="201" fill="#F0E8DC">ENT1</text><text x="115" y="214" fill="#8B8FA5">37 chapters</text>
+    <path d="M115 220 V232" stroke="#8B8FA5"/>
+    <rect x="50" y="232" width="130" height="34" rx="8" fill="#1C1F2B" stroke="#5DCAA5"/>
+    <text x="115" y="247" fill="#F0E8DC">ENT2</text><text x="115" y="260" fill="#8B8FA5">38 chapters</text>
+    <rect x="190" y="186" width="130" height="34" rx="8" fill="#14161F" stroke="#5C6070" opacity="0.6"/>
+    <text x="255" y="201" fill="#8B8FA5">HWD1</text><text x="255" y="214" fill="#8B8FA5">out of date</text>
+  </g>
+  <text x="185" y="284" fill="#D1C8BB" font-size="10.5" text-anchor="middle">the run's tree: click a node to open its section</text>
+  <text x="185" y="300" fill="#D1C8BB" font-size="10.5" text-anchor="middle">dashed: the incubator book's batch · grey: out of date</text>
+  <path d="M250 101 H370" stroke="#EF9F27" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <path d="M250 149 H370" stroke="#EF9F27" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <path d="M180 249 C260 249, 320 246, 370 246" stroke="#EF9F27" stroke-width="1.5" stroke-dasharray="4 3" fill="none"/>
+  <g font-size="12">
+    <rect x="370" y="36" width="370" height="40" rx="6" fill="#282039" stroke="#B084EB"/>
+    <text x="384" y="54" fill="#F0E8DC">1. Peano · 2. Gauss</text>
+    <text x="384" y="69" fill="#8B8FA5" font-size="10.5">AnchorPeano · chapters 0–71 · AnchorGauss · chapters 72–109</text>
+    <rect x="370" y="84" width="370" height="40" rx="6" fill="#282039" stroke="#B084EB"/>
+    <text x="384" y="102" fill="#F0E8DC">3. FTA1</text>
+    <text x="384" y="117" fill="#8B8FA5" font-size="10.5">AnchorFTA · chapters 110–433</text>
+    <rect x="370" y="132" width="370" height="40" rx="6" fill="#282039" stroke="#B084EB"/>
+    <text x="384" y="150" fill="#F0E8DC">4. FTA2</text>
+    <text x="384" y="165" fill="#8B8FA5" font-size="10.5">AnchorFTA · chapters 434–513</text>
+    <rect x="370" y="226" width="370" height="40" rx="6" fill="#282039" stroke="#B084EB"/>
+    <text x="384" y="244" fill="#F0E8DC">5. ENT1 · 6. ENT2</text>
+    <text x="384" y="259" fill="#8B8FA5" font-size="10.5">AnchorFTA · chapters 514–550 · 551–588 · drawn from branch ENT2's view</text>
+    <text x="384" y="196" fill="#8B8FA5" font-size="10.5">each section lists its chapters, numbered on across the tree;</text>
+    <text x="384" y="210" fill="#8B8FA5" font-size="10.5">the shared sections are drawn once, from the first branch</text>
+  </g>
+  <text x="380" y="328" fill="#D1C8BB" font-size="11" text-anchor="middle">Branch HWD1 left out: its 14 chapters would be section 7, chapters 589–602, with its own Lean export</text>
+</svg>
+<figcaption><b>A proof book of a tree.</b> The index of run main's main book after branch ENT2 ran again
+with other results for FTA2, so HWD1, built on the earlier FTA2, is out of date (drawn grey; its
+tooltip says why). The tree's nodes open the sections; IncubatorFTA1 belongs to the incubator book and
+opens it there. With both branches up to date, as after a full run, HWD1 is section 7 with chapters
+589&ndash;602, and its chapters link the Lean export <code>lean_export_HWD1/</code>.</figcaption>
+</figure>
+
 <table>
 <tr><th>Path</th><th>Stage</th><th>Role</th><th>Read by</th></tr>
 <tr><td><code>files/definitions/&lt;Anchor*&gt;.mpl</code></td><td>user input</td><td>MPL body of the anchor (its axiomatic claim).</td><td>compiler (prover startup)</td></tr>
-<tr><td><code>files/definitions/&lt;operator&gt;.mpl</code></td><td>user input</td><td>MPL definitions of named operators (<code>NaturalNumbers</code>, <code>in</code>, <code>in2</code>, <code>in3</code>, …).</td><td>compiler</td></tr>
-<tr><td><code>files/config/Config&lt;Tag&gt;.json</code></td><td>user input</td><td>Per-batch deductive-neighbourhood policy: anchor name, slot types, enumeration sizes, shape filters, prover iteration budgets, flags.</td><td>every stage</td></tr>
-<tr><td><code>files/GL_binaries/GL_binary_&lt;Tag&gt;.json</code></td><td>—</td><td>Compiled operator registry — head names, arities, bodies, the structural-operator <code>compiledExpressions</code> table. Built at C++ startup, internal to the prover (no longer a separate stage).</td><td>conjecturer + prover</td></tr>
-<tr><td><code>files/GL_binaries/GL_binary_shared.json</code></td><td>—</td><td>Cross-batch singleton: monotonic maxima of the four spontaneous counters (<a href="compilation.html#counters">§8.4</a>). Python-maintained (<code>run_modes.py</code> seed/merge).</td><td>every batch at startup, on shutdown</td></tr>
-<tr><td><code>files/theorems/conjectures.txt</code></td><td>1</td><td>Raw conjectures from the enumerator, plus a handful of template-addon conjectures the enumeration cannot reach (targeted shapes such as the injectivity contrapositive of a single-input operator, anchor-coupled through the standard machinery). Tens of thousands of candidates.</td><td>stage 2</td></tr>
-<tr><td><code>files/theorems/mirror_pairs.txt</code></td><td>1</td><td>One <code>source&nbsp;&rarr;&nbsp;mirror</code> row (tab-separated) per operator-only conjecture whose reverse-direction mirror entered the pool; both columns byte-identical to <code>conjectures.txt</code> lines.</td><td>stage 2 (mirror refutation)</td></tr>
-<tr><td><code>files/theorems/filtered_conjectures.txt</code></td><td>2</td><td>CE-filter survivors. Hundreds, not thousands.</td><td>stage 3 (prover)</td></tr>
-<tr><td><code>files/simple_facts/simple_facts_&lt;name&gt;_&lt;n&gt;.txt</code></td><td>incubator output / user-supplied</td><td>Finite-model fact tables for CE filtering (size <code>&lt;n&gt;</code>).</td><td>CE filter</td></tr>
-<tr><td><code>files/theorems/theorems.txt</code></td><td>3</td><td>Raw MPL of every theorem proved this batch, with compiled structural heads (<code>or&lt;N&gt;</code>, <code>existence&lt;N&gt;</code>) expanded to base form so any downstream parser can read it. <b>Regression-claim source of truth</b> (per Chapter 10).</td><td>compressor + verifier + next batch (cross-batch external seed for downstream non-incubator parsers)</td></tr>
-<tr><td><code>files/theorems/compiled_theorems.txt</code></td><td>3</td><td>Same proved set, written in compact form — keeps the runtime <code>or&lt;N&gt;</code> / <code>existence&lt;N&gt;</code> heads allocated during the batch. Both files are emitted in the same <code>saveProvedTheoremsFiltered</code> pass.</td><td>incubator external seed across batches (chapter rows cite rules in compact form); proof-graph / verifier-origin registry paths that need the compact heads preserved</td></tr>
-<tr><td><code>files/theorems/compressed_external_theorems.txt</code></td><td>4</td><td>Compressor-kept subset — the next batch's external rules as actually loaded by the native prover.</td><td>next batch at startup</td></tr>
-<tr><td><code>files/theorems/compressed_out_theorems.txt</code></td><td>4</td><td>Compressor-eliminated subset, recoverable from the kept set.</td><td>verifier on citation</td></tr>
-<tr><td><code>files/raw_proof_graph/*.txt</code></td><td>5</td><td>Per-theorem raw chapters (one file per proved theorem). Raw integer-name form.</td><td>stage 6</td></tr>
-<tr><td><code>files/processed_proof_graph/*.txt</code></td><td>6</td><td>Renamed, compacted and dependency-ordered chapters; every subproof stays separate.</td><td>Lean export + HTML export + verifier</td></tr>
-<tr><td><code>files/processed_proof_graph/global_theorem_list.txt</code></td><td>6</td><td>Per-theorem statement, method tag (<code>single chapter proof</code> / <code>induction</code> / …), and induction variable (or <code>-1</code>); chapter filenames follow from registry order and method. <b>Derived</b> — not authoritative for theorem set.</td><td>verifier + HTML export</td></tr>
-<tr><td><code>files/full_proof_graph/*.html</code></td><td>7</td><td>Human-readable per-theorem rendering.</td><td>maintainer; verifier ignores</td></tr>
-<tr><td><code>files/full_proof_graph/lean_export/</code></td><td>7</td><td>Lean 4 export of the run (with a Lean toolchain installed): selection, certificates, a complete Lake project with the generated modules and manifests, and the kernel-check log. The shortcut writes its own under <code>files/shortcut/full_proof_graph/lean_export/</code>, depending on nothing but its externals snapshot.</td><td>Lean kernel (<code>lake build</code>); HTML twin pages</td></tr>
-<tr><td><code>files/full_proof_graph/chapter&lt;N&gt;_lean.html</code></td><td>7</td><td>The chapter's Lean twin: the theorem's declarations sliced from the generated module, one named fact per proof row, links to module, certificate, manifest and kernel log.</td><td>maintainer; website copy</td></tr>
+<tr><td><code>files/definitions/&lt;operator&gt;.mpl</code></td><td>user input</td><td>MPL definitions of named operators (<code>NaturalNumbers</code>, <code>fold</code>, <code>interval</code>, …), each starting with its interface line <code>(Name[slots]) :=</code>.</td><td>compiler</td></tr>
+<tr><td><code>files/runs/&lt;run&gt;/run.json</code></td><td>user input (run configurator)</td><td>The run: batches in order with their MPLs, conjecture rules and parameters; its MPL folder; the folder of its compiled configs; how many last batches its shortcut replays; its RAM limit and SSD deload limit.</td><td>run configurator, <code>main.py --run</code></td></tr>
+<tr><td><code>files/definitions/interfaces.json</code></td><td>user input (MPL editor)</td><td>Per MPL of the folder the slot types, combinable flags and roles, the slots GL never inducts on, and for an input or the output the letter the proofs name its variables with (a, b, c for in3: a + b = c); every run on the folder shares them, and the editor keeps them in step with the interface lines.</td><td>run configurator, MPL editor</td></tr>
+<tr><td><code>files/definitions/&lt;name&gt;.conjectures</code></td><td>user input (MPL editor)</td><td>Conjectures a batch is given (Peano's supplied lemmas, FTA2's goals, ENT1's rows), written with named variables; Compile checks each and shows it in common notation.</td><td>MPL editor, run configurator</td></tr>
+<tr><td><code>&lt;run&gt;/configs/Conjectures&lt;Tag&gt;.txt</code></td><td>compiled from the run</td><td>A batch's supplied conjectures, one per line, their variables numbered in binding order; the config's <code>external_conjectures_file</code> names it.</td><td>stage 1 (conjecture preparation)</td></tr>
+<tr><td><code>&lt;run&gt;/configs/Config&lt;Tag&gt;.json</code></td><td>compiled from the run</td><td>Per-batch deductive-neighbourhood policy: anchor name, slot types, enumeration sizes, shape filters, prover iteration budgets, flags.</td><td>every stage</td></tr>
+<tr><td><code>&lt;batch&gt;/GL_binaries/GL_binary_&lt;Tag&gt;.json</code></td><td>—</td><td>Compiled operator registry — head names, arities, bodies, the structural-operator <code>compiledExpressions</code> table. Built at C++ startup, internal to the prover (no longer a separate stage).</td><td>conjecturer + prover</td></tr>
+<tr><td><code>&lt;batch&gt;/GL_binaries/GL_binary_shared.json</code></td><td>—</td><td>Cross-batch singleton: monotonic maxima of the four spontaneous counters (<a href="compilation.html#counters">§8.4</a>). Python-maintained (<code>run_modes.py</code> seed/merge); a batch's folder starts with the one the batch before it left.</td><td>every batch at startup, on shutdown</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/conjectures.txt</code></td><td>1</td><td>Raw conjectures from the enumerator, plus a handful of template-addon conjectures the enumeration cannot reach (targeted shapes such as the injectivity contrapositive of a single-input operator, anchor-coupled through the standard machinery, and the typed totality <code>a ∈ N, b ∈ N, ¬R(a, b) ⇒ R(b, a)</code> of every non-symmetric relation, and for a strict relation — one defined as another non-symmetric relation and the inequality of its two inputs, such as <code>a &lt; b</code> from <code>a ≤ b</code> and <code>a ≠ b</code> — also its trichotomy <code>a ∈ N, b ∈ N, ¬R(a, b), a ≠ b ⇒ R(b, a)</code> and its asymmetry <code>R(a, b) ⇒ ¬R(b, a)</code>). Tens of thousands of candidates.</td><td>stage 2</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/mirror_pairs.txt</code></td><td>1</td><td>One <code>source&nbsp;&rarr;&nbsp;mirror</code> row (tab-separated) per operator-only conjecture whose reverse-direction mirror entered the pool; both columns byte-identical to <code>conjectures.txt</code> lines.</td><td>stage 2 (mirror refutation)</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/filtered_conjectures.txt</code></td><td>2</td><td>CE-filter survivors. Hundreds, not thousands.</td><td>stage 3 (prover)</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/conjectures_&lt;Tag&gt;.txt</code>, <code>filtered_conjectures_&lt;Tag&gt;.txt</code></td><td>1, 2</td><td>A generating batch's two lists, copied after its run under its tag, so that the view, which joins the batches sharing the folder, keeps every batch's (FTA2 rewrites FTA1's plain lists there).</td><td>audits</td></tr>
+<tr><td><code>&lt;batch&gt;/simple_facts/simple_facts_&lt;name&gt;_&lt;n&gt;.txt</code></td><td>incubator output / user-supplied</td><td>Ground fact tables about the named numerals, for CE filtering (size <code>&lt;n&gt;</code>).</td><td>CE filter</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/theorems.txt</code></td><td>3</td><td>Raw MPL of every theorem proved this batch, with compiled structural heads (<code>or&lt;N&gt;</code>, <code>existence&lt;N&gt;</code>) expanded to base form so any downstream parser can read it. A compressing batch's folder holds its whole kept pool, an appending batch's only its own theorems; the run's whole pool is the view's <code>&lt;view&gt;/theorems/theorems.txt</code>. <b>Regression-claim source of truth</b> (per Chapter 10).</td><td>compressor + verifier + next batch (cross-batch external seed for downstream non-incubator parsers)</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/compiled_theorems.txt</code></td><td>3</td><td>Same proved set, written in compact form — keeps the runtime <code>or&lt;N&gt;</code> / <code>existence&lt;N&gt;</code> heads allocated during the batch. Both files are emitted in the same <code>saveProvedTheoremsFiltered</code> pass.</td><td>incubator external seed across batches (chapter rows cite rules in compact form); proof-graph / verifier-origin registry paths that need the compact heads preserved</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/compressed_external_theorems.txt</code></td><td>4</td><td>Compressor-kept subset — the next batch's external rules as actually loaded by the native prover.</td><td>next batch at startup</td></tr>
+<tr><td><code>&lt;batch&gt;/theorems/compressed_out_theorems.txt</code></td><td>4</td><td>Every theorem a compression of the run removed: each batch's folder its own, the view all of them, kept until the run ends.</td><td>commutative-law check; later batches' lookup of proved lemmas</td></tr>
+<tr><td><code>&lt;batch&gt;/raw_proof_graph/*.txt</code></td><td>5</td><td>Per-theorem raw chapters (one file per proved theorem), numbered from 0 in each batch's folder and after the earlier batches' in the view. Raw integer-name form.</td><td>stage 6</td></tr>
+<tr><td><code>&lt;view&gt;/processed_proof_graph/*.txt</code></td><td>6</td><td>Renamed, compacted and dependency-ordered chapters; every subproof stays separate.</td><td>Lean export + HTML export + verifier</td></tr>
+<tr><td><code>&lt;view&gt;/processed_proof_graph/global_theorem_list.txt</code></td><td>6</td><td>Per-theorem statement, method tag (<code>single chapter proof</code> / <code>induction</code> / …), and induction variable (or <code>-1</code>); chapter filenames follow from registry order and method. <b>Derived</b> — not authoritative for theorem set.</td><td>verifier + HTML export</td></tr>
+<tr><td><code>&lt;view&gt;/raw_proof_graph/global_theorem_batches.json</code></td><td>after the last batch</td><td>Which batch of the branch added which rows of the joined raw theorem list, with each batch's build record.</td><td>proof processing</td></tr>
+<tr><td><code>&lt;view&gt;/processed_proof_graph/batch_sections.json</code></td><td>6</td><td>The graph's sections: per batch, its build record and its run of processed chapters.</td><td>the proof books</td></tr>
+<tr><td><code>&lt;run&gt;/full_proof_graph/*.html</code></td><td>7</td><td>Human-readable per-theorem rendering: a section per batch, one chapter numbering across the tree, the tree on the index.</td><td>maintainer; verifier ignores</td></tr>
+<tr><td><code>&lt;run&gt;/full_proof_graph/lean_export/</code>, <code>lean_export_&lt;tip&gt;/</code></td><td>7</td><td>Lean 4 export of the run's first branch, and of every other branch in its own folder (with a Lean toolchain installed): selection, certificates, a complete Lake project with the generated modules and manifests, and the kernel-check log. The shortcut writes none: Lean certification belongs to the full run.</td><td>Lean kernel (<code>lake build</code>); HTML twin pages</td></tr>
+<tr><td><code>&lt;run&gt;/full_proof_graph/chapter&lt;N&gt;_lean.html</code></td><td>7</td><td>The chapter's Lean twin: the theorem's declarations sliced from the generated module, one named fact per proof row, links to module, certificate, manifest and kernel log.</td><td>maintainer; website copy</td></tr>
+<tr><td><code>&lt;batch&gt;/batch.json</code></td><td>every batch, last</td><td>The batch's build record: the fingerprints of its configuration, supplied conjectures, definitions and proof-book configuration, its folders, the batches before it with their records, and the fingerprint of every output. A folder without it belongs to a batch that did not finish.</td><td>the shortcut's check before Run (<code>--shortcut</code>), the release check</td></tr>
+<tr><td><code>&lt;view&gt;/</code></td><td>after the last batch</td><td>Every batch's outputs joined as one folder of the whole run: the theorem folders, the raw and processed proof graphs, the registries and the fact tables.</td><td>the proof books, the verifier, the Lean export</td></tr>
 <tr><td><code>.debug/hashburst_trace.txt</code></td><td>3 (when armed)</td><td>Per-iteration dump of one targeted LB's full state. Manually armed by the user; off by default.</td><td>maintainer during debug</td></tr>
 </table>
 
@@ -726,15 +1192,19 @@ values (e.g. the Gauss revival in <a href="mechanisms.html#admit-rev">§4.2.5</a
 <tr><td><a href="substrate.html">3 · The substrate</a></td><td><code>Memory</code>, <code>HashMemory</code>, <code>Mail</code>, <code>NameMap</code> with their real fields; the five-map/three-key-shape table; the five-batch fan-out; compilation; delta machinery; subtree wipe.</td></tr>
 <tr><td><a href="mechanisms.html">4 · Proof mechanisms</a></td><td>Disintegration; the admission/rejection/equivalence machinery and its revival loop with a worked Gauss trace; integration; branching &amp; contradiction; induction; admission closure before publication.</td></tr>
 <tr><td><a href="parallel.html">5 · Parallel execution</a></td><td>The work-stealing pool, the join barrier, the ordered serial collectors, the per-LB mailbox geometry, the cycle-N rule.</td></tr>
-<tr><td><a href="memory.html">6 · Static memory</a></td><td>The fixed memory hierarchy behind the prover: the program-start pool, blocks, the per-LB bump arena, virtual offsets, <code>LbMemory</code>, and the canonical deload/reload round-trip to SSD.</td></tr>
-<tr><td><a href="provenance.html">7 · Provenance</a></td><td>The origin record, locality, the four <code>buildStack</code> mechanisms, and why provenance is permanent, complete proof history.</td></tr>
+<tr><td><a href="memory.html">6 · Static memory</a></td><td>The fixed memory hierarchy behind the prover: the program-start pool, blocks, the per-LB bump arena, virtual offsets, <code>LbMemory</code>, the canonical deload/reload round-trip to SSD, and the two run settings that bound it all — one RAM limit shared by every pool and one SSD deload limit.</td></tr>
+<tr><td><a href="provenance.html">7 · Provenance</a></td><td>The origin record, locality, the six mechanisms of the chapter walk, and why provenance is permanent, complete proof history.</td></tr>
 </table>
 <table>
 <tr><th>Chapter (Part II)</th><th>What it gives you</th></tr>
-<tr><td><a href="compilation.html">8 · Compilation &amp; names</a></td><td>The two canonical forms, precompilation, the five name families, counters, NameMap, EncodedExpression to IntNormalizedKey, ChunkPool.</td></tr>
+<tr><td><a href="compilation.html">8 · Compilation &amp; names</a></td><td>The two canonical forms, precompilation, the five name families, counters, NameMap, EncodedExpression to the normalized integer key, ChunkPool.</td></tr>
 <tr><td><a href="anchors.html">9 · Anchors &amp; types</a></td><td>The four current anchors, slot types, anchor handling, the <code>_copy</code> machinery, the variable-port consistency invariant, the FTA bridge.</td></tr>
 <tr><td><a href="reformulation.html">10 · Reformulation &amp; head switch</a></td><td>The head-switch walk, two call sites, two-directional proof, back-reformulation, contradiction reconstruction, OR-theorem assembly, the five method tags.</td></tr>
-<tr><td><a href="auxiliary.html">11 · CE filter &amp; compressor</a></td><td>The two non-proving uses of the prover engine: the small-model counterexample filter and the post-proof redundancy compressor.</td></tr>
+<tr><td><a href="auxiliary.html">11 · CE filter &amp; compressor</a></td><td>The two steps that bracket proving: the counterexample filter, a direct search over small-number fact tables beside the prover engine, and the redundancy compressor, the engine in a mode of its own, used between complete proof iterations and at batch end.</td></tr>
+</table>
+<table>
+<tr><th>Chapter (Part III)</th><th>What it gives you</th></tr>
+<tr><td><a href="hardware.html">12 · Hardware compiler</a></td><td><code>gl_quick.exe --compile-hardware</code>: MPL truth tables and gate structures to SystemVerilog and a circuit description, translated close to the MPL; what it checks and what it refuses; the MPL editor's hardware view: the SystemVerilog beside the MPL, drawings with live values, the check against a run's proved theorems.</td></tr>
 </table>
 
 <h2 id="glossary">1.6 &nbsp;Quick glossary</h2>
@@ -758,7 +1228,7 @@ fire every rule it knows once. — <a href="substrate.html#hash-cycle">§3.2.3</
 in which OR branch, at <code>main</code>) the fact holds. — <a href="substrate.html#scope">§3.4</a></dd>
 
 <dt>Disintegration</dt>
-<dd>Expanding a compound expression into pieces small enough for hash rules
+<dd>Expanding a compound expression into pieces small enough for rules
 to fire on them. Pass A is structural; Pass B mints fresh variables under an
 admission gate. — <a href="mechanisms.html#disint">§4.1</a></dd>
 
@@ -787,8 +1257,8 @@ step. Written everywhere, read only by the chapter walker and the verifier;
 never by the proving logic. — <a href="provenance.html">Chapter 7</a></dd>
 
 <dt><code>IntNormalizedKey</code></dt>
-<dd>The packed-integer hash key form of every expression. The hot-path
-canonicality is on this projection. — <a href="compilation.html#encoded">§8.6</a></dd>
+<dd>The packed-integer form of an expression — head id and argument ids — built by
+<code>makeIntNormalizedKey</code>. The hot-path canonicality is on this projection. — <a href="compilation.html#encoded">§8.6</a></dd>
 
 <dt>Status (deposit mode)</dt>
 <dd>An integer threaded through every deposit site that says “has this
@@ -820,8 +1290,9 @@ All three must land for the theorem to be promoted with
 <p>
 This reference is opinionated about scope: it covers the <b>prover</b> and
 prover-adjacent mechanisms only — the engine that turns axioms into proved
-theorems, plus the auxiliary modes that bracket it (counterexample filter,
-compressor). The other pipeline stages have their own existence in code but
+theorems, plus the auxiliary steps that bracket it (counterexample filter,
+compressor) and the hardware compiler, which reads the same MPL definitions
+and turns supported ones into SystemVerilog (Chapter&nbsp;12). The other pipeline stages have their own existence in code but
 are out of scope here.
 </p>
 
@@ -865,16 +1336,16 @@ moving parts legible.
 
 <div class="foot">
 <b>License.</b> Generative Logic prover reference. © 2025-2026 Generative Logic UG
-(haftungsbeschränkt). Dual-licensed under the <b>GNU Affero General Public License
-v3 or later</b> and a <b>commercial license</b>; this document and the proof
-artefacts it describes inherit the same terms — commercial terms at
+(haftungsbeschränkt). Licensed under the <b>Business Source License 1.1</b>;
+production use requires a <b>commercial license</b>. This document and the
+published proof artifacts carry the same license — commercial terms at
 <a href="https://generative-logic.com/license">generative-logic.com/license</a>.
 </div>
 
 
 <section><h2>Place substitutions where they save work</h2><p>When several premises repeat compatible equality substitutions, processing can apply the implication to their original forms and then substitute once in the conclusion. If those original premises already prove the same conclusion, no final substitution is needed. The intermediate implication and final equality step remain explicit and are checked separately. During compaction the new intermediate uses a removed step's existing scope position. Final ordering then places intact subproofs between their prerequisites and consumers.</p><p>Several rewritten premises → original premises → explicit implication result → one conclusion rewrite</p></section>
 <section><h2>Unused main-proof evidence</h2><p>After checked compaction, ordinary main-proof steps with no remaining use can be removed. Every subproof, scope boundary, witness and assumption remains. The smaller graph is checked again before it supplies the book.</p></section>
-<section><h2>Improving proof order by measured search</h2><p>Small dependency graphs are ordered by checking every legal arrangement. Larger graphs use swaps and insertion moves, first nearby and then across the graph, accepting only a lower measured cost. Chapters move only inside their anchor stretch, and each stretch then ends with its deepest theorem. Chapters and separate subproofs keep their existing content and boundaries. The best found large arrangement is reported with bounds on the unknown optimum.</p><p>Valid order → measured alternatives inside each anchor stretch → strict improvement → deepest theorem last → checked book</p></section>
+<section><h2>Improving proof order by measured search</h2><p>Small dependency graphs are ordered by checking every legal arrangement. Larger graphs use swaps and insertion moves, first nearby and then across the graph, accepting only a lower measured cost. Chapters move only inside their batch's section, and each section then ends with its deepest theorem. Chapters and separate subproofs keep their existing content and boundaries. The best found large arrangement is reported with bounds on the unknown optimum.</p><p>Valid order → measured alternatives inside each batch section → strict improvement → deepest theorem last → checked book</p></section>
 <section><h2>Proof order and shared witnesses</h2><p>A fact proved before a witness is available stays universally quantified. When a later step uses the actual witness, Lean applies that fact to the witness before folding or unfolding its definition. Reordering therefore preserves the exact meaning of both statements.</p><p>Universal fact → introduce shared witness → apply fact to witness → fold or unfold definition</p></section>
 <section><h2>Reusing one fact in two premises</h2><p>An implication may need the same established fact twice. Both uses remain explicit. Exchanging two identical references does not make the proof ambiguous; references to different proof sources remain distinct.</p><p>One established fact → two required premises → checked implication result</p></section>
 <section><h2>Finish every newly exposed simplification</h2><p>Ordering can make an existing result available earlier, and shortening one inference can leave another step unused. Processing repeats its checked transformations until the complete book stops changing. Every subproof retains its own scope. After simplification stabilizes, a final permutation places complete subproofs recursively inside their parent proofs. Both proof checkers validate that final artifact.</p><p>Checked rewrites → measured order → newly available simplification → repeat until unchanged → nested subproof placement → GL and Lean → HTML</p></section>

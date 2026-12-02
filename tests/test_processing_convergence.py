@@ -4,9 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 from proof_convergence import process_to_fixed_point
 from process_proof_graphs import _build_fname_list
-from tests.test_rewrite_placement import rows
+from tests.test_rewrite_placement import rows, RULE
 
-P='(>[N](AnchorPeano[N])(R[b,d]))'
+P='(>[N,a,b,c,d](AnchorPeano[N])(>[](P[a])(>[](Q[c])(>[](=[a,b])(>[](=[c,d])(>[]'+RULE+'(R[b,d])))))))'
 class ProcessingConvergenceTests(unittest.TestCase):
  def test_real_rewrite_is_shorter_idempotent_and_keeps_goal(self):
   theorems=[[P,'single chapter proof','-1']];name=_build_fname_list(theorems)[0][0];original=rows()
@@ -30,7 +30,7 @@ class ProcessingConvergenceTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as directory:
    binary=Path(directory);(binary/'GL_binary_Peano.json').write_text('{}',encoding='utf-8')
    with patch('proof_convergence.compact_main_equalities',side_effect=toggle):
-    with self.assertRaisesRegex(AssertionError,'processing cycle'):process_to_fixed_point(theorems,{name:[[P,'main','premise']]},_build_fname_list,set(),binary)
+    with self.assertRaisesRegex(AssertionError,'processing cycle'):process_to_fixed_point(theorems,{name:[[RULE,'main','premise']]},_build_fname_list,set(),binary)
  def test_row_growth_is_rejected(self):
   theorems=[[P,'single chapter proof','-1']];name=_build_fname_list(theorems)[0][0]
   def grow(ts,ss,groups):return {name:[*ss[name],['(U[a])','main','premise']]}

@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -22,7 +23,7 @@ and a commercial license — see https://generative-logic.com/license.
 
 A Logic Block is a self-contained hash-inference engine. Each LB owns:
 
-- A **local hash memory** — the `HashMemory` it queries and writes to.
+- A **hash memory and a rule store** — the overall `HashMemory` (rule chains, premise patterns, admission state) and the join rule store whose records are its installed rules, in four pools (all rules, local, new local, mailed this burst).
 - A set of **known expressions** — `intKnownStatements` (packed-key presence is known membership; flags carry `local` and `fullyDisintegrated`), the integer statement registries `intEncodedStatements` / `intLocalEncodedStatements{,Delta}` (string form reconstructed on demand via `decodeExpression`), and the packed-key indexes `intLocalEncodedStatementsSet` / `intStatementLevelsMap`.
 - An **origin map** — `exprOriginMap`, recording provenance for every emission.
 - An **equivalence-class registry** — `equivalenceClassesMap`, one per validity.
@@ -58,9 +59,8 @@ A GL run proceeds in cycles:
 
 1. **Cycle start.** Each active LB pulls the prior retained `MailLog` window from its ancestors into `mailIn` and advances its cumulative cursors.
 2. **Per-LB execution.** `proveKernel` runs the elementary step over every active LB on a pool of `logicalCores` real worker threads (work-stealing over a shared `active` vector), as three barriered phase sweeps — `performElemPhase1` (mail absorb) → `performElemPhase2` (the hashburst) → `performElemPhase3` (post-burst absorb), with a join between each ([`logical_block/var_type_table.hpp`](../../../GL_Quick_VS/GL_Quick/src/logical_block/var_type_table.hpp), [`proof/phase2_executor.cpp`](../../../GL_Quick_VS/GL_Quick/src/proof/phase2_executor.cpp), [D-114](../40_decisions.md#d-114)). The hashburst (phase 2) is where, per LB:
- - Generate hash requests from known expressions.
- - Query `overallHashMemory.encodedMap`.
- - On a hit, fire the rule — build the conclusion instance, invoke `addStatement`, record origin.
+ - Bind every installed rule's premises against the block's sorted known expressions by the join (`JoinFiring::fireBlock`).
+ - On a complete binding, fire the rule into a firing record (`HashRuleEvaluator::fireRuleRecord`); the finalize applies the records — the conclusion instances reach `addStatement` with their origins.
  - Enqueue outgoing messages into `mailOut`.
 3. **Cycle end.** After phase 3 joins, an all-active-at-grid-build batch retires the delivered blob/ref window; a batch with any initially dormant LB keeps full history. The commit barrier then serializes each non-empty `mailOut` into the next retained window and clears it.
 4. **Next cycle** — loop until no LB produces anything new, or an iteration budget is exhausted.
@@ -80,13 +80,14 @@ Selected fields of `Memory` (not exhaustive — the struct is large):
 | `level` | `int` | Scope depth relative to root. |
 | `isActive` | `bool` | Whether this LB participates in the cycle. |
 | `primedForContradiction` | `bool` | Keeps LB alive in `deactivateRecursively` for contradiction discharge. |
+| `directProofBlock` | `bool` | Set at creation by the premise-chain walk (`ProofGridBuilder::recordTheoremSeeding`) on every premise block, the shared anchor block included, and on the goal block: the blocks of a conjecture's direct proof. Only such a block, with every block above it up to the root, installs a bracket lemma and forces its heads ([D-778](../40_decisions.md#d-778), [D-881](../40_decisions.md#d-881)). |
 | `intToBeProved` | `TypedColdSetMap<StatementKey, int>` on the persistent arena | Goals yet to derive — packed `(originalId, validityId)` keys ([D-130](../40_decisions.md#d-130)). |
 | `intKnownStatements` | Cold packed-key map | `(originalId, validityId)` key presence is membership; `StatementFlags` carries `local` and `fullyDisintegrated` ([I-85](../30_invariants.md#i-85)). |
 | `intEncodedStatements` | `SharedExpressionList` | The statement registry — encoded rows, string form on demand via `decodeExpression`. |
 | `intLocalEncodedStatements{,Delta}`, `intLocalEncodedStatementsSet` | local-only variants | Written only when `addStatement(local=true)`. The `Set` variant ([`memory.hpp`](../../../GL_Quick_VS/GL_Quick/src/memory.hpp)) is a `ColdHashSet<PodKeyStore<int64_t>>` for packed-key membership, maintained beside the shared expression lists — used by the D-29 disintegration gate ([I-7](../30_invariants.md#i-7) clause 2). |
 | `intStatementLevelsMap` | `TypedColdSetMap<StatementKey, int>` | Per-statement set of LB depths (`Memory::level` values, anchor=0, child=1, …) whose state contributed to the derivation of that statement. Levels propagate as union(rule.levels, premise.levels) at every firing. Read by `logical_block/goal_processor.hpp::dischargeToBeProved`'s registration verdict `allLevelsInvolved` (goal closure is level-free) — see [`02_glossary.md::levels`](../02_glossary.md#levels) and [I-51](../30_invariants.md#i-51). |
-| `overallHashMemory` | `HashMemory` | This LB's implication-rule index. |
-| `localHashMemory`, `localHashMemoryDelta` | scoped hash memories | Per-branch or per-hypothesis rule registries. |
+| `overallHashMemory` | `HashMemory` | This LB's one hash memory: rule chains, premise patterns and admission state of the pool of all rules. |
+| `joinRules` | `JoinRuleStore` (alias into `lbMemory`) | The installed rules as join rule records, each carrying the bits of the pools it is in: all rules, local, new local (installed since the last burst), mailed this burst ([`02_hash_engine.md`](02_hash_engine.md#the-join-rule-store-and-its-pools)). The local and the new local pool keep their premise patterns in `lbMemory.localPremisePatterns` / `localDeltaPremisePatterns`. |
 | (scope chains) | `NameMap::parentOf` / `ancContains` | Not a `Memory` field: a scope's ancestor chain is a walk of the `NameMap`'s paged parent-pointer forest ([I-104](../30_invariants.md#i-104)). |
 | `nameMap` | `NameMap` | Scope-ID encoder. |
 | `equivalenceClassesMap` | Cold blob map keyed by validity id | Equality-class registry, keyed by scope id ([D-134](../40_decisions.md#d-134)); probe via the non-minting `classesAt`. |
@@ -103,7 +104,7 @@ Selected fields of `Memory` (not exhaustive — the struct is large):
 ## LB lifecycle
 
 1. **Birth.** The analyzer owns its root `body`; child and compressor logic blocks use `LbStore::create<Memory>` and retain a stable address in the logic-block pool.
-2. **Registration.** Inserted into `permanentBodies` (or `permanentBodiesCE` for CE filter) and linked under its parent in `SimpleMapStore` (`linkChild`; `ceSimpleMapStore` for the CE tree).
+2. **Registration.** Inserted into `permanentBodies` and linked under its parent in `SimpleMapStore` (`linkChild`).
 3. **Active execution.** Participates in cycles while `isActive == true`.
 4. **Deactivation.** `deactivateRecursively` — the LB and its descendants are marked inactive when their target is proved or the scope discharges. This active-to-inactive transition is permanent. A proved induction step whose proof covers every premise level also switches off its conjecture's other step and contradiction blocks; the premise chain stays alive ([D-517](../40_decisions.md#d-517)). The only inactive-to-active path is an induction-zero LB born dormant and later woken by `activateZeroCondition` ([I-112](../30_invariants.md#i-112)); this is why any initially dormant grid retains full mail history.
 5. **Tear-down.** `ProofGridBuilder::destroyGrid` in [`proof/proof_grid_builder.hpp`](../../../GL_Quick_VS/GL_Quick/src/proof/proof_grid_builder.hpp) releases child cold hash memory, destroys child nodes through `LbStore::destroy`, empties the root hash memory in place, and clears tree links and mail logs. The analyzer-owned root survives this operation.
@@ -116,7 +117,7 @@ Closed-scope cleanup stays at the end-of-burst `pendingWipeScopes` drain. `Memor
 
 For the main prover, `permanentBodies` is the full vector of all grid LBs, active or dormant. The outer `prove` loop iterates cycles over the current active subset. Cross-LB mail is the pull model — each LB's `mailOut` is committed to its [`MailLog`](03_mail_system.md#the-pull-model) chain at the cycle-end barrier and pulled by descendants in phase 1. The completed-grid dormant scan fixes either rolling delivered-window retirement or full-history catch-up for the batch ([I-161](../30_invariants.md#i-161)). The old per-core `boxes` + `sendMail` / `smashMail` machinery is deleted ([D-137](../40_decisions.md#d-137)); `MailLog` lives on `Prover`, not `Memory`.
 
-For CE filtering, the analogous structure is `permanentBodiesCE`. CE runs the same hash-request generator with an empty obligatory stump (`generateEncodedRequestsStatic`, stump length 0) and a different outer budget (`numberIterationsConjectureFiltering`); its isolated clone LBs have no descendants, so the pull is gated off for them.
+The counterexample filter makes no logic block: it judges conjectures by the fact join over the fact table's lines ([`10_pipeline/03_ce_filter.md`](../10_pipeline/03_ce_filter.md#the-fact-join)).
 
 The grid runs in parallel: `logicalCores = std::max(1u, std::thread::hardware_concurrency)` (the old `=1` hardcode is commented out), so `proveKernel` spawns real worker threads over three barriered phase sweeps per cycle.
 
@@ -181,4 +182,4 @@ Post-FTA roadmap targets a per-block memory reduction through finer LB split and
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

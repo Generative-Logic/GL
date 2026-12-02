@@ -1,3 +1,4 @@
+(primeFactorSeq[N,s,+,*,i0,i1,i2,k,P,n]) :=
 (&
 	(sequence[N,+,i0,k,P])
 	(&

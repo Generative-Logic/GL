@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for `rejectedMapOrdis` — the parked or-cohort map of the
@@ -46,6 +29,7 @@
 
 #include "compiled_definition_fixture.hpp"
 #include "canonical_test_helpers.hpp"
+#include "demand_built_rule_registry_fixture.hpp"
 
 #include "../prover.hpp"
 
@@ -64,6 +48,14 @@ namespace {
         gl::ValueInterner vi;
         OrdisRig() { vi.bind(&valTable); }
     };
+
+    /// The rule data blob of a join record, copied out of its store for
+    /// `gl::LmvBlobView`.
+    std::vector<char> joinRuleData(const gl::JoinRuleStore& store, const gl::JoinRuleRecord& r) {
+        std::vector<char> bytes(static_cast<std::size_t>(r.dataLength));
+        store.copyData(r, bytes.data());
+        return bytes;
+    }
 } // namespace
 
 // insertRejectedOrdisIdsBlob == insertRejectedOrdisValue per record byte,
@@ -1669,7 +1661,7 @@ TEST(ordis2, integration_floor_qualifies_six_premise_rule) {
 // a five-non-anchor-premise key installs a tagged demand variant as a
 // general rule but NOT as an integration-justified one (floor 6 > 4); a
 // six-non-anchor key installs on both routes, and the integration-justified
-// variant carries justification `integration` on its LMV (the purity
+// variant carries justification `integration` on its join record (the purity
 // exemption's carrier, D-357). The
 // regular/ordis routes stay off exactly as in
 // install_route_installs_verbatim_tagged_variant.
@@ -1695,21 +1687,21 @@ TEST(ordis2, install_route_integration_floor_gates_demand_variant) {
         std::vector<std::string> key = { anchor };
         for (int i = 0; i < binderN; ++i) key.push_back(binders[i]);
         key.push_back(slot);
-        ea.admissionMarkers.makeNormalizedKeysForAdmission(key, ((m).overallHashMemory), ((m).nameMap),
+        ea.admissionMarkers.makeNormalizedKeysForAdmission(key, m.joinRules, gl::JoinRuleStore::kPoolAll, ((m).nameMap),
             ((m).ruleInterner), "(=[u_10,u_12])", /*minNumOperatorsKey=*/100,
             "(>[9]dummyImpl(=[9,9]))", "main", /*mbTrap=*/nullptr,
             integrationJustified);
         int found = 0;
         integrationTagged = 0;
-        const auto& em = ((((m).overallHashMemory)).encodedMap);
-        for (int32_t id = 1; id <= em.count(); ++id) {
-            const std::vector<gl::LocalMemoryValue> run = em.recordsAt(id);
-            for (const gl::LocalMemoryValue& lmv : run) {
-                if (!lmv.ordis2Demand) continue;
-                ++found;
-                if (lmv.justification == gl::RuleJustification::integration)
-                    ++integrationTagged;
-            }
+        const gl::JoinRuleStore& store = (m).joinRules;
+        for (int32_t i = 0; i < store.rules.size(); ++i) {
+            const gl::JoinRuleRecord r = store.rules[i];
+            const std::vector<char> bytes = joinRuleData(store, r);
+            const gl::LmvBlobView lmv(bytes.data(), r.dataLength);
+            if (!lmv.ordis2Demand()) continue;
+            ++found;
+            if (lmv.justification() == gl::RuleJustification::integration)
+                ++integrationTagged;
         }
         return found;
     };
@@ -1720,7 +1712,7 @@ TEST(ordis2, install_route_integration_floor_gates_demand_variant) {
     ASSERT_EQ(tagged, 0);
     ASSERT_EQ(countDemand(4, /*integrationJustified=*/true, tagged), 0);
     // Six non-anchor premises: both install; only the integration-justified
-    // install stamps `integration` on every demand LMV.
+    // install stamps `integration` on every demand record.
     const int generalSix = countDemand(5, /*integrationJustified=*/false, tagged);
     ASSERT_TRUE(generalSix >= 1);
     ASSERT_EQ(tagged, 0);
@@ -1730,7 +1722,7 @@ TEST(ordis2, install_route_integration_floor_gates_demand_variant) {
 }
 
 // The ordis2-demand install route end-to-end: a B5-shaped rule installs a
-// marker-style variant whose LMV carries isMarker + ordis2Demand and whose
+// marker-style variant whose join record carries ordis2Demand and whose
 // VALUE is the slot verbatim. The regular/ordis routes stay off (head is
 // an equality; minNumOperatorsKey set out of reach).
 TEST(ordis2, install_route_installs_verbatim_tagged_variant) {
@@ -1760,35 +1752,35 @@ TEST(ordis2, install_route_installs_verbatim_tagged_variant) {
         "(in3[u_12,u_9,u_11,u_5])",
         "(in2[u_10,u_12,u_5])",
         "(zzcomp[u_1,u_4,u_10,u_12])" };
-    ea.admissionMarkers.makeNormalizedKeysForAdmission(key, ((m).overallHashMemory), ((m).nameMap),
+    ea.admissionMarkers.makeNormalizedKeysForAdmission(key, m.joinRules, gl::JoinRuleStore::kPoolAll, ((m).nameMap),
         ((m).ruleInterner), "(=[u_10,u_12])", /*minNumOperatorsKey=*/100,
         "(>[9]dummyImpl(=[9,9]))", "main");
 
     int found = 0;
-    const auto& em = ((((m).overallHashMemory)).encodedMap);
-    for (int32_t id = 1; id <= em.count(); ++id) {
-        const std::vector<gl::LocalMemoryValue> run = em.recordsAt(id);
-        for (const gl::LocalMemoryValue& lmv : run) {
-            if (!lmv.ordis2Demand) continue;
-            ++found;
-            ASSERT_EQ(em.decodeKey(id).numberExpressions, 4);
-            bool hasAnchor = false;
-            for (const int32_t keyId : lmv.keyIds) {
-                const std::string keyElem = ((m).ruleInterner).decode(keyId);
-                if (keyElem.rfind("(Anchor", 0) == 0) hasAnchor = true;
-            }
-            ASSERT_TRUE(hasAnchor);
-            // OWN kind — neither head nor marker (no marker anywhere in
-            // the ordis2 machinery, maintainer decision 2026-08-10).
-            ASSERT_FALSE(lmv.isMarker);
-            // VERBATIM value: all args here are unchangeable u_ tokens, so
-            // the normalized-variable decimal rename has nothing to touch —
-            // the stored value is the slot byte-for-byte (no marker token).
-            // At fire the u_-strip grounds them to the literally-matched
-            // bytes, exactly as marker values ground today.
-            const std::string val = ((m).ruleInterner).decode(lmv.valueId);
-            ASSERT_TRUE(val == "(zzcomp[u_1,u_4,u_10,u_12])");
+    const gl::JoinRuleStore& store = (m).joinRules;
+    for (int32_t i = 0; i < store.rules.size(); ++i) {
+        const gl::JoinRuleRecord r = store.rules[i];
+        const std::vector<char> bytes = joinRuleData(store, r);
+        const gl::LmvBlobView lmv(bytes.data(), r.dataLength);
+        if (!lmv.ordis2Demand()) continue;
+        ++found;
+        ASSERT_EQ(static_cast<int32_t>(r.premiseCount), 4);
+        bool hasAnchor = false;
+        for (int32_t k = 0; k < lmv.keyIdCount(); ++k) {
+            const std::string keyElem = ((m).ruleInterner).decode(lmv.keyIdAt(k));
+            if (keyElem.rfind("(Anchor", 0) == 0) hasAnchor = true;
         }
+        ASSERT_TRUE(hasAnchor);
+        // OWN kind — neither head nor marker (no marker anywhere in
+        // the ordis2 machinery, maintainer decision 2026-08-10).
+        ASSERT_FALSE(lmv.isMarker());
+        // VERBATIM value: all args here are unchangeable u_ tokens, so
+        // the normalized-variable decimal rename has nothing to touch —
+        // the stored value is the slot byte-for-byte (no marker token).
+        // At fire the u_-strip grounds them to the literally-matched
+        // bytes, exactly as marker values ground today.
+        const std::string val = ((m).ruleInterner).decode(lmv.valueId());
+        ASSERT_TRUE(val == "(zzcomp[u_1,u_4,u_10,u_12])");
     }
     ASSERT_TRUE(found >= 1);
 }
@@ -2719,9 +2711,15 @@ TEST(or_mail, external_absorption_opens_demanded_cases_and_keeps_carrier_nonloca
         ASSERT_TRUE(flags != nullptr);
         ASSERT_FALSE(flags->local);
         ASSERT_TRUE(flags->fullyDisintegrated);
-        ASSERT_EQ(((((f.memory).workingMemory)).originals).count(), 0);
+        const auto poolRecords = [&f](int32_t pool) {
+            int32_t records = 0;
+            for (int32_t i = 0; i < ((f.memory).joinRules).rules.size(); ++i)
+                if (((f.memory).joinRules).inPool(((f.memory).joinRules).rules[i], pool)) ++records;
+            return records;
+        };
+        ASSERT_EQ(poolRecords(gl::JoinRuleStore::kPoolMailed), 0);
         ASSERT_EQ(((f.memory).orImplications).sources.count(), 1);
-        ASSERT_EQ(((((f.memory).localHashMemory)).originals).count(), 0);
+        ASSERT_EQ(poolRecords(gl::JoinRuleStore::kPoolLocal), 0);
         f.analyzer.caseProcessor.drainPendingOrReleases(f.memory);
         const auto seeds = gl::decodeInternalMailStatements(
             ((f.memory).sameIterationInternalMail), ((f.memory).nameMap));
@@ -3136,6 +3134,32 @@ namespace {
         return gl::StrSpan(text, static_cast<int32_t>(std::strlen(text)));
     }
 
+    /// @brief Clears the process-wide demand-built rule registry on entry
+    ///        and exit.
+    struct FreeOrRegistryGuard {
+        FreeOrRegistryGuard() { gl::tests::DemandBuiltRuleRegistryFixture::clear(); }
+        ~FreeOrRegistryGuard() { gl::tests::DemandBuiltRuleRegistryFixture::clear(); }
+    };
+
+    /// @brief Register an OR-headed demand-built rule whose head
+    ///        `(or93[9,10])` has two typed variables, so every `or93`
+    ///        instance is a free disjunction.
+    ///
+    /// @return True when the registry took the rule.
+    bool registerFreeOr93() {
+        static const char text[] = "(>[9](in[9,1])(>[10](in[10,1])(or93[9,10])))";
+        const auto at = [](const char* piece) { return static_cast<int32_t>(std::strstr(text, piece) - text); };
+        gl::DemandBuiltRule rule;
+        rule.kind = gl::DemandBuiltKind::OrHead;
+        rule.textLength = static_cast<int32_t>(std::strlen(text));
+        std::memcpy(rule.text, text, static_cast<std::size_t>(rule.textLength));
+        rule.head = gl::DemandBuiltSlice{ at("(or93["), 12 };
+        rule.boundCount = 2;
+        rule.bound[0] = gl::DemandBuiltSlice{ at("[9]") + 1, 1 };
+        rule.bound[1] = gl::DemandBuiltSlice{ at("[10]") + 1, 2 };
+        return gl::DemandBuiltRuleRegistry::instance().add(rule);
+    }
+
     /// @brief Register the synthetic 4-argument compound `preorder94` and the
     ///        3-argument `short94` in a Peano fixture (the test_memory seed
     ///        pattern) and compile their packages.
@@ -3321,10 +3345,73 @@ TEST(prover, induction_hypothesis_demanded_reads_the_record_sources) {
     ASSERT_FALSE(gl::CaseProcessor::inductionHypothesisDemanded(m, keys, tArena));
 }
 
+// The hypothesis demands a ground disjunct at a scope when that exact demand
+// key holds a hypothesis record. A text never interned, a key without demand
+// records and another rule's record are no such demand
+// (D-727).
+TEST(prover, induction_hypothesis_demanded_at_reads_the_exact_key) {
+    gl::Memory m;
+    ASSERT_EQ(m.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    const gl::StrSpan text = literalSpan("(preorder94[1,2,9,5])");
+    const gl::StrSpan main = literalSpan("main");
+    m.recursionAuxyImplId = m.ruleInterner.encode("(>[]hypothesis(h[1]))");
+    ASSERT_FALSE(gl::CaseProcessor::inductionHypothesisDemandedAt(m, text, main, tArena));
+    const int64_t key = gl::mintTemplateKey(m.templateInterner, m.nameMap, "(preorder94[1,2,9,5])", "main");
+    ASSERT_FALSE(gl::CaseProcessor::inductionHypothesisDemandedAt(m, text, main, tArena));
+    const int lv[] = { 0 };
+    gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, key,
+        m.ruleInterner.encode("(>[]dummy(d[1]))"), lv, 1, m.ruleInterner, tArena);
+    ASSERT_FALSE(gl::CaseProcessor::inductionHypothesisDemandedAt(m, text, main, tArena));
+    gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, key, m.recursionAuxyImplId,
+        nullptr, 0, m.ruleInterner, tArena);
+    ASSERT_TRUE(gl::CaseProcessor::inductionHypothesisDemandedAt(m, text, main, tArena));
+    ASSERT_FALSE(gl::CaseProcessor::inductionHypothesisDemandedAt(m, literalSpan("(preorder94[1,2,9,6])"),
+        main, tArena));
+}
+
+// A rule demands a disjunct for a goal of the block when a record of the
+// exact demand key has a source rule whose head, without its u_ prefixes,
+// is a goal at the demand scope or an ancestor. A text never interned, a key
+// without records and a rule whose head is no goal on the chain are no such
+// demand (D-751).
+TEST(prover, goal_rule_demanded_at_reads_the_source_head) {
+    gl::Memory m;
+    ASSERT_EQ(m.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    const gl::StrSpan text = literalSpan("(preorder94[1,2,9,5])");
+    const gl::StrSpan main = literalSpan("main");
+    ASSERT_FALSE(gl::CaseProcessor::goalRuleDemandedAt(m, text, main, tArena));
+    const gl::NameId child = m.nameMap.encodePush(gl::NameMap::MAIN_ID, "goal94_case");
+    const std::string childText = m.nameMap.decode(child);
+    const int64_t key = gl::mintTemplateKey(m.templateInterner, m.nameMap, "(preorder94[1,2,9,5])", childText);
+    const gl::StrSpan childName(childText.data(), static_cast<int32_t>(childText.size()));
+    ASSERT_FALSE(gl::CaseProcessor::goalRuleDemandedAt(m, text, childName, tArena));
+    const int lv[] = { 0 };
+    gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, key,
+        m.ruleInterner.encode("(>[](preorder94[u_1,u_2,u_9,u_5])(goal94[u_9,u_5]))"), lv, 1,
+        m.ruleInterner, tArena);
+    // The head (goal94[9,5]) is no goal yet.
+    ASSERT_FALSE(gl::CaseProcessor::goalRuleDemandedAt(m, text, childName, tArena));
+    const gl::NameId goal = m.nameMap.encode("(goal94[9,5])");
+    // A goal at a scope off the chain does not count.
+    const gl::NameId sibling = m.nameMap.encodePush(gl::NameMap::MAIN_ID, "goal94_other");
+    m.intToBeProved.assignSet(gl::packStatementKey(goal, sibling), nullptr, 0);
+    ASSERT_FALSE(gl::CaseProcessor::goalRuleDemandedAt(m, text, childName, tArena));
+    // A goal at main, an ancestor of the demand scope, does.
+    m.intToBeProved.assignSet(gl::packStatementKey(goal, gl::NameMap::MAIN_ID), nullptr, 0);
+    ASSERT_TRUE(gl::CaseProcessor::goalRuleDemandedAt(m, text, childName, tArena));
+    ASSERT_FALSE(gl::CaseProcessor::goalRuleDemandedAt(m, literalSpan("(preorder94[1,2,9,6])"),
+        childName, tArena));
+}
+
 // A demand of the induction hypothesis opens its OR at deposit like any
-// demand, its disjunct first; the fresh cohort is recorded for the release
-// below an unsettled induction scope (D-575).
+// demand, its disjunct first, a free disjunction included; the fresh cohort
+// is recorded for the release below an unsettled induction scope (D-575,
+// D-727).
 TEST(prover, ordis2_route_c_marks_a_hypothesis_demanded_cohort) {
+    const FreeOrRegistryGuard guard;
+    ASSERT_TRUE(registerFreeOr93());
     gl::GlobalMemoryManager g;
     g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
     gl::LbArena lb(&g);
@@ -3367,4 +3454,109 @@ TEST(prover, ordis2_route_c_marks_a_hypothesis_demanded_cohort) {
     const int32_t* starter = memory.orStarterPick.find(cohortId);
     ASSERT_TRUE(starter != nullptr);
     ASSERT_TRUE(memory.lbStateInterner.decode(*starter) == std::string("((preorder93[1,2,4,5]))"));
+}
+
+// Another rule's demand for a disjunct of a free disjunction opens no case
+// split: the OR parks under its disjuncts' ground texts
+// (D-727).
+TEST(prover, ordis2_route_c_parks_a_free_disjunction_without_a_hypothesis_demand) {
+    const FreeOrRegistryGuard guard;
+    ASSERT_TRUE(registerFreeOr93());
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
+    gl::LbArena lb(&g);
+    gl::WorkInstruction wi(&lb);
+    buildOrInstruction(wi, "(or93[u_4,u_5])",
+                       { "(preorder93[u_1,u_2,u_4,u_5])", "(=[u_4,u_5])" });
+
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["preorder93"] =
+        gl::LogicalEntity("existence",
+            { "(in[w1,u_1])", "(in3[u_4,w1,u_5,u_2])" },
+            "(preorder93[u_1,u_2,u_4,u_5])", 4);
+    analyzer.supportingRuleCompiler.compileDisintegrationPackages();
+    gl::Memory memory;
+    ASSERT_EQ(memory.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+    memory.intToBeProved.assignSet(gl::packStatementKey(
+        memory.nameMap.encode("(freeze_goal[1])"), gl::NameMap::MAIN_ID), nullptr, 0);
+    gl::CollectedArena collected(&lb);
+    gl::NewVarStore newVarMap(&lb);
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    int seedLv[1] = { 0 };
+
+    const int64_t demandPk = gl::mintTemplateKey(memory.templateInterner, memory.nameMap,
+        "(preorder93[1,2,4,5])", "main");
+    gl::insertAdmissionOrdis2IdsBlob(memory.overallHashMemory.admissionMapOrdis2, demandPk,
+        memory.ruleInterner.encode("(>[]dummy(d[1]))"), seedLv, 1, memory.ruleInterner, tArena);
+
+    gl::tests::DisintegrationProcessorFixture::disintegrateExprCore2(analyzer.disintegrationProcessor,
+        literalSpan("(or93[u_4,u_5])"), wi, memory, 0, collected, newVarMap, gl::StrSpan("main", 4),
+        /*trackHistoryLocal=*/true, /*allowOrDisintegration=*/false, seedLv, 1, /*allowOrProbe=*/true);
+
+    const int32_t cohortId = gl::mintOrCohortId(memory.lbStateInterner,
+        memory.lbStateInterner.encode(gl::StrSpan("main", 4)),
+        memory.lbStateInterner.encode(literalSpan("(or93[4,5])")));
+    ASSERT_TRUE(memory.orDisjunctCount.lookup(cohortId) == 0);
+    ASSERT_TRUE(memory.pendingOrReleases.lookup(cohortId) == 0);
+    // Parked under the demanded disjunct's ground text, the demand's own key.
+    const int32_t parked = memory.overallHashMemory.rejectedMapOrdis2.lookup(demandPk);
+    ASSERT_TRUE(parked != 0);
+    ASSERT_EQ(memory.overallHashMemory.rejectedMapOrdis2.runLen(parked), 1);
+    // The demand stays for other sources.
+    ASSERT_TRUE(memory.overallHashMemory.admissionMapOrdis2.lookup(demandPk) != 0);
+}
+
+// The wake of a parked free disjunction needs the induction hypothesis's
+// demand. For another rule's demand the free OR stays filed and is not
+// re-deposited, while a derived OR filed under the same key wakes; the
+// hypothesis's demand wakes the free OR (D-727).
+TEST(prover, revisit_rejected_ordis2_keeps_a_free_disjunction_parked) {
+    gl::tests::ProverFixture analyzer("Peano");
+    const FreeOrRegistryGuard guard;
+    ASSERT_TRUE(registerFreeOr93());
+    gl::Memory m;
+    ASSERT_EQ(m.nameMap.encode("main"), gl::NameMap::MAIN_ID);
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    const gl::StrSpan leaf = literalSpan("(preorder93[1,2,4,5])");
+    const gl::StrSpan main = literalSpan("main");
+    auto& parks = m.overallHashMemory.rejectedMapOrdis2;
+    const int lv[] = { 0 };
+    const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, "(preorder93[1,2,4,5])", "main");
+    gl::insertRejectedOrdisIdsBlob(parks, pk, m.valueInterner.encode("(or93[4,5])"), lv, 1,
+        m.valueInterner, tArena);
+    gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, pk,
+        m.ruleInterner.encode("(>[]dummy(d[1]))"), lv, 1, m.ruleInterner, tArena);
+    const auto mailCount = [&]() {
+        return gl::decodeInternalMailStatements(m.sameIterationInternalMail, m.nameMap).size();
+    };
+    // Parked ORs are known local statements, the state a real park leaves.
+    for (const char* parked : { "(or93[4,5])", "(or94[4,5])" })
+        gl::upsertStatementKey(m.intKnownStatements,
+            gl::packStatementKey(m.nameMap.encode(parked), gl::NameMap::MAIN_ID), /*local=*/true);
+
+    // Only the free OR under the key: the key is left as filed.
+    analyzer.rejectedSourceReplay.revisitRejectedOrdis2(leaf, m, main);
+    ASSERT_TRUE(parks.lookup(pk) != 0);
+    ASSERT_EQ(parks.runLen(parks.lookup(pk)), 1);
+    ASSERT_EQ(mailCount(), static_cast<std::size_t>(0));
+
+    // A derived OR under the same key wakes; the free OR stays filed.
+    gl::insertRejectedOrdisIdsBlob(parks, pk, m.valueInterner.encode("(or94[4,5])"), lv, 1,
+        m.valueInterner, tArena);
+    analyzer.rejectedSourceReplay.revisitRejectedOrdis2(leaf, m, main);
+    ASSERT_TRUE(parks.lookup(pk) != 0);
+    ASSERT_EQ(parks.runLen(parks.lookup(pk)), 1);
+    {
+        const auto rows = gl::decodeInternalMailStatements(m.sameIterationInternalMail, m.nameMap);
+        ASSERT_EQ(rows.size(), static_cast<std::size_t>(1));
+        ASSERT_TRUE(rows[0].first.original == "(or94[4,5])");
+    }
+
+    // The hypothesis's demand wakes the free OR.
+    m.recursionAuxyImplId = m.ruleInterner.encode("(>[]hypothesis(h[1]))");
+    gl::insertAdmissionOrdis2IdsBlob(m.overallHashMemory.admissionMapOrdis2, pk, m.recursionAuxyImplId,
+        nullptr, 0, m.ruleInterner, tArena);
+    analyzer.rejectedSourceReplay.revisitRejectedOrdis2(leaf, m, main);
+    ASSERT_TRUE(parks.lookup(pk) == 0);
+    ASSERT_EQ(mailCount(), static_cast<std::size_t>(2));
 }

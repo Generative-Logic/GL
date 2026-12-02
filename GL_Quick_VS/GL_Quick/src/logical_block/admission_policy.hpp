@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../compiler/compiled_definition_registry.hpp"
 #include "../parameters.hpp"
@@ -250,42 +233,6 @@ inline bool inductionInputsAllowed(StrSpan original, const int32_t* variables, i
                 if (!variable) return false;
             }
             return true;
-        }
-
-/// @brief Whether a witness is the output of an operator element
-        ///        (D-522).
-        ///
-        /// @details
-        /// True iff @p element is a positive operator application (its core is
-        /// an operator: a configured definition with input and output
-        /// arguments) and @p var stands in one of the operator's output slots
-        /// (`output_args`): `(in2[i,v,f])` makes `v` the value of `f` at `i`,
-        /// `(in3[a,x,b,*])` makes `b` the product. A negated element, a
-        /// relation, a compound element or an input slot is not an output. The
-        /// witness-history check exempts an operator output: a function value
-        /// is fixed by its inputs, so its history says nothing about circular
-        /// construction.
-        ///
-        /// @param element One element of the witness's existence, in its
-        ///                spelling.
-        /// @param var     The witness's spelling in @p element.
-        /// @return True iff @p var is an output of @p element's operator.
-        /// @invariant Allocates and mints nothing.
-        /// @see isAllowedAsOperatorInput, AdmissionMemory::witnessHistoryRefuses.
-inline bool isOperatorOutput(StrSpan element, StrSpan var) const {
-            if (element.len == 0 || element.ptr[0] != '(') return false;
-            const StrSpan coreSpan = extractExpressionSpan(element);
-            if (definitions.operatorNames().find(std::string_view(coreSpan.ptr,
-                    static_cast<std::size_t>(coreSpan.len))) == definitions.operatorNames().end()) return false;
-            const ce::CoreExpressionConfig* cfg = definitions.coreConfig(coreSpan);
-            assert(cfg != nullptr && "isOperatorOutput: an operator has a configuration");
-            StrSpan args[ExecutionParameters::MAX_ARITY];
-            const int32_t argsN = getArgsSpans(element, args, ExecutionParameters::MAX_ARITY);
-            for (const int out : cfg->outputIndices) {
-                assert(out >= 0 && out < argsN && "isOperatorOutput: output slot outside the arguments");
-                if (equalSpans(args[out], var)) return true;
-            }
-            return false;
         }
 
 /// @brief The largest iteration index `<i>` across the `it_<i>_lev_<l>_`
@@ -965,6 +912,58 @@ bool slotArgumentsBoundByOthers(const StrSpan* key, int32_t keyN,
 bool goalNearMissSlotQualifies(const StrSpan* key, int32_t keyN,
             int32_t index) const;
 
+/// @brief May premise slot @p index of a goal's flat integration rule be
+        ///        shot as a marked goal (D-892)?
+        ///
+        /// @details
+        /// A shot premise names one value the goal's integration still has to
+        /// build and nothing else that is open: a positive compound operator
+        /// premise (a configured operator whose compiled entity is not atomic;
+        /// never the anchor) whose one output slot holds a rule variable that
+        /// the configuration lists as uniquely definable, and whose every
+        /// other argument is a `u_` name, fixed by the goal. The flat rule's
+        /// premises that name no shot premise's output form the key of the
+        /// shot's marker variant; that minimum is the pass's business, not
+        /// this predicate's. In row 1.6's flat rule the three `placeVal` at k
+        /// qualify; the `in2` premises (atomic) and `adderEq` (a relation, no
+        /// output) do not.
+        ///
+        /// @param key   The flat rule's premise run (anchor included).
+        /// @param keyN  The premise count.
+        /// @param index The candidate slot.
+        /// @return `true` iff the slot is a shot premise.
+        /// @invariant Read-only; mints nothing.
+        /// @see AdmissionMarkerBuilder::makeNormalizedKeysForAdmission — the
+        ///      goal-shot pass; goalNearMissSlotQualifies — the one-missing
+        ///      sibling.
+bool goalShotSlotQualifies(const StrSpan* key, int32_t keyN,
+            int32_t index) const;
+
+/// @brief Is @p expression a compound operator with `marker` at its
+        ///        output and nowhere else?
+        ///
+        /// @details
+        /// A positive compound operator expression (a configured operator
+        /// whose compiled entity is not atomic; never the anchor) holding
+        /// exactly one `marker` argument, at its one output slot; the other
+        /// arguments may be anything. Two readers:
+        /// - the deferred integration drain: a fired goal shot has this form,
+        ///   and the drain runs the goal-driven rule search for such a record
+        ///   whose firing rule is a goal's integration rule
+        ///   (D-892);
+        /// - the route-3 commit: an integration instruction whose marked goal
+        ///   has this form is a compound operator's integration, whose inner
+        ///   witnesses share the root's integration depth
+        ///   (D-886).
+        ///
+        /// @param expression The marked expression (`u_` prefixes allowed).
+        /// @return `true` iff it has the form.
+        /// @invariant Read-only; mints nothing.
+        /// @see goalShotSlotQualifies — the shot slot it comes from;
+        ///      AdmissionMemory::drainDeferredIntegrationPreps,
+        ///      AdmissionMemory::isAdmittedIntegration — the callers.
+bool marksCompoundOutput(StrSpan expression) const;
+
 /// @brief May input slot @p inputPos of premise @p index mint an
         ///        UNTAGGED input-slot demand key — the witness-release
         ///        analysis (D-288)?
@@ -1043,7 +1042,8 @@ bool inputSlotDemandSlotQualifies(const StrSpan* key,
         /// premise (anchor slots do not count) — the fan-out gate that keeps
         /// the successor-witness shapes out. The head is unconstrained
         /// (negated heads allowed). Output slots are not this route's
-        /// business: the regular pass already marks them.
+        /// business: the regular pass marks them for the rules its gate
+        /// qualifies.
         ///
         /// @param key      The rule's premise run (anchor included).
         /// @param keyN     The premise count.
@@ -1062,6 +1062,83 @@ bool inputSlotDemandSlotQualifies(const StrSpan* key,
 bool theoremRelationDemandSlotQualifies(const StrSpan* key,
             int32_t keyN, int32_t index, int32_t inputPos,
             bool integrationJustified) const;
+
+/// @brief Does a theorem, installed as a received rule, file an input-slot
+        ///        admission demand — is it a demand source the compressor
+        ///        keeps (D-689)?
+        ///
+        /// @details
+        /// Disintegrates @p theorem into its premise run (the anchor premise
+        /// included, as the theorem store installs it) and its head, then asks
+        /// for every (premise, input slot) pair the two predicates that decide
+        /// an untagged input-slot demand variant at install time: the fourth
+        /// pass's `inputSlotDemandSlotQualifies` (D-288) and the fifth pass's
+        /// `theoremRelationDemandSlotQualifies` (D-370), the latter for a
+        /// non-integration install. A pair that qualifies either predicate makes
+        /// the theorem a demand source: when its subkey matches live facts it
+        /// files the instantiated marker key that admits a parked witness. Such
+        /// a theorem does more than derive its head, so removing it as
+        /// redundant can leave a witness parked in a later batch (the FTA2
+        /// stall of row 37: `a + b = c, b < c ⇒ a ≠ 0` filed the demand for the
+        /// witness of `0 ≤ 10`). The domain filters (anchor, negated premise,
+        /// premise without a configuration) are the passes' own.
+        ///
+        /// @param theorem The theorem text, premises nested as `(>[…](P)…)`;
+        ///                spans alias it for the call only.
+        /// @return `true` iff some (premise, input slot) pair qualifies one of
+        ///         the two demand predicates.
+        /// @invariant Read-only; mints and allocates nothing. Asserts a theorem
+        ///            with at least one premise, a head, and no more premises
+        ///            than an installed key holds.
+        /// @see inputSlotDemandSlotQualifies, theoremRelationDemandSlotQualifies,
+        ///      AdmissionMarkerBuilder::makeNormalizedKeysForAdmission — the
+        ///      install-time passes; theoremInputSlotDemandSlots — the
+        ///      enumeration it reads.
+bool theoremFilesInputSlotDemand(StrSpan theorem) const;
+
+/// One (premise, input slot) pair through which a received theorem files an
+/// input-slot admission demand: `index` names the marked premise in the
+/// theorem's key run, `inputPos` the position within that premise operator's
+/// configured `inputIndices`.
+struct InputSlotDemandSlot {
+    int32_t index = 0;
+    int32_t inputPos = 0;
+};
+
+/// @brief Enumerate every (premise, input slot) pair through which a theorem,
+        ///        installed as a received rule, files an input-slot admission
+        ///        demand.
+        ///
+        /// @details
+        /// Disintegrates @p theorem into its premise run (the anchor premise
+        /// included, as the theorem store installs it) and its head, and asks
+        /// for every (premise, input slot) pair the two install-time predicates
+        /// of the untagged input-slot demand variant: the fourth pass's
+        /// `inputSlotDemandSlotQualifies` (D-288) and the fifth pass's
+        /// `theoremRelationDemandSlotQualifies` (D-370) for a non-integration
+        /// install. A pair that qualifies either is written once, in key order
+        /// and then input order, exactly the pairs for which
+        /// `makeNormalizedKeysForAdmission` installs a marker variant. The
+        /// demand of a pair is its marked premise with `marker` at the input
+        /// slot, filed whenever the other premises (anchor included) match live
+        /// facts; the theorem's head is no part of it.
+        ///
+        /// @param theorem The theorem text, premises nested as `(>[…](P)…)`;
+        ///                the written spans alias it.
+        /// @param key     Receives the premise run; capacity
+        ///                `ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS`.
+        /// @param keyN    Receives the premise count.
+        /// @param head    Receives the head.
+        /// @param slots   Receives the qualifying pairs.
+        /// @param slotCap Capacity of @p slots; asserted never exceeded.
+        /// @return The number of pairs written.
+        /// @invariant Read-only; mints and allocates nothing. Asserts a theorem
+        ///            with at least one premise, a head, and no more premises
+        ///            than an installed key holds.
+        /// @see theoremFilesInputSlotDemand — the yes/no question;
+        ///      gl::theoremDemands — the compressor's reader.
+int32_t theoremInputSlotDemandSlots(StrSpan theorem, StrSpan* key, int32_t& keyN,
+        StrSpan& head, InputSlotDemandSlot* slots, int32_t slotCap) const;
 
 /// @brief Predicate: is @p elem a positive relation premise for the
         ///        operator-relation admission route?
@@ -1153,6 +1230,36 @@ bool operatorRelationSlotQualifies(const StrSpan* key, int32_t keyN,
         ///      makeNormalizedKeysForAdmission — the regular pass.
 bool compoundOperatorSlotQualifies(const StrSpan* key, int32_t keyN,
             int32_t index, StrSpan value) const;
+
+/// @brief Whether a derivative key types a value that nothing else in its
+        ///        request names: gate C of the regular pass
+        ///        (D-747).
+        ///
+        /// @details
+        /// A build request (an admission marker variant the regular pass of
+        /// `AdmissionMarkerBuilder::makeNormalizedKeysForAdmission` installs)
+        /// is matched element by element against the facts of a scope. A
+        /// positive typing `(in[v,s])` of the derivative key whose value v
+        /// occurs in no other element of the key and not in the marked premise
+        /// constrains v by its type alone: every typed value of the scope
+        /// matches it, so the request is filed once per typed value while the
+        /// value it asks for never depends on v. Rung 1.8's flattened goal
+        /// rules filed 266,712 admission entries this way by burst 5 (run
+        /// `t18_dump_01`, two such typings in most keys). A value written
+        /// `u_...` is not checked; the anchor is an element like any other, so
+        /// a value it names is named.
+        ///
+        /// @param subkey        The derivative key: the rule's premises without
+        ///                      the marked premise and without every premise
+        ///                      holding its output, the anchor kept.
+        /// @param subCount      Number of elements of @p subkey.
+        /// @param markedPremise The premise the request marks, unmarked.
+        /// @return `true` iff some element of @p subkey is such a typing.
+        /// @invariant Pure; allocates and mints nothing.
+        /// @see AdmissionMarkerBuilder::makeNormalizedKeysForAdmission — the
+        ///      regular pass, its only caller.
+static bool holdsDanglingTyping(const StrSpan* subkey, int32_t subCount,
+            StrSpan markedPremise);
 
 private:
 const CompiledDefinitionRegistry& definitions;

@@ -40,13 +40,13 @@ Originality or Rights: Each Contribution is an original work created by You, or 
 No Confidential Info: Your Contribution does not include confidential or proprietary information of any third party.
 
 
-Compliance: Your Contribution is not subject to any third-party license or restriction that would conflict with this Agreement (e.g., GPLv2-only code if the Project is AGPL-3.0-or-later, export restrictions, etc.).
+Compliance: Your Contribution is not subject to any third-party license or restriction that would conflict with this Agreement (e.g., code under a copyleft license such as the GPL or the AGPL, which Licensor could not release under the Project's licenses; export restrictions, etc.).
 
 
 Authority: If You are Submitting on behalf of an entity, You have the authority to bind that entity to this Agreement, and the term "You" will refer to that entity.
 
 6. Outbound License and Dual Licensing
-You acknowledge that Licensor may release the Project (including Your Contributions) under one or more licenses, including open-source (e.g., AGPL-3.0-or-later) and commercial licenses. Licensor has sole discretion to decide which license(s) to apply, provided that the outbound open-source license is at least as permissive as the one in effect for the Project at the time of Your Contribution.
+You acknowledge that Licensor may release the Project (including Your Contributions) under one or more licenses of its choice, including source-available licenses (e.g., the Business Source License 1.1), open-source licenses (e.g., AGPL-3.0-or-later) and commercial licenses, and that Licensor may change the licenses of later versions of the Project. Licensor has sole discretion to decide which license(s) to apply.
 
 
 7. No Warranty; No Support Obligation

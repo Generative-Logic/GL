@@ -1,0 +1,6 @@
+!(=[i1,n])	main	contradiction	!(preorder[N,+,i1,m])	main	(preorder[N,+,i1,m])	main	(=[i1,n])	main
+!(preorder[N,+,i1,m])	main	equality1	!(preorder[N,+,n,m])	main	(=[n,i1])	main
+(=[n,i1])	main	symmetry of equality	(=[i1,n])	main
+(=[i1,n])	main	task formulation
+(preorder[N,+,i1,m])	main	task formulation
+!(preorder[N,+,n,m])	main	task formulation

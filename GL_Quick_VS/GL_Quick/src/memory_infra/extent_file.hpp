@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -66,11 +49,11 @@ namespace gl {
     ///
     /// **Failure policy (Rule 19).** Every I/O failure, short transfer, or
     /// growth failure asserts loudly naming the actionable knob — a failed
-    /// state is a bug we want to see NOW, never a silent fallback. The summed
-    /// logical size of every open `PositionedFile` of the process (the
-    /// `.deload` extent file and the request-frontier spill) is held to
-    /// `kMaxDeloadBytes`: a sizing that would pass it asserts before the disk
-    /// is touched.
+    /// state is a bug we want to see NOW, never a silent fallback. Every
+    /// sizing is counted by the process's `DeloadDiskBudget` before the disk
+    /// is touched, so a size that would pass the run's SSD deload limit stops
+    /// the run as "SSD exhausted"; `close` truncates the file to zero bytes so
+    /// a closed file holds no disk space the budget does not count.
     ///
     /// @invariant Between `open` and `close` the file's logical size equals
     ///            `fileSize()`; every offset a caller reads was previously
@@ -84,56 +67,6 @@ namespace gl {
         ///        with room to spare; slabs are far smaller, so the loop is a
         ///        single pass in practice.
         static constexpr int64_t kMaxIoChunkBytes = 1LL << 30;
-
-        /// @brief Ceiling on the summed logical size of every open
-        ///        `PositionedFile` of the process: 50 GiB.
-        ///
-        /// @details
-        /// The `.deload` extent file and the two request-frontier spill files
-        /// are the process's positioned files; together they may hold at most
-        /// this many bytes. A run whose deload would pass it is a runaway to
-        /// surface, not a disk to fill.
-        static constexpr int64_t kMaxDeloadBytes = 50LL << 30;
-
-        /// @brief Whether a summed deload size stays within the ceiling.
-        ///
-        /// @details
-        /// The test every sizing of a positioned file asserts on the process
-        /// total it would produce. Pure; no file is touched.
-        ///
-        /// @param bytes A summed logical size in bytes; >= 0.
-        /// @return True iff @p bytes is at most `kMaxDeloadBytes`.
-        /// @see openDeloadBytes, accountDeloadResize.
-        static bool deloadWithinCeiling(int64_t bytes);
-
-        /// @brief The summed logical size of every open `PositionedFile` of
-        ///        the process.
-        ///
-        /// @details
-        /// Raised by `preallocate` and `grow` before the resize, lowered by a
-        /// shrinking `preallocate` and by `close`. A closed file's bytes stay
-        /// on disk until the next open truncates them or the batch purges
-        /// `.deload`, so the open total bounds the deload's peak.
-        ///
-        /// @return Bytes; >= 0.
-        /// @see kMaxDeloadBytes, accountDeloadResize.
-        static int64_t openDeloadBytes();
-
-        /// @brief Move the process's open deload total by one file's resize.
-        ///
-        /// @details
-        /// Adds `newSize - oldSize` to the total `openDeloadBytes` reports. A
-        /// growth asserts that the new total stays within `kMaxDeloadBytes`
-        /// (Rule 19: a runaway's deload stops the run here, before the disk
-        /// fills); a shrink never asserts. `preallocate` and `grow` call it
-        /// before the resize, `close` with a new size of zero.
-        ///
-        /// @param oldSize The file's logical size before; >= 0.
-        /// @param newSize The file's logical size after; >= 0.
-        /// @return The process total after the move.
-        /// @invariant The total never drops below zero.
-        /// @see openDeloadBytes, deloadWithinCeiling.
-        static int64_t accountDeloadResize(int64_t oldSize, int64_t newSize);
 
         /// @brief Construct a closed file. `open` must run before any I/O.
         PositionedFile() = default;
@@ -157,15 +90,19 @@ namespace gl {
         /// @param path The data-file path (its parent directory must exist).
         void open(const std::filesystem::path& path);
 
-        /// @brief Close the primary handle and every per-thread handle.
+        /// @brief Truncate the file to zero bytes, then close the primary
+        ///        handle and every per-thread handle.
         ///
         /// @details
-        /// Closes all handles opened by any thread (OS handles are
-        /// process-wide, so one thread may close another's) and bumps the open
-        /// generation so stale thread-local cache entries are ignored. A no-op
-        /// on an already-closed file. The batch owner calls this AFTER chapter
-        /// export, because post-prove raw reloads of still-live LBs read the
-        /// extent file.
+        /// The contents are transient (raw eviction images of one batch,
+        /// request-frontier rows of one pass), so the truncation loses nothing
+        /// a later reader needs and keeps the disk space equal to what the
+        /// `DeloadDiskBudget` counts. Closes all handles opened by any thread
+        /// (OS handles are process-wide, so one thread may close another's)
+        /// and bumps the open generation so stale thread-local cache entries
+        /// are ignored. A no-op on an already-closed file. The batch owner
+        /// calls this AFTER chapter export, because post-prove raw reloads of
+        /// still-live LBs read the extent file.
         void close();
 
         /// @brief Whether the file is currently open.
@@ -205,7 +142,8 @@ namespace gl {
         /// `<= kMaxIoChunkBytes` chunks for the DWORD-count native API; each
         /// chunk asserts a FULL transfer — a short write is a surprise to
         /// surface, not to paper over (Rule 19). Asserts `offset >= 0`,
-        /// `len >= 0`, and the file open.
+        /// `len >= 0`, and the file open. A write of logic-block state marks
+        /// `DeloadDiskBudget::dataWritten` (the GUI's "SSD deload started").
         ///
         /// @param offset Byte offset in the file; >= 0.
         /// @param buf    Source bytes; at least `len` readable.

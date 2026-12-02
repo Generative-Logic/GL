@@ -1,0 +1,55 @@
+(placeVal[N,s,+,*,i0,i0,g,f,c])	main	implication	(>[h](sequence[N,+,i0,i0,h])(>[](implication7981[h,f,g,*])(>[M](interval[N,+,i0,i0,M])(>[f₁](fXY[f₁,M,N])(>[](implication58[i0,h,f₁])(>[](in2[i0,c,f₁])(>[](implication59[M,s,f₁,h,+])(placeVal[N,s,+,*,i0,i0,g,f,c]))))))))	main	(fXY[g₁,X,N])	main	(implication58[i0,h₁,g₁])	main	(implication59[X,s,g₁,h₁,+])	main	(implication7981[h₁,f,g,*])	main	(in2[i0,c,g₁])	main	(interval[N,+,i0,i0,X])	main	(sequence[N,+,i0,i0,h₁])	main
+(implication7981[h₁,f,g,*])	main	validity name	(existence37[x,f,g,d,*])	main_boundary_(implication7981[h₁,f,g,*])
+(>[h](sequence[N,+,i0,i0,h])(>[](implication7981[h,f,g,*])(>[M](interval[N,+,i0,i0,M])(>[f₁](fXY[f₁,M,N])(>[](implication58[i0,h,f₁])(>[](in2[i0,c,f₁])(>[](implication59[M,s,f₁,h,+])(placeVal[N,s,+,*,i0,i0,g,f,c]))))))))	main	expansion	(implication7987[N,+,i0,i0,f,g,*,c,s])	main
+(implication7987[N,+,i0,i0,f,g,*,c,s])	main	reformulation for integration flattened	(placeVal[N,s,+,*,i0,i0,g,f,c])_integration_goal	main
+(implication59[X,s,g₁,h₁,+])	main	equality1	(implication59[Y,s,g₁,h₁,+])	main	(=[Y,X])	main
+(fXY[g₁,X,N])	main	equality1	(fXY[g₁,Y,N])	main	(=[Y,X])	main
+(=[Y,X])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[L̃](interval[N,+,i0,m̃,L̃])(=[M̃,L̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,i0,X])	main	(interval[N,+,i0,i0,Y])	main
+(sequence[N,+,i0,i0,h₁])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b̃](in[b̃,N])(>[f̃](EnumerationRelationSet1[i0,b̃,f̃])(sequence[N,+,i0,i0,f̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(EnumerationRelationSet1[i0,c,h₁])	main	(in[c,N])	main
+(existence37[x,f,g,d,*])	main_boundary_(implication7981[h₁,f,g,*])	equality1	(existence37[i0,f,g,c,*])	main_boundary_(implication7981[h₁,f,g,*])	(=[i0,x])	main_boundary_(implication7981[h₁,f,g,*])	(=[c,d])	main_boundary_(implication7981[h₁,f,g,*])
+(=[c,d])	main_boundary_(implication7981[h₁,f,g,*])	symmetry of equality	(=[d,c])	main_boundary_(implication7981[h₁,f,g,*])
+(=[i0,x])	main_boundary_(implication7981[h₁,f,g,*])	symmetry of equality	(=[x,i0])	main_boundary_(implication7981[h₁,f,g,*])
+(existence37[i0,f,g,c,*])	main_boundary_(implication7981[h₁,f,g,*])	implication	(>[t](in2[i0,t,f])(>[u](in2[i0,u,g])(>[](in3[t,u,c,*])(existence37[i0,f,g,c,*]))))	main_boundary_(implication7981[h₁,f,g,*])	(in2[i0,z,g])	main	(in2[i0,y,f])	main	(in3[y,z,c,*])	main
+(>[t](in2[i0,t,f])(>[u](in2[i0,u,g])(>[](in3[t,u,c,*])(existence37[i0,f,g,c,*]))))	main_boundary_(implication7981[h₁,f,g,*])	expansion	(implication7980[i0,f,g,c,*])	main_boundary_(implication7981[h₁,f,g,*])
+(implication7980[i0,f,g,c,*])	main_boundary_(implication7981[h₁,f,g,*])	equality1	(implication7980[x,f,g,d,*])	main_boundary_(implication7981[h₁,f,g,*])	(=[x,i0])	main_boundary_(implication7981[h₁,f,g,*])	(=[d,c])	main_boundary_(implication7981[h₁,f,g,*])
+(implication7980[x,f,g,d,*])	main_boundary_(implication7981[h₁,f,g,*])	reformulation for integration flattened	(existence37[x,f,g,d,*])_integration_goal	main_boundary_(implication7981[h₁,f,g,*])
+(=[x,i0])	main_boundary_(implication7981[h₁,f,g,*])	implication	(>[x̃,ỹ](in2[x̃,ỹ,h₁])(=[x̃,i0]))	main	(in2[x,d,h₁])	main_boundary_(implication7981[h₁,f,g,*])
+(=[d,c])	main_boundary_(implication7981[h₁,f,g,*])	implication	(>[x̃,ỹ](in2[x̃,ỹ,h₁])(=[ỹ,c]))	main	(in2[x,d,h₁])	main_boundary_(implication7981[h₁,f,g,*])
+(in2[x,d,h₁])	main_boundary_(implication7981[h₁,f,g,*])	premise element	(>[x,d](in2[x,d,h₁])(existence37[x,f,g,d,*]))_integration_goal	main
+(implication58[i0,h₁,g₁])	main	disintegration	(&(&(implication58[i0,h₁,g₁])(in2[i0,c,g₁]))(implication59[Y,s,g₁,h₁,+]))	main
+(in2[i0,c,g₁])	main	disintegration	(&(&(implication58[i0,h₁,g₁])(in2[i0,c,g₁]))(implication59[Y,s,g₁,h₁,+]))	main
+(implication59[Y,s,g₁,h₁,+])	main	disintegration	(&(&(implication58[i0,h₁,g₁])(in2[i0,c,g₁]))(implication59[Y,s,g₁,h₁,+]))	main
+(&(&(implication58[i0,h₁,g₁])(in2[i0,c,g₁]))(implication59[Y,s,g₁,h₁,+]))	main	expansion	(and0[i0,h₁,g₁,i0,c,Y,s,+])	main
+(and0[i0,h₁,g₁,i0,c,Y,s,+])	main	disintegration	!(>[g₁](fXY[g₁,Y,N])!(and0[i0,h₁,g₁,i0,c,Y,s,+]))	main
+(fXY[g₁,Y,N])	main	disintegration	!(>[g₁](fXY[g₁,Y,N])!(and0[i0,h₁,g₁,i0,c,Y,s,+]))	main
+!(>[g₁](fXY[g₁,Y,N])!(and0[i0,h₁,g₁,i0,c,Y,s,+]))	main	expansion	(existence2[Y,N,i0,h₁,i0,c,s,+])	main
+(existence2[Y,N,i0,h₁,i0,c,s,+])	main	disintegration	!(>[Y](interval[N,+,i0,i0,Y])!(existence2[Y,N,i0,h₁,i0,c,s,+]))	main
+(interval[N,+,i0,i0,Y])	main	disintegration	!(>[Y](interval[N,+,i0,i0,Y])!(existence2[Y,N,i0,h₁,i0,c,s,+]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,h₁])(=[x̃,i0]))	main	expansion	(implication6884[h₁,i0])	main
+(implication6884[h₁,i0])	main	disintegration	(&(&(implication6884[h₁,i0])(implication6885[h₁,c]))(implication6886[i0,c,h₁]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,h₁])(=[ỹ,c]))	main	expansion	(implication6885[h₁,c])	main
+(implication6885[h₁,c])	main	disintegration	(&(&(implication6884[h₁,i0])(implication6885[h₁,c]))(implication6886[i0,c,h₁]))	main
+(&(&(implication6884[h₁,i0])(implication6885[h₁,c]))(implication6886[i0,c,h₁]))	main	expansion	(EnumerationRelationSet1[i0,c,h₁])	main
+!(>[Y](interval[N,+,i0,i0,Y])!(existence2[Y,N,i0,h₁,i0,c,s,+]))	main	expansion	(fold[N,s,+,+,h₁,i0,i0,c])	main
+(fold[N,s,+,+,h₁,i0,i0,c])	main	disintegration	!(>[h₁](EnumerationRelationSet1[i0,c,h₁])!(fold[N,s,+,+,h₁,i0,i0,c]))	main
+(EnumerationRelationSet1[i0,c,h₁])	main	disintegration	!(>[h₁](EnumerationRelationSet1[i0,c,h₁])!(fold[N,s,+,+,h₁,i0,i0,c]))	main
+!(>[h₁](EnumerationRelationSet1[i0,c,h₁])!(fold[N,s,+,+,h₁,i0,i0,c]))	main	expansion	(existence46[i0,c,N,s,+])	main
+(existence46[i0,c,N,s,+])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b̃](in[b̃,N])(existence46[i0,b̃,N,s,+])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in[c,N])	main
+(interval[N,+,i0,i0,X])	main	disintegration	!(>[X](EnumerationSet1[i0,X])!(interval[N,+,i0,i0,X]))	main
+!(>[X](EnumerationSet1[i0,X])!(interval[N,+,i0,i0,X]))	main	expansion	(existence26[i0,N,+])	main
+(existence26[i0,N,+])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(existence26[i0,N,+]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(>[x,d](in2[x,d,h₁])(existence37[x,f,g,d,*]))_integration_goal	main	expansion for integration	(implication7981[h₁,f,g,*])_integration_goal	main
+(in[c,N])	main	implication	(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(in[c̃,N]))	main	(in3[y,z,c,*])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[b](in[b,N])(existence46[i0,b,N,s,+])))	main	theorem
+(=[i0,i0_copy])	main	variable copy
+(in3[y,z,c,*])	main	task formulation
+(in2[i0,z,g])	main	task formulation
+(in2[i0,y,f])	main	task formulation
+(>[ã,b̃,c̃](in3[ã,b̃,c̃,*])(in[c̃,N]))	main	expansion	(implication13[*,N])	main
+(implication13[*,N])	main	disintegration	(&(&(&(&(implication11[*,N])(implication12[*,N]))(implication13[*,N]))(implication18[N,N,N,*]))(implication19[N,N,*]))	main
+(&(&(&(&(implication11[*,N])(implication12[*,N]))(implication13[*,N]))(implication18[N,N,N,*]))(implication19[N,N,*]))	main	expansion	(fXYZ[*,N,N,N])	main
+(fXYZ[*,N,N,N])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main	expansion	(NaturalNumbers[N,i0,s,+,*])	main
+(NaturalNumbers[N,i0,s,+,*])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

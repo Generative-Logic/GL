@@ -1,0 +1,32 @@
+(preorder[N,+,n,k])	main	implication	(>[b](in[b,N])(>[](in3[n,b,k,+])(preorder[N,+,n,k])))	main	(in3[n,c,k,+])	main	(in[c,N])	main
+(>[b](in[b,N])(>[](in3[n,b,k,+])(preorder[N,+,n,k])))	main	expansion	(implication39[N,n,k,+])	main
+(implication39[N,n,k,+])	main	reformulation for integration >[bound]	!(>[d](in[d,N])!(in3[n,d,k,+]))_integration_goal	main
+!(>[d](in[d,N])!(in3[n,d,k,+]))_integration_goal	main	expansion for integration	(preorder[N,+,n,k])_integration_goal	main
+(in3[n,c,k,+])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in3[b̃,ã,c̃,+])))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(in3[c,n,k,+])	main
+(in3[c,n,k,+])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[c̃,d̃,c̃₁](in3[c̃,d̃,c̃₁,+])(>[ã,b̃](in3[ã,b̃,c̃,+])(>[ẽ](in3[d̃,b̃,ẽ,+])(in3[ẽ,ã,c̃₁,+])))))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[m,e,k,+])	main	(in3[n,a,m,+])	main	(in3[e,a,c,+])	main
+(in[c,N])	main	disintegration	!(>[c](in[c,N])!(in3[e,a,c,+]))	main
+(in3[e,a,c,+])	main	disintegration	!(>[c](in[c,N])!(in3[e,a,c,+]))	main
+!(>[c](in[c,N])!(in3[e,a,c,+]))	main	expansion	(existence1[N,e,a,+])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[](NaturalNumbers[N,i0,s,+,*])(>[](in2[i0,i1,s])(AnchorPeano[N,i0,s,+,*,i1])))	main	(NaturalNumbers[N,i0,s,+,*])	main	(in2[i0,i1,s])	main
+(>[](NaturalNumbers[N,i0,s,+,*])(>[](in2[i0,i1,s])(AnchorPeano[N,i0,s,+,*,i1])))	main	expansion	(implication36[N,i0,s,+,*,i1])	main
+(implication36[N,i0,s,+,*,i1])	main	reformulation for integration and	(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))_integration_goal	main
+(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))_integration_goal	main	expansion for integration	(AnchorPeano[N,i0,s,+,*,i1])_integration_goal	main
+(existence1[N,e,a,+])	main	implication	(>[ã](in[ã,N])(>[b̃](in[b̃,N])(existence1[N,ã,b̃,+])))	main	(in[a,N])	main	(in[e,N])	main
+(in3[n,a,m,+])	main	disintegration	!(>[a](in[a,N])!(in3[n,a,m,+]))	main
+(in[a,N])	main	disintegration	!(>[a](in[a,N])!(in3[n,a,m,+]))	main
+!(>[a](in[a,N])!(in3[n,a,m,+]))	main	expansion	(preorder[N,+,n,m])	main
+(in3[m,e,k,+])	main	disintegration	!(>[e](in[e,N])!(in3[m,e,k,+]))	main
+(in[e,N])	main	disintegration	!(>[e](in[e,N])!(in3[m,e,k,+]))	main
+!(>[e](in[e,N])!(in3[m,e,k,+]))	main	expansion	(preorder[N,+,m,k])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(in3[b,a,c,+])))	main	theorem
+(preorder[N,+,m,k])	main	task formulation
+(preorder[N,+,n,m])	main	task formulation
+(>[ã](in[ã,N])(>[b̃](in[b̃,N])(existence1[N,ã,b̃,+])))	main	expansion	(implication18[N,N,N,+])	main
+(implication18[N,N,N,+])	main	disintegration	(&(&(&(&(implication11[+,N])(implication12[+,N]))(implication13[+,N]))(implication18[N,N,N,+]))(implication19[N,N,+]))	main
+(&(&(&(&(implication11[+,N])(implication12[+,N]))(implication13[+,N]))(implication18[N,N,N,+]))(implication19[N,N,+]))	main	expansion	(fXYZ[+,N,N,N])	main
+(fXYZ[+,N,N,N])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[i0,N])(fXY[s,N,N]))(implication9[N,i0,s]))(implication10[N,s]))(fXYZ[+,N,N,N]))(implication21[N,i0,+]))(implication22[N,i0,+]))(implication23[N,s,+]))(implication24[N,s,+]))(fXYZ[*,N,N,N]))(implication25[N,i0,*]))(implication26[i0,N,*]))(implication27[N,s,*,+]))(implication28[N,s,*,+]))	main	expansion	(NaturalNumbers[N,i0,s,+,*])	main
+(NaturalNumbers[N,i0,s,+,*])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(in2[i0,i1,s])	main	disintegration	(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main
+(&(&(&(NaturalNumbers[N,i0,s,+,*])(in2[i0,i1,s]))(in2[i1,i2,s]))(identity[N,id]))	main	expansion	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main
+(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	task formulation

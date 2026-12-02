@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Tests for the order-relation symbols of the HTML export's readable
@@ -13,14 +13,16 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 import generate_full_proof_graph as gen  # noqa: E402
 import visu_helpers  # noqa: E402
+from tests.project_notations import NOTATIONS  # noqa: E402
 
 
 def caption(expression: str, as_html: bool = False) -> str:
     """Theorem caption of a one-premise chain or an atom."""
-    return visu_helpers.ReadableForm({}, {}).theorem(expression, as_html=as_html)
+    return visu_helpers.ReadableForm({}, {}, NOTATIONS).theorem(expression, as_html=as_html)
 
 
 class OrderSymbolTests(unittest.TestCase):

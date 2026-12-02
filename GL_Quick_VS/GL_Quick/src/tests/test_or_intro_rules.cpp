@@ -1,49 +1,59 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for the OR-intro rule emission (D-237):
 ///        an implication whose premise element is a disjunction also
-///        installs one per-leaf intro implication `(>[bound](D_k)(or…))`.
+///        emits one per-leaf intro implication `(>[bound](D_k)(or…))`.
 ///
 /// @details
 /// Covers `gl::tests::ProverFixture::disintegrateExprCore2`'s implication branch:
 /// disintegrating a statement whose compiled form carries an or-shaped
 /// premise (the EnumerationSet3 description's membership-intro conjunct)
-/// must install, alongside the main rule, one single-premise intro rule per
+/// must emit, alongside the main rule, one single-premise intro rule per
 /// flattened disjunct — each preserving the or premise's argument `u_`
-/// status (u_ args free, the changeable element variable bound).
+/// status (u_ args free, the changeable element variable bound). An intro
+/// rule whose premises are all positive equalities is held, not installed
+/// (D-815); the others are installed.
 
 #include "../memory.hpp"
 #include <cstddef>
 #include <utility>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "demand_built_rule_registry_fixture.hpp"
 
 #include "../prover.hpp"
 
 namespace {
+
+    /// @brief Clears the process-wide demand-built rule registry on entry
+    ///        and exit.
+    struct RegistryGuard {
+        RegistryGuard() { gl::tests::DemandBuiltRuleRegistryFixture::clear(); }
+        ~RegistryGuard() { gl::tests::DemandBuiltRuleRegistryFixture::clear(); }
+    };
+
+    /// @brief Whether @p mb holds @p rule as a demand-built equality
+    ///        introduction: its installed-rule pair at main, its registered
+    ///        kind, and no hash-memory install.
+    ///
+    /// @param mb   The block.
+    /// @param rule The rule text.
+    /// @return Whether the rule is held and not installed.
+    bool holdsEqualityIntroduction(gl::Memory& mb, const std::string& rule) {
+        const int32_t textId = mb.lbStateInterner.lookup(gl::StrSpan(rule));
+        const int32_t mainId = mb.lbStateInterner.lookup(gl::StrSpan("main", 4));
+        const gl::DemandBuiltRule* record = gl::DemandBuiltRuleRegistry::instance().find(gl::StrSpan(rule));
+        return textId != 0 && mainId != 0
+            && mb.expandedImplications.contains(gl::LbStatePairKey{ textId, mainId })
+            && record != nullptr && record->kind == gl::DemandBuiltKind::EqualityIntroduction
+            && mb.ruleInterner.lookup(gl::StrSpan(rule)) == 0;
+    }
 
     /// @brief Decode every rule chain in @p mb's overall hash memory into
     ///        string vectors, mirroring the sacred dump's originals section.
@@ -87,6 +97,7 @@ namespace {
 
 TEST(or_intro_rules, es3_membership_intro_conjunct_emits_per_leaf_intros) {
     gl::tests::ProverFixture ea(std::string("IncubatorGauss3"));
+    const RegistryGuard guard;
 
     // Disintegrate the ES3 description at the root memory: the `and` branch
     // recurses into both conjuncts; the membership-intro conjunct is an
@@ -134,15 +145,18 @@ TEST(or_intro_rules, es3_membership_intro_conjunct_emits_per_leaf_intros) {
     }
     ASSERT_EQ(orArgs.size(), static_cast<std::size_t>(4));
 
-    // Every intro rule is installed as the two-element chain
-    // [ (=[u_X,1]), orPremise ] — the leaf in RAW element form (u_ args
-    // free), the head the or premise verbatim, the element variable bound.
+    // Every intro rule is `(>[1](=[u_X,1])orPremise)` — the leaf in RAW
+    // element form (u_ args free), the head the or premise verbatim, the
+    // element variable bound. Its premise is a positive equality, so the
+    // block holds it as a demand-built equality introduction instead of the
+    // two-element chain [ (=[u_X,1]), orPremise ] in hash memory.
     int introCount = 0;
     for (const auto& a : orArgs) {
         if (a == "1") continue; // the bound element variable, not a leaf value
         ASSERT_TRUE(a.rfind("u_", 0) == 0);
         const std::string leaf = "(=[" + a + ",1])";
-        ASSERT_TRUE(hasIntroChain(chains, leaf, orPremise));
+        ASSERT_FALSE(hasIntroChain(chains, leaf, orPremise));
+        ASSERT_TRUE(holdsEqualityIntroduction(ea.body, "(>[1]" + leaf + orPremise + ")"));
         ++introCount;
     }
     ASSERT_EQ(introCount, 3);
@@ -172,6 +186,7 @@ TEST(or_intro_rules, atomic_premises_emit_no_intro) {
 TEST(or_intro_rules, conjunction_alternatives_preserve_order_signs_and_binders) {
     for (const bool nested : {false, true}) {
         gl::tests::ProverFixture ea(std::string("Peano"));
+        const RegistryGuard guard;
         const std::string alternative = nested
             ? "(&(=[y,12])(&(=[x,10])!(in[y,1])))"
             : "(&(=[y,12])(=[x,10]))";
@@ -189,6 +204,20 @@ TEST(or_intro_rules, conjunction_alternatives_preserve_order_signs_and_binders) 
             ASSERT_TRUE(chain[0].find("u_12") != std::string::npos);
             ASSERT_TRUE(chain[1].find("u_10") != std::string::npos);
             if (nested) ASSERT_TRUE(chain[2].rfind("!(in[", 0) == 0);
+            found = true;
+        }
+        // The alternative of equalities alone is held, not installed
+        // (D-815): its rule keeps the
+        // same order, signs and binders.
+        for (int32_t id = 1; !nested && id <= ea.body.expandedImplications.count(); ++id) {
+            const std::string text = ea.body.lbStateInterner.decodeView(
+                ea.body.expandedImplications.decodeKey(id).high).toStdString();
+            const gl::DemandBuiltRule* record = gl::DemandBuiltRuleRegistry::instance().find(gl::StrSpan(text));
+            if (record == nullptr || record->kind != gl::DemandBuiltKind::EqualityIntroduction) continue;
+            ASSERT_TRUE(holdsEqualityIntroduction(ea.body, text));
+            ASSERT_EQ(record->premiseCount, 2);
+            ASSERT_TRUE(record->sliceSpan(record->premises[0]).toStdString().find("u_12") != std::string::npos);
+            ASSERT_TRUE(record->sliceSpan(record->premises[1]).toStdString().find("u_10") != std::string::npos);
             found = true;
         }
         ASSERT_TRUE(found);

@@ -1,0 +1,2610 @@
+<!DOCTYPE html>
+<!--
+  Generative Logic proof output
+  Copyright © 2025-2026 Generative Logic UG
+  Licensed under the Business Source License 1.1 — see the LICENSE file.
+  Production use requires a commercial license — see https://generative-logic.com/license.
+  Contributions require CLA — see CONTRIBUTING.md.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lean 4 proof — chapter 590</title>
+  <link rel="icon" type="image/png" href="favicon.png">
+  <!-- License metadata -->
+  <meta name="copyright" content="© 2025-2026 Generative Logic UG">
+  <meta name="license" content="BUSL-1.1">
+  <meta name="robots" content="noindex, follow, noai, noimageai">
+  <link rel="license" href="https://generative-logic.com/license">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "CreativeWork",
+    "name": "Generative Logic Proof Graph",
+    "copyrightHolder": {
+      "@type": "Organization",
+      "name": "Generative Logic UG",
+      "url": "https://generative-logic.com/"
+    },
+    "copyrightYear": 2026,
+    "license": "https://generative-logic.com/license",
+    "isAccessibleForFree": true,
+    "usageInfo": "https://generative-logic.com/license/"
+  }
+  </script>
+  
+    <style>
+
+:root {
+  color-scheme: light dark;
+  --gl-font-ui: "Jost", "Futura", "Futura PT", "Century Gothic", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --gl-font-math: "Newsreader", "Palatino Linotype", "Book Antiqua", Palatino, "STIX Two Text", Cambria, Georgia, serif;
+  --gl-font-mono: "IBM Plex Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --gl-horizon: linear-gradient(90deg, #7E2716 0%, #C2452A 16%, #E5672D 34%, #FFB54A 52%, #EF9AB3 74%, #5B2A55 100%);
+  --gl-bg: #F7EEDF; --gl-bg-rgb: 247 238 223; --gl-glow-rgb: 255 176 74;
+  --gl-surface: #FFF9EF; --gl-surface-hover: #FBF0DC; --gl-surface-sunken: #F0E3CC;
+  --gl-rule: #E2CCA8; --gl-rule-strong: #CDB088;
+  --gl-text: #22162A; --gl-text-common: #4A3A4D; --gl-text-common-mixed: #A65018; --gl-text-soft: #3B2C40; --gl-prose: #4A3A4D; --gl-label: #3B2C40;
+  --gl-text-muted: #6E5B68; --gl-text-quiet: #725F6B; --gl-text-faint: #7A6672;
+  --gl-accent: #A8391F;
+  --gl-link: #386460; --gl-link-strong: #2C514D;
+  --gl-goal: #B5420F; --gl-goal-rgb: 229 103 45; --gl-goal-bg: #FBE2AE;
+  --gl-target: #7A2E86; --gl-target-rgb: 122 46 134;
+  --gl-external: #8E3D63;
+  --gl-namespace: #7A5A12; --gl-namespace-rgb: 194 140 30;
+  --gl-changed: #B23A1E;
+  --gl-control-bg: #E8EDEA; --gl-control-bg-hover: #D8E1DD; --gl-control-border: #386460;
+  --gl-tint: rgb(34 22 42 / 0.045); --gl-shadow: rgb(74 38 20 / 0.24);
+  --gl-depth-1: #386460; --gl-depth-1-bg: #FFF9EF;
+  --gl-depth-2: #D9792E; --gl-depth-2-bg: #FFF6E8;
+  --gl-depth-3: #A6466A; --gl-depth-3-bg: #FCF1EE;
+  --gl-depth-4: #3E6E9E; --gl-depth-4-bg: #F4F2EE;
+  --gl-depth-5: #C2452A; --gl-depth-5-bg: #FCF0E6;
+  --gl-depth-6: #7A6672; --gl-depth-6-bg: #F6EEE4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --gl-bg: #1C1124; --gl-bg-rgb: 28 17 36; --gl-glow-rgb: 229 103 45;
+    --gl-surface: #26182E; --gl-surface-hover: #301F39; --gl-surface-sunken: #160D1C;
+    --gl-rule: #3D2A46; --gl-rule-strong: #573E60;
+    --gl-text: #F7EEDF; --gl-text-common: #DCCBD3; --gl-text-common-mixed: #F2B879; --gl-text-soft: #EADCCF; --gl-prose: #D8C6CF; --gl-label: #E6D2DA;
+    --gl-text-muted: #AE95A6; --gl-text-quiet: #A58C9C; --gl-text-faint: #93798C;
+    --gl-accent: #FF9B5A;
+    --gl-link: #96BCB4; --gl-link-strong: #BAD6D0;
+    --gl-goal: #FFB54A; --gl-goal-rgb: 255 181 74; --gl-goal-bg: #3E2A16;
+    --gl-target: #E39AE6; --gl-target-rgb: 227 154 230;
+    --gl-external: #EF9AB3;
+    --gl-namespace: #F2CC6B; --gl-namespace-rgb: 242 204 107;
+    --gl-changed: #FF8A5B;
+    --gl-control-bg: #2F4643; --gl-control-bg-hover: #3A5652; --gl-control-border: #96BCB4;
+    --gl-tint: rgb(255 240 220 / 0.045); --gl-shadow: rgb(0 0 0 / 0.55);
+    --gl-depth-1: #96BCB4; --gl-depth-1-bg: #26182E;
+    --gl-depth-2: #F8923C; --gl-depth-2-bg: #2C1B2C;
+    --gl-depth-3: #EF9AB3; --gl-depth-3-bg: #2E1A30;
+    --gl-depth-4: #8FB0E0; --gl-depth-4-bg: #241A33;
+    --gl-depth-5: #E5672D; --gl-depth-5-bg: #2E1A26;
+    --gl-depth-6: #AE95A6; --gl-depth-6-bg: #281C2E;
+  }
+}
+
+      body { font-family: var(--gl-font-ui); margin: 2rem; background: var(--gl-bg); color: var(--gl-text); }
+      /* One viewport of tail space lets the last rows scroll to the top; it
+         lies inside the body, so the floating reader header stays visible. */
+      body::after { content: ""; display: block; height: 100vh; }
+      nav a { text-decoration: none; color: var(--gl-link); margin-right: 1em; }
+      /* enforce same color & no underline for all links, visited or not */
+      a, a:link, a:visited {
+        color: var(--gl-link);
+        text-decoration: none;
+      }
+      .var-highlight { font-style: italic; margin-bottom: 1em; display: block; }
+      .step-output { margin: 1em 0; padding: 0.5em; background: var(--gl-surface); border-radius: 4px; }
+      .clickable    { cursor: pointer; }   /* no color overridden here */
+      h1 .clickable { overflow-wrap: anywhere; }
+      .integration-goal-label { cursor: pointer; }
+      .proof-line { display: flex; align-items: flex-start; margin-bottom: 1.8em; }
+      .step-badge { color: var(--gl-text-faint); font-size: 0.75em; white-space: nowrap; min-width: 5em; flex-shrink: 0; text-align: right; margin-right: 0.7em; padding-top: 0.15em; }
+      .proof-line-content { flex: 1; min-width: 0; }
+      .chapter-stats { margin-top: 2em; padding: 0.6em 1em; background: var(--gl-surface); border-top: 1px solid var(--gl-rule); color: var(--gl-text-muted); font-size: 0.9em; }
+      .dep-glow, .common-rule-link:hover, .common-premise-link:hover, .common-source-link:hover { background: linear-gradient(90deg, rgb(var(--gl-target-rgb) / 0.15), rgb(var(--gl-goal-rgb) / 0.12) 60%, transparent); border-left: 2px solid rgb(var(--gl-target-rgb) / 0.6); padding-left: 6px; border-radius: 4px; box-shadow: 0 0 8px rgb(var(--gl-goal-rgb) / 0.15), inset 0 0 12px rgb(var(--gl-target-rgb) / 0.06); transition: all 0.2s ease; }
+      .arg-changed { color: var(--gl-changed); text-decoration: underline; text-decoration-style: wavy; }
+      .subproof-toggle { cursor: pointer; user-select: none; margin-right: 0.3em; display: inline-block; transition: transform 0.2s; }
+      .subproof-card.collapsed .subproof-body { display: none; }
+      .subproof-card.collapsed .subproof-toggle { transform: rotate(-90deg); }
+      .goal-highlight { color: var(--gl-goal); font-weight: bold; }
+       /* only kill underlines on our autogenerated theorem links */
+      a.theorem-link,
+      a.theorem-link .clickable {
+      text-decoration: none;
+      /* force link to inherit whatever color its parent has (e.g. the gold inline span) */
+      color: inherit;
+     }
+     /* make inter-page theorem links mint green */
+     a.theorem-link[href$=".html"] .clickable {
+     color: var(--gl-link) !important;
+     }
+     /* cross-batch external-theorem links open in a new tab; render in
+        a distinct lavender so the reader sees at a glance it goes to a
+        sibling pipeline (e.g. incubator -> main, or main -> incubator) */
+     a.theorem-link.external-link[href$=".html"] .clickable {
+     color: var(--gl-external) !important;
+     border-bottom: 1px dotted var(--gl-external);
+     }
+     a.theorem-link.external-link[href$=".html"]::after {
+     content: " ↗";
+     font-size: 0.85em;
+     color: var(--gl-external);
+     vertical-align: super;
+     margin-left: 1px;
+     }
+     /* orphan external — registered as external in this pipeline but no
+        chapter exists (here or in any sibling). Same lavender family as
+        the cross-batch link, but dashed-underline + no ↗ icon to signal
+        "click won't navigate; right-click for explanation". */
+     .clickable.external-orphan {
+     color: var(--gl-external) !important;
+     border-bottom: 1px dashed var(--gl-external);
+     cursor: help;
+     }
+     /* Namespace-tag jump links: explicit affordance so the user sees
+        the yellow tag is clickable. Hover gives a subtle background
+        for visual feedback before clicking. */
+     a.ns-jump {
+     cursor: pointer;
+     border-radius: 3px;
+     padding: 0 2px;
+     transition: background 0.12s;
+     }
+     a.ns-jump:hover {
+     background: rgb(var(--gl-namespace-rgb) / 0.18);
+     }
+     /* Make the landing point readable immediately, then return to its normal size. */
+     @keyframes proofJumpFocus {
+       0% { font-size: calc(var(--proof-jump-size) * 1.18);
+            background-color: rgb(var(--gl-namespace-rgb) / 0.20);
+            box-shadow: 0 0 14px 3px rgb(var(--gl-namespace-rgb) / 0.55); }
+       100% { font-size: var(--proof-jump-size); background-color: transparent;
+              box-shadow: 0 0 0 0 rgb(var(--gl-namespace-rgb) / 0); }
+     }
+     .jump-flash { animation: proofJumpFocus 1.8s ease-out; }
+     @media (prefers-reduced-motion: reduce) {
+       @keyframes proofJumpFocus {
+         0% { background-color: rgb(var(--gl-namespace-rgb) / 0.20);
+              box-shadow: 0 0 14px 3px rgb(var(--gl-namespace-rgb) / 0.55); }
+         100% { background-color: transparent; box-shadow: 0 0 0 0 rgb(var(--gl-namespace-rgb) / 0); }
+       }
+     }
+     /* Textual explanation paragraph under the title of an OR-
+        introduction / OR-elimination subproof card. Subdued
+        callout: pale background, left rule, slightly smaller text. */
+     .subproof-explanation {
+     margin: 0.4em 0 0.6em 0;
+     padding: 0.55em 0.8em;
+     background: var(--gl-tint);
+     border-left: 2px solid var(--gl-text-faint);
+     font-size: 0.92em;
+     line-height: 1.45;
+     color: var(--gl-text-soft);
+     }
+     .subproof-explanation b {
+     color: var(--gl-namespace);
+     }
+     /* Inline symbolic example block — slightly tinted background +
+        a hairline rule above and below to visually separate the
+        formal-symbol example sentence from the surrounding prose. */
+     .symbolic-example {
+     display: inline-block;
+     padding: 0.05em 0.45em;
+     margin: 0 0.1em;
+     background: rgb(var(--gl-namespace-rgb) / 0.07);
+     border-radius: 3px;
+     color: var(--gl-text-soft);
+     }
+     .symbolic-example i {
+     font-style: normal;
+     font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', serif;
+     font-weight: 600;
+     letter-spacing: 0.02em;
+     }
+     /* The full-MPL expansion of an or<N> placeholder rendered in
+        square brackets right after the symbolic name. Slightly
+        de-emphasised vs the surrounding prose. */
+     .or-expansion {
+     color: var(--gl-text-quiet);
+     font-size: 0.92em;
+     }
+     /* Step-badge as a permalink. The cursor change makes the
+        affordance obvious; on hover the badge brightens slightly so
+        the reader sees the click target before clicking. */
+     a.step-badge-link {
+     text-decoration: none;
+     color: inherit;
+     cursor: pointer;
+     }
+     a.step-badge-link:hover .step-badge {
+     color: var(--gl-text-soft) !important;
+     background: var(--gl-tint);
+     border-radius: 3px;
+     }
+     /* Defensive wrapping for long expressions. The 13-conjunct
+        disintegration sources can blow past the viewport width on
+        narrow windows; allow break-word as a fallback so the line
+        wraps inside the proof-line-content container instead of
+        forcing horizontal scroll. */
+     .proof-line-content {
+     overflow-wrap: anywhere;
+     word-break: break-word;
+     }
+     /* Expand-all / collapse-all subproof controls — small toggle
+        bar above the Subproofs section title. */
+     .subproof-controls {
+     margin: 0.6em 0 0.4em 0;
+     display: flex;
+     gap: 0.5em;
+     }
+     .subproof-controls button {
+     background: var(--gl-surface);
+     color: var(--gl-text-soft);
+     border: 1px solid var(--gl-rule);
+     border-radius: 4px;
+     padding: 0.25em 0.7em;
+     cursor: pointer;
+     font-family: inherit;
+     font-size: 0.88em;
+     }
+     .subproof-controls button:hover {
+     background: var(--gl-surface-hover);
+     border-color: var(--gl-link);
+     color: var(--gl-link);
+     }
+
+      .readable-grey { color: var(--gl-text-muted); font-weight: normal; font-size: 0.95em; line-height: 1.6; margin-top: 0.25em; overflow-wrap: normal; word-break: normal; }
+      .readable-grey.readable-title { font-weight: bold; font-size: 2.2em; margin: 0.15em 0 1.1em 20px; line-height: 1.45; }
+      .readable-grey.readable-index { font-size: 1.15em; margin: 0.1em 0 0.2em 20px; }
+      .readable-grey.reads { color: var(--gl-text-quiet); }
+      .readable-grey.subproof-reads { margin: 0.1em 0 0.4em 0; }
+      .rf-implication { display:inline-flex; flex-wrap:wrap; align-items:stretch; gap:0.35em 0.65em; max-width:100%; vertical-align:middle; white-space:normal; }
+      /* Premise group and conclusion share the line two to one, each at most
+         its natural width (a premise group is a column of formulas, which
+         wrapping makes tall); the conclusion moves below only when their
+         narrowest forms do not fit beside the arrow. */
+      .rf-implication > :first-child { flex:2 1 0%; min-width:min-content; max-width:max-content; }
+      .rf-conjunction { display:inline-flex; flex-direction:column; gap:0.45em; padding-left:0.2em; max-width:100%; box-sizing:border-box; vertical-align:middle; }
+      .rf-conjunct { display:grid; grid-template-columns:1em minmax(min-content,1fr); gap:0.35em; align-items:baseline; }
+      .rf-conjunct-body { min-width:0; white-space:normal; overflow-wrap:break-word; }
+      .rf-premises { display:flex; flex:0 1 auto; flex-direction:column; justify-content:center; padding-left:0.3em; gap:0.45em; min-width:0; }
+      .rf-premise, .rf-conclusion { white-space:normal; overflow-wrap:break-word; min-width:0; }
+      .rf-arrow { display:flex; align-items:center; flex:0 0 auto; line-height:1; font-size:2.2em; font-weight:700; padding:0 0.1em; }
+      .rf-conclusion { display:flex; align-items:center; flex:1 1 0%; min-width:min-content; max-width:max-content; }
+      .rf-conclusion-content { display:block; min-width:0; max-width:100%; }
+      .rf-parentheses { display:inline-grid; grid-template-columns:0.6em minmax(min-content,1fr) 0.6em; align-items:stretch; gap:0.15em; max-width:100%; vertical-align:middle; }
+      .rf-paren-content { align-self:center; min-width:0; }
+      .rf-lines { display:inline-flex; flex-direction:column; gap:0.2em; max-width:100%; vertical-align:middle; }
+      .rf-continued { padding-left:1.6em; }
+      .rf-fence { display:block; position:relative; min-height:1.4em; align-self:stretch; }
+      .rf-fence svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; }
+      .rf-fence path { fill:none; stroke:currentColor; stroke-width:1.6; vector-effect:non-scaling-stroke; }
+      .rf-fence-text { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+
+      .readable-grey sub { font-size: 0.7em; }
+      .rf-copy { font-size: 0.7em; line-height: 0; vertical-align: super; }
+      .rf-acc { font-family: "Cambria Math", Cambria, "STIX Two Text", "Times New Roman", serif; }
+      .rf-acc-digit { position: relative; display: inline-block; }
+      .rf-acc-digit::after { content: attr(data-acc); position: absolute; left: 0; right: 0; top: -0.22em; text-align: center; pointer-events: none; }
+      .rf-nb { white-space: nowrap; }
+      .rf-unit { white-space: nowrap; }
+      .rf-negation { display:inline-flex; align-items:center; max-width:100%; vertical-align:middle; }
+      .rf-label { font-size: 0.72em; letter-spacing: 0.08em; color: var(--gl-text-faint); margin: 0 0.55em 0 1.4em; vertical-align: 0.08em; }
+      .rf-kw { font-weight: normal; font-style: italic; color: var(--gl-text-quiet); margin: 0 0.4em; }
+      .rf-label.rf-lead, .rf-kw.rf-lead { margin-left: 0; }
+      .rf-big { display: inline-flex; flex-direction: column; align-items: center; vertical-align: middle; margin: 0 2px; line-height: 1; }
+      .rf-big-hi, .rf-big-lo { font-size: 0.6em; }
+      .rf-big-sym { font-size: 1.8em; line-height: 0.8; margin: 2px 0 6px 0; }
+      .rf-big-lo { margin-top: 2px; }
+      .rf-bigparen { font-size: 2em; vertical-align: middle; font-weight: normal; }
+     .bb-N {
+     font-weight: 900;
+     font-size: 1.1em;
+     letter-spacing: 0.02em;
+     -webkit-text-stroke: 0.6px currentColor;
+     text-shadow:
+       0.4px 0 0 currentColor,
+       -0.4px 0 0 currentColor,
+       0 0.4px 0 currentColor,
+       0 -0.4px 0 currentColor;
+     }
+      @media (max-width: 480px) {
+        .rf-nb { white-space: normal; }
+        /* Formula pieces now wrap between words, so a side squeezed beside the
+           arrow could shrink to one word per line: each side claims at least
+           its natural width or its share of the line (6em at least), and the
+           conclusion moves below when both claims do not fit. */
+        .rf-implication > :first-child { flex-basis:max(40%, 6em); }
+        .rf-conclusion { flex-basis:max(50%, 6em); }
+        /* Each level of a nested conjunction (a chain of existences, each
+           a bracketed conjunction inside a bracketed member) adds a sign
+           column, two bracket pairs and an indent; narrow, they let a
+           six-level chain, a bracket lemma's opened form, fit 320 px. */
+        .rf-parentheses { grid-template-columns:0.3em minmax(min-content,1fr) 0.3em; gap:0.03em; }
+        .rf-conjunct { grid-template-columns:0.65em minmax(min-content,1fr); gap:0.1em; }
+        .rf-conjunction { padding-left:0; }
+        .readable-grey.readable-title { font-size: 1.3em; margin-left: 4px; }
+        .readable-grey.readable-index { margin-left: 4px; }
+      }
+
+     .validity-tag {
+       color: var(--gl-namespace) !important;
+       font-size: 0.78em;
+       margin-left: 0.45em;
+       white-space: normal;
+       max-width: 100%;
+       display: inline-block;
+       font-weight: normal;
+       line-height: 1;
+       vertical-align: baseline;
+     }
+     a.proof-tag, a.proof-tag:link, a.proof-tag:visited {
+       color: var(--gl-text);
+       text-decoration: none;
+       cursor: pointer;
+       border-bottom: 1px dotted var(--gl-link);
+     }
+     a.proof-tag:hover {
+       color: var(--gl-link);
+     }
+
+     .proof-section { margin-top: 0.8em; }
+     .proof-section-title {
+       font-size: 1.05em;
+       font-weight: 700;
+       color: var(--gl-text-muted);
+       margin: 0.2em 0 0.8em 0;
+       text-transform: uppercase;
+       letter-spacing: 0.03em;
+     }
+     .main-proof-section { margin-bottom: 1.2em; }
+     .subproofs-section { border-top: 1px solid var(--gl-rule); padding-top: 0.8em; }
+     .subproof-card {
+       margin: 0.8em 0 1.1em 0;
+       padding: 0.7em 0.8em;
+       background: var(--gl-surface);
+       border: 1px solid var(--gl-rule);
+       border-left: 4px solid var(--gl-link);
+       border-radius: 6px;
+     }
+     /* Matryoshka depth — each nesting level shifts hue + indents.
+        Depth 1 = direct subproof of main; deeper = sub-sub-…-proofs. */
+     .subproof-depth-1 { border-left-color: var(--gl-link); background: var(--gl-surface); }
+     .subproof-depth-2 { border-left-color: var(--gl-depth-2); background: var(--gl-depth-2-bg); margin-left: 0.6em; }
+     .subproof-depth-3 { border-left-color: var(--gl-depth-3); background: var(--gl-depth-3-bg); margin-left: 1.2em; }
+     .subproof-depth-4 { border-left-color: var(--gl-depth-4); background: var(--gl-depth-4-bg); margin-left: 1.8em; }
+     .subproof-depth-5 { border-left-color: var(--gl-depth-5); background: var(--gl-depth-5-bg); margin-left: 2.4em; }
+     .subproof-card[class*="subproof-depth-"]:not(.subproof-depth-1):not(.subproof-depth-2):not(.subproof-depth-3):not(.subproof-depth-4):not(.subproof-depth-5) {
+       border-left-color: var(--gl-text-muted);
+       background: var(--gl-depth-6-bg);
+       margin-left: 3em;
+     }
+     .subproof-title {
+       font-weight: 700;
+       margin-bottom: 0.35em;
+       color: var(--gl-text);
+     }
+     .subproof-label {
+       color: var(--gl-text-muted);
+       font-weight: 600;
+       margin-left: 0.15em;
+     }
+     .subproof-meta {
+       margin-bottom: 0.55em;
+       color: var(--gl-text-muted);
+       font-size: 0.95em;
+     }
+     .subproof-goal { color: var(--gl-link); }
+     .proof-empty { color:var(--gl-text-faint); font-style: italic; }
+     @media (max-width: 480px) {
+       .validity-tag { white-space: normal; max-width: 100%; }
+       .subproof-card { padding: 0.5em 0.35em; }
+     }
+
+    </style>
+    <script id="common-notation-navigation">
+document.addEventListener('DOMContentLoaded', function() {
+  const parameter = 'notation';
+  const directory = new URL('.', window.location.href).href;
+  const control = document.getElementById('common-notation-toggle');
+  const toolbar = control ? control.closest('.reader-toolbar') : null;
+  if (control && !toolbar) throw new Error('Notation control requires its reader toolbar');
+
+  function updateToolbarSpacing() {
+    if (toolbar) document.documentElement.style.setProperty('--reader-toolbar-height', toolbar.getBoundingClientRect().height + 'px');
+  }
+
+  function applyNotation(common, updateAddress) {
+    document.body.classList.toggle('common-notation-only', common);
+    if (control) control.checked = common;
+    updateToolbarSpacing();
+    const mode = common ? 'common' : 'mixed';
+    document.querySelectorAll('a[href^="#"]').forEach(function(link) {
+      if (link.hasAttribute('data-common-href')) return;
+      const target = document.getElementById(decodeURIComponent(link.getAttribute('href').slice(1)));
+      if (!target || !target.hasAttribute('data-common-target')) return;
+      link.dataset.mixedHref = link.getAttribute('href');
+      link.dataset.commonHref = target.dataset.commonTarget;
+      const label = target.dataset.commonReferenceLabel || '';
+      if (/^step \d+$/.test(link.textContent)) link.dataset.commonLabel = /^\d+$/.test(label) ? 'step ' + label : label;
+    });
+    document.querySelectorAll('a[data-common-href]').forEach(function(link) {
+      if (!link.hasAttribute('data-mixed-label')) link.dataset.mixedLabel = link.textContent;
+      const href = common ? link.dataset.commonHref : link.dataset.mixedHref;
+      if (href) link.setAttribute('href', href); else link.removeAttribute('href');
+      link.classList.toggle('common-unlinked', !href);
+      if (link.hasAttribute('data-common-label')) link.textContent = common ? link.dataset.commonLabel : link.dataset.mixedLabel;
+    });
+    let mainRows = 0, formalRows = 0;
+    document.querySelectorAll('.reader-section[data-common-main-rows]').forEach(function(section) {
+      if (!section.hasAttribute('data-mixed-main-rows')) section.dataset.mixedMainRows = section.dataset.mainRows;
+      section.dataset.mainRows = common ? section.dataset.commonMainRows : section.dataset.mixedMainRows;
+      mainRows += Number(section.dataset.mainRows); formalRows += Number(section.dataset.proofSteps);
+      section.querySelector(':scope > .reader-counts').textContent = 'Main rows: ' + section.dataset.mainRows + ' · All proof steps: ' + section.dataset.proofSteps;
+    });
+    const counts = document.getElementById('chapter-reader-counts');
+    if (counts) counts.textContent = 'Collapsed main rows: ' + mainRows + ' · All proof steps: ' + formalRows;
+
+    if (updateAddress) {
+      const address = new URL(window.location.href);
+      address.searchParams.set(parameter, mode);
+      window.history.replaceState(window.history.state, '', address.href);
+    }
+    document.querySelectorAll('a[href]').forEach(function(link) {
+      const href = link.getAttribute('href');
+      if (href.startsWith('#') || link.hasAttribute('download')) return;
+      const target = new URL(href, document.baseURI);
+      const peerReference = target.origin === window.location.origin &&
+        (link.matches('.common-rule-link, .common-premise-link, .common-source-link, .disintegration-source-link, .theorem-link') ||
+         link.parentElement.classList.contains('common-citations') || link.closest('.mpl-line'));
+      if (new URL('.', target).href !== directory && !peerReference) return;
+      const filename = target.pathname.slice(target.pathname.lastIndexOf('/') + 1);
+      if (!/^(?:index|tags|chapter\d+(?:_lean)?)\.html$/.test(filename)) return;
+      target.searchParams.set(parameter, mode);
+      link.setAttribute('href', target.href);
+    });
+  }
+
+  function restoreNotation() {
+    const mode = new URL(window.location.href).searchParams.get(parameter);
+    if (mode !== null && mode !== 'common' && mode !== 'mixed') {
+      throw new Error('Unknown proof notation mode: ' + mode);
+    }
+    applyNotation(mode === 'common', false);
+  }
+
+  const readingLines = '.reader-section .proof-line, .reader-section .proof-line .common-line, '
+    + '.reader-section .subproof-title, .reader-section .subproof-title > .readable-grey > *, '
+    + '.reader-section .subproof-title > .readable-grey .block-products > *, #theorem-list .section-entries > li';
+  let pinned = null;
+  if (control) control.addEventListener('change', function() {
+    const toolbarBounds = toolbar.getBoundingClientRect();
+    const toolbarBottom = toolbarBounds.bottom;
+    let reading = null;
+    const uninterrupted = pinned && pinned.scrollY === window.scrollY;
+    if (toolbarBounds.top > 0) {
+      pinned = null;
+    } else if (uninterrupted && pinned.node.getBoundingClientRect().height > 0) {
+      reading = pinned.returnTo || {node: pinned.node, top: pinned.node.getBoundingClientRect().top};
+    } else {
+      let covering = null;
+      for (const node of document.querySelectorAll(readingLines)) {
+        const bounds = node.getBoundingClientRect();
+        if (bounds.height === 0 || bounds.bottom <= toolbarBottom) continue;
+        if (bounds.top >= window.innerHeight) break;
+        if (bounds.top >= toolbarBottom) {
+          reading = {node: node, top: bounds.top};
+          break;
+        }
+        covering = {node: node, top: bounds.top};
+      }
+      if (reading === null) reading = covering;
+    }
+    const departure = uninterrupted && pinned ? {node: pinned.node, top: pinned.node.getBoundingClientRect().top} : reading;
+    const candidates = [...document.querySelectorAll(readingLines)];
+    applyNotation(control.checked, true);
+    if (reading && reading.node.getBoundingClientRect().height === 0) {
+      const origin = reading.node.closest('[data-common-target]');
+      const destination = origin && origin.dataset.commonTarget;
+      const target = destination && destination.startsWith('#') ? document.getElementById(destination.slice(1)) : null;
+      const position = candidates.indexOf(reading.node);
+      const nearby = candidates.slice(position + 1).find(n => n.getBoundingClientRect().height > 0)
+        || candidates.slice(0, position).reverse().find(n => n.getBoundingClientRect().height > 0);
+      const replacement = target && target.getBoundingClientRect().height > 0 ? target : nearby;
+      reading = replacement ? {node: replacement, top: reading.top} : null;
+    }
+    if (reading) window.scrollBy(0, reading.node.getBoundingClientRect().top - reading.top);
+    pinned = reading ? {node: reading.node, scrollY: window.scrollY, returnTo: departure} : null;
+  });
+  window.addEventListener('resize', updateToolbarSpacing);
+  window.addEventListener('pageshow', restoreNotation);
+  window.addEventListener('popstate', restoreNotation);
+  restoreNotation();
+});
+</script><style>
+.common-compact { cursor: context-menu; }
+#common-definition-popup { width:min(56rem,calc(100vw - 2rem)); max-width:calc(100vw - 2rem); max-height:80vh; box-sizing:border-box; overflow:auto; border:1px solid var(--gl-rule-strong); border-radius:.8rem; background:var(--gl-surface); color:var(--gl-text); padding:1.25rem; }
+#common-definition-popup::backdrop { background:#0006; }
+#common-definition-popup .definition-actions { display:flex; justify-content:space-between; align-items:center; gap:1rem; }
+#common-definition-popup .definition-formula { margin:1rem 0; overflow:auto; padding:.3rem; }
+#common-definition-popup button { cursor:pointer; font:inherit; }
+</style><script>
+document.addEventListener('contextmenu', function(event) {
+  const compact = event.target.closest('.common-compact[data-common-definition]');
+  if (!compact) return;
+  event.preventDefault();
+  const definition = window.GL_COMMON_DEFINITIONS[compact.dataset.commonDefinition];
+  if (!definition) throw new Error('Missing common definition for ' + compact.dataset.commonDefinition);
+  let dialog = document.getElementById('common-definition-popup');
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = 'common-definition-popup';
+    dialog.setAttribute('aria-label', 'Expanded definition');
+    document.body.appendChild(dialog);
+    dialog.addEventListener('click', function(e) { if (e.target === dialog) {const r=dialog.getBoundingClientRect(); if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) dialog.close();} });
+  }
+  dialog.innerHTML = '<div class="definition-actions"><strong>Definition</strong><button type="button">Close</button></div>'
+    + '<div class="definition-formula readable-grey">' + definition.title + '</div>'
+    + '<div class="reader-label">Means:</div><div class="definition-formula readable-grey">' + definition.body + '</div>';
+  dialog.querySelector('button').onclick = function() { dialog.close(); };
+  if (!dialog.open) dialog.showModal();
+  dialog.querySelector('button').focus();
+});
+</script><style>
+.witness-symbol { font-weight:800; }
+.copy-common { display:none; }
+.common-notation-only .copy-common { display:inline; }
+.common-notation-only .copy-mixed { display:none; }
+.common-notation-only .readable-grey sup.rf-copy { display:none; }
+
+.reader-section .proof-line { align-items:flex-start; }
+.readable-grey.readable-index { font-weight:700; }
+body:not(.common-notation-only) .readable-grey { color:var(--gl-text-common-mixed); }
+body:not(.common-notation-only) .readable-grey .reader-prose,
+body:not(.common-notation-only) .readable-grey .reader-label,
+body:not(.common-notation-only) .readable-grey .rf-label { color:inherit; }
+.readable-index a.common-index-link, .readable-index a.common-index-link:link,
+.readable-index a.common-index-link:visited { color:inherit; font-weight:inherit; }
+.common-notation-only [data-common-omitted="true"],
+.common-notation-only .common-citations a[data-common-href=""] { display:none !important; }
+.readable-grey a.common-unlinked:not([href]):hover { color:inherit; cursor:inherit; background:none; box-shadow:none; }
+.common-line { display:flex; align-items:baseline; gap:0.7em; width:100%; }
+.common-citations { flex:0 1 auto; min-width:2.5em; max-width:100%; margin-left:auto; text-align:right; font-size:0.85em; }
+.common-citations a { white-space:nowrap; }
+.common-citations a { margin-right:0.35em; }
+.readable-grey .common-rule-link, .readable-grey .common-premise-link { display:inline-block; max-width:100%; box-sizing:border-box; vertical-align:middle; }
+.readable-grey .common-rule-link.dep-glow, .readable-grey .common-premise-link.dep-glow,
+.readable-grey .common-rule-link:hover, .readable-grey .common-premise-link:hover { border-left:0; padding-left:0; }
+.readable-grey .common-rule-link { color:inherit; text-decoration:none; border-bottom:none; }
+.readable-grey .common-premise-link { color:inherit; text-decoration:none; border-bottom:none; }
+.readable-grey .common-rule-link:hover, .readable-grey .common-premise-link:hover { color:var(--gl-link-strong); }
+.readable-grey .common-source-link { display:inline-block; max-width:100%; box-sizing:border-box; vertical-align:middle; color:inherit; text-decoration:none; border-bottom:none; }
+.readable-grey .common-source-link:hover, .readable-grey .common-source-link.dep-glow { border-left:0; padding-left:0; color:var(--gl-link-strong); }
+.definition-unfolding { display:block; margin:0.3em 0 0.45em; }
+.applied-premises { margin-left:0.6em; }
+.common-notation-only .applied-premises { display:none; }
+.common-step-badge { display:none; white-space:nowrap; font-size:0.75em; font-weight:600; flex:0 0 auto; }
+.common-notation-only .common-step-badge { display:block; color:inherit; }
+.common-notation-only .common-line { color:var(--gl-text); }
+.common-notation-only .common-citations a { color:inherit; }
+.common-notation-only .rf-reads-label { display:none; }
+.rf-target-label { color:var(--gl-target); font-weight:800; }
+.reader-prose { display:block; margin-bottom:0.2em; color:var(--gl-prose); font-weight:700; font-family:var(--gl-font-ui); }
+.common-notation-only .reader-prose { color:var(--gl-label); }
+.common-line .readable-grey { flex:1; min-width:0; }
+.reader-section .subproof-title { display:block; }
+.reader-section .reader-block-kind { color:var(--gl-link-strong); font-size:1.12em; font-weight:800; }
+.reader-section .reader-label { display:block; margin:0.6em 0 0.25em; color:var(--gl-label); font-size:1em; font-weight:800; letter-spacing:0.015em; }
+.reader-section .prepared-part { display:block; margin:0.25em 0 0.35em; padding:0.1em 0.6em; border-left:4px solid var(--gl-goal); color:var(--gl-label); font-family:var(--gl-font-ui); font-size:0.95em; font-weight:800; }
+.reader-section .prepared-started { border-left-style:dashed; border-left-color:var(--gl-target); }
+.reader-section .proof-line, .reader-section .subproof-title, h2[id] { scroll-margin-top:calc(var(--reader-toolbar-height, 0px) + 1rem); }
+.reader-section .subproof-title .readable-grey { display:block; margin-left:1.6em; }
+.reader-section .subproof-card.collapsed > .subproof-body { display:none; }
+.reader-section .subproof-card:not(.collapsed) > .subproof-body { display:block; }
+.reader-section .subproof-card:not(.collapsed) > .subproof-title .subproof-toggle { transform:none; }
+.reader-section .subproof-title .mpl-line { font-weight:400; line-height:1.6; overflow-wrap:anywhere; white-space:normal; }
+.reader-section .goal-mpl { color:var(--gl-goal); font-weight:bold; }
+.reader-section .goal-common { font-weight:bold; }
+.reader-section .reader-witnesses { display:grid; white-space:normal; grid-template-columns:max-content minmax(0,1fr); gap:0.65em 0.9em; max-width:100%; }
+.reader-section .block-products { display:flex; flex-direction:column; gap:0.3em; }
+.reader-section .disintegration-products { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.2em; }
+.product-category, .product-list, .disintegration-product, .witness-definition, .witness-half { display:block; min-width:0; max-width:100%; }
+.product-category + .product-category { border-left:1px solid var(--gl-rule); padding-left:1em; }
+.product-category-title { display:block; font-family:var(--gl-font-ui); font-weight:700; margin:0 0 0.45em; }
+.product-list { display:flex; flex-direction:column; gap:0.45em; }
+.product-empty { font-family:var(--gl-font-ui); font-size:0.85em; opacity:0.7; }
+.axioms-card { display:none; }
+.common-notation-only .axioms-card { display:block; margin:0.8em 0 1em; padding:0.8em 1.1em; border:1px solid var(--gl-rule); border-radius:8px; background:var(--gl-surface); }
+.reader-section .axioms-card .reader-block-kind { display:block; margin-bottom:0.5em; }
+.reader-section .axioms-products[data-columns="1"] { grid-template-columns:minmax(0,1fr); }
+.axiom-number { font-size:0.8em; font-weight:600; margin-right:0.35em; }
+.reader-section .axioms-card, .reader-section .axiom-item { scroll-margin-top:calc(var(--reader-toolbar-height, 0px) + 1rem); }
+.number-common { display:none; }
+.common-notation-only .number-common { display:inline; }
+.common-notation-only .number-mixed { display:none; }
+.witness-row { display:contents; }
+.witness-name { white-space:nowrap; }
+.witness-definition { border-left:1px solid var(--gl-rule); padding-left:0.7em; }
+.witness-half + .witness-half { margin-top:0.3em; }
+@media (max-width:760px) {
+  .disintegration-product, .witness-half { overflow-x:auto; }
+  .disintegration-product > span, .witness-half-content { display:inline-block; min-width:max-content; }
+}
+
+.reader-section .block-number { color:var(--gl-prose); margin-right:0.7em; font-variant-numeric:tabular-nums; }
+.common-notation-only .mpl-line, .common-notation-only .mpl-only,
+.common-notation-only .step-badge-link, .common-notation-only .step-badge,
+.common-notation-only .validity-tag { display:none !important; }
+.common-notation-only .readable-grey { color:var(--gl-text-common); font-size:1.08em; font-weight:500; line-height:1.8; }
+.common-notation-only .readable-grey.readable-index, .common-notation-only .readable-grey.readable-title { font-weight:600; }
+.common-notation-only .readable-title { font-size:1.8em; }
+.common-notation-only .goal-common { font-weight:700; }
+.common-notation-only .proof-line { padding:0.65em 0; }
+.common-notation-only .rf-label { color:var(--gl-prose); }
+.common-notation-only .proof-line-content { width:100%; }
+.reader-page-controls { display:flex; flex-wrap:wrap; gap:0.75rem; margin:0.55rem 0; }
+body:not(:has(.reader-section .subproof-card)) .reader-page-control[data-proof-action] { display:none; }
+.reader-page-control, .reader-history-control, .subproof-controls button { border:2px solid var(--gl-link); border-radius:6px; padding:0.6rem 1rem; background:var(--gl-control-bg); color:var(--gl-text); font-size:1rem; font-weight:750; cursor:pointer; }
+.reader-page-control:hover, .reader-history-control:not(:disabled):hover, .subproof-controls button:hover { background:var(--gl-control-bg-hover); }
+.reader-page-control:focus-visible, .reader-history-control:focus-visible, .subproof-controls button:focus-visible { outline:2px solid var(--gl-goal); outline-offset:3px; }
+.reader-history-control:disabled { opacity:0.45; cursor:default; }
+.reader-toolbar { position:sticky; top:0; z-index:100; background:var(--gl-bg); padding:0.6rem 0; box-shadow:0 4px 12px #0006; }
+.reader-toolbar > div:first-child { flex-wrap:wrap; gap:0.8em; }
+.common-notation-only .proof-legend { visibility:hidden; }
+.reader-toolbar .common-notation-control { margin:0.8em 0 0.25em; }
+@media (max-width:760px) {
+  .reader-toolbar > div:first-child > div { grid-template-columns:repeat(2, minmax(0,1fr)) !important; justify-items:start !important; font-size:0.8em; }
+}
+@media (max-width:480px) {
+  .readable-grey .disintegration-source-link { overflow-x:auto; }
+  .readable-grey .disintegration-source-link .rf-nb { white-space:nowrap; }
+  .common-notation-only .readable-title { font-size:1.3em; }
+  .common-line { flex-wrap:wrap; }
+  .common-line .readable-grey { flex:1 0 100%; }
+  .reader-section .proof-line { flex-wrap:wrap; }
+  .reader-section .proof-line > .step-badge-link, .reader-section .proof-line > .proof-line-content { flex:1 0 100%; }
+  .common-citations { flex:1 0 100%; }
+  .reader-section .reader-block-kind { display:inline-block; }
+}
+.common-notation-control { display:flex; align-items:center; gap:0.9em; margin:1.2em 0; padding:0.9em 1.1em; width:fit-content; max-width:100%; box-sizing:border-box; border:2px solid var(--gl-link); border-radius:9px; background:var(--gl-control-bg); color:var(--gl-text); font-size:1.12em; font-weight:700; cursor:pointer; }
+.common-notation-control input { width:1.4em; height:1.4em; accent-color:var(--gl-link); cursor:pointer; }
+.common-notation-control strong { display:block; font-size:1.15em; color:var(--gl-link-strong); }
+.common-notation-control .notation-invitation { display:block; margin-top:0.2em; font-size:0.9em; font-weight:500; }
+.common-notation-control:focus-within { outline:2px solid var(--gl-text); outline-offset:3px; }
+.reader-section .reader-counts { color:var(--gl-prose); margin:0.7em 0; }
+.induction-strategy { margin:1em 0 1.5em; padding:0.9em 1.1em; border:1px solid var(--gl-rule); border-radius:8px; background:var(--gl-surface); color:var(--gl-text-soft); line-height:1.6; }
+.induction-strategy h2 { margin:0 0 0.5em; font-size:1.12em; letter-spacing:normal; text-transform:none; }
+.induction-strategy ol { margin:0; padding-left:1.3em; }
+.induction-strategy li { margin:0.45em 0; }
+.induction-strategy .induction-formula { font-family:var(--gl-font-math); white-space:nowrap; }
+</style><style>
+body {
+  font-family: var(--gl-font-ui);
+  line-height: 1.5;
+  background-color: var(--gl-bg);
+  background-image:
+    radial-gradient(1000px 460px at 6% -60px, rgb(var(--gl-glow-rgb) / 0.17), transparent 72%),
+    radial-gradient(760px 380px at 104% -40px, rgb(var(--gl-target-rgb) / 0.07), transparent 70%);
+  background-repeat: no-repeat;
+  color: var(--gl-text);
+}
+::selection { background: rgb(var(--gl-goal-rgb) / 0.30); }
+:focus-visible { outline: 2px solid var(--gl-goal); outline-offset: 3px; }
+a:hover { color: var(--gl-link-strong); }
+
+h1 { font-weight: 500; font-size: 1.5rem; line-height: 1.4; letter-spacing: 0.01em; margin: 1em 0 0.45em; color: var(--gl-text); }
+h1 .clickable { font-family: var(--gl-font-mono); font-weight: 500; font-size: 0.84em; color: var(--gl-text-soft); }
+h2 { font-weight: 600; font-size: 1rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--gl-accent); margin: 1.8em 0 0.8em; }
+h2::before { content: ""; display: inline-block; width: 1.7em; height: 3px; margin: 0 0.65em 0.2em 0; vertical-align: middle; border-radius: 2px; background: var(--gl-horizon); }
+h3 { font-weight: 600; letter-spacing: 0.02em; }
+
+nav a, nav a:link, nav a:visited { font-weight: 600; font-size: 0.78rem; letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--gl-link); margin-right: 1.3em; padding: 0.3em 0; border-bottom: 1.5px solid transparent; }
+nav a:hover { border-bottom-color: currentColor; }
+nav::before { content: ""; display: inline-block; width: 1.9em; height: 1.9em; margin: 0 1.1em 0 0; vertical-align: middle;
+  background: url(gl-logo.png) center / contain no-repeat; }
+
+.reader-toolbar {
+  background: rgb(var(--gl-bg-rgb) / 0.97);
+  -webkit-backdrop-filter: saturate(1.15) blur(8px); backdrop-filter: saturate(1.15) blur(8px);
+  border-bottom: 3px solid transparent; border-image: var(--gl-horizon) 1;
+  box-shadow: 0 16px 30px -26px var(--gl-shadow);
+  margin: 0 -2rem; padding: 0.7rem 2rem 0.45rem;
+}
+.reader-toolbar > div:first-child > div { font-size: 0.8rem; letter-spacing: 0.02em; }
+
+.common-notation-control { border: 1.5px solid var(--gl-control-border); border-radius: 16px; background: var(--gl-control-bg);
+  color: var(--gl-text); box-shadow: 0 8px 22px -18px var(--gl-shadow); font-weight: 600; }
+.common-notation-control strong { color: var(--gl-link-strong); letter-spacing: 0.03em; }
+.common-notation-control:hover { background: var(--gl-control-bg-hover); }
+
+.reader-page-control, .subproof-controls button {
+  font-family: var(--gl-font-ui); font-weight: 600; font-size: 0.78rem; letter-spacing: 0.13em; text-transform: uppercase;
+  border: 1.5px solid var(--gl-control-border); border-radius: 999px; padding: 0.55rem 1.15rem;
+  background: var(--gl-surface); color: var(--gl-link-strong); box-shadow: 0 1px 0 var(--gl-tint);
+}
+.reader-page-control:hover, .subproof-controls button:hover { background: var(--gl-control-bg); color: var(--gl-link-strong); border-color: var(--gl-control-border); }
+
+.clickable, .mpl-line, .mpl-only, #expr-content { font-family: var(--gl-font-mono); }
+.mpl-line, .proof-line-content > .clickable, .proof-line-content > a > .clickable { font-size: 0.88em; line-height: 1.6; }
+.readable-grey { font-family: var(--gl-font-math); }
+.rf-label, .reader-label, .reader-prose, .rf-target-label { font-family: var(--gl-font-ui); }
+.rf-label { letter-spacing: 0.14em; }
+.step-badge, .common-step-badge, .block-number { font-family: var(--gl-font-mono); }
+.step-badge { font-size: 0.68rem; color: var(--gl-text-faint); }
+.validity-tag { font-family: var(--gl-font-ui); letter-spacing: 0.02em; }
+
+a.proof-tag, a.proof-tag:link, a.proof-tag:visited {
+  font-family: var(--gl-font-ui); font-size: 0.86em; letter-spacing: 0.04em; color: var(--gl-text);
+  border: 1px solid var(--gl-rule-strong); border-radius: 5px; padding: 0.02em 0.4em; background: var(--gl-surface-sunken);
+}
+a.proof-tag:hover { color: var(--gl-link-strong); border-color: var(--gl-link); }
+
+.step-output {
+  background: var(--gl-surface); border: 1px solid var(--gl-rule); border-radius: 18px; padding: 0.4em 1.2em 1em;
+  box-shadow: 0 1px 0 var(--gl-tint), 0 18px 36px -32px var(--gl-shadow);
+}
+.step-output > .reader-section.subproofs-section { border-top: 0; padding-top: 0.2em; }
+.reader-section h3 { font-size: 1.12rem; margin: 0.6em 0 0.4em; }
+.reader-section h3 .block-number { color: var(--gl-accent); }
+.reader-section .reader-counts { font-size: 0.86rem; letter-spacing: 0.03em; }
+.subproof-card { border: 1px solid var(--gl-rule); border-left-width: 4px; border-radius: 14px;
+  box-shadow: 0 1px 0 var(--gl-tint), 0 12px 26px -24px var(--gl-shadow); }
+.subproof-depth-1 { border-left-color: var(--gl-depth-1); background: var(--gl-depth-1-bg); }
+.subproof-depth-2 { border-left-color: var(--gl-depth-2); background: var(--gl-depth-2-bg); }
+.subproof-depth-3 { border-left-color: var(--gl-depth-3); background: var(--gl-depth-3-bg); }
+.subproof-depth-4 { border-left-color: var(--gl-depth-4); background: var(--gl-depth-4-bg); }
+.subproof-depth-5 { border-left-color: var(--gl-depth-5); background: var(--gl-depth-5-bg); }
+.subproof-title { color: var(--gl-text); }
+.reader-section .reader-block-kind { font-size: 0.82em; letter-spacing: 0.14em; text-transform: uppercase; color: var(--gl-link-strong); }
+.subproof-explanation { border-left-color: var(--gl-rule-strong); border-radius: 0 8px 8px 0; }
+.chapter-stats { border-top: 1px dashed var(--gl-rule-strong); border-radius: 12px; background: var(--gl-surface-sunken);
+  font-size: 0.82rem; letter-spacing: 0.02em; }
+.used-by-panel { border-radius: 0 10px 10px 0; }
+
+#theorem-list .section-entries { list-style: none; padding: 0; }
+#theorem-list .section-entries > li { padding: 0.55em 0 0.75em; border-bottom: 1px solid var(--gl-rule); }
+#theorem-list .clickable { font-size: 0.92em; overflow-wrap: anywhere; }
+#theorem-list .section-entries > li:last-child { border-bottom: 0; }
+/* A tree book: the run's tree at the top of the index, a heading per section (tree_books.py). */
+.book-tree { margin: 0.4em 0 1.2em 0; }
+.book-tree summary { cursor: pointer; color: var(--gl-text-muted); font-weight: 600; }
+.book-tree-picture { display: block; max-width: 100%; height: auto; margin: 0.5em 0; }
+.book-tree-picture .tree-edge { fill: none; stroke: var(--gl-rule-strong); stroke-width: 1.5; }
+.book-tree-picture .tree-node rect { fill: var(--gl-surface); stroke: var(--gl-link); stroke-width: 1.5; }
+.book-tree-picture .tree-node.other-book rect { stroke: var(--gl-text-muted); stroke-dasharray: 5 3; }
+.book-tree-picture .tree-node.left-out rect { fill: var(--gl-surface-sunken); stroke: var(--gl-text-faint); }
+.book-tree-picture .tree-node.left-out { opacity: 0.55; }
+.book-tree-picture a:hover rect, .book-tree-picture a:focus rect { fill: var(--gl-surface-hover); stroke: var(--gl-goal); }
+.book-tree-picture text { text-anchor: middle; font-family: var(--gl-font-ui); }
+.book-tree-picture .tree-node-name { fill: var(--gl-text); font-size: 13px; font-weight: 600; }
+.book-tree-picture .tree-node-count { fill: var(--gl-text-muted); font-size: 11px; }
+.book-tree-note { color: var(--gl-text-faint); font-size: 0.85em; margin: 0; }
+.book-section { scroll-margin-top: calc(var(--reader-toolbar-height, 0px) + 1rem); }
+.book-section-heading { margin: 1.4em 0 0.4em 0; }
+.book-section-heading .section-number { color: var(--gl-text-muted); margin-right: 0.3em; }
+.book-section-heading .section-meta { display: block; color: var(--gl-text-muted); font-size: 0.6em; font-weight: 500; }
+.chapter-section { color: var(--gl-text-muted); font-size: 0.9em; margin: 0.2em 0 0.6em 0; }
+#theorem-search:focus { border-color: var(--gl-link) !important; box-shadow: 0 0 0 3px rgb(var(--gl-goal-rgb) / 0.18); }
+
+dialog { border-radius: 14px !important; }
+dialog::backdrop { background: rgb(20 12 26 / 0.42); }
+pre.lean, .lean-card { border-radius: 14px; }
+</style>
+  <style>
+    pre.lean { background:var(--gl-surface-sunken); border:1px solid var(--gl-rule); border-radius:6px; padding:1em; overflow-x:auto; line-height:1.45; font-size:0.92em; }
+    pre.lean .lc { color:var(--gl-text-muted); font-style:italic; }
+    pre.lean .lk { color:var(--gl-link); }
+    .lean-card { background:var(--gl-surface-sunken); border:1px solid var(--gl-rule); border-radius:6px; padding:0.8em 1em; margin:1em 0; color:var(--gl-text); }
+    .lean-card td { vertical-align:top; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="index.html">Index</a> <a href="tags.html">Reasoning rules</a>
+    <a href="chapter590.html">Proof (HTML)</a>
+    <a href="lean_export_HWD1/GLExport/Generated/FTA.lean">Lean module</a>
+    <a href="lean_export_HWD1/certificates/fta/certificate.json">Certificate</a>
+    <a href="lean_export_HWD1/lean_fta_manifest.json">Manifest</a>
+    <a href="lean_export_HWD1/kernel_check.log">Kernel check log</a>
+  </nav>
+  <h1>Chapter 590 — Lean 4 proof: <span>(&gt;[N,0,s,+,*,1,2,id](AnchorFTA[N,0,s,+,*,1,2,id])(&gt;[x,y](in2[x,y,s])(&gt;[f](sequence[N,+,0,x,f])(&gt;[a,g](appendToSequence[y,a,f,g])(&gt;[p](fold[N,s,+,+,f,0,x,p])(&gt;[c](in3[p,a,c,+])(fold[N,s,+,+,g,0,y,c])))))))</span></h1>
+  <div style="margin-left:20px; color:var(--gl-text-muted); font-family:var(--gl-font-math); font-weight:bold; font-size:1.3em;"><span class='rf-implication'><span class="rf-parentheses"><span class="rf-fence"><span class="rf-fence-text">(</span><svg viewBox="0 0 12 100" preserveAspectRatio="none" aria-hidden="true"><path d="M10 1 C2 18 2 82 10 99"/></svg></span><span class="rf-paren-content"><span class='rf-premises'><span class='rf-premise'><span class="common-compact" data-common-definition="82ad02708c92a6416c7ca0f1" data-mpl-name="sequence"><span class="rf-nb">f: <span class="rf-unit">[0, x]</span> → <span class="bb-N">ℕ</span></span></span></span><span class='rf-premise'><span class="common-compact" data-common-definition="674faaa4ceddd3b43e06d6af" data-mpl-name="appendToSequence"><span class="rf-nb">g = f ∪ {<span class="rf-unit">s(x) ↦ a</span>}</span></span></span></span></span><span class="rf-fence"><span class="rf-fence-text">)</span><svg viewBox="0 0 12 100" preserveAspectRatio="none" aria-hidden="true"><path d="M2 1 C10 18 10 82 2 99"/></svg></span></span><span class='rf-arrow' aria-label='implies'>⇒</span><span class='rf-conclusion'><span class='rf-conclusion-content'><span class="rf-unit"><span class="rf-bigparen">(</span><span class="rf-big"><span class="rf-big-hi">x</span><span class="rf-big-sym">∑</span><span class="rf-big-lo">i = 0</span></span></span> f(i)<span class="rf-bigparen">)</span> + a = <span class="rf-big"><span class="rf-big-hi">s(x)</span><span class="rf-big-sym">∑</span><span class="rf-big-lo">i = 0</span></span> g(i)</span></span></span></div>
+  <div class="lean-card">
+    <p style="margin:0 0 0.6em 0;">The same proof, replayed in Lean 4 and accepted by its kernel. Every proof
+    row of the HTML chapter is one named fact (<code>row_&lt;line&gt;</code>) whose comment names the GL
+    reasoning rule and the source line; the public theorem at the end states the chapter's result over one
+    abstract carrier with ordinary predicates. No <code>sorry</code>, no added axiom.</p>
+    <table style="border-collapse:collapse;">
+      <tr><td style='padding:0.15em 1em 0.15em 0;'>Lean theorem</td><td style='padding:0.15em 0;'><code>fta_source_513</code></td></tr>
+      <tr><td style='padding:0.15em 1em 0.15em 0;'>Method</td><td style='padding:0.15em 0;'>single chapter proof</td></tr>
+      <tr><td style='padding:0.15em 1em 0.15em 0;'>Toolchain</td><td style='padding:0.15em 0;'><code>leanprover/lean4:v4.30.0-rc2</code></td></tr>
+    </table>
+    <table style="border-collapse:collapse; margin-top:0.5em;"><tr><td style='padding:0.15em 1em 0.15em 0;'>single chapter proof</td><td style='padding:0.15em 1em 0.15em 0;'><code>627_single_chapter_proof.txt</code></td><td style='padding:0.15em 0;'>202 row facts</td></tr></table>
+  </div>
+  <pre class="lean"><code><span class="lk">theorem</span> fta_source_513
+    {α : <span class="lk">Type</span> u}
+    (N : GLSet α)
+    (zero : α)
+    (succ : GLBinaryRelation α)
+    (add mul : GLTernaryRelation α)
+    (one : α)
+    (two : α)
+    (identity : GLBinaryRelation α)
+    (anchor : gl_AnchorFTA N zero succ add mul one two identity)
+    (relationalInduction :
+      ∀ (P : α → <span class="lk">Prop</span>) (k : α),
+        P zero →
+        (∀ n, N n → P n → ∀ m, succ n m → P m) →
+        N k →
+        P k)
+    (strongRelationalInduction :
+      ∀ (P : α → <span class="lk">Prop</span>) (k : α),
+        P zero →
+        (∀ n, N n → ∀ m, succ n m → (∀ j x, add j x m → ¬ j = m → P j) →
+          (∀ x j, mul x j m → ¬ j = m → P j) → P m) →
+        N k →
+        P k)
+    : (∀ (x : α) (y : α), ((succ x y) → (∀ (f : GLBinaryRelation α), ((gl_sequence N add zero x f) → (∀ (a : α) (g : GLBinaryRelation α), ((gl_appendToSequence y a f g) → (∀ (p : α), ((gl_fold N succ add add f zero x p) → (∀ (c : α), ((add p a c) → (gl_fold N succ add add g zero y c))))))))))) := <span class="lk">by</span>
+  <span class="lk">intro</span> x
+  <span class="lk">intro</span> y
+  <span class="lk">intro</span> premise_1
+  <span class="lk">intro</span> f
+  <span class="lk">intro</span> premise_2
+  <span class="lk">intro</span> a
+  <span class="lk">intro</span> g
+  <span class="lk">intro</span> premise_3
+  <span class="lk">intro</span> p
+  <span class="lk">intro</span> premise_4
+  <span class="lk">intro</span> c
+  <span class="lk">intro</span> premise_5
+  <span class="lc">-- chapter_627_line_202: GL tag task formulation.</span>
+  <span class="lk">have</span> row_202 : (gl_AnchorFTA N zero succ add mul one two identity) := <span class="lk">by</span>
+    <span class="lk">exact</span> anchor
+  <span class="lc">-- chapter_627_line_201: GL tag expansion.</span>
+  <span class="lk">have</span> row_201 : ((((gl_NaturalNumbers N zero succ add mul) ∧ (succ zero one)) ∧ (succ one two)) ∧ (gl_identity N identity)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_AnchorFTA] <span class="lk">using</span> (row_202)
+  <span class="lc">-- chapter_627_line_200: GL tag disintegration.</span>
+  <span class="lk">have</span> row_200 : (gl_NaturalNumbers N zero succ add mul) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_201.1.1.1
+  <span class="lc">-- chapter_627_line_199: GL tag expansion.</span>
+  <span class="lk">have</span> row_199 : ((((((((((((((N zero) ∧ (gl_fXY succ N N)) ∧ (gl_implication9 N zero succ)) ∧ (gl_implication10 N succ)) ∧ (gl_fXYZ add N N N)) ∧ (gl_implication21 N zero add)) ∧ (gl_implication22 N zero add)) ∧ (gl_implication23 N succ add)) ∧ (gl_implication24 N succ add)) ∧ (gl_fXYZ mul N N N)) ∧ (gl_implication25 N zero mul)) ∧ (gl_implication26 zero N mul)) ∧ (gl_implication27 N succ mul add)) ∧ (gl_implication28 N succ mul add)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_NaturalNumbers] <span class="lk">using</span> (row_200)
+  <span class="lc">-- chapter_627_line_198: GL tag disintegration.</span>
+  <span class="lk">have</span> row_198 : (gl_fXY succ N N) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_199.1.1.1.1.1.1.1.1.1.1.1.1.2
+  <span class="lc">-- chapter_627_line_197: GL tag expansion.</span>
+  <span class="lk">have</span> row_197 : ((((gl_implication0 succ N) ∧ (gl_implication1 succ N)) ∧ (gl_implication6 N N succ)) ∧ (gl_implication7 N succ)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_fXY] <span class="lk">using</span> (row_198)
+  <span class="lc">-- chapter_627_line_196: GL tag disintegration.</span>
+  <span class="lk">have</span> row_196 : (gl_implication1 succ N) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_197.1.1.2
+  <span class="lc">-- chapter_627_line_195: GL tag expansion.</span>
+  <span class="lk">have</span> row_195 : (∀ («x̃» : α) («ỹ» : α), ((succ «x̃» «ỹ») → (N «ỹ»))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication1] <span class="lk">using</span> (row_196)
+  <span class="lc">-- chapter_627_line_194: GL tag disintegration.</span>
+  <span class="lk">have</span> row_194 : (gl_implication10 N succ) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_199.1.1.1.1.1.1.1.1.1.1.2
+  <span class="lc">-- chapter_627_line_193: GL tag expansion.</span>
+  <span class="lk">have</span> row_193 : (∀ («ỹ» : α), ((N «ỹ») → (∀ («x̃» : α), ((succ «x̃» «ỹ») → (∀ («z̃» : α), ((succ «z̃» «ỹ») → («x̃» = «z̃»))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication10] <span class="lk">using</span> (row_194)
+  <span class="lc">-- chapter_627_line_192: GL tag disintegration.</span>
+  <span class="lk">have</span> row_192 : (gl_fXYZ add N N N) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_199.1.1.1.1.1.1.1.1.1.2
+  <span class="lc">-- chapter_627_line_191: GL tag expansion.</span>
+  <span class="lk">have</span> row_191 : (((((gl_implication11 add N) ∧ (gl_implication12 add N)) ∧ (gl_implication13 add N)) ∧ (gl_implication18 N N N add)) ∧ (gl_implication19 N N add)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_fXYZ] <span class="lk">using</span> (row_192)
+  <span class="lc">-- chapter_627_line_190: GL tag disintegration.</span>
+  <span class="lk">have</span> row_190 : (gl_implication12 add N) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_191.1.1.1.2
+  <span class="lc">-- chapter_627_line_189: GL tag expansion.</span>
+  <span class="lk">have</span> row_189 : (∀ («ã» : α) («b̃» : α) («c̃» : α), ((add «ã» «b̃» «c̃») → (N «b̃»))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication12] <span class="lk">using</span> (row_190)
+  <span class="lc">-- chapter_627_line_188: GL tag disintegration.</span>
+  <span class="lk">have</span> row_188 : (gl_implication19 N N add) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_191.2
+  <span class="lc">-- chapter_627_line_187: GL tag expansion.</span>
+  <span class="lk">have</span> row_187 : (∀ («ã» : α), ((N «ã») → (∀ («b̃» : α), ((N «b̃») → (∀ («c̃» : α), ((add «ã» «b̃» «c̃») → (∀ («d̃» : α), ((add «ã» «b̃» «d̃») → («c̃» = «d̃»))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication19] <span class="lk">using</span> (row_188)
+  <span class="lc">-- chapter_627_line_186: GL tag disintegration.</span>
+  <span class="lk">have</span> row_186 : (gl_implication13 add N) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_191.1.1.2
+  <span class="lc">-- chapter_627_line_185: GL tag expansion.</span>
+  <span class="lk">have</span> row_185 : (∀ («ã» : α) («b̃» : α) («c̃» : α), ((add «ã» «b̃» «c̃») → (N «c̃»))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication13] <span class="lk">using</span> (row_186)
+  <span class="lc">-- chapter_627_line_184: GL tag task formulation.</span>
+  <span class="lk">have</span> row_184 : (succ x y) := <span class="lk">by</span>
+    <span class="lk">exact</span> premise_1
+  <span class="lc">-- chapter_627_line_183: GL tag task formulation.</span>
+  <span class="lk">have</span> row_183 : (gl_sequence N add zero x f) := <span class="lk">by</span>
+    <span class="lk">exact</span> premise_2
+  <span class="lc">-- chapter_627_line_182: GL tag task formulation.</span>
+  <span class="lk">have</span> row_182 : (gl_appendToSequence y a f g) := <span class="lk">by</span>
+    <span class="lk">exact</span> premise_3
+  <span class="lc">-- chapter_627_line_181: GL tag task formulation.</span>
+  <span class="lk">have</span> row_181 : (gl_fold N succ add add f zero x p) := <span class="lk">by</span>
+    <span class="lk">exact</span> premise_4
+  <span class="lc">-- chapter_627_line_180: GL tag task formulation.</span>
+  <span class="lk">have</span> row_180 : (add p a c) := <span class="lk">by</span>
+    <span class="lk">exact</span> premise_5
+  <span class="lc">-- chapter_627_line_179: GL tag anchor handling.</span>
+  <span class="lk">have</span> row_179 : (gl_AnchorFTA N zero succ add mul one two identity) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_202
+  <span class="lc">-- chapter_627_line_178: GL tag implication.</span>
+  <span class="lk">have</span> row_178 : (N a) := <span class="lk">by</span>
+    <span class="lk">apply</span> row_189
+    <span class="lk">exact</span> row_180
+  <span class="lk">have</span> rule_row_177 := fta_source_436 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_177: GL tag implication.</span>
+  <span class="lk">have</span> row_177 : (gl_sequence N add zero y g) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_177
+    <span class="lk">exact</span> row_184
+    <span class="lk">exact</span> row_183
+    <span class="lk">exact</span> row_178
+    <span class="lk">exact</span> row_182
+  <span class="lc">-- chapter_627_line_176: GL tag implication.</span>
+  <span class="lk">have</span> row_176 : (N y) := <span class="lk">by</span>
+    <span class="lk">apply</span> row_195
+    <span class="lk">exact</span> row_184
+  <span class="lc">-- chapter_627_line_175: GL tag implication.</span>
+  <span class="lk">have</span> row_175 : (N c) := <span class="lk">by</span>
+    <span class="lk">apply</span> row_185
+    <span class="lk">exact</span> row_180
+  <span class="lc">-- chapter_627_line_174: GL tag expansion.</span>
+  <span class="lk">have</span> row_174 : ((gl_implication6899 g f y a) ∧ (gl_implication6900 f y a g)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_appendToSequence] <span class="lk">using</span> (row_182)
+  <span class="lc">-- chapter_627_line_173: GL tag disintegration.</span>
+  <span class="lk">have</span> row_173 : (gl_implication6899 g f y a) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_174.1
+  <span class="lc">-- chapter_627_line_172: GL tag expansion.</span>
+  <span class="lk">have</span> row_172 : (∀ («x̃» : α) («ỹ» : α), ((g «x̃» «ỹ») → (gl_or12 «x̃» «ỹ» f y a))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication6899] <span class="lk">using</span> (row_173)
+  <span class="lk">have</span> rule_row_171 := fta_source_437 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_171: GL tag implication.</span>
+  <span class="lk">have</span> row_171 : (gl_existence33 y c f N add zero) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_171
+    <span class="lk">exact</span> row_184
+    <span class="lk">exact</span> row_183
+    <span class="lk">exact</span> row_175
+  <span class="lc">-- chapter_627_line_170: GL tag expansion.</span>
+  <span class="lk">have</span> row_170 : (¬ (∀ (Y₁ : GLSet α), ((gl_interval N add zero y Y₁) → (¬ (gl_fXY g Y₁ N))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_sequence] <span class="lk">using</span> (row_177)
+  <span class="lk">have</span> exists_row_170 : ∃ (Y₁ : GLSet α), ((gl_interval N add zero y Y₁) ∧ (gl_fXY g Y₁ N)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> row_170
+      <span class="lk">intro</span> Y₁ counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨Y₁, counterexample_premise_0, counterexample_head⟩
+  <span class="lk">obtain</span> ⟨Y₁, witness_row_170⟩ := exists_row_170
+  <span class="lc">-- chapter_627_line_169: GL tag disintegration.</span>
+  <span class="lk">have</span> row_169 : (gl_interval N add zero y Y₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_170.1
+  <span class="lc">-- chapter_627_line_168: GL tag expansion.</span>
+  <span class="lk">have</span> row_168 : (¬ (∀ (h₁ : GLBinaryRelation α), ((gl_appendToSequence y c f h₁) → (¬ (gl_sequence N add zero y h₁))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_existence33] <span class="lk">using</span> (row_171)
+  <span class="lk">have</span> exists_row_168 : ∃ (h₁ : GLBinaryRelation α), ((gl_appendToSequence y c f h₁) ∧ (gl_sequence N add zero y h₁)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> row_168
+      <span class="lk">intro</span> h₁ counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨h₁, counterexample_premise_0, counterexample_head⟩
+  <span class="lk">obtain</span> ⟨h₁, witness_row_168⟩ := exists_row_168
+  <span class="lc">-- chapter_627_line_167: GL tag disintegration.</span>
+  <span class="lk">have</span> row_167 : (gl_sequence N add zero y h₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_168.2
+  <span class="lc">-- chapter_627_line_166: GL tag expansion.</span>
+  <span class="lk">have</span> row_166 : (¬ (∀ (Z : GLSet α), ((gl_interval N add zero y Z) → (¬ (gl_fXY h₁ Z N))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_sequence] <span class="lk">using</span> (row_167)
+  <span class="lk">have</span> exists_row_166 : ∃ (Z : GLSet α), ((gl_interval N add zero y Z) ∧ (gl_fXY h₁ Z N)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> row_166
+      <span class="lk">intro</span> Z counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨Z, counterexample_premise_0, counterexample_head⟩
+  <span class="lk">obtain</span> ⟨Z, witness_row_166⟩ := exists_row_166
+  <span class="lc">-- chapter_627_line_165: GL tag disintegration.</span>
+  <span class="lk">have</span> row_165 : (gl_interval N add zero y Z) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_166.1
+  <span class="lc">-- chapter_627_line_164: GL tag expansion.</span>
+  <span class="lk">have</span> row_164 : (¬ (∀ (X₁ : GLSet α), ((gl_interval N add zero x X₁) → (¬ (gl_existence2 X₁ N zero f x p succ add))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_fold] <span class="lk">using</span> (row_181)
+  <span class="lk">have</span> exists_row_164 : ∃ (X₁ : GLSet α), ((gl_interval N add zero x X₁) ∧ (gl_existence2 X₁ N zero f x p succ add)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> row_164
+      <span class="lk">intro</span> X₁ counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨X₁, counterexample_premise_0, counterexample_head⟩
+  <span class="lk">obtain</span> ⟨X₁, witness_row_164⟩ := exists_row_164
+  <span class="lc">-- chapter_627_line_163: GL tag disintegration.</span>
+  <span class="lk">have</span> row_163 : (gl_existence2 X₁ N zero f x p succ add) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_164.2
+  <span class="lc">-- chapter_627_line_162: GL tag expansion.</span>
+  <span class="lk">have</span> row_162 : (¬ (∀ (g₁ : GLBinaryRelation α), ((gl_fXY g₁ X₁ N) → (¬ (gl_and0 zero f g₁ x p X₁ succ add))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_existence2] <span class="lk">using</span> (row_163)
+  <span class="lk">have</span> exists_row_162 : ∃ (g₁ : GLBinaryRelation α), ((gl_fXY g₁ X₁ N) ∧ (gl_and0 zero f g₁ x p X₁ succ add)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> row_162
+      <span class="lk">intro</span> g₁ counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨g₁, counterexample_premise_0, counterexample_head⟩
+  <span class="lk">obtain</span> ⟨g₁, witness_row_162⟩ := exists_row_162
+  <span class="lc">-- chapter_627_line_161: GL tag disintegration.</span>
+  <span class="lk">have</span> row_161 : (gl_and0 zero f g₁ x p X₁ succ add) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_162.2
+  <span class="lc">-- chapter_627_line_160: GL tag expansion.</span>
+  <span class="lk">have</span> row_160 : (((gl_implication58 zero f g₁) ∧ (g₁ x p)) ∧ (gl_implication59 X₁ succ g₁ f add)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_and0] <span class="lk">using</span> (row_161)
+  <span class="lc">-- chapter_627_line_159: GL tag disintegration.</span>
+  <span class="lk">have</span> row_159 : (gl_implication58 zero f g₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_160.1.1
+  <span class="lc">-- chapter_627_line_158: GL tag expansion.</span>
+  <span class="lk">have</span> row_158 : (∀ («ỹ» : α), ((f zero «ỹ») → (g₁ zero «ỹ»))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication58] <span class="lk">using</span> (row_159)
+  <span class="lc">-- chapter_627_line_157: GL tag disintegration.</span>
+  <span class="lk">have</span> row_157 : (g₁ x p) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_160.1.2
+  <span class="lc">-- chapter_627_line_156: GL tag disintegration.</span>
+  <span class="lk">have</span> row_156 : (gl_fXY g₁ X₁ N) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_162.1
+  <span class="lc">-- chapter_627_line_155: GL tag expansion.</span>
+  <span class="lk">have</span> row_155 : ((((gl_implication0 g₁ X₁) ∧ (gl_implication1 g₁ N)) ∧ (gl_implication6 X₁ N g₁)) ∧ (gl_implication7 X₁ g₁)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_fXY] <span class="lk">using</span> (row_156)
+  <span class="lc">-- chapter_627_line_154: GL tag disintegration.</span>
+  <span class="lk">have</span> row_154 : (gl_implication1 g₁ N) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_155.1.1.2
+  <span class="lc">-- chapter_627_line_153: GL tag expansion.</span>
+  <span class="lk">have</span> row_153 : (∀ («x̃» : α) («ỹ» : α), ((g₁ «x̃» «ỹ») → (N «ỹ»))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication1] <span class="lk">using</span> (row_154)
+  <span class="lc">-- chapter_627_line_152: GL tag disintegration.</span>
+  <span class="lk">have</span> row_152 : (gl_interval N add zero x X₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_164.1
+  <span class="lc">-- chapter_627_line_151: GL tag disintegration.</span>
+  <span class="lk">have</span> row_151 : (gl_implication59 X₁ succ g₁ f add) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_160.2
+  <span class="lc">-- chapter_627_line_150: GL tag disintegration.</span>
+  <span class="lk">have</span> row_150 : (gl_implication0 g₁ X₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_155.1.1.1
+  <span class="lc">-- chapter_627_line_149: GL tag expansion.</span>
+  <span class="lk">have</span> row_149 : (∀ («x̃» : α) («ỹ» : α), ((g₁ «x̃» «ỹ») → (X₁ «x̃»))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication0] <span class="lk">using</span> (row_150)
+  <span class="lc">-- chapter_627_line_148: GL tag disintegration.</span>
+  <span class="lk">have</span> row_148 : (gl_implication7 X₁ g₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_155.2
+  <span class="lc">-- chapter_627_line_147: GL tag expansion.</span>
+  <span class="lk">have</span> row_147 : (¬ (∀ (Y : GLSet α), ((gl_interval N add zero x Y) → (¬ (gl_fXY f Y N))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_sequence] <span class="lk">using</span> (row_183)
+  <span class="lk">have</span> exists_row_147 : ∃ (Y : GLSet α), ((gl_interval N add zero x Y) ∧ (gl_fXY f Y N)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> row_147
+      <span class="lk">intro</span> Y counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨Y, counterexample_premise_0, counterexample_head⟩
+  <span class="lk">obtain</span> ⟨Y, witness_row_147⟩ := exists_row_147
+  <span class="lc">-- chapter_627_line_146: GL tag disintegration.</span>
+  <span class="lk">have</span> row_146 : (gl_fXY f Y N) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_147.2
+  <span class="lc">-- chapter_627_line_145: GL tag expansion.</span>
+  <span class="lk">have</span> row_145 : ((((gl_implication0 f Y) ∧ (gl_implication1 f N)) ∧ (gl_implication6 Y N f)) ∧ (gl_implication7 Y f)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_fXY] <span class="lk">using</span> (row_146)
+  <span class="lc">-- chapter_627_line_144: GL tag disintegration.</span>
+  <span class="lk">have</span> row_144 : (gl_implication0 f Y) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_145.1.1.1
+  <span class="lc">-- chapter_627_line_143: GL tag expansion.</span>
+  <span class="lk">have</span> row_143 : (∀ («x̃» : α) («ỹ» : α), ((f «x̃» «ỹ») → (Y «x̃»))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication0] <span class="lk">using</span> (row_144)
+  <span class="lc">-- chapter_627_line_142: GL tag disintegration.</span>
+  <span class="lk">have</span> row_142 : (gl_interval N add zero x Y) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_147.1
+  <span class="lc">-- chapter_627_line_141: GL tag implication.</span>
+  <span class="lk">have</span> row_141 : (N p) := <span class="lk">by</span>
+    <span class="lk">apply</span> row_153
+    <span class="lk">exact</span> row_157
+  <span class="lk">have</span> rule_row_140 := fta_source_121 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_140: GL tag implication.</span>
+  <span class="lk">have</span> row_140 : (gl_AnchorPeano N zero succ add mul one) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_140
+  <span class="lk">have</span> rule_row_139 := peano_source_027 N zero succ add mul one (anchorPeanoOfFTA N zero succ add mul one two identity anchor) relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_139: GL tag implication.</span>
+  <span class="lk">have</span> row_139 : (add a p c) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_139
+    <span class="lk">exact</span> row_180
+  <span class="lk">have</span> rule_row_138 := fta_source_197 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_138: GL tag implication.</span>
+  <span class="lk">have</span> row_138 : (gl_strictOrder N add x y) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_138
+    <span class="lk">exact</span> row_184
+  <span class="lc">-- chapter_627_line_137: GL tag expansion.</span>
+  <span class="lk">have</span> row_137 : ((gl_preorder N add x y) ∧ (¬ (x = y))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_strictOrder] <span class="lk">using</span> (row_138)
+  <span class="lc">-- chapter_627_line_136: GL tag disintegration.</span>
+  <span class="lk">have</span> row_136 : (¬ (x = y)) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_137.2
+  <span class="lc">-- chapter_627_line_135: GL tag disintegration.</span>
+  <span class="lk">have</span> row_135 : (gl_preorder N add x y) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_137.1
+  <span class="lc">-- chapter_627_line_134: GL tag symmetry of inequality.</span>
+  <span class="lk">have</span> row_134 : (¬ (y = x)) := <span class="lk">by</span>
+    <span class="lk">exact</span> <span class="lk">fun</span> equality =&gt; row_136 (<span class="lk">Eq</span>.symm equality)
+  <span class="lk">have</span> rule_row_133 := fta_source_278 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_133: GL tag implication.</span>
+  <span class="lk">have</span> row_133 : (gl_or9 y x N add one) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_133
+    <span class="lk">exact</span> row_135
+  <span class="lc">-- chapter_627_line_132: GL tag expansion.</span>
+  <span class="lk">have</span> row_132 : (¬ ((¬ (y = x)) ∧ (¬ (gl_preorder N add one y)))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_or9, GLExport.orIffNotAndNot, <span class="lk">Classical</span>.not_not] <span class="lk">using</span> (row_133)
+  <span class="lc">-- chapter_627_line_131: GL tag disintegration.</span>
+  <span class="lk">have</span> row_131 : (gl_implication5241 y x N add one) := <span class="lk">by</span>
+    change ((¬ (y = x)) → (gl_preorder N add one y))
+    classical
+    <span class="lk">intro</span> projection_premise
+    <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+    <span class="lk">intro</span> projection_counterexample
+    <span class="lk">exact</span> (row_132) ⟨projection_premise, projection_counterexample⟩
+  <span class="lc">-- chapter_627_line_130: GL tag expansion.</span>
+  <span class="lk">have</span> row_130 : ((¬ (y = x)) → (gl_preorder N add one y)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication5241] <span class="lk">using</span> (row_131)
+  <span class="lc">-- chapter_627_line_129: GL tag implication.</span>
+  <span class="lk">have</span> row_129 : (gl_preorder N add one y) := <span class="lk">by</span>
+    <span class="lk">apply</span> row_130
+    <span class="lk">exact</span> row_134
+  <span class="lk">have</span> rule_row_128 := fta_source_128 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_128: GL tag implication.</span>
+  <span class="lk">have</span> row_128 : (¬ (zero = y)) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_128
+    <span class="lk">exact</span> row_129
+  <span class="lk">have</span> rule_row_127 := fta_source_435 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_127: GL tag implication.</span>
+  <span class="lk">have</span> row_127 : (gl_existence28 X₁ y N add zero) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_127
+    <span class="lk">exact</span> row_184
+    <span class="lk">exact</span> row_152
+  <span class="lk">have</span> rule_row_126 := fta_source_454 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_126: GL tag implication.</span>
+  <span class="lk">have</span> row_126 : (X₁ = Y) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_126
+    <span class="lk">exact</span> row_152
+    <span class="lk">exact</span> row_142
+  <span class="lc">-- chapter_627_line_125: GL tag equality1.</span>
+  <span class="lk">have</span> row_125 : (gl_implication59 Y succ g₁ f add) := <span class="lk">by</span>
+    <span class="lk">have</span> equality_source := row_151
+    <span class="lk">have</span> equality_step_1 := row_126
+    revert equality_source
+    revert equality_step_1
+    generalize X₁ = equality_name_1
+    generalize Y = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_124: GL tag expansion.</span>
+  <span class="lk">have</span> row_124 : (∀ («x̃» : α), ((Y «x̃») → (∀ («ỹ» : α), ((succ «x̃» «ỹ») → ((Y «ỹ») → (∀ («z̃» : α), ((g₁ «x̃» «z̃») → (∀ («t̃» : α), ((f «ỹ» «t̃») → (∀ («c̃» : α), ((add «z̃» «t̃» «c̃») → (g₁ «ỹ» «c̃»)))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication59] <span class="lk">using</span> (row_125)
+  <span class="lc">-- chapter_627_line_123: GL tag equality1.</span>
+  <span class="lk">have</span> row_123 : (gl_existence28 Y y N add zero) := <span class="lk">by</span>
+    <span class="lk">have</span> equality_source := row_127
+    <span class="lk">have</span> equality_step_1 := row_126
+    revert equality_source
+    revert equality_step_1
+    generalize X₁ = equality_name_1
+    generalize Y = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_122: GL tag expansion.</span>
+  <span class="lk">have</span> row_122 : (¬ (∀ (Z₁ : GLSet α), ((gl_addToSet Y y Z₁) → (¬ (gl_interval N add zero y Z₁))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_existence28] <span class="lk">using</span> (row_123)
+  <span class="lk">have</span> exists_row_122 : ∃ (Z₁ : GLSet α), ((gl_addToSet Y y Z₁) ∧ (gl_interval N add zero y Z₁)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> row_122
+      <span class="lk">intro</span> Z₁ counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨Z₁, counterexample_premise_0, counterexample_head⟩
+  <span class="lk">obtain</span> ⟨Z₁, witness_row_122⟩ := exists_row_122
+  <span class="lc">-- chapter_627_line_121: GL tag disintegration.</span>
+  <span class="lk">have</span> row_121 : (gl_addToSet Y y Z₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_122.1
+  <span class="lc">-- chapter_627_line_120: GL tag expansion.</span>
+  <span class="lk">have</span> row_120 : ((gl_implication6893 Z₁ Y y) ∧ (gl_implication6894 Y y Z₁)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_addToSet] <span class="lk">using</span> (row_121)
+  <span class="lc">-- chapter_627_line_119: GL tag disintegration.</span>
+  <span class="lk">have</span> row_119 : (gl_implication6893 Z₁ Y y) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_120.1
+  <span class="lc">-- chapter_627_line_118: GL tag disintegration.</span>
+  <span class="lk">have</span> row_118 : (gl_interval N add zero y Z₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_122.2
+  <span class="lk">have</span> rule_row_117 := fta_source_454 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_117: GL tag implication.</span>
+  <span class="lk">have</span> row_117 : (Z₁ = Y₁) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_117
+    <span class="lk">exact</span> row_118
+    <span class="lk">exact</span> row_169
+  <span class="lc">-- chapter_627_line_116: GL tag equality1.</span>
+  <span class="lk">have</span> row_116 : (gl_implication6893 Y₁ Y y) := <span class="lk">by</span>
+    <span class="lk">have</span> equality_source := row_119
+    <span class="lk">have</span> equality_step_1 := row_117
+    revert equality_source
+    revert equality_step_1
+    generalize Z₁ = equality_name_1
+    generalize Y₁ = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lk">have</span> rule_row_115 := fta_source_454 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_115: GL tag implication.</span>
+  <span class="lk">have</span> row_115 : (Y₁ = Z) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_115
+    <span class="lk">exact</span> row_169
+    <span class="lk">exact</span> row_165
+  <span class="lc">-- chapter_627_line_114: GL tag equality1.</span>
+  <span class="lk">have</span> row_114 : (gl_implication6893 Z Y y) := <span class="lk">by</span>
+    <span class="lk">have</span> equality_source := row_116
+    <span class="lk">have</span> equality_step_1 := row_115
+    revert equality_source
+    revert equality_step_1
+    generalize Y₁ = equality_name_1
+    generalize Z = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_113: GL tag implication.</span>
+  <span class="lk">have</span> row_113 : (X₁ x) := <span class="lk">by</span>
+    <span class="lk">apply</span> row_149
+    <span class="lk">exact</span> row_157
+  <span class="lc">-- chapter_627_line_112: GL tag equality1.</span>
+  <span class="lk">have</span> row_112 : (Y x) := <span class="lk">by</span>
+    <span class="lk">have</span> equality_source := row_113
+    <span class="lk">have</span> equality_step_1 := row_126
+    revert equality_source
+    revert equality_step_1
+    generalize X₁ = equality_name_1
+    generalize Y = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_111: GL tag equality1.</span>
+  <span class="lk">have</span> row_111 : (gl_implication7 Y g₁) := <span class="lk">by</span>
+    <span class="lk">have</span> equality_source := row_148
+    <span class="lk">have</span> equality_step_1 := row_126
+    revert equality_source
+    revert equality_step_1
+    generalize X₁ = equality_name_1
+    generalize Y = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_110: GL tag expansion.</span>
+  <span class="lk">have</span> row_110 : (∀ («x̃» : α), ((Y «x̃») → (∀ («ỹ» : α), ((g₁ «x̃» «ỹ») → (∀ («z̃» : α), ((g₁ «x̃» «z̃») → («ỹ» = «z̃»))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication7] <span class="lk">using</span> (row_111)
+  <span class="lc">-- chapter_627_line_109: GL tag equality1.</span>
+  <span class="lk">have</span> row_109 : (gl_fXY g₁ Y N) := <span class="lk">by</span>
+    <span class="lk">have</span> equality_source := row_156
+    <span class="lk">have</span> equality_step_1 := row_126
+    revert equality_source
+    revert equality_step_1
+    generalize X₁ = equality_name_1
+    generalize Y = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lk">have</span> rule_row_108 := fta_source_116 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_108: GL tag implication.</span>
+  <span class="lk">have</span> row_108 : (gl_AnchorGauss N zero succ add mul one two identity) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_108
+  <span class="lk">have</span> rule_row_107 := gauss_source_084 N zero succ add mul one two identity (anchorGaussOfFTA N zero succ add mul one two identity anchor) relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_107: GL tag implication.</span>
+  <span class="lk">have</span> row_107 : (gl_sequence N add zero x g₁) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_107
+    <span class="lk">exact</span> row_109
+    <span class="lk">exact</span> row_142
+  <span class="lk">have</span> rule_row_106 := fta_source_437 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_106: GL tag implication.</span>
+  <span class="lk">have</span> row_106 : (gl_existence33 y c g₁ N add zero) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_106
+    <span class="lk">exact</span> row_184
+    <span class="lk">exact</span> row_107
+    <span class="lk">exact</span> row_175
+  <span class="lc">-- chapter_627_line_105: GL tag expansion.</span>
+  <span class="lk">have</span> row_105 : (¬ (∀ (f₁ : GLBinaryRelation α), ((gl_appendToSequence y c g₁ f₁) → (¬ (gl_sequence N add zero y f₁))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_existence33] <span class="lk">using</span> (row_106)
+  <span class="lk">have</span> exists_row_105 : ∃ (f₁ : GLBinaryRelation α), ((gl_appendToSequence y c g₁ f₁) ∧ (gl_sequence N add zero y f₁)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> row_105
+      <span class="lk">intro</span> f₁ counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨f₁, counterexample_premise_0, counterexample_head⟩
+  <span class="lk">obtain</span> ⟨f₁, witness_row_105⟩ := exists_row_105
+  <span class="lc">-- chapter_627_line_104: GL tag disintegration.</span>
+  <span class="lk">have</span> row_104 : (gl_sequence N add zero y f₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_105.2
+  <span class="lc">-- chapter_627_line_103: GL tag expansion.</span>
+  <span class="lk">have</span> row_103 : (¬ (∀ (X : GLSet α), ((gl_interval N add zero y X) → (¬ (gl_fXY f₁ X N))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_sequence] <span class="lk">using</span> (row_104)
+  <span class="lc">-- chapter_627_line_102: GL tag disintegration.</span>
+  <span class="lk">have</span> row_102 : (gl_appendToSequence y c g₁ f₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_105.1
+  <span class="lc">-- chapter_627_line_101: GL tag expansion.</span>
+  <span class="lk">have</span> row_101 : ((gl_implication6899 f₁ g₁ y c) ∧ (gl_implication6900 g₁ y c f₁)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_appendToSequence] <span class="lk">using</span> (row_102)
+  <span class="lc">-- chapter_627_line_100: GL tag disintegration.</span>
+  <span class="lk">have</span> row_100 : (gl_implication6899 f₁ g₁ y c) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_101.1
+  <span class="lc">-- chapter_627_line_99: GL tag expansion.</span>
+  <span class="lk">have</span> row_99 : (∀ («x̃» : α) («ỹ» : α), ((f₁ «x̃» «ỹ») → (gl_or12 «x̃» «ỹ» g₁ y c))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication6899] <span class="lk">using</span> (row_100)
+  <span class="lc">-- chapter_627_line_98: GL tag disintegration.</span>
+  <span class="lk">have</span> row_98 : (gl_implication6900 g₁ y c f₁) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_101.2
+  <span class="lc">-- chapter_627_line_97: GL tag expansion.</span>
+  <span class="lk">have</span> row_97 : (∀ («x̃» : α) («ỹ» : α), ((g₁ «x̃» «ỹ») → (gl_or12 «x̃» «ỹ» g₁ y c))) := <span class="lk">by</span>
+    <span class="lk">intro</span> «x̃»
+    <span class="lk">intro</span> «ỹ»
+    <span class="lk">intro</span> introduction_premise_0
+    <span class="lk">exact</span> (<span class="lk">Or</span>.inl introduction_premise_0)
+  <span class="lc">-- chapter_627_line_96: GL tag expansion.</span>
+  <span class="lk">have</span> row_96 : (∀ («x̃» : α) («ỹ» : α), ((gl_or12 «x̃» «ỹ» g₁ y c) → (f₁ «x̃» «ỹ»))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication6900] <span class="lk">using</span> (row_98)
+  <span class="lk">have</span> exists_row_103 : ∃ (X : GLSet α), ((gl_interval N add zero y X) ∧ (gl_fXY f₁ X N)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> row_103
+      <span class="lk">intro</span> X counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨X, counterexample_premise_0, counterexample_head⟩
+  <span class="lk">obtain</span> ⟨X, witness_row_103⟩ := exists_row_103
+  <span class="lc">-- chapter_627_line_95: GL tag disintegration.</span>
+  <span class="lk">have</span> row_95 : (gl_interval N add zero y X) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_103.1
+  <span class="lc">-- chapter_627_line_94: GL tag expansion.</span>
+  <span class="lk">have</span> row_94 : (((((gl_implication41 X N add zero) ∧ (gl_implication42 X N add y)) ∧ (gl_implication43 N add zero y X)) ∧ (N zero)) ∧ (N y)) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_interval] <span class="lk">using</span> (row_95)
+  <span class="lc">-- chapter_627_line_93: GL tag disintegration.</span>
+  <span class="lk">have</span> row_93 : (gl_implication42 X N add y) := <span class="lk">by</span>
+    <span class="lk">exact</span> row_94.1.1.1.2
+  <span class="lc">-- chapter_627_line_92: GL tag expansion.</span>
+  <span class="lk">have</span> row_92 : (∀ («ñ» : α), ((X «ñ») → (gl_preorder N add «ñ» y))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication42] <span class="lk">using</span> (row_93)
+  <span class="lc">-- chapter_627_line_91: GL tag disintegration.</span>
+  <span class="lk">have</span> row_91 : (gl_fXY f₁ X N) := <span class="lk">by</span>
+    <span class="lk">exact</span> witness_row_103.2
+  <span class="lk">have</span> rule_row_90 := fta_source_454 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_90: GL tag implication.</span>
+  <span class="lk">have</span> row_90 : (Z = X) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_90
+    <span class="lk">exact</span> row_165
+    <span class="lk">exact</span> row_95
+  <span class="lc">-- chapter_627_line_89: GL tag equality1.</span>
+  <span class="lk">have</span> row_89 : (gl_implication6893 X Y y) := <span class="lk">by</span>
+    <span class="lk">have</span> equality_source := row_114
+    <span class="lk">have</span> equality_step_1 := row_90
+    revert equality_source
+    revert equality_step_1
+    generalize Z = equality_name_1
+    generalize X = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_88: GL tag expansion.</span>
+  <span class="lk">have</span> row_88 : (∀ («x̃» : α), ((X «x̃») → (gl_or11 «x̃» Y y))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication6893] <span class="lk">using</span> (row_89)
+  <span class="lc">-- chapter_627_line_87: GL tag expansion for integration.</span>
+  <span class="lk">have</span> row_87 : ((gl_implication58 zero g f₁) ↔ (∀ (u : α), ((g zero u) → (f₁ zero u)))) := <span class="lk">by</span>
+    <span class="lk">exact</span> <span class="lk">Iff</span>.rfl
+  <span class="lc">-- chapter_627_line_86: GL tag premise element.</span>
+  <span class="lk">have</span> row_86 : (∀ (u : α), ((g zero u) → (g zero u))) := <span class="lk">by</span>
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">exact</span> scope_premise_1
+  <span class="lc">-- chapter_627_line_85: GL tag implication.</span>
+  <span class="lk">have</span> row_85 : (∀ (u : α), ((g zero u) → (gl_or12 zero u f y a))) := <span class="lk">by</span>
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">have</span> scoped_fact_2 := row_86 u scope_premise_1
+    <span class="lk">apply</span> row_172
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_84: GL tag expansion.</span>
+  <span class="lk">have</span> row_84 : (∀ (u : α), ((g zero u) → ((¬ (zero = y)) → (¬ (gl_and23 zero y u a))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">have</span> scoped_fact_1 := row_85 u scope_premise_1
+    <span class="lk">intro</span> refutation_member refutation_whole
+    unfold gl_and23 <span class="lk">at</span> refutation_whole
+    <span class="lk">exact</span> refutation_member (refutation_whole.1)
+  <span class="lc">-- chapter_627_line_83: GL tag expansion.</span>
+  <span class="lk">have</span> row_83 : (∀ (u : α), ((g zero u) → (¬ ((¬ (f zero u)) ∧ (¬ (gl_and23 zero y u a)))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_or12, GLExport.orIffNotAndNot, <span class="lk">Classical</span>.not_not] <span class="lk">using</span> (row_85)
+  <span class="lc">-- chapter_627_line_82: GL tag disintegration.</span>
+  <span class="lk">have</span> row_82 : (∀ (u : α), ((g zero u) → (gl_implication6897 zero y u a f))) := <span class="lk">by</span>
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">have</span> scoped_fact_1 := row_83 u scope_premise_1
+    change ((¬ (gl_and23 zero y u a)) → (f zero u))
+    classical
+    <span class="lk">intro</span> projection_premise
+    <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+    <span class="lk">intro</span> projection_counterexample
+    <span class="lk">exact</span> (scoped_fact_1) ⟨projection_counterexample, projection_premise⟩
+  <span class="lc">-- chapter_627_line_81: GL tag expansion.</span>
+  <span class="lk">have</span> row_81 : (∀ (u : α), ((g zero u) → ((¬ (gl_and23 zero y u a)) → (f zero u)))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication6897] <span class="lk">using</span> (row_82)
+  <span class="lc">-- chapter_627_line_80: GL tag implication.</span>
+  <span class="lk">have</span> row_80 : (∀ (u : α), ((g zero u) → (¬ (gl_and23 zero y u a)))) := <span class="lk">by</span>
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">have</span> scoped_fact_1 := row_84 u scope_premise_1
+    <span class="lk">apply</span> scoped_fact_1
+    <span class="lk">exact</span> row_128
+  <span class="lc">-- chapter_627_line_79: GL tag implication.</span>
+  <span class="lk">have</span> row_79 : (∀ (u : α), ((g zero u) → (f zero u))) := <span class="lk">by</span>
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">have</span> scoped_fact_1 := row_81 u scope_premise_1
+    <span class="lk">have</span> scoped_fact_2 := row_80 u scope_premise_1
+    <span class="lk">apply</span> scoped_fact_1
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_78: GL tag implication.</span>
+  <span class="lk">have</span> row_78 : (∀ (u : α), ((g zero u) → (g₁ zero u))) := <span class="lk">by</span>
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">have</span> scoped_fact_2 := row_79 u scope_premise_1
+    <span class="lk">apply</span> row_158
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_77: GL tag zoom in.</span>
+  <span class="lk">have</span> row_77 : (∀ (u : α), ((g zero u) → ((¬ (gl_and23 zero y u c)) → (g₁ zero u)))) := <span class="lk">by</span>
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">exact</span> row_78 u scope_premise_1
+  <span class="lc">-- chapter_627_line_76: GL tag or branch proven.</span>
+  <span class="lk">have</span> row_76 : (∀ (u : α), ((g zero u) → (gl_or12 zero u g₁ y c))) := <span class="lk">by</span>
+    classical
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">simp</span> <span class="lk">only</span> [gl_or12]
+    <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+    <span class="lk">intro</span> missing_or
+    <span class="lk">simp</span> <span class="lk">only</span> [not_or] <span class="lk">at</span> missing_or
+    <span class="lk">exact</span> missing_or.1 (row_77 u scope_premise_1 missing_or.2)
+  <span class="lc">-- chapter_627_line_75: GL tag implication.</span>
+  <span class="lk">have</span> row_75 : (∀ (u : α), ((g zero u) → (f₁ zero u))) := <span class="lk">by</span>
+    <span class="lk">intro</span> u
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">have</span> scoped_fact_2 := row_76 u scope_premise_1
+    <span class="lk">apply</span> row_96
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_74: GL tag expansion for integration.</span>
+  <span class="lk">have</span> row_74 : ((gl_implication59 X succ f₁ g add) ↔ (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (f₁ z t))))))))))))) := <span class="lk">by</span>
+    <span class="lk">exact</span> <span class="lk">Iff</span>.rfl
+  <span class="lk">have</span> rule_row_73 := fta_source_433 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_73: GL tag implication.</span>
+  <span class="lk">have</span> row_73 : (f₁ y c) := <span class="lk">by</span>
+    <span class="lk">apply</span> rule_row_73
+    <span class="lk">exact</span> row_102
+  <span class="lc">-- chapter_627_line_72: GL tag premise element.</span>
+  <span class="lk">have</span> row_72 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (X z)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">exact</span> scope_premise_3
+  <span class="lc">-- chapter_627_line_71: GL tag implication.</span>
+  <span class="lk">have</span> row_71 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_preorder N add z y)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_72 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> row_92
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_70: GL tag premise element.</span>
+  <span class="lk">have</span> row_70 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (succ x₁ z)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">exact</span> scope_premise_2
+  <span class="lc">-- chapter_627_line_69: GL tag implication.</span>
+  <span class="lk">have</span> row_69 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (N z)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_70 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> row_195
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lk">have</span> rule_row_68 := peano_source_062 N zero succ add mul one (anchorPeanoOfFTA N zero succ add mul one two identity anchor) relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_68: GL tag implication.</span>
+  <span class="lk">have</span> row_68 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_or3 N z succ zero)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_69 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> rule_row_68
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_67: GL tag expansion.</span>
+  <span class="lk">have</span> row_67 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ ((¬ (gl_inSequence N z succ)) ∧ (¬ (zero = z))))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_or3, GLExport.orIffNotAndNot, <span class="lk">Classical</span>.not_not] <span class="lk">using</span> (row_68)
+  <span class="lc">-- chapter_627_line_66: GL tag disintegration.</span>
+  <span class="lk">have</span> row_66 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_implication5099 zero z N succ)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_67 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    change ((¬ (zero = z)) → (gl_inSequence N z succ))
+    classical
+    <span class="lk">intro</span> projection_premise
+    <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+    <span class="lk">intro</span> projection_counterexample
+    <span class="lk">exact</span> (scoped_fact_1) ⟨projection_counterexample, projection_premise⟩
+  <span class="lc">-- chapter_627_line_65: GL tag expansion.</span>
+  <span class="lk">have</span> row_65 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((¬ (zero = z)) → (gl_inSequence N z succ))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication5099] <span class="lk">using</span> (row_66)
+  <span class="lk">have</span> rule_row_64 := fta_source_197 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_64: GL tag implication.</span>
+  <span class="lk">have</span> row_64 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_strictOrder N add x₁ z)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_70 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> rule_row_64
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_63: GL tag expansion.</span>
+  <span class="lk">have</span> row_63 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_preorder N add x₁ z) ∧ (¬ (x₁ = z)))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_strictOrder] <span class="lk">using</span> (row_64)
+  <span class="lc">-- chapter_627_line_62: GL tag disintegration.</span>
+  <span class="lk">have</span> row_62 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ (x₁ = z))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_63 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">exact</span> scoped_fact_1.2
+  <span class="lc">-- chapter_627_line_61: GL tag symmetry of inequality.</span>
+  <span class="lk">have</span> row_61 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ (z = x₁))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_62 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">exact</span> <span class="lk">fun</span> equality =&gt; scoped_fact_1 (<span class="lk">Eq</span>.symm equality)
+  <span class="lk">have</span> rule_row_60 := fta_source_324 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_60: GL tag implication.</span>
+  <span class="lk">have</span> row_60 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ (gl_strictOrder N add z x₁))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_64 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> rule_row_60
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_59: GL tag expansion.</span>
+  <span class="lk">have</span> row_59 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ ((gl_preorder N add z x₁) ∧ (¬ (z = x₁))))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_strictOrder] <span class="lk">using</span> (row_60)
+  <span class="lc">-- chapter_627_line_58: GL tag disintegration.</span>
+  <span class="lk">have</span> row_58 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((¬ (z = x₁)) → (¬ (gl_preorder N add z x₁)))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_59 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    classical
+    <span class="lk">intro</span> projection_premise
+    <span class="lk">intro</span> projection_counterexample
+    <span class="lk">exact</span> (scoped_fact_1) ⟨projection_counterexample, projection_premise⟩
+  <span class="lc">-- chapter_627_line_57: GL tag implication.</span>
+  <span class="lk">have</span> row_57 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ (gl_preorder N add z x₁))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_58 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_61 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> scoped_fact_1
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lk">have</span> rule_row_56 := fta_source_113 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_56: GL tag implication.</span>
+  <span class="lk">have</span> row_56 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ (y = x₁))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_71 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_3 := row_57 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> rule_row_56
+    <span class="lk">exact</span> scoped_fact_2
+    <span class="lk">exact</span> scoped_fact_3
+  <span class="lk">have</span> rule_row_55 := gauss_source_073 N zero succ add mul one two identity (anchorGaussOfFTA N zero succ add mul one two identity anchor) relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_55: GL tag implication.</span>
+  <span class="lk">have</span> row_55 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_preorder N add x₁ z)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_70 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> rule_row_55
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lk">have</span> rule_row_54 := fta_source_278 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_54: GL tag implication.</span>
+  <span class="lk">have</span> row_54 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_or9 z x₁ N add one)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_55 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> rule_row_54
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_53: GL tag expansion.</span>
+  <span class="lk">have</span> row_53 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ ((¬ (z = x₁)) ∧ (¬ (gl_preorder N add one z))))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_or9, GLExport.orIffNotAndNot, <span class="lk">Classical</span>.not_not] <span class="lk">using</span> (row_54)
+  <span class="lc">-- chapter_627_line_52: GL tag disintegration.</span>
+  <span class="lk">have</span> row_52 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_implication5241 z x₁ N add one)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_53 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    change ((¬ (z = x₁)) → (gl_preorder N add one z))
+    classical
+    <span class="lk">intro</span> projection_premise
+    <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+    <span class="lk">intro</span> projection_counterexample
+    <span class="lk">exact</span> (scoped_fact_1) ⟨projection_premise, projection_counterexample⟩
+  <span class="lc">-- chapter_627_line_51: GL tag expansion.</span>
+  <span class="lk">have</span> row_51 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((¬ (z = x₁)) → (gl_preorder N add one z))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication5241] <span class="lk">using</span> (row_52)
+  <span class="lc">-- chapter_627_line_50: GL tag implication.</span>
+  <span class="lk">have</span> row_50 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_preorder N add one z)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_51 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_61 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> scoped_fact_1
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lk">have</span> rule_row_49 := fta_source_128 N zero succ add mul one two identity anchor relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_49: GL tag implication.</span>
+  <span class="lk">have</span> row_49 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ (zero = z))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_50 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> rule_row_49
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_48: GL tag implication.</span>
+  <span class="lk">have</span> row_48 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_inSequence N z succ)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_65 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_49 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> scoped_fact_1
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_47: GL tag expansion.</span>
+  <span class="lk">have</span> row_47 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ (∀ (z₁ : α), ((N z₁) → (¬ (succ z₁ z)))))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_inSequence] <span class="lk">using</span> (row_48)
+  <span class="lc">-- chapter_627_line_46: GL tag disintegration.</span>
+  <span class="lk">have</span> row_46 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (∃ (z₁ : α), (succ z₁ z))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_47 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> counterexample_exists : ∃ (z₁ : α), ((N z₁) ∧ (succ z₁ z)) := <span class="lk">by</span>
+      classical
+      <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+      <span class="lk">intro</span> no_counterexample
+      <span class="lk">apply</span> scoped_fact_1
+      <span class="lk">intro</span> z₁ counterexample_premise_0
+      <span class="lk">intro</span> counterexample_head
+      <span class="lk">exact</span> no_counterexample ⟨z₁, counterexample_premise_0, counterexample_head⟩
+    <span class="lk">obtain</span> ⟨z₁, scoped_witness_bundle⟩ := counterexample_exists
+    <span class="lk">exact</span> ⟨z₁, scoped_witness_bundle.2⟩
+  <span class="lc">-- chapter_627_line_45: GL tag implication.</span>
+  <span class="lk">have</span> row_45 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (∀ (z₁ : α), ((succ z₁ z) → (x₁ = z₁)))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> z₁
+    <span class="lk">intro</span> witness_guard_1
+    <span class="lk">have</span> scoped_fact_4 := row_46 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_69 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_3 := row_70 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> row_193
+    <span class="lk">exact</span> scoped_fact_2
+    <span class="lk">exact</span> scoped_fact_3
+    <span class="lk">exact</span> witness_guard_1
+  <span class="lc">-- chapter_627_line_44: GL tag symmetry of inequality.</span>
+  <span class="lk">have</span> row_44 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ (x₁ = y))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_56 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">exact</span> <span class="lk">fun</span> equality =&gt; scoped_fact_1 (<span class="lk">Eq</span>.symm equality)
+  <span class="lc">-- chapter_627_line_43: GL tag premise element.</span>
+  <span class="lk">have</span> row_43 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (X x₁)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">exact</span> scope_premise_1
+  <span class="lc">-- chapter_627_line_42: GL tag implication.</span>
+  <span class="lk">have</span> row_42 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_or11 x₁ Y y)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_43 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> row_88
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_41: GL tag expansion.</span>
+  <span class="lk">have</span> row_41 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ ((¬ (Y x₁)) ∧ (¬ (x₁ = y))))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_or11, GLExport.orIffNotAndNot, <span class="lk">Classical</span>.not_not] <span class="lk">using</span> (row_42)
+  <span class="lc">-- chapter_627_line_40: GL tag disintegration.</span>
+  <span class="lk">have</span> row_40 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_implication6891 x₁ y Y)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_41 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    change ((¬ (x₁ = y)) → (Y x₁))
+    classical
+    <span class="lk">intro</span> projection_premise
+    <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+    <span class="lk">intro</span> projection_counterexample
+    <span class="lk">exact</span> (scoped_fact_1) ⟨projection_counterexample, projection_premise⟩
+  <span class="lc">-- chapter_627_line_39: GL tag expansion.</span>
+  <span class="lk">have</span> row_39 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((¬ (x₁ = y)) → (Y x₁))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication6891] <span class="lk">using</span> (row_40)
+  <span class="lc">-- chapter_627_line_38: GL tag implication.</span>
+  <span class="lk">have</span> row_38 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (Y x₁)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_39 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_44 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> scoped_fact_1
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_37: GL tag equality1.</span>
+  <span class="lk">have</span> row_37 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (∀ (z₁ : α), ((succ z₁ z) → (Y z₁)))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> z₁
+    <span class="lk">intro</span> witness_guard_1
+    <span class="lk">have</span> scoped_fact_1 := row_38 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_45 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 z₁ witness_guard_1
+    <span class="lk">have</span> equality_source := scoped_fact_1
+    <span class="lk">have</span> equality_step_1 := scoped_fact_2
+    revert equality_source
+    revert equality_step_1
+    generalize x₁ = equality_name_1
+    generalize z₁ = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_36: GL tag premise element.</span>
+  <span class="lk">have</span> row_36 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (f₁ x₁ b)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">exact</span> scope_premise_4
+  <span class="lc">-- chapter_627_line_35: GL tag implication.</span>
+  <span class="lk">have</span> row_35 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_or12 x₁ b g₁ y c)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_36 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> row_99
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_34: GL tag expansion.</span>
+  <span class="lk">have</span> row_34 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((¬ (x₁ = y)) → (¬ (gl_and23 x₁ y b c)))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_35 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">intro</span> refutation_member refutation_whole
+    unfold gl_and23 <span class="lk">at</span> refutation_whole
+    <span class="lk">exact</span> refutation_member (refutation_whole.1)
+  <span class="lc">-- chapter_627_line_33: GL tag expansion.</span>
+  <span class="lk">have</span> row_33 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ ((¬ (g₁ x₁ b)) ∧ (¬ (gl_and23 x₁ y b c))))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_or12, GLExport.orIffNotAndNot, <span class="lk">Classical</span>.not_not] <span class="lk">using</span> (row_35)
+  <span class="lc">-- chapter_627_line_32: GL tag disintegration.</span>
+  <span class="lk">have</span> row_32 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_implication6897 x₁ y b c g₁)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_33 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    change ((¬ (gl_and23 x₁ y b c)) → (g₁ x₁ b))
+    classical
+    <span class="lk">intro</span> projection_premise
+    <span class="lk">apply</span> <span class="lk">Classical</span>.byContradiction
+    <span class="lk">intro</span> projection_counterexample
+    <span class="lk">exact</span> (scoped_fact_1) ⟨projection_counterexample, projection_premise⟩
+  <span class="lc">-- chapter_627_line_31: GL tag expansion.</span>
+  <span class="lk">have</span> row_31 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((¬ (gl_and23 x₁ y b c)) → (g₁ x₁ b))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication6897] <span class="lk">using</span> (row_32)
+  <span class="lc">-- chapter_627_line_30: GL tag implication.</span>
+  <span class="lk">have</span> row_30 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (¬ (gl_and23 x₁ y b c))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_34 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_44 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> scoped_fact_1
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_29: GL tag implication.</span>
+  <span class="lk">have</span> row_29 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (g₁ x₁ b)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_31 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_30 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> scoped_fact_1
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_28: GL tag equality1.</span>
+  <span class="lk">have</span> row_28 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (∀ (z₁ : α), ((succ z₁ z) → (g₁ z₁ b)))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> z₁
+    <span class="lk">intro</span> witness_guard_1
+    <span class="lk">have</span> scoped_fact_1 := row_29 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_45 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 z₁ witness_guard_1
+    <span class="lk">have</span> equality_source := scoped_fact_1
+    <span class="lk">have</span> equality_step_1 := scoped_fact_2
+    revert equality_source
+    revert equality_step_1
+    generalize x₁ = equality_name_1
+    generalize z₁ = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_27: GL tag premise element.</span>
+  <span class="lk">have</span> row_27 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (add b y₁ t)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">exact</span> scope_premise_6
+  <span class="lk">have</span> rule_row_26 := peano_source_027 N zero succ add mul one (anchorPeanoOfFTA N zero succ add mul one two identity anchor) relationalInduction strongRelationalInduction
+  <span class="lc">-- chapter_627_line_26: GL tag implication.</span>
+  <span class="lk">have</span> row_26 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (add y₁ b t)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_27 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> rule_row_26
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_25: GL tag premise element.</span>
+  <span class="lk">have</span> row_25 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (g z y₁)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">exact</span> scope_premise_5
+  <span class="lc">-- chapter_627_line_24: GL tag implication.</span>
+  <span class="lk">have</span> row_24 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (gl_or12 z y₁ f y a)))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_25 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> row_172
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_23: GL tag or disintegration.</span>
+  <span class="lk">have</span> row_23 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((f z y₁) → (f z y₁))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">exact</span> scope_premise_7
+  <span class="lc">-- chapter_627_line_22: GL tag implication.</span>
+  <span class="lk">have</span> row_22 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((f z y₁) → (Y z))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_2 := row_23 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">apply</span> row_143
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_21: GL tag implication.</span>
+  <span class="lk">have</span> row_21 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((f z y₁) → (g₁ z t))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">obtain</span> ⟨z₁, witness_guard_1⟩ := row_46 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_37 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 z₁ witness_guard_1
+    <span class="lk">have</span> scoped_fact_4 := row_22 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">have</span> scoped_fact_5 := row_28 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 z₁ witness_guard_1
+    <span class="lk">have</span> scoped_fact_6 := row_23 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">have</span> scoped_fact_7 := row_27 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">apply</span> row_124
+    <span class="lk">exact</span> scoped_fact_2
+    <span class="lk">exact</span> witness_guard_1
+    <span class="lk">exact</span> scoped_fact_4
+    <span class="lk">exact</span> scoped_fact_5
+    <span class="lk">exact</span> scoped_fact_6
+    <span class="lk">exact</span> scoped_fact_7
+  <span class="lc">-- chapter_627_line_20: GL tag implication.</span>
+  <span class="lk">have</span> row_20 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((f z y₁) → (gl_or12 z t g₁ y c))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_2 := row_21 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">apply</span> row_97
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_19: GL tag implication.</span>
+  <span class="lk">have</span> row_19 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((f z y₁) → (f₁ z t))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_2 := row_20 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">apply</span> row_96
+    <span class="lk">exact</span> scoped_fact_2
+  <span class="lc">-- chapter_627_line_18: GL tag or disintegration.</span>
+  <span class="lk">have</span> row_18 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (gl_and23 z y y₁ a))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">exact</span> scope_premise_7
+  <span class="lc">-- chapter_627_line_17: GL tag expansion.</span>
+  <span class="lk">have</span> row_17 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → ((z = y) ∧ (y₁ = a)))))))))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_and23] <span class="lk">using</span> (row_18)
+  <span class="lc">-- chapter_627_line_16: GL tag disintegration.</span>
+  <span class="lk">have</span> row_16 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (z = y))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_1 := row_17 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">exact</span> scoped_fact_1.1
+  <span class="lc">-- chapter_627_line_15: GL tag disintegration.</span>
+  <span class="lk">have</span> row_15 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (y₁ = a))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_1 := row_17 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">exact</span> scoped_fact_1.2
+  <span class="lc">-- chapter_627_line_14: GL tag equality1.</span>
+  <span class="lk">have</span> row_14 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (succ x₁ y))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_1 := row_70 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_16 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">have</span> equality_source := scoped_fact_1
+    <span class="lk">have</span> equality_step_1 := scoped_fact_2
+    revert equality_source
+    revert equality_step_1
+    generalize z = equality_name_1
+    generalize y = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_13: GL tag implication.</span>
+  <span class="lk">have</span> row_13 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (x₁ = x))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_3 := row_14 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">apply</span> row_193
+    <span class="lk">exact</span> row_176
+    <span class="lk">exact</span> scoped_fact_3
+    <span class="lk">exact</span> row_184
+  <span class="lc">-- chapter_627_line_12: GL tag equality1.</span>
+  <span class="lk">have</span> row_12 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (g₁ x b))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_1 := row_29 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_13 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">have</span> equality_source := scoped_fact_1
+    <span class="lk">have</span> equality_step_1 := scoped_fact_2
+    revert equality_source
+    revert equality_step_1
+    generalize x₁ = equality_name_1
+    generalize x = equality_name_2
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_11: GL tag implication.</span>
+  <span class="lk">have</span> row_11 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (b = p))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_3 := row_12 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">apply</span> row_110
+    <span class="lk">exact</span> row_112
+    <span class="lk">exact</span> scoped_fact_3
+    <span class="lk">exact</span> row_157
+  <span class="lc">-- chapter_627_line_10: GL tag equality1.</span>
+  <span class="lk">have</span> row_10 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (add a p t))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_1 := row_26 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> scoped_fact_2 := row_11 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">have</span> scoped_fact_3 := row_15 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">have</span> equality_source := scoped_fact_1
+    <span class="lk">have</span> equality_step_1 := scoped_fact_2
+    <span class="lk">have</span> equality_step_2 := scoped_fact_3
+    revert equality_source
+    revert equality_step_2
+    revert equality_step_1
+    generalize b = equality_name_1
+    generalize p = equality_name_2
+    generalize y₁ = equality_name_3
+    generalize a = equality_name_4
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_step_2
+    <span class="lk">cases</span> equality_step_2
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_9: GL tag implication.</span>
+  <span class="lk">have</span> row_9 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (c = t))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_5 := row_10 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">apply</span> row_187
+    <span class="lk">exact</span> row_178
+    <span class="lk">exact</span> row_141
+    <span class="lk">exact</span> row_139
+    <span class="lk">exact</span> scoped_fact_5
+  <span class="lc">-- chapter_627_line_8: GL tag symmetry of equality.</span>
+  <span class="lk">have</span> row_8 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (y = z))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_1 := row_16 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">exact</span> <span class="lk">Eq</span>.symm scoped_fact_1
+  <span class="lc">-- chapter_627_line_7: GL tag equality1.</span>
+  <span class="lk">have</span> row_7 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → ((gl_and23 z y y₁ a) → (f₁ z t))))))))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">intro</span> scope_premise_7
+    <span class="lk">have</span> scoped_fact_2 := row_8 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">have</span> scoped_fact_3 := row_9 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 scope_premise_7
+    <span class="lk">have</span> equality_source := row_73
+    <span class="lk">have</span> equality_step_1 := scoped_fact_2
+    <span class="lk">have</span> equality_step_2 := scoped_fact_3
+    revert equality_source
+    revert equality_step_2
+    revert equality_step_1
+    generalize y = equality_name_1
+    generalize z = equality_name_2
+    generalize c = equality_name_3
+    generalize t = equality_name_4
+    <span class="lk">intro</span> equality_step_1
+    <span class="lk">cases</span> equality_step_1
+    <span class="lk">intro</span> equality_step_2
+    <span class="lk">cases</span> equality_step_2
+    <span class="lk">intro</span> equality_source
+    <span class="lk">exact</span> equality_source
+  <span class="lc">-- chapter_627_line_6: GL tag or convergence.</span>
+  <span class="lk">have</span> row_6 : (∀ (x₁ : α), ((X x₁) → (∀ (z : α), ((succ x₁ z) → ((X z) → (∀ (b : α), ((f₁ x₁ b) → (∀ (y₁ : α), ((g z y₁) → (∀ (t : α), ((add b y₁ t) → (f₁ z t)))))))))))) := <span class="lk">by</span>
+    classical
+    <span class="lk">intro</span> x₁
+    <span class="lk">intro</span> scope_premise_1
+    <span class="lk">intro</span> z
+    <span class="lk">intro</span> scope_premise_2
+    <span class="lk">intro</span> scope_premise_3
+    <span class="lk">intro</span> b
+    <span class="lk">intro</span> scope_premise_4
+    <span class="lk">intro</span> y₁
+    <span class="lk">intro</span> scope_premise_5
+    <span class="lk">intro</span> t
+    <span class="lk">intro</span> scope_premise_6
+    <span class="lk">have</span> scoped_fact_1 := row_24 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6
+    <span class="lk">have</span> or_cases := scoped_fact_1
+    <span class="lk">simp</span> <span class="lk">only</span> [gl_or12] <span class="lk">at</span> or_cases
+    <span class="lk">rcases</span> or_cases with or_branch_1 | or_branch_2
+    · <span class="lk">have</span> branch_compact := or_branch_1
+      <span class="lk">exact</span> row_19 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 branch_compact
+    · <span class="lk">have</span> branch_compact := or_branch_2
+      <span class="lk">exact</span> row_7 x₁ scope_premise_1 z scope_premise_2 scope_premise_3 b scope_premise_4 y₁ scope_premise_5 t scope_premise_6 branch_compact
+  <span class="lc">-- chapter_627_line_5_rule: GL tag reformulation for integration flattened.</span>
+  <span class="lk">have</span> row_5_rule : (∀ (cr5_1 : GLSet α), ((gl_interval N add zero y cr5_1) → (∀ (cr5_2 : GLBinaryRelation α), ((gl_fXY cr5_2 cr5_1 N) → ((gl_implication58 zero g cr5_2) → ((cr5_2 y c) → ((gl_implication59 cr5_1 succ cr5_2 g add) → (gl_fold N succ add add g zero y c)))))))) := <span class="lk">by</span>
+    <span class="lk">intro</span> cr5_1
+    <span class="lk">intro</span> integration_premise_1
+    <span class="lk">intro</span> cr5_2
+    <span class="lk">intro</span> integration_premise_2
+    <span class="lk">intro</span> integration_premise_3
+    <span class="lk">intro</span> integration_premise_4
+    <span class="lk">intro</span> integration_premise_5
+    <span class="lk">exact</span> (<span class="lk">fun</span> flat_counterexample_2 =&gt; flat_counterexample_2 cr5_1 (integration_premise_1) ((<span class="lk">fun</span> flat_counterexample_1 =&gt; flat_counterexample_1 cr5_2 (integration_premise_2) (⟨⟨integration_premise_3, integration_premise_4⟩, integration_premise_5⟩))))
+  <span class="lc">-- chapter_627_line_5: GL tag reformulation for integration flattened.</span>
+  <span class="lk">have</span> row_5 : (gl_implication67 N add zero y g c succ add) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication67] <span class="lk">using</span> row_5_rule
+  <span class="lc">-- chapter_627_line_4: GL tag expansion.</span>
+  <span class="lk">have</span> row_4 : (∀ (M : GLSet α), ((gl_interval N add zero y M) → (∀ (h : GLBinaryRelation α), ((gl_fXY h M N) → ((gl_implication58 zero g h) → ((h y c) → ((gl_implication59 M succ h g add) → (gl_fold N succ add add g zero y c)))))))) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication67] <span class="lk">using</span> (row_5)
+  <span class="lc">-- chapter_627_line_3: GL tag validity name.</span>
+  <span class="lk">have</span> row_3 : (gl_implication58 zero g f₁) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication58] <span class="lk">using</span> (row_75)
+  <span class="lc">-- chapter_627_line_2: GL tag validity name.</span>
+  <span class="lk">have</span> row_2 : (gl_implication59 X succ f₁ g add) := <span class="lk">by</span>
+    <span class="lk">simpa</span> <span class="lk">only</span> [gl_implication59] <span class="lk">using</span> (row_6)
+  <span class="lc">-- chapter_627_line_1: GL tag implication.</span>
+  <span class="lk">have</span> row_1 : (gl_fold N succ add add g zero y c) := <span class="lk">by</span>
+    <span class="lk">apply</span> row_4
+    <span class="lk">exact</span> row_95
+    <span class="lk">exact</span> row_91
+    <span class="lk">exact</span> row_3
+    <span class="lk">exact</span> row_73
+    <span class="lk">exact</span> row_2
+  <span class="lk">exact</span> row_1</code></pre>
+  <div style="margin-top:2em; padding-top:1em; border-top:1px solid var(--gl-rule); font-size:0.8em; color:var(--gl-text-muted); display:flex; align-items:center; gap:0.9em;">
+    <a href="https://generative-logic.com" style="display:inline-flex; align-items:center; flex-shrink:0;" aria-label="Generative Logic homepage">
+      <img src="gl-logo.png" alt="Generative Logic" width="40" height="40" style="display:block;" />
+    </a>
+    <span>
+      Proof graph structure, presentation, and provenance chains
+      © 2025-2026 Generative Logic UG. Licensed under the
+      Business Source License 1.1. Production use, including AI model training,
+      requires a
+      <a href="https://generative-logic.com/license/">commercial license</a>.
+    </span>
+  </div>
+<script>window.GL_COMMON_DEFINITIONS = {"674faaa4ceddd3b43e06d6af": {"title": "\u003cspan class=\"rf-nb\"\u003eg = f ∪ {\u003cspan class=\"rf-unit\"\u003es(x) ↦ a\u003c/span\u003e}\u003c/span\u003e", "body": "\u003cspan class=\"rf-parentheses\"\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e(\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M10 1 C2 18 2 82 10 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003cspan class=\"rf-paren-content\"\u003e\u003cspan class=\"rf-conjunction\"\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-parentheses\"\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e(\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M10 1 C2 18 2 82 10 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003cspan class=\"rf-paren-content\"\u003e∀ \u003cspan class=\"rf-acc\"\u003ex̂\u003c/span\u003e, \u003cspan class=\"rf-acc\"\u003eŷ\u003c/span\u003e: \u003cspan class='rf-implication'\u003e\u003cspan class='rf-premises'\u003e\u003cspan class='rf-premise'\u003e\u003cspan class=\"rf-nb\"\u003eg(\u003cspan class=\"rf-acc\"\u003ex̂\u003c/span\u003e) = \u003cspan class=\"rf-acc\"\u003eŷ\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class='rf-arrow' aria-label='implies'\u003e⇒\u003c/span\u003e\u003cspan class='rf-conclusion'\u003e\u003cspan class='rf-conclusion-content'\u003e\u003cspan class=\"rf-parentheses\"\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e(\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M10 1 C2 18 2 82 10 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003cspan class=\"rf-paren-content\"\u003e\u003cspan class=\"rf-conjunction rf-disjunction\"\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-nb\"\u003ef(\u003cspan class=\"rf-acc\"\u003ex̂\u003c/span\u003e) = \u003cspan class=\"rf-acc\"\u003eŷ\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e∨\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-parentheses\"\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e(\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M10 1 C2 18 2 82 10 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003cspan class=\"rf-paren-content\"\u003e\u003cspan class=\"rf-conjunction\"\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-nb\"\u003e\u003cspan class=\"rf-acc\"\u003ex̂\u003c/span\u003e = s(x)\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e∧\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-nb\"\u003e\u003cspan class=\"rf-acc\"\u003eŷ\u003c/span\u003e = a\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e)\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M2 1 C10 18 10 82 2 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e)\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M2 1 C10 18 10 82 2 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e)\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M2 1 C10 18 10 82 2 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e∧\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-parentheses\"\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e(\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M10 1 C2 18 2 82 10 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003cspan class=\"rf-paren-content\"\u003e∀ \u003cspan class=\"rf-acc\"\u003eẑ\u003c/span\u003e, \u003cspan class=\"rf-acc\"\u003et̂\u003c/span\u003e: \u003cspan class='rf-implication'\u003e\u003cspan class='rf-premises'\u003e\u003cspan class='rf-premise'\u003e\u003cspan class=\"rf-parentheses\"\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e(\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M10 1 C2 18 2 82 10 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003cspan class=\"rf-paren-content\"\u003e\u003cspan class=\"rf-conjunction rf-disjunction\"\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-nb\"\u003ef(\u003cspan class=\"rf-acc\"\u003eẑ\u003c/span\u003e) = \u003cspan class=\"rf-acc\"\u003et̂\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e∨\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-parentheses\"\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e(\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M10 1 C2 18 2 82 10 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003cspan class=\"rf-paren-content\"\u003e\u003cspan class=\"rf-conjunction\"\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-nb\"\u003e\u003cspan class=\"rf-acc\"\u003eẑ\u003c/span\u003e = s(x)\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e∧\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-nb\"\u003e\u003cspan class=\"rf-acc\"\u003et̂\u003c/span\u003e = a\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e)\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M2 1 C10 18 10 82 2 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e)\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M2 1 C10 18 10 82 2 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class='rf-arrow' aria-label='implies'\u003e⇒\u003c/span\u003e\u003cspan class='rf-conclusion'\u003e\u003cspan class='rf-conclusion-content'\u003e\u003cspan class=\"rf-nb\"\u003eg(\u003cspan class=\"rf-acc\"\u003eẑ\u003c/span\u003e) = \u003cspan class=\"rf-acc\"\u003et̂\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e)\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M2 1 C10 18 10 82 2 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e)\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M2 1 C10 18 10 82 2 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003c/span\u003e"}, "82ad02708c92a6416c7ca0f1": {"title": "\u003cspan class=\"rf-nb\"\u003ef: \u003cspan class=\"rf-unit\"\u003e[0, x]\u003c/span\u003e → \u003cspan class=\"bb-N\"\u003eℕ\u003c/span\u003e\u003c/span\u003e", "body": "∃ \u003cspan class=\"rf-acc\"\u003eM̂\u003c/span\u003e: \u003cspan class=\"rf-parentheses\"\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e(\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M10 1 C2 18 2 82 10 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003cspan class=\"rf-paren-content\"\u003e\u003cspan class=\"rf-conjunction\"\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e\u003cspan class=\"rf-nb\"\u003e\u003cspan class=\"rf-acc\"\u003eM̂\u003c/span\u003e = \u003cspan class=\"rf-unit\"\u003e[0, x]\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-conjunct\"\u003e\u003cspan class=\"rf-conjunction-sign\"\u003e∧\u003c/span\u003e\u003cspan class=\"rf-conjunct-body\"\u003e(\u003cspan class=\"rf-nb\"\u003ef: \u003cspan class=\"rf-acc\"\u003eM̂\u003c/span\u003e → \u003cspan class=\"bb-N\"\u003eℕ\u003c/span\u003e\u003c/span\u003e)\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003c/span\u003e\u003cspan class=\"rf-fence\"\u003e\u003cspan class=\"rf-fence-text\"\u003e)\u003c/span\u003e\u003csvg viewBox=\"0 0 12 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"\u003e\u003cpath d=\"M2 1 C10 18 10 82 2 99\"/\u003e\u003c/svg\u003e\u003c/span\u003e\u003c/span\u003e"}};</script></body>
+</html>

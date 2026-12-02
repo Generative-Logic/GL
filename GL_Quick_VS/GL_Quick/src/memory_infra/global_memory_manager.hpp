@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 #include "../infra/peak_snapshot.hpp"
@@ -38,6 +21,7 @@
 
 #include <atomic>
 #include "extent_file.hpp"
+#include "ram_budget.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -50,6 +34,8 @@
 #include <vector>
 
 namespace gl {
+
+    struct ProverParameters;
 
     /// @brief Extent-file growth chunk: when a new slab passes the file's end,
     ///        the file grows by whole multiples of this (default 256 MiB) so
@@ -68,11 +54,25 @@ namespace gl {
 
     /// @brief Select the independently budgeted memory owner.
     /// @details Main, Persistent, Mail and Lb share the established recycle path.
-    /// GpuHost uses a pool-resident first-fit directory for both contiguous ranges
+    /// Run uses a pool-resident first-fit directory for both contiguous ranges
     /// and ordinary arena blocks, with no logical-block eviction machinery.
     /// Each kind names its own exhaustion setting. A private test manager defaults
     /// to Main; enumerators are append-only.
-    enum class PoolKind { Main, Persistent, Mail, Lb, GpuHost };
+    enum class PoolKind { Main, Persistent, Mail, Lb, Run };
+
+    /// @brief Whether a pool kind keeps a first-fit run directory (contiguous
+    ///        multi-block leases) instead of the recycle queue.
+    ///
+    /// @details
+    /// `Run` backs the arena allocations larger than one block
+    /// (`LbArena::alloc`), so a transient buffer spreads over several
+    /// contiguous blocks instead of failing.
+    ///
+    /// @param kind The pool kind.
+    /// @return `true` for `Run`.
+    constexpr bool usesRunDirectory(PoolKind kind) {
+        return kind == PoolKind::Run;
+    }
 
     /// @brief What a granted pool block is used for — the key of a pool's
     ///        purpose attribution.
@@ -81,8 +81,8 @@ namespace gl {
     /// The pool itself only knows how many blocks are granted. The memory
     /// playbook needs to know WHICH consumer holds them at the pool's
     /// high-water instant: persistent logic-block state, the per-worker scratch
-    /// arenas, the sealed producer-to-consumer pages, or the CUDA route's host
-    /// arenas. Every `LbArena` carries one purpose (set before its first block,
+    /// arenas, or the sealed producer-to-consumer pages. Every `LbArena`
+    /// carries one purpose (set before its first block,
     /// `LbArena::setPurpose`) and passes it on every grant and return, so the
     /// manager can keep one in-use counter per purpose under the mutex it
     /// already holds. An arena that never set a purpose counts as
@@ -98,9 +98,9 @@ namespace gl {
         LbState,            ///< A logic block's own statified state (`LbMemory`, `intToBeProved`).
         ScratchString,      ///< `scratchArenas()` — per-worker string scratch.
         ScratchGen,         ///< `genScratchArenas()` — per-worker container scratch.
-        Sealed,             ///< `SealedPageSet` handoff pages (phase-2 records, stumps, deferred drains).
-        GpuHost,            ///< CUDA-route host arenas drawn from the pool.
+        Sealed,             ///< `SealedPageSet` handoff pages (phase-2 records, deferred drains).
         LbShell,            ///< `LbStore` slots holding the `Memory` node objects.
+        Registry,           ///< `StableRecordArray` chunks of the process-wide registries.
         Count               ///< Array bound, never a purpose.
     };
 
@@ -139,9 +139,8 @@ namespace gl {
     /// pool peak, and what fills it then" without any per-grant timestamp.
     /// `Outside` covers everything not inside a hash-burst iteration (analyzer
     /// construction, counterexample setup, compressor setup, chapter export).
-    /// The three CUDA sub-steps split the processor's single phase-2 window into
-    /// host projection, device execution with sealing, and the finalize window
-    /// that applies the sealed records to the logic blocks.
+    /// Phase 2 has two steps: the executor window that fires the parts, and
+    /// the finalize window that applies the sealed records to the logic blocks.
     ///
     /// Observability only (Rule 16). Append-only before `Count`.
     ///
@@ -149,10 +148,8 @@ namespace gl {
     enum class PoolPhase : uint8_t {
         Outside = 0,        ///< Not inside a hash-burst iteration.
         Phase1,             ///< Mail pull, absorption and standard processing.
-        Phase2Execute,      ///< Phase-2 executor window (processor route; CUDA producers).
-        Phase2Projection,   ///< CUDA: host projection of a chunk's logic blocks.
-        Phase2Device,       ///< CUDA: upload, device execution and host sealing.
-        Phase2Finalize,     ///< Phase-2 finalize window (both routes).
+        Phase2Execute,      ///< Phase-2 executor window.
+        Phase2Finalize,     ///< Phase-2 finalize window.
         Phase3,             ///< Post-burst standard processing.
         Barrier,            ///< End-of-iteration seams (commit, drains, discharge).
         Count               ///< Array bound, never a phase.
@@ -198,18 +195,19 @@ namespace gl {
     ///        pages.
     ///
     /// @details
-    /// The three values mirror the `prover_parameters` config fields
-    /// `static_pool_bytes` / `static_block_bytes` / `static_page_bytes` and
-    /// must satisfy `isValidStaticMemoryConfig` (pool a whole multiple of
-    /// block, block a power of two) and `isValidStaticPageConfig` (block a
-    /// whole multiple of page, page a power of two); all strictly positive.
+    /// `poolBytes` is the address-space reservation, `blockBytes` the grant
+    /// unit, `pageBytes` the page the arenas carve; they must satisfy
+    /// `isValidStaticMemoryConfig` (pool a whole multiple of block, block a
+    /// power of two) and `isValidStaticPageConfig` (block a whole multiple of
+    /// page, page a power of two); all strictly positive.
     /// `GlobalMemoryManager::init` asserts that before reserving. `pageBytes`
     /// carries its default so the pool/block-only construction sites compile
-    /// unchanged. `kind` selects which config knob the exhaustion assert
-    /// names — `static_pool_bytes` (Main), `static_persistent_pool_bytes`
-    /// (Persistent), or `static_mail_pool_bytes` (Mail) — and defaults
-    /// `PoolKind::Main` so existing construction sites name the main knob
-    /// unchanged.
+    /// unchanged. `kind` names the pool in diagnostics and selects the
+    /// run directory. `budget` is the RAM budget the pool charges every
+    /// grant to: the production pools share `ramBudget()`, so their RAM
+    /// capacity is the run's RAM limit and each reservation is only address
+    /// space sized never to fill first; a private test manager may leave it
+    /// null, and then its reservation alone bounds it.
     ///
     /// @invariant Immutable after the manager consumes it — the pool is
     ///            never grown or re-shaped (I-95).
@@ -220,7 +218,15 @@ namespace gl {
         int32_t blockBytes;
         int32_t pageBytes = 8192;
         PoolKind kind = PoolKind::Main;
+        RamBudget* budget = nullptr;
     };
+
+    static_assert(static_cast<int>(PoolKind::Main) == static_cast<int>(RamBudgetPool::Main)
+        && static_cast<int>(PoolKind::Persistent) == static_cast<int>(RamBudgetPool::Persistent)
+        && static_cast<int>(PoolKind::Mail) == static_cast<int>(RamBudgetPool::Mail)
+        && static_cast<int>(PoolKind::Lb) == static_cast<int>(RamBudgetPool::Lb)
+        && static_cast<int>(PoolKind::Run) == static_cast<int>(RamBudgetPool::Run),
+        "RamBudgetPool mirrors PoolKind value for value");
 
 
     struct SharedSealedBlock;
@@ -259,11 +265,10 @@ namespace gl {
     /// address only at the access site), and deloaded bytes are a pure
     /// function of logical content (I-107).
     ///
-    /// Pool exhaustion is an assert naming the instance's configured pool
-    /// knob (`static_pool_bytes` / `static_persistent_pool_bytes` /
-    /// `static_mail_pool_bytes` — selected by `StaticMemoryConfig::kind`),
-    /// never a fallback heap allocation — sizing problems must surface
-    /// immediately, at their origin (I-19, I-95).
+    /// A grant that does not fit the shared RAM budget (the run setting
+    /// "RAM limit") is the "RAM exhausted" assert, never a fallback heap
+    /// allocation — exhaustion must surface immediately, at its origin
+    /// (I-19, I-95).
     ///
     /// Instantiable as a plain class so unit tests can build private
     /// instances with tiny pools; production code uses THREE process-wide
@@ -324,7 +329,7 @@ namespace gl {
         ///
         /// @details
         /// Asserts `isValidStaticMemoryConfig` on the triple. The pool base
-        /// is aligned to 4096 bytes for registered CUDA transfer blocks. The
+        /// is aligned to 4096 bytes. The
         /// reservation is address space only; blocks are committed when
         /// first carved (D-418). Idempotent
         /// when called again with a byte-identical config (run modes may
@@ -343,57 +348,65 @@ namespace gl {
         /// @return `true` after the first successful `init`.
         bool initialized() const;
 
-        /// @brief Lease a contiguous GPU-host range of whole pool blocks.
-        /// @details The first fitting free run owns every byte until release.
-        /// Directory and alignment overhead are charged to the same reservation.
-        /// @param count Positive number of contiguous blocks.
-        /// @return Stable block-aligned address; exhaustion asserts.
-        /// @invariant Only the independent GPU-host pool permits range grants.
-        char* acquireGpuHostRange(int32_t count);
+        /// @brief Lease `count` contiguous blocks from a run-directory pool
+        ///        under an attribution purpose.
+        ///
+        /// @details
+        /// The first fitting free run of the directory owns every byte until
+        /// `releaseRun`. Charged to the RAM budget like any grant (the valve
+        /// may evict first; no room is "RAM exhausted").
+        ///
+        /// @param count   Positive number of contiguous blocks.
+        /// @param purpose The consumer class (attribution; returned with it).
+        /// @return Stable block-aligned address of `count * blockBytes()` bytes.
+        /// @invariant Only the `Run` pool grants runs.
+        char* acquireRun(int32_t count, PoolPurpose purpose);
 
-        /// @brief Return an exact GPU-host range after every consumer completes.
-        /// @details Head, length and unregistered state must match the live lease.
-        /// @param address Original address returned by acquireGpuHostRange.
-        /// @param count Original block count.
+        /// @brief Return a run leased by `acquireRun`.
+        /// @param address The run head `acquireRun` returned.
+        /// @param count   The run's block count.
+        /// @param purpose The purpose it was leased under.
         /// @return Nothing.
-        void releaseGpuHostRange(char* address, int32_t count);
+        void releaseRun(char* address, int32_t count, PoolPurpose purpose);
 
-        /// @brief Account registration of an exclusive GPU-host range.
-        /// @details Call after successful registration and after unregistering;
-        /// a registered range cannot be released or registered twice.
-        /// @param address Live range head.
-        /// @param count Exact lease length in blocks.
-        /// @param pinned True registers accounting; false completes it.
-        /// @return Nothing.
-        void setGpuHostPinned(char* address, int32_t count, bool pinned);
+        /// @brief Whether an address lies inside this pool's reservation.
+        /// @details A pure address-range test, no mutex: the reservation never
+        ///          moves after `init`.
+        /// @param address Any address.
+        /// @return `true` iff `address` is in `[base, base + poolBytes)`.
+        bool contains(const char* address) const;
 
-        /// @brief Measure the largest available contiguous GPU-host run.
+        /// @brief The block count of the live run whose head is `address`, or
+        ///        zero when `address` is a block inside a run (not its head).
+        ///
+        /// @details
+        /// Lets an arena that appended a run's blocks to its block table return
+        /// the run whole: the head names the length, the continuation blocks
+        /// are skipped. Asserts the address is a granted block of a run
+        /// directory.
+        ///
+        /// @param address A block address inside a live run.
+        /// @return The run length at its head, 0 for a continuation block.
+        int32_t runLengthAt(const char* address) const;
+
+        /// @brief Measure the largest available contiguous free run.
         /// @details A sizing query only; it does not allocate or change ownership.
         /// @return Number of contiguous free blocks under the pool mutex.
-        int64_t largestGpuHostRun() const;
+        int64_t largestFreeRun() const;
 
-        /// @brief Return committed bytes in the GPU-host reservation.
+        /// @brief Return committed bytes in the run-directory reservation.
         /// @details Includes the ownership directory and recycled committed blocks.
         /// @return Exact committed block count times the block size.
-        int64_t gpuHostCommittedBytes() const;
-
-        /// @brief Return currently registered GPU-host bytes.
-        /// @details Counts complete exclusive transfer leases.
-        /// @return Registered block count times the block size.
-        int64_t gpuHostPinnedBytes() const;
-
-        /// @brief Return the peak registered GPU-host storage.
-        /// @details Counts whole registered blocks, independently of live leases.
-        /// @return Lifetime maximum pinned bytes.
-        int64_t gpuHostPeakPinnedBytes() const;
+        int64_t runCommittedBytes() const;
 
         /// @brief Grant one block (recycled first, else carved fresh).
         ///
         /// @details
         /// Thread-safe (mutex). Recycled blocks are re-granted before fresh
         /// ones so the carve cursor is a high-water mark of simultaneous
-        /// demand. Exhaustion — every block carved and none recycled — is an
-        /// assert naming `static_pool_bytes`; there is no fallback path.
+        /// demand. The grant is charged to the RAM budget first; a grant that
+        /// does not fit it is the "RAM exhausted" assert; there is no
+        /// fallback path.
         ///
         /// The grant is counted under `purpose` for the attribution report
         /// (`attribution`), in the same mutex section as the pool count.
@@ -470,7 +483,7 @@ namespace gl {
         ///
         /// @details
         /// Called by the prover at its single-threaded seams (phase starts,
-        /// the CUDA chunk sub-steps, the barrier, and back to `Outside` after
+        /// the barrier, and back to `Outside` after
         /// the kernel). Thread-safe (takes the pool mutex), so a worker grant
         /// racing the switch lands in one step or the other, never torn. The
         /// step's high-water starts from the current block count, so a step
@@ -517,6 +530,30 @@ namespace gl {
         ///
         /// @return Granted minus returned. Thread-safe.
         int64_t blocksInUse() const;
+
+        /// @brief Blocks this pool can still grant: its idle committed blocks,
+        ///        plus the rest of its reservation's free blocks capped by the
+        ///        free bytes of its RAM budget and the other pools' idle bytes.
+        ///
+        /// @details
+        /// The working-set pager's free-memory input. An idle committed block
+        /// is already charged, so it is grantable whatever the budget says;
+        /// every other free block needs a charge, which the budget's free bytes
+        /// cover, and so do the other pools' idle committed bytes, which the
+        /// charge's relief trims before it evicts anything
+        /// (`RamBudget::idleBytesExcept`). For a production pool the budget is
+        /// the run's shared RAM limit, so the growth of any other pool lowers
+        /// this value and the pager deloads earlier. A pool without a budget (a
+        /// private test manager) reports its reservation's free blocks alone.
+        ///
+        /// @return Free blocks, never negative. Thread-safe.
+        /// @see `RamBudget::freeBytes`.
+        int64_t freeBlocks() const;
+
+        /// @brief The RAM budget this pool charges, or null for a standalone
+        ///        test manager.
+        /// @return The budget pointer from the consumed config.
+        RamBudget* budget() const;
 
         /// @brief High-water mark of simultaneously granted blocks
         ///        (telemetry for sizing the config defaults).
@@ -611,30 +648,6 @@ namespace gl {
         ///        armed this iteration (both are completed lifecycles,
         ///        not failures).
         void disarmGrantTrigger();
-
-        /// @brief Install the grant-time pressure valve: the pager's
-        ///        backpressure on block grants.
-        ///
-        /// @details
-        /// Before a grant would leave fewer than `floorBlocks` blocks free,
-        /// the granting thread calls `valve` once, outside the pool mutex,
-        /// and grants afterwards whatever the valve achieved: when nothing
-        /// could be freed, a genuinely full pool still asserts at the wall
-        /// (Rule 19). The production valve evicts one idle logic block behind
-        /// the open window's cursor (`MemorySteward::relieveGrantPressure`),
-        /// so growth inside a claimed logic block is throttled to the
-        /// eviction rate instead of outrunning it
-        /// (D-422). A valve that grants from this pool
-        /// itself does not re-enter the valve (per-thread guard). An empty
-        /// `valve` clears the hook. Installation and clearing happen on one
-        /// thread while no other thread grants from this pool.
-        ///
-        /// @param valve Pressure relief to run before a grant below the floor;
-        ///              empty clears.
-        /// @param floorBlocks Free blocks a grant must leave; ignored when
-        ///                    `valve` is empty.
-        /// @return Nothing.
-        void setPressureValve(std::function<void()> valve, int64_t floorBlocks);
 
         /// @brief Install (or clear, with an empty function) the FORENSIC
         ///        EXHAUSTION REPORTER — a diagnostic callback `grantLocked`
@@ -875,27 +888,42 @@ namespace gl {
         /// @brief Release excess returned blocks while preserving recycle order.
         ///
         /// @details
-        /// The first warmBytes/blockBytes entries of the existing recycle queue
-        /// are retained for reuse. Later committed entries are decommitted under
-        /// the pool mutex, coalescing adjacent addresses in queue order. Granted
-        /// blocks, virtual addresses, carve limits and grant accounting stay fixed.
-        /// Already decommitted entries remain reserved until their next grant.
-        /// This operation is restricted to the four original pools; GPU-host
-        /// backing stays committed for reuse.
+        /// The first warmBytes/blockBytes entries of the committed recycle queue
+        /// are retained for reuse. The later entries are decommitted under the
+        /// pool mutex, coalescing adjacent addresses in queue order, move to
+        /// the decommitted queue in the same order, and are refunded to the RAM
+        /// budget. Granted blocks, virtual addresses, carve limits and grant
+        /// accounting stay fixed; a decommitted block stays reserved until its
+        /// next grant commits it again. Restricted to the four original pools
+        /// (`trimIdleBlocks` covers the run-directory pools).
         ///
         /// @param warmBytes Nonnegative whole-block reuse reserve in bytes.
         /// @return Number of backing bytes decommitted by this call.
         /// @invariant Only exclusively returned whole-page blocks are decommitted.
-        /// @see commitment, grantLocked
+        /// @see commitment, grantLocked, trimIdleBlocks
         int64_t trimRecycledBlocks(int64_t warmBytes);
+
+        /// @brief Decommit every committed block of this pool that nobody
+        ///        holds and refund it to the RAM budget.
+        ///
+        /// @details
+        /// The idle trimmer this pool attaches to its budget. An original pool
+        /// trims its committed recycle queue completely
+        /// (`trimRecycledBlocks(0)`); a run-directory pool (contiguous-run)
+        /// decommits every free committed block outside its directory. A pool
+        /// with no idle committed block returns at once.
+        ///
+        /// @return Bytes decommitted.
+        /// @invariant Granted blocks and the run directory keep their backing.
+        int64_t trimIdleBlocks();
 
         /// @brief Return one synchronized commitment-counter snapshot.
         ///
         /// @details Current commitment includes both granted and retained free
         /// blocks. The lifetime peak and cumulative release/recommit totals have
         /// separate denominators and are never read to select inference work.
-        /// GPU-host commitment only grows, so current equals peak and its
-        /// decommit, recommit and trim totals remain zero.
+        /// A run-directory pool counts its directory and every committed block; an
+        /// idle trim lowers it, and it never records a recommit.
         ///
         /// @return Current and lifetime commitment counters; all zero before init.
         /// @see trimRecycledBlocks
@@ -908,10 +936,10 @@ namespace gl {
         void observeResidentRanges() {
             std::lock_guard<std::mutex> lock(mutex_);
             if (pool_ == nullptr) return;
-            if (cfg_.kind == PoolKind::GpuHost) {
+            if (usesRunDirectory(cfg_.kind)) {
                 for (int64_t i = 0; i < totalBlocks_; ++i) {
-                    if (!gpuHostDirectory_[i].committed) continue;
-                    peak_snapshot::Scope owner(gpuHostDirectory_[i].run != 0
+                    if (!runDirectory_[i].committed) continue;
+                    peak_snapshot::Scope owner(runDirectory_[i].run != 0
                         ? "unassignedGrantedBlocks" : "recycledBlocks");
                     peak_snapshot::note(pool_ + i * cfg_.blockBytes,
                         static_cast<std::size_t>(cfg_.blockBytes), 4);
@@ -940,18 +968,101 @@ namespace gl {
         /// @return The granted block.
         char* grantLocked(PoolPurpose purpose);
 
-        /// @brief Run the pressure valve when a grant of `count` blocks would
-        ///        leave fewer free blocks than the valve's floor.
+        /// @brief Charge `count` blocks a grant is about to commit to the RAM
+        ///        budget, making room first.
         ///
         /// @details
-        /// Lock-free check on `blocksInUseHint_`; below the floor, copies the
-        /// valve under `mutex_` and calls it outside the mutex, unless this
-        /// thread is already inside a valve call (the re-entry is the outer
-        /// call's own relief). No valve installed is a defined no-op.
+        /// Runs outside the pool mutex: the budget's relief
+        /// (`RamBudget::relieveBeforeReserve`) may trim other pools and evict
+        /// idle logic blocks; then the blocks are charged. A charge that still
+        /// finds no room is genuine RAM exhaustion: one `[RAM-EXHAUSTED]` line
+        /// with the budget's per-pool split, the installed exhaustion reporter,
+        /// then the assert naming the run setting (Rule 19).
         ///
-        /// @param count Blocks the caller is about to grant.
+        /// @param count     Blocks about to be committed; >= 1. The pool has a
+        ///                  budget.
+        /// @param requester The pool whose own trimmer the relief skips, or
+        ///                  null to trim every pool.
         /// @return Nothing.
-        void relievePressureBeforeGrant(int64_t count);
+        void chargeCommits(int64_t count, const void* requester);
+
+        /// @brief Charge `count` blocks after the budget's relief, reporting
+        ///        whether they fit.
+        ///
+        /// @details
+        /// `chargeCommits` without the exhaustion report: the relief
+        /// (`RamBudget::relieveBeforeReserve`) runs, then the charge. A charge
+        /// that still finds no room returns `false`, a defined answer: the
+        /// relief may have evicted logic blocks into this very pool, so
+        /// `acquireBlocks` measures the grant again before it reports RAM
+        /// exhaustion.
+        ///
+        /// @param count     Blocks about to be committed; >= 1. The pool has a
+        ///                  budget.
+        /// @param requester The pool whose own trimmer the relief skips, or
+        ///                  null.
+        /// @return `true` when charged, `false` when the limit leaves no room.
+        bool tryChargeCommits(int64_t count, const void* requester);
+
+        /// @brief Report RAM exhaustion and stop: one `[RAM-EXHAUSTED]` line with
+        ///        the budget's per-pool split, the installed exhaustion
+        ///        reporter, then the assert naming the run setting (Rule 19).
+        /// @details Takes `mutex_`; the caller does not hold it.
+        /// @param bytes The charge that found no room.
+        /// @return Never.
+        [[noreturn]] void reportRamExhausted(int64_t bytes);
+
+        /// @brief Refund a charge a grant did not use.
+        /// @details Returns the bytes to the budget under this pool's kind.
+        /// @param count Blocks charged but not committed; >= 1. The pool has a
+        ///              budget.
+        /// @return Nothing.
+        void refundCommits(int64_t count);
+
+        /// @brief Committed blocks of this pool, granted or idle. Caller holds
+        ///        `mutex_`.
+        /// @details A run-directory pool counts its directory entries with
+        ///          backing; an original pool counts its `committed_` flags.
+        /// @return Block count.
+        int64_t committedBlocksLocked() const;
+
+        /// @brief Publish the relaxed copies of the in-use and idle block
+        ///        counts. Caller holds `mutex_`.
+        /// @details Called wherever a grant, a return or a trim changes them:
+        ///          the valve check reads `blocksInUseHint_`, the budget's
+        ///          idle-bytes probe reads `idleBlocksHint_`.
+        /// @return Nothing.
+        void publishInUseLocked();
+
+        /// @brief How many blocks a grant of `count` single blocks will commit.
+        ///        Caller holds `mutex_`.
+        ///
+        /// @details
+        /// An original pool grants its idle committed blocks first, so only
+        /// the blocks beyond them commit. A run-directory pool grants single
+        /// blocks first fit, so the uncommitted blocks among its first `count`
+        /// free blocks commit.
+        ///
+        /// @param count Blocks to grant; >= 1.
+        /// @return Blocks the grant will commit.
+        int64_t commitsForGrantLocked(int64_t count) const;
+
+        /// @brief The first free run of `count` run-directory blocks. Caller holds
+        ///        `mutex_`.
+        /// @param count Positive block count.
+        /// @return The run's first block index, or -1 when no free run of that
+        ///         length exists (the grant then reports the exhaustion).
+        int64_t findRunLocked(int32_t count) const;
+
+        /// @brief How many blocks of the first fitting directory run a lease of
+        ///        `count` will commit. Caller holds `mutex_`.
+        /// @param count Positive block count.
+        /// @return Uncommitted blocks of the run; 0 when no run fits.
+        int64_t commitsForRunLocked(int32_t count) const;
+
+        /// @brief The run-directory part of `trimIdleBlocks`.
+        /// @return Bytes decommitted.
+        int64_t trimIdleRunBlocks();
 
         /// @brief Validate and un-flag a returned block, park it on the
         ///        recycle queue; the accounting-free core shared by both
@@ -972,32 +1083,28 @@ namespace gl {
         void noteGrantLocked(PoolPurpose purpose, int64_t count);
 
         /// @brief Allocate a first-fit run while holding the pool mutex.
-        /// @details Used by both single-block and contiguous GPU-host grants.
+        /// @details Used by both single-block and contiguous run grants.
         /// @param count Positive run length.
         /// @param purpose Owning accounting category.
         /// @return Committed stable address; exhaustion asserts.
-        char* grantGpuHostLocked(int32_t count, PoolPurpose purpose);
+        char* grantRunLocked(int32_t count, PoolPurpose purpose);
 
-        /// @brief Validate and free one exact GPU-host lease under the mutex.
+        /// @brief Validate and free one exact run lease under the mutex.
         /// @details Neither live transfer registration nor a partial lease may end.
         /// @param address Original lease head.
         /// @param count Exact original length.
         /// @param purpose Original accounting category.
         /// @return Nothing.
-        void returnGpuHostLocked(char* address, int32_t count, PoolPurpose purpose);
+        void returnRunLocked(char* address, int32_t count, PoolPurpose purpose);
 
-        struct GpuHostBlock {
+        struct RunDirectoryBlock {
             int32_t run = 0;
             uint8_t committed = 0;
             uint8_t purpose = 0;
-            uint8_t pinned = 0;
-            uint8_t padding = 0;
         };
-        GpuHostBlock* gpuHostDirectory_ = nullptr;
-        int64_t gpuHostDirectoryBlocks_ = 0;
-        int64_t gpuHostCommittedBlocks_ = 0;
-        int64_t gpuHostPinnedBlocks_ = 0;
-        int64_t gpuHostPeakPinnedBlocks_ = 0;
+        RunDirectoryBlock* runDirectory_ = nullptr;
+        int64_t runDirectoryBlocks_ = 0;
+        int64_t runCommittedBlocks_ = 0;
 
         mutable std::mutex mutex_;
         std::mutex sealedMutex_;
@@ -1006,18 +1113,20 @@ namespace gl {
         StaticMemoryConfig cfg_{ 0, 0, 0 };
         int64_t totalBlocks_ = 0;
         int64_t carveCursor_ = 0;          // next never-granted block index
-        std::optional<std::deque<char*>> recycled_;       // returned blocks awaiting re-grant
+        std::optional<std::deque<char*>> recycled_;       // returned committed blocks, re-granted first
+        std::optional<std::deque<char*>> decommitted_;    // returned blocks decommitted by a trim
         std::vector<bool> granted_;        // per-block grant flag (assert aid)
         std::vector<bool> committed_;      // backing commitment, independent of ownership
         PoolCommitment commitment_{};
         int64_t blocksInUse_ = 0;
         // Relaxed copy of blocksInUse_ for the lock-free valve check, written
-        // under mutex_ wherever blocksInUse_ changes.
+        // under mutex_ wherever blocksInUse_ changes (publishInUseLocked).
         std::atomic<int64_t> blocksInUseHint_{ 0 };
+        // Relaxed copy of the idle committed blocks (committed, held by
+        // nobody) for the budget's idle-bytes probe (publishInUseLocked).
+        std::atomic<int64_t> idleBlocksHint_{ 0 };
         // Grant-time pressure valve (D-422): empty =
         // none installed; read under mutex_, called outside it.
-        std::function<void()> pressureValve_;
-        std::atomic<int64_t> pressureFloorBlocks_{ -1 };
         int64_t peakBlocksInUse_ = 0;
         // Purpose / step attribution (process documentation, Rule 16; never a
         // prover input). Guarded by mutex_, updated in the grant and return
@@ -1087,8 +1196,8 @@ namespace gl {
     /// from this pool and is NEVER deloaded — its content stays resident for the
     /// LB's whole active life and is reclaimed only at discharge — so the
     /// deactivation survey can read `intToBeProved` regardless of the main
-    /// arena's deload state (the determinism fix). Distinct pool, distinct
-    /// telemetry, distinct exhaustion assert (`static_persistent_pool_bytes`).
+    /// arena's deload state (the determinism fix). Distinct pool and
+    /// telemetry on the shared RAM budget.
     /// Unit tests build private instances and leave this one to the harness init.
     ///
     /// @return The singleton (constructed on first use; `init` it via
@@ -1122,9 +1231,8 @@ namespace gl {
     /// decision, and the mail content never competes with the deloadable main
     /// pool. The single `Prover`-owned `mailArena` draws blocks
     /// from it; the `MailLog` containers pack pages out of that arena. Distinct
-    /// pool, distinct telemetry, distinct exhaustion assert
-    /// (`static_mail_pool_bytes`). Unit tests build private instances and leave
-    /// this one to the harness init.
+    /// pool and telemetry on the shared RAM budget. Unit tests build private
+    /// instances and leave this one to the harness init.
     ///
     /// @return The singleton (constructed on first use; `init` it via
     ///         `initMailMemory` before any mail block traffic).
@@ -1158,8 +1266,8 @@ namespace gl {
     /// nothing reads its grant ledger, so it plays no role in any deload /
     /// throttle / steward decision, and the shells never compete with the
     /// deloadable main pool. The `LbStore` carves each block into
-    /// `sizeof(Memory)`-sized slots (it draws blocks, not pages). Distinct pool,
-    /// distinct telemetry, distinct exhaustion assert (`static_lb_pool_bytes`).
+    /// `sizeof(Memory)`-sized slots (it draws blocks, not pages). Distinct pool
+    /// and telemetry on the shared RAM budget.
     /// Unit tests build private instances and leave this one to the harness init.
     ///
     /// @return The singleton (constructed on first use; `init` it via
@@ -1182,15 +1290,44 @@ namespace gl {
     ///            `PoolKind::Lb`.
     void initLbMemory(const StaticMemoryConfig& cfg);
 
-    /// @brief Access the separately initialized GPU-host pool.
-    /// @details Access alone reserves nothing; initialization precedes allocation.
-    /// @return Process-wide fifth static-memory manager.
-    GlobalMemoryManager& gpuHostMemory();
+    /// @brief The process-wide contiguous-run pool: the blocks behind arena
+    ///        allocations larger than one block.
+    ///
+    /// @details
+    /// A first-fit run directory (`PoolKind::Run`) on the shared RAM budget,
+    /// reserving twice the RAM limit of address space so a run that fits the
+    /// budget always finds contiguous addresses; transient buffers (scratch,
+    /// sealed) lease their runs here and return them at their rewind-past or
+    /// release. Initialized by `initBudgetedPools`.
+    ///
+    /// @return The singleton.
+    GlobalMemoryManager& runMemory();
 
-    /// @brief Initialize an independent GPU-host reservation.
-    /// @details Uses the normal immutable-shape initialization contract.
-    /// @param cfg Positive valid geometry with kind GpuHost.
+    /// @brief Initialize the contiguous-run pool.
+    /// @param cfg Valid geometry with kind `Run`.
     /// @return Nothing.
-    void initGpuHostMemory(const StaticMemoryConfig& cfg);
+    void initRunMemory(const StaticMemoryConfig& cfg);
+
+    /// @brief Configure the run's RAM and SSD deload limits and initialize the
+    ///        four original production pools on the shared RAM budget.
+    ///
+    /// @details
+    /// Reads the run settings from the environment
+    /// (`configuredRamLimitBytes`, `configuredSsdDeloadLimitBytes`),
+    /// configures `ramBudget()` and `deloadDiskBudget()`, then initializes the
+    /// main, persistent, mail and LB-body pools with `ramBudget()` attached,
+    /// plus the contiguous-run pool (`runMemory`, twice the RAM limit of
+    /// address space, main-pool block size).
+    /// Each pool reserves address space equal to the RAM limit, so no single
+    /// pool can fill before the shared budget does; RAM is committed only
+    /// block by block as it is granted. The block and page sizes come from
+    /// `parameters` and must satisfy `isValidStaticMemoryConfig` and
+    /// `isValidStaticPageConfig` (asserted). Idempotent for one process: a second call with
+    /// the same settings is the defined re-init no-op of each `init`.
+    ///
+    /// @param parameters The prover parameters (block and page sizes).
+    /// @return Nothing.
+    /// @see `RamBudget`, `DeloadDiskBudget`, `GlobalMemoryManager::init`.
+    void initBudgetedPools(const ProverParameters& parameters);
 
 }

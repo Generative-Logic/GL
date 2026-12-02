@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 
 User-oriented SwDD — Chapter 9: Anchors & types.
 -->
@@ -13,7 +14,7 @@ User-oriented SwDD — Chapter 9: Anchors & types.
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GL Prover User SwDD — 9 · Anchors &amp; types</title>
 <meta name="copyright" content="© 2025-2026 Generative Logic UG">
-<meta name="license" content="AGPL-3.0-or-later">
+<meta name="license" content="BUSL-1.1">
 <meta name="robots" content="noindex, nofollow, noai, noimageai">
 <link rel="stylesheet" href="assets/swdd.css">
 </head>
@@ -38,7 +39,6 @@ User-oriented SwDD — Chapter 9: Anchors & types.
       <ul>
         <li><a href="prover.html#life">Life of a run</a></li>
         <li><a href="prover.html#cycles">Cycles</a></li>
-        <li><a href="prover.html#cuda-filter-classes">CUDA filter classes</a></li>
         <li><a href="prover.html#enter">How a theorem enters</a></li>
         <li><a href="prover.html#status">Status modes</a></li>
         <li><a href="prover.html#deactivate">Deactivation cascade</a></li>
@@ -48,7 +48,7 @@ User-oriented SwDD — Chapter 9: Anchors & types.
     <li><a href="substrate.html">The substrate</a>
       <ul>
         <li><a href="substrate.html#lb">Logic blocks</a></li>
-        <li><a href="substrate.html#hash">Hash engine</a></li>
+        <li><a href="substrate.html#hash">Rule store &amp; join</a></li>
         <li><a href="substrate.html#mail">Mail</a></li>
         <li><a href="substrate.html#scope">Scope &amp; validity</a></li>
         <li><a href="substrate.html#compile">Compilation</a></li>
@@ -63,7 +63,7 @@ User-oriented SwDD — Chapter 9: Anchors & types.
         <li><a href="mechanisms.html#integ">Integration</a></li>
         <li><a href="mechanisms.html#branch">Branching &amp; contradiction</a></li>
         <li><a href="mechanisms.html#induct">Induction</a></li>
-        <li><a href="mechanisms.html#fan5">Request-generation fan-out</a></li>
+        <li><a href="mechanisms.html#fan5">Rule-pool fan-out</a></li>
         <li><a href="mechanisms.html#cascade">Pending-rejection cascade</a></li>
       </ul>
     </li>
@@ -108,7 +108,7 @@ User-oriented SwDD — Chapter 9: Anchors & types.
         <li><a href="compilation.html#names">The five name families</a></li>
         <li><a href="compilation.html#counters">Counters &amp; registry</a></li>
         <li><a href="compilation.html#namemap">NameMap &amp; scopes</a></li>
-        <li><a href="compilation.html#encoded">EncodedExpression → IntNormalizedKey</a></li>
+        <li><a href="compilation.html#encoded">EncodedExpression → integer key</a></li>
         <li><a href="compilation.html#pool">The static-memory floor</a></li>
         <li><a href="compilation.html#fail">Failure modes</a></li>
       </ul>
@@ -141,11 +141,23 @@ User-oriented SwDD — Chapter 9: Anchors & types.
       <ul>
         <li><a href="auxiliary.html#engine">Same engine, two modes</a></li>
         <li><a href="auxiliary.html#ce">Counterexample filter</a></li>
-        <li><a href="auxiliary.html#j">The j-copy trick</a></li>
+        <li><a href="auxiliary.html#j">One name, fact-row search</a></li>
         <li><a href="auxiliary.html#comp">Compressor — throwaway trees</a></li>
         <li><a href="auxiliary.html#p1">Phase 1 — dependency graphs</a></li>
         <li><a href="auxiliary.html#p2">Phase 2 — greedy elimination</a></li>
         <li><a href="auxiliary.html#out">What lands on disk</a></li>
+      </ul>
+    </li>
+    <li><a href="hardware.html">Hardware compiler</a>
+      <ul>
+        <li><a href="hardware.html#what">What it does</a></li>
+        <li><a href="hardware.html#close">A close translation</a></li>
+        <li><a href="hardware.html#table">Truth tables</a></li>
+        <li><a href="hardware.html#structure">Structures</a></li>
+        <li><a href="hardware.html#refuse">What it refuses</a></li>
+        <li><a href="hardware.html#files">The two files</a></li>
+        <li><a href="hardware.html#view">The hardware view</a></li>
+        <li><a href="hardware.html#reverse">Reverse compilation</a></li>
       </ul>
     </li>
   </ol>
@@ -235,15 +247,15 @@ kinds of mathematics they commit to.
 <tr><th>Anchor</th><th>Slots</th><th>What it commits to</th></tr>
 <tr><td><code>AnchorPeano</code></td><td>6 — <code>[N, i0, s, +, *, i1]</code></td><td>(N, i0, s, +, *) satisfy the Peano axioms; i1 is the successor of i0. Drives the first batch.</td></tr>
 <tr><td><code>AnchorGauss</code></td><td>8 — <code>[N, i0, s, +, *, i1, i2, id]</code></td><td>Extends Peano with two more constants (i2, id). Drives the Gauss summation theorem and intermediate algebra.</td></tr>
-<tr><td><code>AnchorIncubator8</code></td><td>14 — <code>[N, i0, s, +, *, i1, i2, id, i3, i4, i5, i6, i7, i8]</code></td><td>The widest anchor (the original <code>AnchorIncubator</code>, renamed when the incubator anchor was split). Used by the wide incubator batches to produce ground-level facts. Many slots are unused in any individual theorem but available to the conjecturer's enumeration.</td></tr>
+<tr><td><code>AnchorIncubator15</code></td><td>21 — <code>[N, i0, s, +, *, i1, i2, id, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15]</code></td><td>The widest anchor: it names the numbers 0 to 15 and replaces the 17-slot <code>AnchorIncubator11</code> (0 to 11), which had replaced the 14-slot <code>AnchorIncubator8</code> (0 to 8). Used by the wide incubator batches to produce ground-level facts; FTA1's counterexample filter reads every fact the FTA incubator proves over it. Many slots are unused in any individual theorem but available to the conjecturer's enumeration.</td></tr>
 <tr><td><code>AnchorIncubator3</code></td><td>9 — <code>[N, i0, s, +, *, i1, i2, id, i3]</code></td><td>The narrow incubator anchor (Gauss plus <code>i3</code>). Used by the AI3 incubator batches and the FTA-rung-1 batch, whose shorter successor chain generates only the i0–i3 facts it needs and so keeps the name-id count well within the mint ceiling.</td></tr>
-<tr><td><code>AnchorFTA</code></td><td>8 — <code>[N, i0, s, +, *, i1, i2, id]</code></td><td>A byte-copy of <code>AnchorGauss</code> under its own name. Drives the full FTA batch and the development shortcut: the previously proved corpus keeps its Gauss/Peano anchors and is activated by two connection theorems (§9.8) that the prover proves itself.</td></tr>
+<tr><td><code>AnchorFTA</code></td><td>8 — <code>[N, i0, s, +, *, i1, i2, id]</code></td><td>A byte-copy of <code>AnchorGauss</code> under its own name. Drives the FTA batches (FTA1, FTA2) of the full run and the development shortcut: the previously proved corpus keeps its Gauss/Peano anchors and is activated by two connection theorems (§9.8) that the prover proves itself.</td></tr>
 </table>
 
 <figure>
 <svg viewBox="0 0 760 260" role="img" aria-label="The anchor family as nested supersets of slots (AnchorFTA is a same-slot twin of AnchorGauss)">
   <rect x="40" y="40" width="660" height="200" rx="14" fill="#1C1F2B" stroke="#B084EB"/>
-  <text x="62" y="60" fill="#B084EB" font-size="11" font-weight="bold">AnchorIncubator8 — 14</text>
+  <text x="62" y="60" fill="#B084EB" font-size="11" font-weight="bold">AnchorIncubator15 — 21</text>
 
   <rect x="58" y="74" width="500" height="148" rx="12" fill="#181B27" stroke="#5DCAA5"/>
   <text x="78" y="92" fill="#5DCAA5" font-size="11" font-weight="bold">AnchorGauss — 8</text>
@@ -256,14 +268,14 @@ kinds of mathematics they commit to.
   <text x="492" y="148" fill="#F0E8DC" font-size="10" text-anchor="middle">+ i2 · id</text>
   <text x="492" y="166" fill="#8B8FA5" font-size="9" text-anchor="middle">algebraic extension</text>
 
-  <text x="618" y="148" fill="#F0E8DC" font-size="10" text-anchor="middle">+ i3 · i4 · i5 · i6 · i7 · i8</text>
-  <text x="618" y="182" fill="#8B8FA5" font-size="9" text-anchor="middle">AnchorIncubator3 adds i3 · AnchorIncubator8 adds i4–i8</text>
+  <text x="618" y="148" fill="#F0E8DC" font-size="10" text-anchor="middle">+ i3 · i4 · … · i15</text>
+  <text x="618" y="182" fill="#8B8FA5" font-size="9" text-anchor="middle">AnchorIncubator3 adds i3 · AnchorIncubator15 adds i4–i15</text>
 
   <text x="380" y="232" fill="#8B8FA5" font-size="11" text-anchor="middle">Nested supersets — a theorem proved under a narrower anchor is re-checkable under any wider one that shares its slots.</text>
 </svg>
-<figcaption><b>Nested contexts.</b> Peano ⊂ Gauss ⊂ AnchorIncubator3 ⊂ AnchorIncubator8 — the
-incubator anchor was split into a narrow 9-slot <code>AnchorIncubator3</code> and the
-renamed wide 14-slot <code>AnchorIncubator8</code>. The
+<figcaption><b>Nested contexts.</b> Peano ⊂ Gauss ⊂ AnchorIncubator3 ⊂ AnchorIncubator15 — the
+incubator anchor was split into a narrow 9-slot <code>AnchorIncubator3</code> and a
+wide one, now the 21-slot <code>AnchorIncubator15</code>. The
 cross-anchor bridge theorem in §9.8 is how this nesting becomes useful at proof
 time.</figcaption>
 </figure>
@@ -421,8 +433,8 @@ that the axed expression is minimally specialised — adding fresh
 <code>x</code>-names only for slots the current LB actually mentions.
 </p>
 
-<h3>9.4.2 &nbsp;Recursion subtrees — set-only containment, with the
-anchor-numeral exception</h3>
+<h3>9.4.2 &nbsp;Recursion subtrees — set-only containment, and the
+anchor-numeral mode</h3>
 <p>
 A recursion subtree (induction-hypothesis stubs and everything below them)
 takes one of two modes, decided at its root. <b>Set-only (default):</b> the
@@ -431,18 +443,21 @@ subtree mints the axed names — arming the containment door (9.4.3) — but
 stay entirely x-free. Because the trace (9.4.1) accumulates over the whole
 ancestor chain, a descendant's axed set is always a <i>superset</i> of its
 ancestors', so the parent-form x-anchor arriving by mail is refused instead
-of registering. <b>Anchor-numeral exception:</b> when the root's goal (the
+of registering. <b>Anchor-numeral mode:</b> when the root's goal (the
 theorem head) uses an integer anchor-slot value as a value it is about — an
 anchor-numeral-headed theorem such as unit-product, <i>a</i>&middot;<i>b</i> = 1
-&rArr; <i>a</i> = 1 — the subtree is left untouched: no set, no
-statement, so the mailed parent form registers at the inert door and the
-historical premise-completion machinery runs inside that grid's induction
-blocks. Such theorems genuinely need it, even though their finished chapters
-cite no x-content: the x-machinery there is search scaffolding, not proof
-content. A numeral that only fills a definition's fixed parameter does not
+&rArr; <i>a</i> = 1 — every block of the subtree is treated like a block
+outside recursion: it mints the axed names <i>and</i> registers its own
+x-anchor, so the door is armed and the x-names stay in the x-anchor; the
+mailed parent form is refused as everywhere else. Earlier this mode left the
+subtree untouched (no set, no statement): the mailed parent form registered
+at the inert door and ordinary rules bred derived x-facts from it, search
+scaffolding that the unit-product rows were thought to need; in a later
+theorem it multiplied a lemma's facts over every name equal to 0 or 1 and
+quadrupled the time of one induction block. A numeral that only fills a definition's fixed parameter does not
 count: "<i>n</i> has a nontrivial factor" passes the numeral 2 to the
 definition because the definition needs "2 &le; <i>k</i>" inside, so the
-theorem is not about 2 and its induction blocks stay x-free.
+theorem is not about 2, and its induction blocks take the set-only mode.
 </p>
 <p>
 Historically the walk early-returned on ALL recursion stubs — no set, no
@@ -452,8 +467,8 @@ and because the stub's axed-name set was empty, the containment door was
 inert there: ordinary anchor rules fired on the imported x-anchor and bred
 hundreds of derived x-facts and x-instantiated rule twins inside the
 induction sub-blocks of <i>every</i> grid. The two-mode treatment confines
-that machinery to the anchor-numeral grids that need it and keeps every
-other induction sub-block x-free.
+the x-anchor to the anchor-numeral grids and keeps every other induction
+sub-block x-free; nowhere does a derived fact name an x-name.
 </p>
 
 <h3>9.4.3 &nbsp;Containment, and the copied external anchor</h3>
@@ -487,6 +502,13 @@ digit is the integer slot's own index (<code>i0</code>→<code>0</code>, <code>i
 nesting in practice).
 </p>
 <p>
+<b>An incubator makes no copy.</b> An incubator batch matches its rules by a join
+(<a href="substrate.html#hash-join">the join engine</a>), which lets a rule variable
+take an anchor constant and two rule variables take one value, so
+neither the <code>x</code>-named anchor nor any <code>_copy</code> name of this
+section occurs in its proofs.
+</p>
+<p>
 <b>Copies requested by a goal.</b> A goal can also request a second name for one of
 its own arguments, when a rule that would establish it needs that value twice (for
 example the goal P(0)&nbsp;=&nbsp;y and a rule with the premise x&nbsp;=&nbsp;0 yield
@@ -499,13 +521,38 @@ of the set N, the successor or an operation would mean a rule variable was mista
 for the anchor's name, and the prover stops on it.
 </p>
 <p>
-<b>Copies given when a conjecture is loaded.</b> Three conjecture shapes receive a second name for one of their
+<b>Copies given when a conjecture is loaded.</b> Six conjecture shapes receive a second name for one of their
 variables before the proof starts, written into the main scope of one of the conjecture's blocks: an antisymmetry
 (two premises with two arguments swapped and an equality head over them), two premises that share the result of
-one operation, and a head that states a property of a set D that a premise defines from one number n. In the last
+one operation, a head that states a property of a set D that a premise defines from one number n, an expression
+that holds one variable twice in its number slots (r&middot;r&nbsp;=&nbsp;d gives r a copy r_copy, so a rule with
+two different variables, a&middot;c, can read r&middot;r as r&middot;r_copy), a lemma about
+an arbitrary number v (its first premise is v&nbsp;&isin;&nbsp;&#8469;), and an expression that holds one of the
+anchor's numbers both among its own fixed arguments and at an ordinary number slot (a<sup>1</sup>&nbsp;=&nbsp;p holds 1
+as power's one and as the exponent). In that last shape every ordinary slot holding the number gets a name of its own:
+0<sup>9</sup>&nbsp;=&nbsp;0 holds 0 at the base and at the result, so the block of the last premise receives
+<code>0&nbsp;=&nbsp;0_copy</code> and the conjecture's induction step block also
+<code>0_copy&nbsp;=&nbsp;0_copy_copy</code> (other conjectures share the premise's block, but not the step block), and the power step
+b<sup>n+1</sup>&nbsp;=&nbsp;b<sup>n</sup>&middot;b can read 0<sup>n</sup>&nbsp;=&nbsp;0 with three different names of 0. In the third
 case (the divisor set D of n has a minimum) the proof needs n as a member of D, so rules must take n for two of
 their variables at once (n&nbsp;&le;&nbsp;n, n divides n); a rule cannot bind two variables to one name, so the
-block receives <code>n&nbsp;=&nbsp;n_copy</code> and the rules fire at the copy.
+block receives <code>n&nbsp;=&nbsp;n_copy</code> and the rules fire at the copy. In the fifth case the block of the
+premise v&nbsp;&isin;&nbsp;&#8469;, which every lemma about v shares, receives <code>v&nbsp;=&nbsp;v_copy</code>, and the
+copy reaches all those lemmas: each may use v&nbsp;+&nbsp;0&nbsp;=&nbsp;v or 1&nbsp;&middot;&nbsp;v&nbsp;=&nbsp;v, which the
+definitions state with two variables joined by an equality.
+A strong induction step on n whose conjecture has another variable in n's set gets no copy: its hypothesis is
+given a second form with that variable written as n (<a href="mechanisms.html#induction-scopes">one scope for
+each use of the induction hypothesis</a>), because a copy of n would be a second name every rule of the step block
+could use.
+</p>
+<p>
+<b>Copies for a base case.</b> The base case of an induction (the block where the induction variable is 0) often
+builds the conclusion's witnesses from the conclusion's other variables: in gcd(a,&nbsp;0)&nbsp;=&nbsp;a the common
+divisor is a itself, and its Bézout combination a&middot;1&nbsp;=&nbsp;a holds a once more, so one construction binds
+three of its variables to the value a. When the conclusion is built through flattened construction rules (a definition
+nested deeper than one level, such as bezGcd; not a one-level relation such as &le; or divides), the base case receives
+two copies of every other variable the conclusion names, <code>a&nbsp;=&nbsp;a_copy</code> and
+<code>a_copy&nbsp;=&nbsp;a_copy_copy</code>, so the value has the three names the construction needs.
 </p>
 <figure><svg viewBox="0 0 760 120" role="img" aria-label="A goal-requested copy is written into the goal's scope; only natural-number anchor slots can be copied">
 <rect x="20" y="16" width="330" height="40" rx="6" fill="#262938" stroke="#5DCAA5"/><text x="185" y="41" fill="#F0E8DC" font-size="12" text-anchor="middle">goal in scope S: P(0) = y</text>
@@ -638,7 +685,12 @@ The single source of truth is <code>Config&lt;Tag&gt;.json</code>'s
 <code>definition_sets</code> field. Every operator declaration in
 <code>files/definitions/</code> must agree with it; every chapter row inherits
 its port types from it via the operator's signature; every variable inherits
-its type from the ports it touches. The verifier's <code>definition set
+its type from the ports it touches. A predicate the compiler numbers while it
+compiles the definitions, and one carried over from an earlier batch, gets
+ports derived from its parts by the rule for equality below. A predicate the compiler numbers while it
+compiles a supplied conjecture has no ports of its own, and neither has an or
+the prover numbers for an or theorem: their variables take their types from
+the ports of the parts they are compiled from. The verifier's <code>definition set
 consistency</code> meta-check is the catch-all.
 </p>
 <p>
@@ -647,7 +699,11 @@ numbers, sets and relations alike. Its configured <code>(1),(1)</code> is only
 the starting point: every other operator's port fixes the type of the variable
 it touches, while <code>=</code> merely joins its two arguments into one group.
 A group that nothing fixes stays a number, and a group that would be both a
-number and a set is a type error that stops the run. In
+number and a set is a type error that stops the run. A numbered predicate
+with a port that only equality reaches, such as <code>a = b or c ≠ d</code>
+or <code>a = b or k ∈ N</code>, is typed through its parts wherever it stands
+beside other expressions: such an argument takes the type the context gives
+it, a number or a set. In
 <code>interval(N,+,0,n,A) ∧ interval(N,+,0,n,B) → A = B</code> the interval's
 last port makes <code>A</code> and <code>B</code> sets, so this equality is an
 equality of sets. Every logic block records the types of its own variables
@@ -677,7 +733,7 @@ full-bind rule of §9.2.1: <code>i2</code> and <code>id</code> are bound
 although only the <code>AnchorGauss</code> premise uses them.
 </p>
 <p>
-The FTA batch, in both full and shortcut mode, extends the same idea: its two
+The FTA batches, in both full and shortcut mode, extend the same idea: their two
 bridges are <i>proved, not supplied</i>. <code>AnchorFTA</code> is a same-slot
 twin of <code>AnchorGauss</code>, so the connection theorems
 <code>AnchorFTA &rarr; AnchorGauss</code> and
@@ -685,7 +741,8 @@ twin of <code>AnchorGauss</code>, so the connection theorems
 at the top of the supplied conjecture list, the prover closes them first, and
 the Gauss and Peano corpus then fires under the FTA grid through them. The
 full run uses the results proved earlier in that same run; the development
-shortcut uses its saved corpus.
+shortcut uses the proved pool the full run left in the folders of the batches
+before FTA1.
 </p>
 
 <figure>
@@ -782,9 +839,9 @@ rest on the canonicality this chapter and Chapter&nbsp;8 establish.
 
 <div class="foot">
 <b>License.</b> Generative Logic prover reference. © 2025-2026 Generative Logic UG
-(haftungsbeschränkt). Dual-licensed under the <b>GNU Affero General Public License
-v3 or later</b> and a <b>commercial license</b>; this document and the proof
-artefacts it describes inherit the same terms — commercial terms at
+(haftungsbeschränkt). Licensed under the <b>Business Source License 1.1</b>;
+production use requires a <b>commercial license</b>. This document and the
+published proof artifacts carry the same license — commercial terms at
 <a href="https://generative-logic.com/license">generative-logic.com/license</a>.
 </div>
 

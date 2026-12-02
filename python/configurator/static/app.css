@@ -1,0 +1,544 @@
+/*
+Generative Logic: A deterministic reasoning and knowledge generation engine.
+Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
+
+Run configurator skin. Colours, type families and the horizon gradient come
+from the proof books' theme roles (proof_theme.py, served as /theme.css).
+*/
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+/* The run page grows with its content, so its sticky top bar stays in view however far the page scrolls (a body of
+   the window's height would carry the bar away with it); the MPL editor fills the window and scrolls inside. */
+html { height: 100%; }
+body { min-height: 100%; }
+body.mpl-editor { height: 100%; }
+/* Both pages keep the scrollbar's place, scrolled or not, so their top bars have one width; while the editor's
+   view covers the run page, the run page gives its own up (the view brings its own). */
+html { scrollbar-gutter: stable; }
+html.editor-shown { overflow: hidden; scrollbar-gutter: auto; }
+body {
+  font-family: var(--gl-font-ui); color: var(--gl-text); line-height: 1.45; font-size: 15px;
+  background-color: var(--gl-bg);
+  background-image: radial-gradient(1000px 460px at 6% -60px, rgb(var(--gl-glow-rgb) / 0.17), transparent 72%),
+                    radial-gradient(760px 380px at 104% -40px, rgb(var(--gl-target-rgb) / 0.07), transparent 70%);
+  background-repeat: no-repeat;
+}
+::selection { background: rgb(var(--gl-goal-rgb) / 0.30); }
+:focus-visible { outline: 2px solid var(--gl-goal); outline-offset: 2px; }
+a { color: var(--gl-link); }
+code, .mono { font-family: var(--gl-font-mono); font-size: 0.9em; }
+
+/* Top bar: one row in a window 1440 pixels wide, with Full run or Shortcut chosen and while a run goes
+   (.scripts/tests/test_gui_run_controls.py) */
+.topbar {
+  position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;
+  min-height: 4rem;   /* one height on both pages, whatever their buttons */
+  padding: 0.6rem 1.4rem; background: rgb(var(--gl-bg-rgb) / 0.96);
+  backdrop-filter: saturate(1.15) blur(8px); border-bottom: 3px solid transparent; border-image: var(--gl-horizon) 1;
+  box-shadow: 0 16px 30px -26px var(--gl-shadow);
+}
+.brand { display: flex; align-items: center; gap: 0.6rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; font-size: 0.85rem; }
+.brand img { width: 30px; height: 30px; }
+/* The status of the last action takes the room between the edit buttons and the buttons at the bar's right end (the
+   spacer gives it up) and wraps to at most three lines within the bar's height, so it never wraps the bar; a longer one
+   ends with an ellipsis, its whole text its title (common.js, setStatus). Its negative block margins let three lines
+   reach into the bar's padding: a line holding a glyph of a fallback font (the bullet, a dash) is a pixel or two
+   taller than its line height, and three such lines would otherwise make the bar taller. Below 1600 pixels the MPL
+   editor's folder path gives way down to 9rem and the brand keeps its logo without its name: a Save's and a Compile's
+   status read whole in a window 1440 pixels wide (.scripts/tests/test_gui_topbar_status.py). */
+.topbar .spacer { display: none; }
+.topbar .status { flex: 1 1 0; min-width: 0; max-width: none; white-space: normal; overflow-wrap: anywhere; line-height: 1.12;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; margin-block: -0.4rem; }
+@media (max-width: 1599px) { .topbar .brand span { display: none; } }
+.topbar button.run, .topbar button.stop { padding: 0.6rem 1.2rem; }   /* the run card's side padding */
+/* The views, the same switcher at the same place on the run page and in the MPL editor: the open view filled. */
+.views { display: inline-flex; border: 1.5px solid var(--gl-control-border); border-radius: 999px; overflow: hidden; }
+.views .view { border: 0; border-radius: 0; padding: 0.4rem 1rem; background: var(--gl-surface); }
+.views .view + .view { border-left: 1.5px solid var(--gl-control-border); }
+.views .view.active { background: var(--gl-link); color: var(--gl-surface); cursor: default; }
+/* The menu: file operations on a run (new, save to a folder, load from a folder) */
+.menu-wrap { position: relative; }
+.menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 50; display: flex; flex-direction: column; min-width: 230px;
+  padding: 0.35rem; background: var(--gl-surface); border: 1px solid var(--gl-rule); border-radius: 12px;
+  box-shadow: 0 10px 28px -8px var(--gl-shadow); }
+.menu[hidden] { display: none; }
+.menu button { text-align: left; border: 0; border-radius: 8px; background: transparent; text-transform: none; letter-spacing: 0.01em;
+  font-size: 0.88rem; padding: 0.5rem 0.8rem; color: var(--gl-text); }
+.menu button:hover:where(:not(:disabled)), .menu button:focus-visible { background: var(--gl-control-bg); }
+#save-button, #undo-button, #redo-button, #undo-all-button { text-transform: none; letter-spacing: 0.02em; font-size: 0.78rem; }
+.folder-row label { display: inline-flex; align-items: center; gap: 0.5rem; }
+/* The run card: its note with an Explanation beside the label, and Run and Stop beside the top bar's */
+.field-head { margin: 0.2rem 0 0.25rem; }
+.order-no { display: inline-block; min-width: 1.6em; text-align: right; margin-right: 0.3rem; font-size: 0.8rem; color: var(--gl-text-muted); }
+.card-run { display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap; margin: 0.9rem 0 0.2rem; }
+.card-run button.run, .card-run button.stop { font-size: 0.86rem; padding: 0.45rem 1.2rem; }
+/* The run's memory limits with this computer's RAM and free disk beside them; a limit the computer cannot hold is red. */
+.memory-limits { display: flex; align-items: center; gap: 0.5rem 1.4rem; flex-wrap: wrap; margin: 0.2rem 0 0.6rem; }
+.memory-limits label { display: inline-flex; align-items: center; gap: 0.45rem; }
+.memory-limits label.over { color: var(--gl-changed); font-weight: 600; }
+.memory-limits label.over input { border-color: var(--gl-changed); box-shadow: 0 0 0 1px var(--gl-changed); }
+/* Interfaces page: the MPL list beside the editor; one column in a narrow window */
+.iface-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 1.2rem; align-items: start; }
+.iface-layout > .card { min-width: 0; overflow-x: auto; }
+.folder-row input.wide { min-width: 34rem; max-width: 100%; }
+.status { font-size: 0.82rem; color: var(--gl-text-muted); max-width: 46ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status.ok::before { content: "● "; color: var(--gl-link); }
+.status.error { color: var(--gl-changed); font-weight: 600; }
+.status.error::before { content: "● "; }
+
+/* Buttons and inputs */
+button, .button {
+  font-family: var(--gl-font-ui); font-weight: 600; font-size: 0.78rem; letter-spacing: 0.1em; text-transform: uppercase;
+  border: 1.5px solid var(--gl-control-border); border-radius: 999px; padding: 0.45rem 1rem;
+  background: var(--gl-surface); color: var(--gl-link-strong); cursor: pointer;
+}
+/* A disabled button does not answer the pointer: no hover background (:where keeps the rules' specificity). */
+button:hover:where(:not(:disabled)) { background: var(--gl-control-bg); }
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary { background: var(--gl-link); border-color: var(--gl-link); color: var(--gl-surface); }
+button.primary:hover:where(:not(:disabled)) { background: var(--gl-link); filter: brightness(1.1); }
+/* Run invites (the book's link colour, large); Stop warns (red) and shows only while a run is going. A fixed line
+   height keeps a symbol from a fallback font (▶, ■) from making the top bar taller; digits of one width keep the run's
+   time on Run from moving its neighbours every second. */
+button.run, button.stop, .button.run { font-size: 0.98rem; letter-spacing: 0.08em; padding: 0.6rem 1.6rem; }
+button.run, button.stop { line-height: 1.25; font-variant-numeric: tabular-nums; }
+button.run, .button.run { background: var(--gl-link); border-color: var(--gl-link); color: var(--gl-surface);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.14); transition: transform 0.12s, filter 0.12s; }
+.button.run:hover, button.run:hover:not(:disabled) { background: var(--gl-link); filter: brightness(1.1); transform: translateY(-1px); }
+/* A disabled Run (a run in progress, or a run that cannot start) looks off: a sunken face, a muted label that stays
+   readable (it shows the run's time), no shadow and the not-allowed cursor. */
+button.run:disabled { opacity: 1; background: var(--gl-surface-sunken); border-color: var(--gl-rule-strong);
+  color: var(--gl-text-muted); box-shadow: none; cursor: not-allowed; }
+button.stop { background: var(--gl-changed); border-color: var(--gl-changed); color: var(--gl-surface); }
+button.stop:hover { background: var(--gl-changed); filter: brightness(1.1); }
+button.stop[hidden] { display: none; }
+button.small { padding: 0.15rem 0.6rem; font-size: 0.7rem; letter-spacing: 0.06em; }
+button.icon { padding: 0.1rem 0.45rem; text-transform: none; letter-spacing: 0; font-size: 0.85rem; }
+button.danger { color: var(--gl-changed); border-color: var(--gl-changed); }
+input[type=text], input[type=number], select, textarea {
+  font-family: var(--gl-font-ui); font-size: 0.92rem; color: var(--gl-text); background: var(--gl-surface);
+  border: 1px solid var(--gl-rule-strong); border-radius: 8px; padding: 0.3rem 0.5rem;
+}
+input[type=number] { width: 5.5em; }
+input.wide, textarea.wide { width: 100%; }
+input.mono { font-family: var(--gl-font-mono); }
+label.check { display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer; }
+
+/* Layout */
+.layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: calc(100vh - 58px); }
+nav.side { border-right: 1px solid var(--gl-rule); padding: 1rem 0.8rem; background: rgb(var(--gl-bg-rgb) / 0.5); }
+nav.side h4 { font-size: 0.72rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--gl-accent); margin: 1.2rem 0.4rem 0.4rem; }
+nav.side a { display: block; padding: 0.38rem 0.6rem; border-radius: 9px; text-decoration: none; color: var(--gl-text); cursor: pointer; }
+nav.side a:hover { background: var(--gl-surface-hover); }
+nav.side a.active { background: var(--gl-surface); box-shadow: inset 3px 0 0 var(--gl-goal); font-weight: 600; }
+nav.side .anchor-chip { display: block; font-size: 0.72rem; color: var(--gl-text-faint); font-weight: 400; }
+main { padding: 1.2rem 2rem 4rem; max-width: 1280px; }
+h1 { font-weight: 500; font-size: 1.45rem; margin: 0.3rem 0 0.2rem; }
+h2 { font-weight: 600; font-size: 0.95rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--gl-accent); margin: 1.8rem 0 0.7rem; }
+h2::before { content: ""; display: inline-block; width: 1.7em; height: 3px; margin: 0 0.65em 0.2em 0; vertical-align: middle; border-radius: 2px; background: var(--gl-horizon); }
+h3 { font-weight: 600; margin: 1rem 0 0.4rem; }
+p.lead, .explain { color: var(--gl-prose); max-width: 80ch; }
+.explain { font-size: 0.88rem; margin: 0.2rem 0 0.8rem; }
+/* Every explanation folds out behind a small "Explanation" button: its text, its examples, the examples' notation */
+button.fold-toggle { font-size: 0.7rem; letter-spacing: 0.03em; text-transform: none; font-weight: 600; padding: 0.02rem 0.55rem;
+  margin-left: 0.15rem; border-width: 1px; vertical-align: 0.12em; }
+button.fold-toggle::after { content: " \25B8"; }
+button.fold-toggle[aria-expanded="true"]::after { content: " \25BE"; }
+.fold { margin: 0.3rem 0 0.7rem; padding: 0.5rem 0.8rem; max-width: 86ch; border-left: 3px solid var(--gl-horizon);
+  border-radius: 0 8px 8px 0; background: var(--gl-surface-sunken); font-size: 0.88rem; font-weight: 400; color: var(--gl-prose);
+  letter-spacing: normal; text-transform: none; }
+.fold p { margin: 0.15rem 0; }
+.fold .example { font-size: 0.85rem; }
+.fold .example::before { content: "Example: "; font-weight: 600; color: var(--gl-text-soft); }
+.fold .notation { font-size: 0.8rem; color: var(--gl-text-muted); border-top: 1px dashed var(--gl-rule); padding-top: 0.3rem; margin-top: 0.4rem; }
+.tabs .tab-explain { margin-left: auto; align-self: center; }
+.explain-block { margin: 0.2rem 0 0.4rem; }
+.explain-block > button.fold-toggle { margin-left: 0; }
+.param > .fold { grid-column: 1 / -1; margin-top: 0.1rem; }
+.columns-help > div { margin-bottom: 0.45rem; }
+.columns-help p { margin: 0; }
+
+/* Tabs */
+.tabs { display: flex; gap: 0.3rem; border-bottom: 1px solid var(--gl-rule); margin: 1rem 0 1.2rem; flex-wrap: wrap; }
+.tabs a { padding: 0.5rem 0.95rem; cursor: pointer; border-radius: 10px 10px 0 0; color: var(--gl-text-soft); font-weight: 600; font-size: 0.86rem; }
+.tabs a.active { background: var(--gl-surface); border: 1px solid var(--gl-rule); border-bottom-color: var(--gl-surface); margin-bottom: -1px; color: var(--gl-accent); }
+
+/* Cards and tables */
+.card { background: var(--gl-surface); border: 1px solid var(--gl-rule); border-radius: 16px; padding: 0.9rem 1.2rem;
+  box-shadow: 0 1px 0 var(--gl-tint), 0 18px 36px -32px var(--gl-shadow); margin-bottom: 1rem; }
+.card.sunken { background: var(--gl-surface-sunken); box-shadow: none; }
+table.grid { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+table.grid th { text-align: left; font-size: 0.72rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--gl-text-muted); font-weight: 600; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--gl-rule-strong); }
+table.grid td { padding: 0.32rem 0.5rem; border-bottom: 1px solid var(--gl-rule); vertical-align: middle; }
+table.grid tr.off td { color: var(--gl-text-faint); }
+table.grid td.slot-type.pending { color: var(--gl-text-muted); font-style: italic; }
+.row-actions { white-space: nowrap; }
+
+/* Signature and slots */
+.signature { font-family: var(--gl-font-mono); font-size: 1.05rem; }
+.signature .slot { padding: 0.05rem 0.25rem; border-radius: 5px; }
+.slot-chip { display: inline-block; font-family: var(--gl-font-mono); font-size: 0.82rem; padding: 0.05rem 0.45rem; margin: 0.1rem;
+  border: 1px solid var(--gl-rule-strong); border-radius: 6px; background: var(--gl-surface-sunken); cursor: pointer; }
+.slot-chip.on { background: var(--gl-control-bg); border-color: var(--gl-control-border); color: var(--gl-link-strong); }
+.slot-chip.deviates { box-shadow: 0 0 0 2px rgb(var(--gl-goal-rgb) / 0.55); }
+.type-tag { font-size: 0.78rem; color: var(--gl-text-muted); }
+.lock { color: var(--gl-text-faint); font-size: 0.8rem; }
+pre.body { font-family: var(--gl-font-mono); font-size: 0.8rem; background: var(--gl-surface-sunken); border-radius: 10px; padding: 0.6rem 0.8rem; max-height: 280px; overflow: auto; }
+
+/* Parameters */
+.param { display: grid; grid-template-columns: minmax(220px, 300px) auto 1fr; gap: 0.2rem 1rem; padding: 0.55rem 0; border-bottom: 1px solid var(--gl-rule); align-items: start; }
+.param .name { font-weight: 600; }
+.param .key { font-family: var(--gl-font-mono); font-size: 0.74rem; color: var(--gl-text-faint); display: block; }
+.param .help { font-size: 0.86rem; color: var(--gl-prose); }
+.param .values { font-size: 0.82rem; color: var(--gl-text-muted); margin-top: 0.15rem; }
+.param .values::before { content: "Main run: "; font-weight: 600; }
+.param.explicit .name::after { content: " • set"; color: var(--gl-goal); font-size: 0.75rem; font-weight: 600; }
+.param.default .control input, .param.default .control select { color: var(--gl-text-muted); }
+.type-map td:first-child { white-space: nowrap; }
+
+/* Filters */
+.compiled { font-family: var(--gl-font-mono); font-size: 0.74rem; color: var(--gl-text-muted); background: var(--gl-surface-sunken);
+  border-radius: 7px; padding: 0.2rem 0.5rem; margin-top: 0.35rem; overflow-wrap: anywhere; }
+.compiled::before { content: "compiles to  "; font-family: var(--gl-font-ui); font-weight: 600; letter-spacing: 0.05em; color: var(--gl-text-faint); }
+.value-pick { display: inline-flex; flex-wrap: wrap; gap: 0.2rem; }
+p.value-pick { display: flex; align-items: center; margin: 0.45rem 0; }
+.value-pick .slot-chip.never { background: rgb(var(--gl-goal-rgb) / 0.16); border-color: var(--gl-goal); color: var(--gl-goal); text-decoration: line-through; }
+.value-pick .slot-chip.only { background: var(--gl-control-bg); border-color: var(--gl-control-border); color: var(--gl-link-strong); font-weight: 600; }
+.legend { font-size: 0.8rem; color: var(--gl-text-muted); }
+.legend span { margin-right: 1.2rem; display: inline-flex; align-items: center; gap: 0.4rem; }
+.legend .swatch { display: inline-block; width: 16px; height: 16px; border: 1px solid var(--gl-rule); }
+.legend .swatch.allowed { background: color-mix(in srgb, var(--gl-link) 82%, transparent); border-color: var(--gl-link); }
+
+/* Combination matrix (Unity layer style) */
+.matrix { border-collapse: collapse; font-size: 0.8rem; }
+.matrix th.col { height: 120px; white-space: nowrap; vertical-align: bottom; padding: 0 0.1rem; }
+.matrix th.col > div { transform: translate(8px, -4px) rotate(-55deg); width: 22px; font-family: var(--gl-font-mono); font-weight: 500; }
+.matrix th.row { text-align: right; padding-right: 0.5rem; font-family: var(--gl-font-mono); font-weight: 500; white-space: nowrap; }
+.matrix td { width: 24px; height: 24px; text-align: center; padding: 0; }
+.matrix td.cell { border: 1px solid var(--gl-rule); cursor: pointer; }
+.matrix td.cell.allowed { background: color-mix(in srgb, var(--gl-link) 82%, transparent); border-color: var(--gl-link); }
+.matrix td.cell:hover { outline: 2px solid var(--gl-control-border); }
+.matrix tr:hover th.row, .matrix th.col.hover { color: var(--gl-goal); }
+
+/* Run panel */
+.run-panel pre { font-family: var(--gl-font-mono); font-size: 0.76rem; max-height: 340px; overflow: auto; background: var(--gl-surface-sunken); border-radius: 10px; padding: 0.6rem; }
+.pill { display: inline-block; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.06em; padding: 0.05rem 0.55rem; border-radius: 999px; border: 1px solid var(--gl-rule-strong); color: var(--gl-text-muted); }
+.pill.warn { color: var(--gl-goal); border-color: var(--gl-goal); }
+.error-box { color: var(--gl-changed); border: 1px solid var(--gl-changed); border-radius: 10px; padding: 0.5rem 0.8rem; margin: 0.6rem 0; font-size: 0.88rem; }
+.muted { color: var(--gl-text-muted); }
+.hidden { display: none !important; }
+dialog { border: 1px solid var(--gl-rule); border-radius: 14px; background: var(--gl-surface); color: var(--gl-text); }
+dialog::backdrop { background: rgb(20 12 26 / 0.42); }
+
+/* The MPL editor's view: a frame over the run page in the same tab (app.js, openInEditor) */
+.editor-view { position: fixed; inset: 0; z-index: 60; width: 100%; height: 100%; border: 0; background: var(--gl-bg); }
+
+/* System load of the run started from the GUI (app.js, renderSystemLoad): one line in the bottom-right corner, above the
+   panel (--panel-height, set by the panel), and its popup with the details; both stay above the MPL editor's view. */
+.system-load { position: fixed; right: 1rem; bottom: calc(var(--panel-height, 220px) + 0.75rem); z-index: 62;
+  display: block; max-width: calc(100vw - 2rem); padding: 0.35rem 0.95rem; border-radius: 999px;
+  border: 1.5px solid var(--gl-control-border); background: var(--gl-surface); color: var(--gl-text);
+  box-shadow: 0 10px 26px -12px var(--gl-shadow); font-size: 0.8rem; font-weight: 500; letter-spacing: 0.01em;
+  text-transform: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.system-load:hover { background: var(--gl-control-bg); }
+.system-load b { color: var(--gl-accent); font-weight: 700; margin-right: 0.25rem; }
+.system-load.deload { border-color: var(--gl-goal); }
+.system-load.behind { visibility: hidden; }
+.system-load[hidden] { display: none; }
+/* The window stays for the whole run: the page then scrolls its last lines above it, not only above the panel. */
+body.system-load-shown .layout { padding-bottom: calc(var(--panel-height, 220px) + 3.5rem) !important; }
+html:has(body.system-load-shown) { scroll-padding-bottom: calc(var(--panel-height, 220px) + 3.5rem) !important; }
+.system-load-popup { position: fixed; inset: 0; margin: auto; z-index: 63; width: min(32rem, calc(100vw - 2rem));
+  height: fit-content; max-height: calc(100vh - 2rem); overflow: auto; padding: 0.9rem 1.3rem 1rem;
+  transform-origin: top left; box-shadow: inset 0 3px 0 var(--gl-link), 0 24px 60px -18px var(--gl-shadow); }
+.system-load-popup h3 { margin: 0.2rem 0 0.1rem; }
+.system-load-popup > p.muted { margin: 0 0 0.6rem; font-size: 0.86rem; }
+.load-notice { background: var(--gl-goal-bg); border: 1px solid var(--gl-goal); border-radius: 10px; padding: 0.45rem 0.75rem;
+  font-size: 0.88rem; }
+.load-notice[hidden] { display: none; }
+table.load-table th { width: 8.5rem; white-space: nowrap; vertical-align: top; }
+table.load-table td { font-variant-numeric: tabular-nums; }
+.load-actions { display: flex; align-items: center; gap: 0.8rem; margin: 0.9rem 0 0; }
+.load-actions .spacer { flex: 1; }
+
+/* Run report: proof-book links and the per-batch run time table */
+a.button { display: inline-block; text-decoration: none; }
+.book-links { display: flex; gap: 0.7rem; align-items: center; flex-wrap: wrap; margin: 0.6rem 0 0.9rem; }
+.report table.grid { width: auto; min-width: 560px; }
+table.grid th.num, table.grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* The configs palette (app.js, configsCard): one card per config, opened with a click, dragged onto the tree with the
+   pointer (startDrag); the card of the open config is marked. */
+.config-palette { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 0.4rem; }
+.config-card { width: 13.5rem; padding: 0.45rem 0.65rem; border: 1px solid var(--gl-rule-strong); border-radius: 12px;
+  background: var(--gl-surface-sunken); cursor: grab; touch-action: none; user-select: none; }
+.config-card:hover { border-color: var(--gl-control-border); background: var(--gl-control-bg); }
+.config-card.active { box-shadow: inset 3px 0 0 var(--gl-goal); }
+.config-card-head { display: flex; flex-direction: column; min-width: 0; }
+.config-card-head b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.config-card .anchor-chip, .tree-node .anchor-chip { font-size: 0.72rem; color: var(--gl-text-faint); white-space: nowrap; }
+.config-card-facts { font-size: 0.78rem; margin: 0.1rem 0 0.3rem; }
+.config-card-actions { display: flex; gap: 0.3rem; }
+/* The tree card (app.js, treeCard): an automatic layout, the root at the top; a wide tree scrolls sideways. Nodes and
+   ports take the pointer for the drags; a drop place under the pointer is outlined. */
+.tree-scroll { overflow-x: auto; overflow-y: hidden; max-width: 100%; }
+.tree-canvas { position: relative; border-radius: 12px; background: var(--gl-surface-sunken); }
+.tree-canvas.drop-target { outline: 2px dashed var(--gl-link); outline-offset: -2px; }
+.tree-edges { position: absolute; left: 0; top: 0; pointer-events: none; }
+.tree-edge { fill: none; stroke: var(--gl-rule-strong); stroke-width: 2; }
+.tree-edge.on-branch { stroke: var(--gl-link); stroke-width: 3; }
+.tree-empty { position: absolute; left: 1rem; top: 2rem; margin: 0; }
+.tree-node { position: absolute; display: flex; flex-direction: column; gap: 0.1rem; padding: 0.3rem 0.55rem 0.4rem;
+  border: 1.5px solid var(--gl-rule-strong); border-radius: 12px; background: var(--gl-surface); font-size: 0.8rem;
+  line-height: 1.3; box-shadow: 0 8px 18px -14px var(--gl-shadow); }
+.tree-node.on-branch { border-color: var(--gl-link); box-shadow: 0 0 0 2px rgb(var(--gl-goal-rgb) / 0.25); }
+.tree-node.broken { border-color: var(--gl-changed); }
+.tree-node.drop-target { outline: 3px dashed var(--gl-link); outline-offset: 2px; }
+.node-head { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; }
+.node-name { font-weight: 700; font-size: 0.88rem; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-meta { display: flex; align-items: baseline; gap: 0.5rem; color: var(--gl-text-muted); white-space: nowrap; overflow: hidden; }
+.node-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem; }
+.node-actions button.icon { padding: 0 0.35rem; font-size: 0.8rem; }
+.node-actions button.small { padding: 0.05rem 0.45rem; font-size: 0.7rem; text-transform: none; letter-spacing: 0; }
+.tree-node label.check { font-size: 0.74rem; gap: 0.2rem; color: var(--gl-text-soft); }
+.tree-node label.check input { accent-color: var(--gl-link); }
+.tree-port { position: absolute; left: 50%; bottom: -8px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%;
+  border: 2px solid var(--gl-link); background: var(--gl-surface); cursor: crosshair; touch-action: none; }
+.tree-port:hover { background: var(--gl-link); }
+.drag-ghost { position: fixed; z-index: 70; pointer-events: none; padding: 0.25rem 0.7rem; border-radius: 999px;
+  background: var(--gl-link); color: var(--gl-surface); font-size: 0.8rem; font-weight: 600; box-shadow: 0 6px 16px -6px var(--gl-shadow); }
+.config-users { margin: 0.2rem 0 0.4rem; }
+/* The run mode beside Run carries Run's colour: the choice of what Run starts is seen with the button. While a run goes
+   it is hidden (app.js, showRunState); disabled, it looks off like Run. */
+#run-mode, [data-id=card-run-mode] { font-size: 0.84rem; font-weight: 600; padding: 0.35rem 0.9rem; max-width: 22rem;
+  background: var(--gl-link); border: 1.5px solid var(--gl-link); border-radius: 999px; color: var(--gl-surface);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.14); cursor: pointer; transition: filter 0.12s; }
+#run-mode:hover:not(:disabled), [data-id=card-run-mode]:hover:not(:disabled) { filter: brightness(1.1); }
+#run-mode:disabled, [data-id=card-run-mode]:disabled { opacity: 1; background: var(--gl-surface-sunken);
+  border-color: var(--gl-rule-strong); color: var(--gl-text-muted); box-shadow: none; cursor: not-allowed; }
+#run-mode option, [data-id=card-run-mode] option { background: var(--gl-surface); color: var(--gl-text); }
+.report tr.total td { font-weight: 700; border-top: 1.5px solid var(--gl-rule-strong); }
+.report-dialog { max-width: 760px; }
+/* The report of a failed run: the log's last lines, its error lines red as in the Console, then the actions. */
+.report-tail { max-height: 16rem; overflow: auto; margin: 0.4rem 0 0.8rem; padding: 0.45rem 0.8rem; border-radius: 8px;
+  font-family: var(--gl-font-mono); font-size: 0.78rem; line-height: 1.35; white-space: pre-wrap; word-break: break-word;
+  background: var(--gl-surface-sunken); }
+.report-tail .fail { color: var(--gl-changed); font-weight: 600; }
+.report-actions { display: flex; gap: 0.7rem; align-items: center; flex-wrap: wrap; }
+.run-panel details { margin-top: 0.4rem; }
+
+/* A run in progress locks its settings; keyboard focus is visible */
+.lock-box { background: var(--gl-goal-bg); border: 1px solid var(--gl-goal); color: var(--gl-text); border-radius: 12px;
+  padding: 0.7rem 1rem; margin-bottom: 1rem; font-weight: 600; }
+[inert] { opacity: 0.62; }
+:focus-visible { outline: 2px solid var(--gl-link); outline-offset: 2px; }
+
+/* Narrow windows: the sidebar moves above the page, wide tables scroll inside their cards */
+#main table.grid, #main table.matrix { display: block; max-width: 100%; overflow-x: auto; }
+main { min-width: 0; }
+/* The MPL editor: the list of MPLs and the shown MPL scroll on their own, between the top bar and the panel
+   (the panel sets the layout's bottom padding). A narrow window stacks them and scrolls the page. */
+@media (min-width: 901px) {
+  body.mpl-editor { display: flex; flex-direction: column; }
+  body.mpl-editor .topbar { flex: 0 0 auto; }
+  body.mpl-editor .layout { flex: 1 1 auto; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  body.mpl-editor nav.side, body.mpl-editor main { overflow-y: auto; min-height: 0; }
+}
+#main code { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  nav.side { border-right: none; border-bottom: 1px solid var(--gl-rule); display: flex; flex-wrap: wrap; gap: 0.2rem 0.6rem; align-items: baseline; }
+  nav.side h4 { width: 100%; margin: 0.6rem 0.4rem 0.1rem; }
+  main { padding: 1rem 1rem 3rem; }
+  .param { grid-template-columns: minmax(0, 1fr); }
+  .param > * { min-width: 0; }
+  .param input[type=text] { max-width: 100%; }
+  .param .key { overflow-wrap: anywhere; }
+  .report table.grid { min-width: 0; }
+  .topbar { gap: 0.6rem; padding: 0.5rem 1rem; }
+  .iface-layout { grid-template-columns: minmax(0, 1fr); }
+  .folder-row input.wide { min-width: 0; width: 100%; }
+}
+
+/* The panel under each page: the problems of the last check and the console of the run */
+.panel { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: flex; flex-direction: column; height: 220px;
+  background: var(--gl-surface); border-top: 1px solid var(--gl-rule-strong); box-shadow: 0 -14px 28px -24px var(--gl-shadow); }
+.panel-grip { position: absolute; top: -4px; left: 0; right: 0; height: 8px; cursor: ns-resize; }
+.panel-bar { display: flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.8rem; border-bottom: 1px solid var(--gl-rule); min-height: 34px; }
+.panel-bar .spacer { flex: 1; }
+.panel-tab { border: 0; border-radius: 8px; background: transparent; font-size: 0.8rem; padding: 0.25rem 0.7rem; text-transform: none;
+  letter-spacing: 0.02em; color: var(--gl-text-muted); }
+.panel-tab.active { background: var(--gl-control-bg); color: var(--gl-text); font-weight: 600; }
+.panel-tab .count { display: inline-block; min-width: 1.4em; padding: 0 0.35em; border-radius: 9px; background: var(--gl-surface-sunken);
+  font-size: 0.75rem; text-align: center; }
+.panel-tab .count.bad { background: var(--gl-changed); color: var(--gl-surface); }
+.panel-note { font-size: 0.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.panel-body { flex: 1; min-height: 0; display: flex; }
+.panel-body[hidden] { display: none; }
+.problems { flex: 1; overflow: auto; padding: 0.3rem 0.8rem; font-size: 0.85rem; }
+.problems[hidden], .console[hidden] { display: none; }
+.problem { padding: 0.18rem 0.4rem; border-radius: 6px; cursor: pointer; }
+.problem:hover, .problem:focus-visible { background: var(--gl-control-bg); }
+.problem .where { color: var(--gl-changed); font-weight: 600; margin-right: 0.4rem; }
+.problem .related { margin-left: 0.5rem; }
+.console { flex: 1; overflow: auto; margin: 0; padding: 0.4rem 0.9rem; font-family: var(--gl-font-mono); font-size: 0.78rem;
+  line-height: 1.35; white-space: pre-wrap; word-break: break-word; background: var(--gl-surface-sunken); }
+.console .fail { color: var(--gl-changed); font-weight: 600; }
+.console .end { display: inline-block; margin-top: 0.3rem; }
+
+/* The MPL editor: tabs, the code with line numbers over a highlighted copy, the interface below */
+.compile { text-transform: none; letter-spacing: 0.02em; font-size: 0.85rem; font-weight: 600; padding: 0.35rem 1rem;
+  border-radius: 999px; border: 1px solid var(--gl-link); color: var(--gl-link-strong); background: var(--gl-surface); }
+.compile:hover { background: var(--gl-control-bg); }
+.folder-label code { font-size: 0.82rem; }
+/* The MPL editor's folder: a long path (a folder outside the project) never wraps the top bar. The label takes at
+   most 9rem, or the room its text needs when that is less, and gives way first; the path then loses its beginning
+   behind an ellipsis, so its last folders stay in view, and the whole path is the label's title. Below 1600 pixels
+   the room beyond 9rem is the status's; from 1600 pixels on the label grows with the status up to its whole path. */
+.topbar .folder-label { display: flex; align-items: baseline; gap: 0.35em; flex: 0 1 9rem; min-width: 0; max-width: max-content;
+  white-space: nowrap; }
+@media (min-width: 1600px) { .topbar .folder-label { flex-grow: 1; } }
+.topbar .folder-label code { min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; }
+.small-text { font-size: 0.8rem; margin: 0.1rem 0 0.5rem; overflow-wrap: anywhere; }
+.side .dirty { color: var(--gl-changed); }
+.badge { display: inline-block; margin-left: 0.35rem; min-width: 1.3em; padding: 0 0.3em; border-radius: 9px; font-size: 0.72rem;
+  text-align: center; background: var(--gl-surface-sunken); }
+.badge.bad { background: var(--gl-changed); color: var(--gl-surface); }
+.editor-tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; border-bottom: 1px solid var(--gl-rule); margin-bottom: 0.4rem; }
+.editor-tab { display: inline-flex; align-items: center; gap: 0.2rem; padding: 0.3rem 0.4rem 0.3rem 0.8rem; border: 1px solid var(--gl-rule);
+  border-bottom: 0; border-radius: 9px 9px 0 0; background: var(--gl-surface-sunken); font-family: var(--gl-font-mono); font-size: 0.82rem;
+  cursor: pointer; }
+.editor-tab.active { background: var(--gl-surface); font-weight: 600; box-shadow: inset 0 3px 0 var(--gl-link); }
+.tab-close { border: 0; background: transparent; padding: 0 0.35rem; font-size: 0.95rem; line-height: 1; color: var(--gl-text-muted); }
+.tab-close:hover { color: var(--gl-text); }
+.editor-head { margin: 0.2rem 0 0.4rem; font-size: 0.85rem; color: var(--gl-text-muted); }
+.code { max-height: 62vh; overflow: auto; border: 1px solid var(--gl-rule); border-radius: 10px; background: var(--gl-surface); }
+.code-row { display: flex; min-width: max-content; }
+.gutter { position: sticky; left: 0; z-index: 2; padding: 8px 0; min-width: 3.2em; text-align: right; user-select: none;
+  background: var(--gl-surface-sunken); border-right: 1px solid var(--gl-rule); }
+.gutter .ln { height: 21px; padding: 0 0.6em; font-family: var(--gl-font-mono); font-size: 12px; line-height: 21px; color: var(--gl-text-faint); }
+.gutter .ln.bad { color: var(--gl-surface); background: var(--gl-changed); font-weight: 700; cursor: help; }
+.gutter .ln.flash { outline: 2px solid var(--gl-goal); outline-offset: -2px; }
+.code-area { position: relative; }
+.code-view, .code-input { margin: 0; padding: 8px 12px; border: 0; font-family: var(--gl-font-mono); font-size: 14px; line-height: 21px;
+  letter-spacing: 0; tab-size: 4; -moz-tab-size: 4; white-space: pre; overflow: hidden; box-sizing: content-box; }
+.code-view { position: absolute; top: 0; left: 0; pointer-events: none; color: var(--gl-text); }
+.code-input { position: relative; display: block; resize: none; outline: none; color: transparent; background: transparent;
+  caret-color: var(--gl-text); }
+.code-input::selection { background: rgb(var(--gl-goal-rgb) / 0.30); color: transparent; }
+.code-view .br { color: var(--gl-text-muted); }
+.code-view .match { color: var(--gl-text); background: rgb(var(--gl-goal-rgb) / 0.35); border-radius: 2px; font-weight: 700; }
+.code-view .bad { color: var(--gl-surface); background: var(--gl-changed); border-radius: 2px; font-weight: 700; }
+.code-view .op { color: var(--gl-accent); font-weight: 700; }
+.code-view .atomic { color: var(--gl-link); }
+.code-view .head { color: var(--gl-link-strong); font-weight: 600; }
+.code-view .err { text-decoration: underline wavy var(--gl-changed); text-decoration-skip-ink: none; text-underline-offset: 3px; }
+.iface-card { margin-top: 1rem; }
+/* Ordered comma-separated letters for a slot (common.js, interfaceEditor). */
+input.pref-name { width: 18ch; text-align: left; }
+/* An MPL's notation and its definition in common notation (common.js, notationEditor) */
+.notation-card { margin-top: 1rem; }
+.notation-row { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); align-items: center; gap: 0.6rem; margin: 0.25rem 0; }
+.notation-input { width: 100%; box-sizing: border-box; }
+.notation-case { margin: 0.45rem 0; padding-left: 0.6rem; border-left: 2px solid var(--gl-rule); }
+.notation-preview { margin: 0.5rem 0 0.2rem; }
+.notation-preview .reading, .common-notation .reading { font-family: var(--gl-font-math); color: var(--gl-text-common); }
+.notation-problem { color: var(--gl-changed); font-size: 0.9rem; }
+.common-notation { margin-top: 0.8rem; padding: 0.5rem 0.8rem; background: var(--gl-surface-sunken); border-radius: 10px; }
+.common-notation h4 { margin: 0 0 0.3rem; }
+.common-notation p, .common-notation .reading { margin: 0; line-height: 1.6; }
+.common-notation.pending .reading { color: var(--gl-text-muted); font-style: italic; }
+/* A conjectures file: its readings in a column beside the code, each next to its conjecture's first line. */
+.code-pair { display: flex; gap: 0.6rem; align-items: stretch; }
+.code-pair > .code { flex: 1 1 auto; min-width: 0; }
+.code-notes-view { flex: 0 0 auto; width: clamp(260px, 40%, 640px); max-height: 62vh; overflow: hidden; border: 1px solid var(--gl-rule);
+  border-radius: 10px; background: var(--gl-surface-sunken); }
+.code-notes { position: relative; }
+.code-notes .note { position: absolute; left: 0.5rem; right: 0.5rem; padding: 0 0.45rem; border-radius: 6px; cursor: pointer;
+  font-size: 15px; line-height: 21px; }
+.code-notes .note:hover, .code-notes .note.active { background: rgb(var(--gl-goal-rgb) / 0.16); }
+.code-notes .reading { font-family: var(--gl-font-math); color: var(--gl-text-common); }
+.code-notes .note.bad .note-problem { color: var(--gl-changed); font-size: 12px; }
+.code-notes.pending .note { opacity: 0.5; }
+.code-notes .note-wait { margin: 8px 0.9rem; }
+.code-band { position: absolute; left: 0; right: 0; background: rgb(var(--gl-goal-rgb) / 0.13); pointer-events: none; }
+.editor-head { display: flex; align-items: baseline; gap: 0.35rem; }
+.editor-head .notes-label { margin-left: auto; width: clamp(260px, 40%, 640px); font-size: 0.8rem; }
+@media (max-width: 900px) { .code-pair { flex-direction: column; } .code-notes-view { width: auto; } .editor-head .notes-label { display: none; } }
+.bad-row td { color: var(--gl-changed); }
+.error-text { color: var(--gl-changed); font-weight: 600; }
+
+/* The MPL editor's hardware view (hardware.js): the switch and Compile to hardware beside the MPL's name, the
+   SystemVerilog beside its MPL, netlistsvg's drawings in the theme's colours (a wire at 1 orange, at 0 blue, in light
+   and dark), the check's verdicts. */
+.hw-head-controls { margin-left: auto; display: inline-flex; align-items: center; gap: 0.6rem; }
+.hw-switch { display: inline-flex; border: 1.5px solid var(--gl-control-border); border-radius: 999px; overflow: hidden; }
+.hw-switch button { border: 0; border-radius: 0; text-transform: none; letter-spacing: 0.02em; font-size: 0.76rem; padding: 0.2rem 0.85rem; }
+.hw-switch button + button { border-left: 1.5px solid var(--gl-control-border); }
+.hw-switch button.active { background: var(--gl-link); color: var(--gl-surface); }
+button.compile-hardware { text-transform: none; letter-spacing: 0.02em; font-size: 0.8rem; padding: 0.22rem 0.9rem;
+  border-color: var(--gl-link); }
+.hw-view { --hw-one: var(--gl-goal); --hw-zero: var(--gl-depth-4); }
+.hw-view a:not([href]) { cursor: pointer; }
+.hw-view .card { overflow-x: auto; }
+.hw-view h4 { margin: 1rem 0 0.4rem; }
+.hw-line { font-size: 0.84rem; margin: 0.2rem 0; overflow-wrap: anywhere; }
+.hw-tools { font-size: 0.86rem; margin: 0.5rem 0 0.2rem; overflow-wrap: anywhere; }
+.hw-sv-scroll { max-height: 62vh; overflow: auto; border: 1px solid var(--gl-rule); border-radius: 10px; }
+table.hw-sv { border-collapse: collapse; width: 100%; font-size: 0.8rem; table-layout: fixed; }
+table.hw-sv col.ln { width: 3.2em; }
+table.hw-sv col.sv { width: 55%; }
+table.hw-sv th { position: sticky; top: 0; z-index: 1; background: var(--gl-surface-sunken); text-align: left; font-size: 0.7rem;
+  letter-spacing: 0.08em; text-transform: uppercase; color: var(--gl-text-muted); padding: 0.3rem 0.6rem; }
+table.hw-sv td { padding: 0 0.6rem; white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; line-height: 1.6; }
+table.hw-sv td.ln { color: var(--gl-text-faint); text-align: right; user-select: none; }
+table.hw-sv td.mpl { color: var(--gl-text-muted); border-left: 1px solid var(--gl-rule); }
+table.hw-sv td.mpl a { cursor: pointer; text-decoration: none; color: var(--gl-link-strong); }
+table.hw-sv td.mpl a:hover { text-decoration: underline; }
+table.hw-sv tr:hover td { background: rgb(var(--gl-goal-rgb) / 0.12); }
+table.hw-sv tr.hw-sv-row td.sv, table.hw-sv tr.hw-sv-instance td.sv, table.hw-sv tr.hw-sv-module td.sv { color: var(--gl-text); font-weight: 600; }
+table.hw-sv tr.hw-sv-part td { padding: 0.35rem 0.6rem; border-top: 1px solid var(--gl-rule); background: var(--gl-surface-sunken);
+  color: var(--gl-text-muted); font-size: 0.72rem; letter-spacing: 0.04em; white-space: normal; }
+.hw-view .common-notation { margin: 0.4rem 0 0.6rem; }
+.hw-io { display: flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; }
+.hw-width-bar label { display: inline-flex; align-items: center; gap: 0.4rem; }
+.hw-width-bar input.hw-width { width: 4.5em; font-family: var(--gl-font-mono); }
+.hw-io .hw-out-label { margin-left: 1rem; }
+button.hw-toggle { text-transform: none; font-family: var(--gl-font-mono); letter-spacing: 0; font-size: 0.8rem; }
+button.hw-toggle.hw-on, .hw-out.hw-on { background: var(--hw-one); color: var(--gl-surface); border-color: var(--hw-one); }
+.hw-out { font-family: var(--gl-font-mono); font-size: 0.8rem; padding: 0.15rem 0.6rem; border-radius: 999px; border: 1.5px solid var(--gl-rule-strong); }
+.hw-diagram { overflow-x: auto; padding: 0.5rem; border: 1px solid var(--gl-rule); border-radius: 10px; background: var(--gl-surface); }
+.hw-diagram svg.hw-svg { display: block; max-width: 100%; height: auto; stroke: var(--gl-text-muted); fill: none; }
+.hw-diagram svg text { fill: var(--gl-text); stroke: none; font: 600 10px var(--gl-font-mono); }
+.hw-diagram svg .nodelabel { text-anchor: middle; }
+.hw-diagram svg .inputPortLabel { text-anchor: end; }
+.hw-diagram svg .splitjoinBody, .hw-diagram svg circle { fill: var(--gl-text-muted); }
+.hw-diagram svg .hw-instance rect { fill: var(--gl-surface-sunken); }
+.hw-diagram svg .hw-v1 { stroke: var(--hw-one); stroke-width: 2.4px; }
+.hw-diagram svg .hw-v0 { stroke: var(--hw-zero); stroke-width: 1.6px; }
+.hw-diagram svg circle.hw-v1 { fill: var(--hw-one); }
+.hw-diagram svg circle.hw-v0 { fill: var(--hw-zero); }
+.hw-diagram svg .hw-port path { fill: var(--gl-surface-sunken); }
+.hw-diagram svg .hw-port.hw-v1 path { fill: var(--hw-one); stroke: var(--hw-one); }
+.hw-diagram svg .hw-port.hw-v0 path { stroke: var(--hw-zero); }
+.hw-diagram svg .hw-port.hw-v1 .hw-port-value { fill: var(--gl-surface); }
+.hw-diagram svg .hw-input { cursor: pointer; }
+.hw-diagram svg .hw-input:focus { outline: none; }   /* the port's own stroke shows the focus (below) */
+.hw-diagram svg .hw-input:hover path, .hw-diagram svg .hw-input:focus-visible path { stroke-width: 2.6px; }
+.hw-diagram svg .hw-net-label { font-size: 8.5px; paint-order: stroke; stroke: var(--gl-surface); stroke-width: 3px; stroke-linejoin: round; }
+.hw-diagram svg .hw-row-label { font-size: 8.5px; fill: var(--gl-accent); }
+.hw-diagram svg .hw-port-value { font-size: 9px; pointer-events: none; }
+.hw-verdict.pass { color: var(--gl-link-strong); }
+.hw-verdict.fail, .hw-verdict.error { color: var(--gl-changed); }
+.hw-verdict.unsupported { color: var(--gl-goal); }
+td.hw-verdict b { margin-right: 0.2rem; }
+.hw-theorems .reading { font-family: var(--gl-font-math); color: var(--gl-text-common); line-height: 1.6; }
+.hw-theorems .hw-mpl { color: var(--gl-text-muted); overflow-wrap: anywhere; margin: 0.15rem 0 0.2rem; }
+.hw-summary { font-weight: 600; }
+.hw-summary.pass { color: var(--gl-link-strong); }
+.hw-summary.fail { color: var(--gl-changed); }
+.hw-check-bar { display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap; }
+@media (max-width: 900px) { .hw-head-controls { margin-left: 0; flex-wrap: wrap; } }

@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 
 User-oriented SwDD — Chapter 11: CE filter & compressor.
 -->
@@ -13,7 +14,7 @@ User-oriented SwDD — Chapter 11: CE filter & compressor.
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GL Prover User SwDD — 11 · CE filter &amp; compressor</title>
 <meta name="copyright" content="© 2025-2026 Generative Logic UG">
-<meta name="license" content="AGPL-3.0-or-later">
+<meta name="license" content="BUSL-1.1">
 <meta name="robots" content="noindex, nofollow, noai, noimageai">
 <link rel="stylesheet" href="assets/swdd.css">
 </head>
@@ -38,7 +39,6 @@ User-oriented SwDD — Chapter 11: CE filter & compressor.
       <ul>
         <li><a href="prover.html#life">Life of a run</a></li>
         <li><a href="prover.html#cycles">Cycles</a></li>
-        <li><a href="prover.html#cuda-filter-classes">CUDA filter classes</a></li>
         <li><a href="prover.html#enter">How a theorem enters</a></li>
         <li><a href="prover.html#status">Status modes</a></li>
         <li><a href="prover.html#deactivate">Deactivation cascade</a></li>
@@ -48,7 +48,7 @@ User-oriented SwDD — Chapter 11: CE filter & compressor.
     <li><a href="substrate.html">The substrate</a>
       <ul>
         <li><a href="substrate.html#lb">Logic blocks</a></li>
-        <li><a href="substrate.html#hash">Hash engine</a></li>
+        <li><a href="substrate.html#hash">Rule store &amp; join</a></li>
         <li><a href="substrate.html#mail">Mail</a></li>
         <li><a href="substrate.html#scope">Scope &amp; validity</a></li>
         <li><a href="substrate.html#compile">Compilation</a></li>
@@ -63,7 +63,7 @@ User-oriented SwDD — Chapter 11: CE filter & compressor.
         <li><a href="mechanisms.html#integ">Integration</a></li>
         <li><a href="mechanisms.html#branch">Branching &amp; contradiction</a></li>
         <li><a href="mechanisms.html#induct">Induction</a></li>
-        <li><a href="mechanisms.html#fan5">Request-generation fan-out</a></li>
+        <li><a href="mechanisms.html#fan5">Rule-pool fan-out</a></li>
         <li><a href="mechanisms.html#cascade">Pending-rejection cascade</a></li>
       </ul>
     </li>
@@ -108,7 +108,7 @@ User-oriented SwDD — Chapter 11: CE filter & compressor.
         <li><a href="compilation.html#names">The five name families</a></li>
         <li><a href="compilation.html#counters">Counters &amp; registry</a></li>
         <li><a href="compilation.html#namemap">NameMap &amp; scopes</a></li>
-        <li><a href="compilation.html#encoded">EncodedExpression → IntNormalizedKey</a></li>
+        <li><a href="compilation.html#encoded">EncodedExpression → integer key</a></li>
         <li><a href="compilation.html#pool">The static-memory floor</a></li>
         <li><a href="compilation.html#fail">Failure modes</a></li>
       </ul>
@@ -141,11 +141,23 @@ User-oriented SwDD — Chapter 11: CE filter & compressor.
       <ul>
         <li><a href="auxiliary.html#engine">Same engine, two modes</a></li>
         <li><a href="auxiliary.html#ce">Counterexample filter</a></li>
-        <li><a href="auxiliary.html#j">The j-copy trick</a></li>
+        <li><a href="auxiliary.html#j">One name, fact-row search</a></li>
         <li><a href="auxiliary.html#comp">Compressor — throwaway trees</a></li>
         <li><a href="auxiliary.html#p1">Phase 1 — dependency graphs</a></li>
         <li><a href="auxiliary.html#p2">Phase 2 — greedy elimination</a></li>
         <li><a href="auxiliary.html#out">What lands on disk</a></li>
+      </ul>
+    </li>
+    <li><a href="hardware.html">Hardware compiler</a>
+      <ul>
+        <li><a href="hardware.html#what">What it does</a></li>
+        <li><a href="hardware.html#close">A close translation</a></li>
+        <li><a href="hardware.html#table">Truth tables</a></li>
+        <li><a href="hardware.html#structure">Structures</a></li>
+        <li><a href="hardware.html#refuse">What it refuses</a></li>
+        <li><a href="hardware.html#files">The two files</a></li>
+        <li><a href="hardware.html#view">The hardware view</a></li>
+        <li><a href="hardware.html#reverse">Reverse compilation</a></li>
       </ul>
     </li>
   </ol>
@@ -153,18 +165,20 @@ User-oriented SwDD — Chapter 11: CE filter & compressor.
 
 <main>
 <h1><span class="num">11 ·</span> CE filter &amp; compressor</h1>
-<p class="lede">GL runs the same hash-engine machinery in three modes: main
-proving, counterexample filtering (before proof), and compression (after
-proof). This chapter is the two non-proving modes — what they reuse, what they
-do differently, and the budget realities (CE filtering was historically ~80% of
-a Gauss run, since collapsed — no longer a bottleneck).</p>
+<p class="lede">Two steps bracket proving: the counterexample filter before
+proof, and compression after it. Compression runs the same hash-engine
+machinery as main proving, in a mode of its own; the counterexample filter does
+not use the engine at all, but searches a small table of facts directly. This
+chapter is these two steps — what they reuse, what they do differently, and the
+budget realities (CE filtering was historically ~80% of a Gauss run, since
+collapsed — no longer a bottleneck).</p>
 
 <div class="toc">
   <strong>On this page</strong>
   <ol>
-    <li><a href="#engine">11.1 &nbsp;Same engine, three modes</a></li>
+    <li><a href="#engine">11.1 &nbsp;Same engine, two modes</a></li>
     <li><a href="#ce">11.2 &nbsp;The counterexample filter</a></li>
-    <li><a href="#j">11.3 &nbsp;The j-copy trick</a></li>
+    <li><a href="#j">11.3 &nbsp;One name per number, a search over the fact rows</a></li>
     <li><a href="#comp">11.4 &nbsp;The compressor — independent throwaway trees</a></li>
     <li><a href="#p1">11.5 &nbsp;Compressor Phase 1 — per-theorem dependency graphs</a></li>
     <li><a href="#p2">11.6 &nbsp;Compressor Phase 2 — greedy elimination</a></li>
@@ -174,37 +188,38 @@ a Gauss run, since collapsed — no longer a bottleneck).</p>
 </div>
 
 <!-- ===================== 11.1 ===================== -->
-<h2 id="engine">11.1 &nbsp;Same engine, three modes</h2>
+<h2 id="engine">11.1 &nbsp;Same engine, two modes</h2>
 <p>
-The hash-engine kernel (<code>performElementaryLogicalStep</code> +
-<code>generateEncodedRequestsStatic</code>) is a single body of code that runs in
-three modes determined by parameter flags. All three modes use the same logic-
-block tree, the same mail boundary, the same admission gate; what differs is
-what is fed in as fact, what is asked of the engine, and which iteration
-budget gates progress.
+The proving kernel (<code>performElementaryLogicalStep</code> with its rule
+matching, a join over the block's fact rows)
+is a single body of code that runs in two modes determined by parameter flags: main proving and compression. Both
+modes use the same logic-block tree, the same mail boundary, the same admission
+gate; what differs is what is fed in as fact, what is asked of the engine, and
+which iteration budget gates progress. The conjecture filter's check blocks
+(11.2.4) are built like the compressor's. The counterexample filter is not an
+engine mode: it loads a fact table and searches its rows directly (11.3).
 </p>
 
 <table>
 <tr><th>Mode</th><th>Inputs</th><th>What the engine is asked</th><th>When in the pipeline</th></tr>
 <tr><td><b>main proving</b></td><td>axioms (external theorems) + CE-surviving conjectures (as goals)</td><td>“derive the head of every goal”</td><td>stage&nbsp;3 of the pipeline (the bulk of a run)</td></tr>
-<tr><td><b>CE filtering</b></td><td>a finite-size model (a fact table over 5–6 elements) + a candidate conjecture</td><td>“fire on the model; does anything contradict?”</td><td>stage&nbsp;2, before main proving</td></tr>
 <tr><td><b>compression</b></td><td>every proved theorem (as a rule) + one candidate's premises</td><td>“can the candidate's head be derived from the others?”</td><td>stage&nbsp;4, after main proving</td></tr>
+<tr><td><b>CE filtering</b> (beside the engine)</td><td>a fact table (ground facts about 5–6 named numerals) + the candidate conjectures</td><td>nothing: a direct search over the fact rows looks for a counterexample</td><td>stage&nbsp;2, before main proving</td></tr>
 </table>
 
 <figure>
-<svg viewBox="0 0 760 230" role="img" aria-label="The hash-engine kernel reused in three modes">
+<svg viewBox="0 0 760 230" role="img" aria-label="The hash-engine kernel reused in two modes, main proving and compression; the counterexample filter stands beside it and searches the fact rows with the join core that matches the prover's rules">
   <defs><marker id="3m-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
   <rect x="270" y="92" width="220" height="60" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
   <text x="380" y="116" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">performElementaryLogicalStep</text>
-  <text x="380" y="134" fill="#8B8FA5" font-size="9.5" text-anchor="middle">+ generateEncodedRequests</text>
+  <text x="380" y="134" fill="#8B8FA5" font-size="9.5" text-anchor="middle">+ rule matching (the join)</text>
 
-  <path d="M280 100 L80 50"   stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#3m-ar)"/>
   <path d="M380 92  L380 30"  stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#3m-ar)"/>
   <path d="M482 100 L680 50"  stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#3m-ar)"/>
 
-  <rect x="14" y="14" width="146" height="46" rx="9" fill="#262938" stroke="#5DCAA5"/>
+  <rect x="14" y="14" width="146" height="46" rx="9" fill="#262938" stroke="#8B8FA5" stroke-dasharray="4 3"/>
   <text x="87" y="34" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">CE filter</text>
-  <text x="87" y="50" fill="#8B8FA5" font-size="9" text-anchor="middle">find contradiction</text>
+  <text x="87" y="50" fill="#8B8FA5" font-size="9" text-anchor="middle">join over the fact rows</text>
 
   <rect x="307" y="6" width="146" height="46" rx="9" fill="#262938" stroke="#5DCAA5"/>
   <text x="380" y="26" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">main proving</text>
@@ -218,18 +233,29 @@ budget gates progress.
   <rect x="220" y="180" width="320" height="36" rx="8" fill="#1C1F2B" stroke="#3A3D4A"/>
   <text x="380" y="202" fill="#F0E8DC" font-size="10.5" text-anchor="middle">filtered conjectures · proved theorems · compressed-out set</text>
 </svg>
-<figcaption><b>One engine, three jobs.</b> The economy here is not just code
-reuse — every optimisation that benefits the kernel benefits all three
-modes.</figcaption>
+<figcaption><b>One engine, two jobs, and a search beside it.</b> The economy
+here is not just code reuse — every optimisation that benefits the kernel
+benefits both modes. The counterexample filter (dashed) needs none of the
+engine's proof work: it reads the fact table's rows, sorts them and searches
+them with the same join core that matches the prover's rules.</figcaption>
 </figure>
 
 <!-- ===================== 11.2 ===================== -->
 <h2 id="ce">11.2 &nbsp;The counterexample filter</h2>
-<p>The full proof run processes <b>Peano → Gauss → FTA</b>. Peano and Gauss generate
-their conjectures. FTA reads a nonempty supplied conjecture list and uses the
-earlier batches' proved results. Supplied conjectures are goals, never assumed
-theorems. The independent shortcut remains available for development; the full
-run produces the connected Lean certificate.</p>
+<p>The full proof run processes <b>Peano → Gauss → FTA1 → FTA2</b>, then two branches below
+FTA2: <b>ENT1 → ENT2</b> and <b>HWD1</b>. Peano, Gauss and
+FTA1 generate conjectures. FTA1 compresses its proved pool intermittently and at
+batch end; FTA2 reads the supplied conjecture list and that compressed pool, with
+compression off. FTA2's goals are the supplied conjectures only: a conjecture FTA1
+keeps but cannot prove stays unproved, so a lemma FTA1 finds whose proof needs a
+supplied lemma waits until FTA1 generates that lemma too. ENT1, the first batch of
+elementary number theory, reads its own supplied list on the pool FTA2 leaves, under
+FTA's anchor, and ENT2 reads its own on the pool ENT1 leaves; HWD1, the first batch of
+hardware design, reads its own supplied list on the pool FTA2 leaves, also under FTA's
+anchor. Supplied conjectures are goals, never assumed theorems. The full run
+produces the connected Lean certificate of each branch. Run main's shortcut runs ENT1 and
+ENT2 again, the batches the Shortcut boxes of its branch ENT2 tick, from the folders
+the full run left for the batches above ENT1 (<a href="index.html#shortcut">§1.2, the shortcut</a>).</p>
 <p>When several proofs establish the same statement, the export retains every
 proof declaration. Its selection names one of those proofs as the citation
 source, using the lowest source index. Citation dependencies determine the
@@ -237,22 +263,54 @@ declaration order; missing proofs, ambiguous choices and cycles are errors.</p>
 <p>A compiled theorem about all structures keeps its own structure parameters
 and induction premise. A projection from a negated conjunction uses the stated
 premise directly, including reflexive equalities.</p>
-<figure><svg viewBox="0 0 760 110" role="img" aria-label="Peano proofs feed Gauss and FTA; all proof declarations are retained and each equivalent statement has one explicit citation source">
-<text x="30" y="30" fill="currentColor">Peano → Gauss → FTA → connected Lean check</text>
-<text x="300" y="62" fill="currentColor">↑ supplied conjectures</text>
+<figure><svg viewBox="0 0 760 110" role="img" aria-label="Peano proofs feed Gauss and FTA, and FTA2 feeds the branches ENT1 to ENT2 and HWD1; all proof declarations are retained and each equivalent statement has one explicit citation source">
+<text x="30" y="30" fill="currentColor">Peano → Gauss → FTA1 → FTA2 → (ENT1 → ENT2 | HWD1) → connected Lean check per branch</text>
+<text x="30" y="62" fill="currentColor">FTA1: generated · FTA2, ENT1, ENT2, HWD1: supplied conjectures</text>
 <text x="30" y="94" fill="currentColor">All proofs retained · one citation source per equivalent statement</text>
 </svg></figure>
 <p>
 The conjecturer generates tens of thousands of candidate conjectures by enumerating
 expression shapes within the deductive neighbourhood the configuration
 specifies. Most are wrong. The counterexample filter is a cheap
-<b>small-model</b> test: instantiate every candidate over a finite fact table
-covering 5–6 elements, fire the hash engine until it stabilises, and discard
-any candidate whose negation gets derived. Survivors enter the main prover.
+<b>small-numeral</b> test against a fact table of ground facts about 5–6 named
+numerals (the natural numbers themselves are not finite). The incubator proves
+these facts before the main batches, and every full run writes them from the
+incubator's results as the fact tables the filter reads. For each candidate the
+filter searches the fact rows for numbers that make every premise a fact and the
+opposite of the conclusion a fact; a candidate with such numbers is discarded
+(11.3). Survivors enter the main prover.
+</p>
+<p>
+A batch may declare operators commutative (FTA declares + and ·). Its conjecturer
+then keeps <b>one conjecture per statement</b>: conjectures that differ only by
+swapped inputs of such an operator (a + c ≤ b + c against c + a ≤ c + b), or that
+are the two directions of a contrapositive pair, count once. The compile supplies
+each declared law, a + b = c ⇒ b + a = c, as a conjecture of the first batch that
+declares it, and the run stops if that batch does not prove it; a later batch with
+the same anchor holds the law as that batch's theorem. A number that occurs in one premise only is
+always an input of its operator, never its result; where operators are declared,
+it must be an input of one of them. The prover reads the same declaration: a
+demand for a missing input of such an operator is filed in both input orders.
+A batch may also declare operators cancellative (FTA1, FTA2 and ENT1 declare +): the result
+and one input then fix the other input, and before the prover names a new value in
+such an input it looks for a known one.
+</p>
+<p>
+The small-numeral test cannot see one kind of wrong conjecture: one that is true of
+every number but says nothing that makes a variable a number. From
+“c is not at least a + 1” nothing follows about c ≤ a unless c is a number, because
+a premise that only denies relations of c also holds of an object no relation names.
+For every expression and every argument the conjecturer works out from the
+definitions whether the expression is false, true, or neither when that argument is
+such an object (≤ is false there in both arguments; a fold is false in its result but
+not in its function). It then drops a conjecture whose positive conclusion is false
+for such an object at one of its variables while every premise that mentions the
+variable is true for it; with “c ∈ ℕ” as a premise the conjecture is a different one
+and stays.
 </p>
 
 <figure>
-<svg viewBox="0 0 760 250" role="img" aria-label="CE filter — enumerate, fire on the model, discard contradictions">
+<svg viewBox="0 0 760 250" role="img" aria-label="CE filter — load the fact table, search its rows for a counterexample to each candidate, discard the refuted">
   <defs><marker id="ce-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
   <rect x="22" y="40" width="180" height="84" rx="10" fill="#262938" stroke="#5DCAA5"/>
   <text x="112" y="62" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">conjecturer output</text>
@@ -265,11 +323,11 @@ any candidate whose negation gets derived. Survivors enter the main prover.
   <rect x="240" y="22" width="280" height="140" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
   <text x="380" y="44" fill="#EF9F27" font-size="11.5" font-weight="bold" text-anchor="middle">CE filter — peek and prune</text>
   <text x="380" y="64" fill="#F0E8DC" font-size="10" text-anchor="middle">▸ load simple_facts_&lt;tag&gt;_&lt;n&gt;.txt</text>
-  <text x="380" y="80" fill="#F0E8DC" font-size="10" text-anchor="middle">▸ install candidate as rule</text>
-  <text x="380" y="96" fill="#F0E8DC" font-size="10" text-anchor="middle">▸ run hash bursts on the model</text>
-  <text x="380" y="112" fill="#F0E8DC" font-size="10" text-anchor="middle">▸ X and !X at main → discard</text>
+  <text x="380" y="80" fill="#F0E8DC" font-size="10" text-anchor="middle">▸ per candidate: search the fact rows</text>
+  <text x="380" y="96" fill="#F0E8DC" font-size="10" text-anchor="middle">▸ every premise a fact and the opposite</text>
+  <text x="380" y="112" fill="#F0E8DC" font-size="10" text-anchor="middle">of the conclusion a fact → discard</text>
   <text x="380" y="128" fill="#F0E8DC" font-size="10" text-anchor="middle">▸ discarded → its mirror partner too</text>
-  <text x="380" y="148" fill="#8B8FA5" font-size="9" text-anchor="middle">budget: numberIterationsConjectureFiltering</text>
+  <text x="380" y="148" fill="#8B8FA5" font-size="9" text-anchor="middle">no rule installed, no hash bursts, no copies</text>
 
   <path d="M520 82 L558 82" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#ce-ar)"/>
 
@@ -280,8 +338,8 @@ any candidate whose negation gets derived. Survivors enter the main prover.
   <text x="648" y="116" fill="#8B8FA5" font-size="9.5" text-anchor="middle">into main prover</text>
 
   <rect x="22" y="172" width="716" height="60" rx="9" fill="#1C1F2B" stroke="#3A3D4A"/>
-  <text x="380" y="194" fill="#F0E8DC" font-size="11" text-anchor="middle">GPU-selected batches run these private checks through the CUDA Phase 2 route.</text>
-  <text x="380" y="212" fill="#8B8FA5" font-size="10" text-anchor="middle">Private candidate state stays disjoint; packed immutable columns may share storage.</text>
+  <text x="380" y="194" fill="#F0E8DC" font-size="11" text-anchor="middle">All processor cores search one shared, sorted fact table, each for its own candidates.</text>
+  <text x="380" y="212" fill="#8B8FA5" font-size="10" text-anchor="middle">A candidate with a nested “and”, “or” or “there exists” is kept untested and goes on to the prover.</text>
 </svg>
 <figcaption><b>The cheap test before the expensive proof.</b> A
 counterexample on five elements rules out a candidate forever; running it
@@ -290,49 +348,35 @@ through main-prover would waste minutes.</figcaption>
 
 <h3>11.2.1 &nbsp;What's different from the main engine</h3>
 <p>
-CE mode uses the shared generator with a dedicated contradiction-only processing gate:
+The filter shares nothing with the engine: it reads the fact table's lines
+into one sorted table of its own, and the search reads that table. Everything
+else differs as well:
 </p>
 <ul class="inv">
-<li><b>No mandatory-fact gate.</b> Main-prover request generation requires a
-known local fact to be one of the rule's matched arguments — otherwise the
-engine would enumerate the entire Cartesian product. CE mode drops that
-requirement: the model is small enough that brute enumeration is cheap, and
-the goal is to surface <i>any</i> contradiction, including ones that don't
-ride a known fact.</li>
-<li><b>Same request generator, no mandatory fact.</b> The one generator
-<code>generateEncodedRequestsStatic</code> runs here with an empty list of
-mandatory facts, so it fires every rule against every fact instead of anchoring
-each request on a known local one.</li>
+<li><b>No rules, no bursts.</b> A candidate is never installed as a rule and the
+engine fires nothing. The search looks for values of the candidate's variables
+in the fact rows directly, so there are no bursts and no iteration
+budget.</li>
+<li><b>No copies.</b> Nothing is built per candidate: no copy of the facts and
+no throwaway block. Every candidate is tested against the same sorted rows.</li>
+<li><b>One name per number, a search over the fact rows.</b> The fact table
+writes each number under one name, and two variables of a candidate may take
+the same number (see 11.3).</li>
+<li><b>Processor only.</b> The search runs on the processor cores.</li>
 </ul>
-<p>
-At the standard-processing entry, CE mode checks only contradictions and
-returns. Registered statements and completed firing heads are checked against
-the loaded facts at the main scope. It performs no mail absorb, equivalence
-processing or goal closure. The ordinary prover sequence stays in place below
-this gate. Each private clone ends after one burst; its remaining channels and
-class changes are released with it.
-</p>
 
-<figure><svg viewBox="0 0 760 100" role="img" aria-label="Counterexample mode gates standard processing before every ordinary stage">
-<text x="20" y="28" fill="currentColor" font-size="13">Standard processing → CE mode → main-scope contradiction check → return</text>
-<text x="20" y="65" fill="currentColor" font-size="13">Ordinary mode → existing absorb, equivalence, discharge and mail sequence</text>
-</svg></figure>
-<h3>11.2.2 &nbsp;One burst per candidate, processor queue or GPU batch</h3>
+<h3>11.2.2 &nbsp;All cores, one shared fact table</h3>
 <p>
-Each candidate gets exactly <strong>one hashburst</strong>
-(<code>numberIterationsConjectureFiltering</code> is 1 in every config): the
-single burst checks whether the candidate's negation immediately contradicts the
-facts. A dedicated thread pool drains a global candidate queue — each worker
-takes the next candidate, checks it on its own throwaway copy of the fact base,
-and the instant one is refuted its burst stops early and the worker grabs the
-next. There is no batch barrier, so no core idles waiting on a slow candidate.
-The processor backend uses that queue directly. A GPU-selected batch still
-constructs private single-use candidate blocks and disjoint contradiction slots,
-then sends bounded groups through the same CUDA filter, growth, ordering,
-evaluation, and sealing route as the main prover. Physical packing may share
-byte-identical immutable name and rule columns, but candidate mutations and
-verdict ownership never alias. The historical 80%-of-wall-clock cost came from
-the sheer candidate count, not any individual candidate's runtime.
+The processor cores share the candidates: each core takes the next eight and
+tests them against the one shared, sorted fact table, which nothing writes
+while the filter runs. Each core writes only its own candidates' results, and
+one thread then applies them in a fixed order, so the outcome does not depend on
+how many cores took part. The candidates are tested in at most two groups: first
+all of them except the mirror partners held back by the rule in 11.2.3, then
+those partners whose first partner survived. A group of eight candidates or
+fewer is tested on one core. The helper threads are made once, when a batch
+starts, and then wait for work, so every larger group runs on all cores at once
+(11.3).
 </p>
 
 <h3>11.2.3 &nbsp;Mirror refutation — one counterexample dooms both directions</h3>
@@ -341,80 +385,292 @@ Every candidate's reverse direction (head switched with the premise that
 shares its output variable) rides the pool as a candidate of its own. A
 counterexample that refutes the forward direction never witnesses against
 the reverse — it satisfies the reverse's premise side only vacuously — so a
-false reverse routinely survives the small-model test and would burn main
+false reverse routinely survives the small-numeral test and would burn main
 prover time. The filter therefore applies a deliberate heuristic after each
 pass: when a refuted candidate consists purely of operator applications
 (anchor aside), its mirror partner is discarded as well. The pairing comes
 from <code>mirror_pairs.txt</code>, written by the conjecturer at the moment
 both strings enter the pool, so the match is byte-exact; the flip runs
-single-threaded after the worker pool joins and only counterexample-confirmed
-refutations seed it. The trade-off is accepted openly: in a theoretical
+single-threaded after every candidate of the pass is tested, and only
+counterexample-confirmed refutations seed it. The trade-off is accepted openly: in a theoretical
 corner case a true reverse of a false forward direction is dropped — this
 never fabricates a proof (a discarded candidate simply produces nothing),
 and the <code>mirror_refutation</code> config flag turns the pass off.
+When two candidates are each other's only partner in a pass, the second is
+tested only if the first survived; a refuted first decides it through the
+flip, so the verdicts equal testing both.
 </p>
 
-<!-- ===================== 11.3 ===================== -->
-<h2 id="j">11.3 &nbsp;The j-copy trick</h2>
+<h3>11.2.4 &nbsp;The conjecture filter — redundant, self-cancelling and subsumed survivors</h3>
 <p>
-The fact table is not a blanket doubling of every fact. The generator always
-emits the anchor fact in both forms — the <code>i0</code>/<code>i1</code>
-constants and their <code>j0</code>/<code>j1</code> twins — and for the
-remaining facts re-emits a <code>j</code>-form copy to break repeated
-<code>i</code>-value arguments, so a rule that needs two textually-distinct
-tokens can still fire. The point is the textual distinctness, not a uniform ×2.
-Example for the Peano <code>+</code> facts:
+The counterexample filter only refutes. A true candidate can still say
+nothing new: one of its premises may follow from the others
+(<code>2 ≤ y, 1 ≤ y ⇒ …</code>, where <code>1 ≤ y</code> follows from
+<code>2 ≤ y</code>), its premises may make two of its variables equal
+(<code>x + y = z, u + y = z ⇒ x ≤ u</code>, where cancellation makes
+<code>x</code> and <code>u</code> one number), or they may pin a variable to
+one of the anchor's numbers. In a batch that has earlier
+theorems and turns it on (<code>redundancy_filter_hash_bursts</code>; Gauss,
+FTA1 and FTA2 in the main run), the survivors pass a second filter that lets
+the prover decide, the way the compressor does (11.4): every candidate gets
+small independent throwaway blocks, one per premise holding the other
+premises with the missing one as goal, and one holding every premise. The
+earlier batches' theorems are their rules, and a few bursts fire them. A
+premise block that reaches its goal, or a full block whose equalities join
+two of the candidate's variables, drops the candidate before it costs any
+proof time. Before the pair of variables is read, the full block looks for a
+variable its equalities join with one of the anchor's numbers (0, 1 or 2 in
+FTA and Gauss): the premises pin that variable (<code>a + b = c, c ≤ b</code>
+pins <code>a</code> to 0). A candidate with such premises stays only when it
+concludes an equation between one of its variables and one of the anchor's
+numbers, such as <code>a = 0</code>: that equation links the premises to the
+anchor's number, and every other true conclusion (<code>b ∣ c</code>,
+<code>b = c</code>, <code>b ∣ a</code>, <code>1 ≠ a</code>) follows from the
+premises and that link. A candidate that stays this way is never judged for
+self-cancellation, whether two variables are pinned to the same number or
+another pair of variables is equal. Unlike a compressor block, these blocks carry the copied anchor,
+so a rule may use the anchor's own numbers (<code>s(1) = 2</code> gives
+<code>1 ≤ 2</code>): dropping a candidate is no step a later batch has to
+repeat. Each dropped candidate is logged with its reason.
 </p>
-<pre><code>(in3[i4,i5,i0,+])
-(in3[i4,j5,i0,+])</code></pre>
 <p>
-Both denote the same model element (the constant in slot 1 is the same number
-either way). The textual distinctness is the <i>point</i>: a hash rule that
-expects two structurally-different arguments would otherwise never fire on
-two textually-identical names, even though semantically that is exactly the
-case the rule is built for. The j-copies give the pattern matcher two
-different strings to bind, so the rule fires.
+Then the survivors are compared with each other. A candidate is dropped when
+another survivor reaches the same conclusion from some of its premises, fewer
+of them: the same statement with its variables renamed one to one, its
+premises in any order, and the two sides of a commutative sum or product such
+as <code>a + b = c</code> in either order
+(<code>a + b = c, 1 ≤ b, 1 ≤ c ⇒ a &lt; c</code> goes, because
+<code>a + b = c, 1 ≤ b ⇒ a &lt; c</code> survives too and says more). Only a
+sum or product is read both ways: an operation defined through one, such as
+the residual <code>p</code> with <code>p + m = n</code>, does not let its two
+inputs trade places. Both passed the counterexample filter, so both are
+probably true; the small risk is that the shorter one is false, and then the
+longer one is gone with it. A candidate the user supplied, such as a
+commutative law, is never dropped this way, though it can drop a generated
+candidate; a bridge between two anchors has no premise and takes no part. The
+comparison runs once, before the proof: it depends on the texts alone.
+</p>
+<p>
+Many candidates turn out useless only through lemmas the batch proves
+itself. So the filter runs again at every pause in which the batch
+compresses its proved lemmas (11.4): the candidates still open are checked
+with every lemma known at that moment as rules. A useless candidate is
+retired, not settled: its block may no longer prove it, its goal is closed
+the way a goal closes when the batch has nothing more to prove for it, its
+helper blocks stop, and it never becomes a theorem. Since the verdict depends only on the premises, every
+open candidate with the same premises goes with it, except, when the premises
+pin a variable, a candidate that concludes an equation between a variable and
+one of the anchor's numbers: it goes only when a premise is redundant or the
+premises contradict each other. The negation of such an equation stays as
+long as the candidate with that equation is still open: retiring it would
+settle the kept equation as disproved, since both conclusions share one block.
+Each retirement is logged with its reason and the pause it happened in.
+</p>
+
+<h3>11.2.5 &nbsp;Equivalent literals — a round of proof before the filter</h3>
+<p>
+Two different expressions can say the same thing about numbers: <code>x ≠ 0</code>
+and <code>1 ≤ x</code>, or <code>x &lt; y</code> and “<code>y ≤ x</code> does not
+hold”. Conjectures written with one or the other are then one statement in
+several spellings, and the prover would work on each. A batch that turns it on
+(<code>equivalence_round</code>; FTA1 in the main run) looks for such pairs right
+after it generates its conjectures. It evaluates every expression shape of its
+conjectures on the fact table, true, false or unknown at each choice of small
+numbers, and groups the shapes whose tables agree under some matching of their
+variables. A shape that holds everywhere, or nowhere, joins no group. Each group
+gets a representative: a positive expression before a negated one, then fewer of
+the anchor's numbers, then an equation. Tables that agree on a few numbers prove
+nothing, so every member gets two lemmas, member ⇒ representative and back, and
+a variable its premise does not show to be a number gets the premise
+<code>x ∈ ℕ</code>: a negated expression also holds of an object no relation
+names.
+</p>
+<p>
+The lemmas go to a short run of the batch's own prover before its main run, the
+<b>equivalence round</b>. It proves the lemmas only, never the supplied
+conjectures; where the batch reads the earlier batches' bridges it reads them too.
+A lemma an earlier batch proved counts without the round when it was proved on the
+batch's own anchor, or on an anchor a proved bridge connects to it slot by slot.
+What the round proves joins the batch's theorems (a lemma and its head switch as
+one OR theorem), so the main run holds these lemmas as rules. Then the batch merges its conjectures. A member stands for its
+representative only when both its lemmas are proved, and only where the
+conjecture's own premises show the member's variables to be numbers, before the
+merge and after it. Conjectures
+that become the same statement this way keep one of them as written: the one
+with the fewest premises, then the one already spelled with representatives. A
+conjecture whose conclusion becomes one of its own premises leaves, because a
+proved lemma states it already. No conjecture is rewritten, and every merge is
+logged with the conjecture it fell to or the lemmas it used.
+</p>
+<p>
+A lemma the round does not prove is not given up. It becomes a <b>bridge</b>: a
+goal of the batch's main run, added to its conjectures unless one of them states
+it already (FTA1's round lacks the totality of <code>≤</code>, so
+“<code>y ≤ x</code> does not hold ⇒ <code>x &lt; y</code>” goes to the main
+run, which proves totality). Until it is proved, a bridge is safe from the
+filters that judge redundancy. A counterexample removes it, because then it is
+false, and so does the test for forced lemmas: a lemma that only restates an
+anchor value (“<code>0 = x</code> ⇒ <code>0 ∣ x</code>”) would, once proved, fire
+on every zero of every later batch. Whenever a proof of the main run completes a
+class, the batch merges again right after that step of the prover, and the open
+conjectures that became twins of a kept one stop there; no compression is needed
+for it, and a supplied conjecture is never stopped this way. A bridge that no
+conjecture states is no goal of the batch: once proved it is recorded but never
+broadcast (a proof in one step keeps its chapter; an induction only closes its
+goal), so it serves the merge alone: it never becomes a rule, and no other
+theorem is derived from it. Broadcast, FTA1's bridge built the case split
+“<code>x ≤ y</code> or <code>y &lt; x</code>” for every pair of numbers, which
+slowed the later batches. A conjecture whose twin with the opposite
+conclusion stays open is never stopped: closing it would close that twin too. A
+proved bridge is an ordinary theorem, and a later batch counts it as proved even
+after a compression removed it from the theorem list.
+</p>
+<figure>
+<svg viewBox="0 0 760 210" role="img" aria-label="Equivalent literals: classes by truth table, a proving round, then the merge before the main run">
+  <defs><marker id="eq-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <rect x="10" y="30" width="128" height="84" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="74" y="54" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">conjectures</text>
+  <text x="74" y="76" fill="#F0E8DC" font-size="9.5" text-anchor="middle">generated rows</text>
+  <text x="74" y="92" fill="#F0E8DC" font-size="9.5" text-anchor="middle">of the batch</text>
+  <path d="M138 72 L163 72" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#eq-ar)"/>
+  <rect x="163" y="30" width="128" height="84" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="227" y="54" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">literal classes</text>
+  <text x="227" y="76" fill="#F0E8DC" font-size="9.5" text-anchor="middle">equal truth tables</text>
+  <text x="227" y="92" fill="#F0E8DC" font-size="9.5" text-anchor="middle">on the fact table</text>
+  <path d="M291 72 L316 72" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#eq-ar)"/>
+  <rect x="316" y="30" width="128" height="84" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="380" y="54" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">equivalence round</text>
+  <text x="380" y="76" fill="#F0E8DC" font-size="9.5" text-anchor="middle">its prover proves</text>
+  <text x="380" y="92" fill="#F0E8DC" font-size="9.5" text-anchor="middle">both directions</text>
+  <path d="M444 72 L469 72" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#eq-ar)"/>
+  <rect x="469" y="30" width="128" height="84" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="533" y="54" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">merge</text>
+  <text x="533" y="76" fill="#F0E8DC" font-size="9.5" text-anchor="middle">one row per statement</text>
+  <text x="533" y="92" fill="#F0E8DC" font-size="9.5" text-anchor="middle">no row rewritten</text>
+  <path d="M597 72 L622 72" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#eq-ar)"/>
+  <rect x="622" y="30" width="128" height="84" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="686" y="54" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">main run</text>
+  <text x="686" y="76" fill="#F0E8DC" font-size="9.5" text-anchor="middle">proves the bridges,</text>
+  <text x="686" y="92" fill="#F0E8DC" font-size="9.5" text-anchor="middle">merges on new proofs</text>
+  <text x="609" y="64" fill="#8B8FA5" font-size="8.5" text-anchor="middle">bridges</text>
+  <rect x="10" y="132" width="740" height="64" rx="9" fill="#1C1F2B" stroke="#3A3D4A"/>
+  <text x="380" y="154" fill="#F0E8DC" font-size="11" text-anchor="middle">1 ≤ x  and  x ≠ 0  ·  x &lt; y  and  not y ≤ x  :  one statement each, once both directions are proved</text>
+  <text x="380" y="176" fill="#8B8FA5" font-size="10" text-anchor="middle">an unproved direction goes to the main run as a protected bridge; a variable not shown to be a number is never mapped</text>
+</svg>
+<figcaption><b>Same table, same statement — once the prover agrees.</b> The fact table only
+suggests the classes; the merge uses a class only after the batch proved both directions, in the round or later in its main run.</figcaption>
+</figure>
+
+<!-- ===================== 11.3 ===================== -->
+<h2 id="j">11.3 &nbsp;One name per number, a search over the fact rows</h2>
+<p>
+Every number in the fact table has one name (<code>i4</code> is 4), and every
+fact is stored once: <code>(in3[i1,i1,i2,+])</code> is 1 + 1 = 2. The incubator
+never proves x = x, so a batch that uses <code>=</code> gets it once for every
+number. The anchor's fact appears once, in the names of the numbers it names.
+</p>
+<p>
+A candidate is false when the facts hold a counterexample: numbers for its
+variables that make every premise a fact and its conclusion the opposite of a
+fact. The filter looks for such numbers directly. It takes one premise, goes
+through the fact rows that could be that premise, and for each row writes the
+row's numbers into the candidate's variables; then it takes the next premise
+with those numbers already fixed, and so on. When every premise has a row, it
+looks up whether the conclusion's opposite is a fact. If it is, the candidate
+is refuted and the search stops. Two variables may get the same number, so
+<i>a + b = c &rArr; &hellip;</i> is also tested on 1 + 1 = 2.
 </p>
 
 <figure>
-<svg viewBox="0 0 760 200" role="img" aria-label="The j-copy trick — same model element, two textual forms">
+<svg viewBox="0 0 760 210" role="img" aria-label="One fact row per fact; the search fills the candidate's variables from the fact rows, premise by premise, and looks up the opposite of the conclusion">
   <defs><marker id="j-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
-  <rect x="20" y="30" width="220" height="120" rx="10" fill="#1C1F2B" stroke="#5DCAA5"/>
-  <text x="130" y="52" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">model state</text>
-  <text x="130" y="76" fill="#F0E8DC" font-size="10" text-anchor="middle">universe = {0, 1, 2, 3, 4}</text>
-  <text x="130" y="96" fill="#F0E8DC" font-size="10" text-anchor="middle">+(2, 3) = 0</text>
-  <text x="130" y="116" fill="#8B8FA5" font-size="9.5" text-anchor="middle">a single fact</text>
+  <rect x="20" y="30" width="220" height="140" rx="10" fill="#1C1F2B" stroke="#5DCAA5"/>
+  <text x="130" y="52" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">fact table: one row per fact</text>
+  <text x="130" y="78" fill="#F0E8DC" font-size="10" text-anchor="middle">(in3[i1, i2, i3, +])</text>
+  <text x="130" y="98" fill="#F0E8DC" font-size="10" text-anchor="middle">(in3[i1, i1, i2, +])</text>
+  <text x="130" y="118" fill="#F0E8DC" font-size="10" text-anchor="middle">(in3[i0, i0, i0, +])</text>
+  <text x="130" y="146" fill="#8B8FA5" font-size="9.5" text-anchor="middle">sorted; every number has one name</text>
 
-  <path d="M240 80 L266 80" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#j-ar)"/>
+  <rect x="270" y="30" width="220" height="140" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="380" y="52" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">search for one candidate</text>
+  <text x="380" y="78" fill="#F0E8DC" font-size="10" text-anchor="middle">premise 1: try its rows</text>
+  <text x="380" y="98" fill="#F0E8DC" font-size="10" text-anchor="middle">premise 2: rows that fit the numbers</text>
+  <text x="380" y="118" fill="#F0E8DC" font-size="10" text-anchor="middle">all premises fit: one case found</text>
+  <text x="380" y="146" fill="#8B8FA5" font-size="9.5" text-anchor="middle">fewest possible rows first</text>
 
-  <rect x="270" y="30" width="220" height="120" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
-  <text x="380" y="52" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">stored twice</text>
-  <text x="380" y="76" fill="#F0E8DC" font-size="10" text-anchor="middle">(in3[i2, i3, i0, +])</text>
-  <text x="380" y="96" fill="#F0E8DC" font-size="10" text-anchor="middle">(in3[i2, j3, i0, +])</text>
-  <text x="380" y="120" fill="#8B8FA5" font-size="9.5" text-anchor="middle">same fact, two writings</text>
+  <path d="M244 96 L266 96" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#j-ar)"/>
+  <path d="M490 96 L516 96" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#j-ar)"/>
 
-  <path d="M490 80 L516 80" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#j-ar)"/>
-
-  <rect x="520" y="30" width="220" height="120" rx="10" fill="#1C1F2B" stroke="#5DCAA5"/>
-  <text x="630" y="52" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">a rule that fires</text>
-  <text x="630" y="76" fill="#F0E8DC" font-size="10" text-anchor="middle">(in3[a, b, _, +]) ∧</text>
-  <text x="630" y="94" fill="#F0E8DC" font-size="10" text-anchor="middle">(in3[a, c, _, +]) ∧</text>
-  <text x="630" y="112" fill="#F0E8DC" font-size="10" text-anchor="middle">a≠c required</text>
-  <text x="630" y="132" fill="#8B8FA5" font-size="9.5" text-anchor="middle">fires on (i3, j3) — would miss without j-copy</text>
+  <rect x="520" y="30" width="220" height="140" rx="10" fill="#1C1F2B" stroke="#5DCAA5"/>
+  <text x="630" y="52" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">verdict</text>
+  <text x="630" y="78" fill="#F0E8DC" font-size="10" text-anchor="middle">the conclusion's opposite</text>
+  <text x="630" y="98" fill="#F0E8DC" font-size="10" text-anchor="middle">is a fact in that case:</text>
+  <text x="630" y="118" fill="#F0E8DC" font-size="10" text-anchor="middle">the candidate is refuted</text>
+  <text x="630" y="146" fill="#8B8FA5" font-size="9.5" text-anchor="middle">no case found: it is never tested</text>
 </svg>
-<figcaption><b>Same number, two strings.</b> Without j-copies, the pattern
-matcher cannot fire rules that require two distinct argument tokens — and many
-soundness-relevant rules do.</figcaption>
+<figcaption><b>One row per fact, one search per candidate.</b> The search fills
+the candidate's variables from the fact rows, premise by premise.</figcaption>
 </figure>
 
+<p>
+<b>The anchor's numbers are fixed.</b> 0, 1, the successor, + and &times; are
+fixed names in a candidate, matched by name. A variable can take any number,
+0 and 1 included.
+</p>
+<p>
+<b>What makes it fast.</b> The fact rows are sorted, so the rows that fit the
+numbers already fixed are found without reading the others. Of the premises
+still open the search always takes the one with the fewest possible rows. It
+stops at the first counterexample, and for a candidate that nothing could
+refute it stops at the first case found. All processor cores test different
+candidates at the same time; nothing is built per candidate. The six filter
+passes of the standard run together take 0.017 seconds.
+</p>
+<p>
+<b>One matching code.</b> The search is the join that matches a block's rules
+against its facts on the processor route, used here without its extras: one
+table of fact rows, no extra sort orders, and no equality that holds without
+a row, since the fact table lists x = x itself. What belongs to the filter
+alone is reading the facts and the candidates, and what a full case decides:
+whether the conclusion's opposite is a fact.
+</p>
+<p>
+<b>The answer is exact.</b> A candidate is refuted exactly when the facts hold
+a counterexample, however many variables it has.
+</p>
+<p>
+<b>Candidates the search does not read.</b> The search reads a candidate
+whose premises and conclusion are plain statements. A candidate with an
+expression nested in a premise or in its conclusion, such as a conclusion with
+“and” or “or”, or a premise or conclusion with “there exists”, is kept and not
+tested by this filter: it goes on to the prover, and the check for conjectures
+that never fire leaves it alone as well. The run log counts such candidates.
+In the standard run only supplied conjectures have this form, and they belong
+to batches without a fact table, so the filter never meets one.
+</p>
+
 <div class="key">
-<b>Asymmetric j-copies would silently break the filter.</b> The generator
-relies on a strict symmetry: every <code>i</code>-form has a matching
-<code>j</code>-form. A future fact generator that emitted, say, <code>i0</code>
-but not <code>j0</code> would silently flip some rules from
-“fires when it should” to “never fires” — a quiet over-acceptance of
-conjectures. No fail-loud path catches this yet.
+<b>Earlier, the facts were copied instead.</b> Every number had two or three
+names (<code>i4</code>, <code>j4</code>, <code>k4</code>) and every fact was
+stored in every combination of them, so one rule could match 1 + 1 = 2 as
+<code>i1 + j1 = i2</code>. The FTA table then held 17,087 rows for 899 facts,
+and every candidate was tested against all of them, each in a throwaway
+block with its rule installed. With one name per number and the search over the
+fact rows, the FTA1 filter pass takes 0.015 seconds instead of fourteen.
 </div>
+
+<p>
+<b>A conjecture that never fires.</b> The filter can only refute. A conjecture
+whose premises never hold together for the numbers of the fact files, such as
+one that assumes ¬(0 ≤ x), has no case in the facts, so no counterexample
+appears and it survives, although it is vacuous there. The filter counts the
+cases its search finds for each conjecture and, for a batch that names the
+value types its facts cover (FTA names numbers), drops a survivor with no case
+whose variables are all of those types. A conjecture about sets of numbers is
+never judged this way: the facts hold no sets, so the search could find no case
+even if it is true.
+</p>
+
 
 <!-- ===================== 11.4 ===================== -->
 <h2 id="comp">11.4 &nbsp;The compressor — independent throwaway trees</h2>
@@ -424,7 +680,7 @@ each other: a commutativity step from a more general lemma, a corollary of an
 already-stated stronger fact, the reverse direction of an induction-proved fact. The
 <b>compressor</b> identifies and discards the derivable ones, leaving the
 smallest non-redundant set it can find. It does so with the same hash engine
-but in a third mode — one that uses one fresh, independent logic-block tree
+but in a second mode — one that uses one fresh, independent logic-block tree
 <b>per candidate</b>.
 </p>
 
@@ -433,14 +689,14 @@ but in a third mode — one that uses one fresh, independent logic-block tree
   <defs><marker id="cm-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
   <rect x="22" y="22" width="200" height="50" rx="9" fill="#262938" stroke="#5DCAA5"/>
   <text x="122" y="46" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">N proved theorems</text>
-  <text x="122" y="62" fill="#8B8FA5" font-size="9.5" text-anchor="middle">theorems.txt</text>
+  <text x="122" y="62" fill="#8B8FA5" font-size="9.5" text-anchor="middle">one shared rule source</text>
 
   <path d="M222 46 L266 46" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#cm-ar)"/>
 
   <rect x="266" y="10" width="200" height="74" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
   <text x="366" y="32" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">Phase 1 — per theorem</text>
   <text x="366" y="50" fill="#F0E8DC" font-size="10" text-anchor="middle">spawn a fresh LB tree</text>
-  <text x="366" y="64" fill="#F0E8DC" font-size="10" text-anchor="middle">load ALL theorems as rules</text>
+  <text x="366" y="64" fill="#F0E8DC" font-size="10" text-anchor="middle">read shared rules; exclude own</text>
   <text x="366" y="78" fill="#8B8FA5" font-size="9" text-anchor="middle">target's head = goal</text>
 
   <path d="M466 46 L498 46" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#cm-ar)"/>
@@ -458,7 +714,7 @@ but in a third mode — one that uses one fresh, independent logic-block tree
   <text x="502" y="166" fill="#F0E8DC" font-size="10" text-anchor="middle">commit kept / dropped → compressed_external_theorems.txt + compressed_out_theorems.txt</text>
 
   <text x="380" y="210" fill="#8B8FA5" font-size="11" text-anchor="middle">Throwaway trees: each Phase 1 LB-tree exists for one candidate, then is destroyed —</text>
-  <text x="380" y="226" fill="#8B8FA5" font-size="11" text-anchor="middle">Flush rules before seeding; flush seeding before proving.</text>
+  <text x="380" y="226" fill="#8B8FA5" font-size="11" text-anchor="middle">Separate bursts; batch clock and disintegration policy preserved.</text>
 </svg>
 <figcaption><b>Two phases.</b> Phase 1 builds the dependency record one
 candidate at a time; Phase 2 decides who to keep using that record.</figcaption>
@@ -473,21 +729,79 @@ order-dependence to one explicit place, the Phase 2 ordering rule.
 </div>
 
 <!-- ===================== 11.5 ===================== -->
+<p>Compression leaves the batch's proof-burst counter unchanged. On exit it
+restores the batch's disintegration and history settings. A finished node leaves
+the deferred discharge list before its storage is reused, so a later proof scope
+cannot revisit a destroyed node.</p>
+
 <h2 id="p1">11.5 &nbsp;Compressor Phase 1 — per-theorem dependency graphs</h2>
 <p>
 For each of the <i>N</i> proved theorems, the compressor spawns an
 independent logic-block tree. Into the tree:
 </p>
 <ul class="inv">
-<li>Every proved theorem, including the target, is installed as an implication rule —
-disintegrated through the same machinery the main prover uses, but with
-<code>ban_disintegration=true</code> setting Pass&nbsp;B's gate so its
-disintegration step does not fire.</li>
+<li>The node reads the other proved theorems from one immutable shared rule
+source. Its own theorem is excluded from keys, multiplied copies, markers and
+chain preparation. Copies supplied by another theorem remain usable. The node
+keeps its own proof history and identifiers. With <code>ban_disintegration=true</code>,
+Pass&nbsp;B remains disabled. A bracket lemma is an ordinary rule in the source and in
+every node; a node is no direct proof, so it opens no bracket
+(<a href="prover.html#bracket-opening">Opening a bracket</a>).</li>
 <li>The target theorem's premises are seeded as “fuel”: facts to assume.</li>
 <li>The target theorem's head is the proof goal.</li>
 </ul>
 <p>
-The kernel then runs a bounded number of hash bursts (default 15) and records
+The target theorem itself stays out of the rules: the tree must show its head
+<i>without</i> it, and Phase&nbsp;2 tests a tree only once its own theorem is
+removed.
+</p>
+<p>
+A tree neither opens nor builds anything. Its premises open no existence, no
+witness of any kind is minted, the goal's equality check stays off, and nothing
+built from the goal's own definition counts. The tree shows its head only by
+firing the other theorems on the facts its premises give, which a later batch
+also does with the facts it holds. A later batch needs a removed theorem as a
+<i>fact</i> in the middle of a proof, where GL opens an existence or builds a
+defined statement only when something asks for it; a tree that reached its head
+through such a step would only show that GL proves the theorem as a goal. Trees
+that opened their premises with forced witnesses and counted the goal's own
+definition made FTA lose 14 of its 224 theorems, both halves of the fundamental
+theorem among them.
+</p>
+<p>
+A tree proves its head <b>directly</b>: no proof by contradiction, no
+induction, no integration. A negated head is a goal like any other, but the tree
+does not assume its opposite to refute it, and the goal prepares nothing — no
+subproof, no case split. A later batch holds the premises as facts, never the
+head as a goal, so it cannot repeat such a proof. Trees that refuted a negated
+head this way removed FTA1's asymmetry of &lt; (from a &lt; b follows
+b &#8814; a): the tree assumed b &lt; a and reached a contradiction, while
+FTA2, which needs the asymmetry as a fact to show that a new sequence index
+s(n) lies outside [0, n], could not, and lost the step that appends to a
+sequence and, with it, the existence of the prime factorization.
+</p>
+<p>
+A tree receives <b>no copy of its anchor</b>. In the main prover a theorem's own
+blocks get a copy in which the 0 or 1 their premises mention is replaced by a
+fresh name, so that a rule can take 0 or 1 for one of its variables. A later
+batch holds this batch's anchor as an outside anchor and never copies it: its
+blocks cannot take <i>a</i>&nbsp;+&nbsp;1&nbsp;=&nbsp;<i>b</i> from
+1&nbsp;+&nbsp;<i>a</i>&nbsp;=&nbsp;<i>b</i> by the commutativity rule. A tree
+that did so removed Peano's lemma <i>s</i>(<i>a</i>)&nbsp;=&nbsp;<i>b</i>
+&#8658; <i>a</i>&nbsp;+&nbsp;1&nbsp;=&nbsp;<i>b</i>, and Gauss could then no
+longer show <i>a</i>&nbsp;&#8804;&nbsp;<i>s</i>(<i>a</i>) and lost the
+summation formula. The price: the lemmas that are one commutativity step with 0
+or 1, such as 0&nbsp;+&nbsp;<i>a</i>&nbsp;=&nbsp;<i>b</i> &#8658;
+<i>a</i>&nbsp;+&nbsp;0&nbsp;=&nbsp;<i>b</i>, stay.
+</p>
+<p>
+The trees are built at the same time on every core: each tree's rules and
+facts go into that tree alone and in the same order as before, so every tree
+comes out exactly as if built alone. In the bursts, a tree whose last burst
+changed nothing is skipped until something wakes it.
+</p>
+<p>
+The kernel then runs a bounded number of bursts (default 15) and records
 which other theorems were cited by which derivation step. The data structure
 is one <code>CompressorNode</code> per theorem; its <code>graph</code> field
 maps each expression and its scope to alternative lists of required expressions. That graph for
@@ -511,15 +825,26 @@ the corpus.
 <!-- ===================== 11.6 ===================== -->
 <h2 id="p2">11.6 &nbsp;Compressor Phase 2 — greedy elimination</h2>
 <p>
+Some theorems ask for witnesses. Installed as a rule, such a theorem files an
+admission demand when part of its premises matches facts, and that demand lets a
+parked existence produce its witness. Deriving the theorem's head from other
+theorems does not file the demand. Such a theorem is therefore removed only when
+its head is derivable <i>and</i> a surviving theorem files each of its demands
+wherever it filed them: the same demand, up to the names of the variables,
+from premises that are a part of the removed theorem's premises.
+</p>
+<p>
 Phase 2 iterates over candidates in ascending order of usage count (least
 used first), breaking ties by theorem text. For each candidate:
 </p>
 <ol class="walk">
 <li><b>Tentatively dead.</b> Add the candidate to the “dead” set. Do <i>not</i>
 yet rebuild the dependency graph.</li>
-<li><b>Re-test every head.</b> For every extracted theorem, including removed ones, ask: is its
+<li><b>Re-test the removed heads.</b> For every removed theorem, the candidate included, ask: is its
 head still derivable from its premises and the remaining theorem seeds? Use the cached
-<code>CompressorNode</code> graphs from Phase 1.</li>
+<code>CompressorNode</code> graphs from Phase 1. Only the graphs that use the candidate
+as a starting fact can change, so only those are asked; the answer is the same. A kept
+theorem's tree is not asked: it reaches its head through that theorem.</li>
 <li><b>Confirm or restore.</b> If every head passes, the candidate stays
 dead. If <i>any</i> head fails, the candidate is restored to alive — it
 was load-bearing.</li>
@@ -527,7 +852,7 @@ was load-bearing.</li>
 
 <div class="key">
 <b>Removal changes the available seeds, not the proof obligations.</b>
-Every original head must remain derivable. Two mutually dependent theorems
+Every tested head must remain derivable. Two mutually dependent theorems
 cannot both disappear if that leaves an unseeded cycle: neither endpoint can
 establish the other without an available starting fact.
 </div>
@@ -559,7 +884,7 @@ whole graph. Expression scopes remain distinct throughout.</p>
   <text x="635" y="45" text-anchor="middle" fill="#EF9F27" font-size="12">Target reached?</text>
   <text x="635" y="67" text-anchor="middle" fill="#F0E8DC" font-size="10">Yes: this head still has a derivation</text>
   <text x="635" y="84" text-anchor="middle" fill="#F0E8DC" font-size="10">No progress left: removal fails</text>
-  <text x="380" y="123" text-anchor="middle" fill="#8B8FA5" font-size="11">Every original head must pass before the candidate is removed.</text>
+  <text x="380" y="123" text-anchor="middle" fill="#8B8FA5" font-size="11">Every tested head must pass before the candidate is removed.</text>
 </svg>
 <figcaption>The dependency index is reused across candidate removals; each test starts with fresh reachability state.</figcaption>
 </figure>
@@ -571,7 +896,70 @@ whole graph. Expression scopes remain distinct throughout.</p>
 <tr><td>Direct corollaries of a stronger fact</td><td>An associativity over three terms when associativity over n terms exists.</td></tr>
 <tr><td>Intermediate stations on a proof chain</td><td>If both endpoints of a chain are proved independently, the middle is derivable from them.</td></tr>
 <tr><td>OR-theorem parents</td><td>The mutex pair <code>!A→B</code> + <code>!B→A</code> is subsumed by the assembled <code>A∨B</code>.</td></tr>
+<tr><td>Weaker OR theorems (batch setting)</td><td><code>a + b ≤ d + b ∨ d ≤ a</code> beside the stronger <code>a + b ≤ d + b ∨ d &lt; a</code>; see 11.6.2.</td></tr>
 </table>
+
+<h3 id="or">11.6.2 &nbsp;OR theorems — two jobs, both taken over</h3>
+<p>
+Every proved lemma with a negated premise, <code>P, ¬A ⇒ B</code>, is stored as the
+OR theorem <code>P ⇒ A ∨ B</code>. A dependency tree only fires the other theorems,
+so it reaches an OR head only when another theorem has the same OR as its
+conclusion. Without further rules nearly every OR theorem would stay.
+</p>
+<p>
+In a later proof an OR theorem <code>P ⇒ d ∨ e</code> does two jobs. It
+<b>excludes</b>: a fact that refutes one alternative gives the other
+(<code>P, ¬d ⇒ e</code> and <code>P, ¬e ⇒ d</code>). And it offers a
+<b>case split</b>, which a logic block opens when it needs <code>d</code> or
+<code>e</code> and does not have it. An OR theorem with an alternative that
+already holds does nothing.
+</p>
+<p>
+Every compression also removes an OR theorem when the surviving theorems take
+over both jobs:
+</p>
+<ol class="walk">
+<li><b>An alternative already follows.</b> If the survivors derive <code>d</code>
+or <code>e</code> from <code>P</code>, the OR theorem does nothing in any proof and
+goes. A theorem whose premises contradict each other goes for the same
+reason.</li>
+<li><b>Both exclusion steps are derivable.</b> One more dependency tree per
+alternative: premises <code>P</code> and the negation of the other alternative,
+goal the alternative.</li>
+<li><b>The case split is covered.</b> For each alternative a block can ask for,
+a surviving OR fact must hold the same alternative, and its other alternative
+must lead to the removed theorem's other alternative. The block then splits on
+the survivor and gets at least the same cases. This is read from the tree of
+step 2: the negated alternative may be used only to exclude on that one OR
+fact.</li>
+</ol>
+
+<figure>
+<svg viewBox="0 0 760 210" role="img" aria-label="A weaker OR theorem is removed because surviving theorems give its two exclusion steps and a surviving OR theorem takes over its case split">
+  <defs><marker id="or-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <rect x="20" y="70" width="220" height="70" rx="10" fill="#1C1F2B" stroke="#EF9F27"/>
+  <text x="130" y="94" text-anchor="middle" fill="#EF9F27" font-size="12">Removed OR theorem</text>
+  <text x="130" y="118" text-anchor="middle" fill="#F0E8DC" font-size="11">(a + b ≤ d + b) ∨ (d ≤ a)</text>
+  <rect x="300" y="14" width="440" height="82" rx="10" fill="#1C1F2B" stroke="#5DCAA5"/>
+  <text x="520" y="36" text-anchor="middle" fill="#5DCAA5" font-size="12">Job 1: exclusion steps, by firing survivors</text>
+  <text x="520" y="58" text-anchor="middle" fill="#F0E8DC" font-size="10">¬(a + b ≤ d + b) ⇒ (d ≤ a): from (a + b ≤ d + b) ∨ (d &lt; a)</text>
+  <text x="520" y="78" text-anchor="middle" fill="#F0E8DC" font-size="10">¬(d ≤ a) ⇒ (a + b ≤ d + b): from (d ≤ a) ∨ (a + b &lt; d + b)</text>
+  <rect x="300" y="112" width="440" height="82" rx="10" fill="#1C1F2B" stroke="#5DCAA5"/>
+  <text x="520" y="134" text-anchor="middle" fill="#5DCAA5" font-size="12">Job 2: case split, on a surviving OR with the same alternative</text>
+  <text x="520" y="156" text-anchor="middle" fill="#F0E8DC" font-size="10">a block needs (d ≤ a): it splits on (d ≤ a) ∨ (a ≤ d)</text>
+  <text x="520" y="176" text-anchor="middle" fill="#F0E8DC" font-size="10">the case (a ≤ d) leads to (a + b ≤ d + b)</text>
+  <path d="M240 92 H270 V55 H294" fill="none" stroke="#5DCAA5" marker-end="url(#or-arrow)"/>
+  <path d="M240 118 H270 V153 H294" fill="none" stroke="#5DCAA5" marker-end="url(#or-arrow)"/>
+</svg>
+<figcaption>An OR theorem is removed only when the surviving theorems do both of its jobs.</figcaption>
+</figure>
+
+<p>
+An OR theorem stays when a survivor cannot give one of its exclusion steps, or
+when no surviving OR covers its case split. An alternative that is an equality
+is never asked for, so it needs no cover. The setting is a batch setting; the
+main run switches it on in the first FTA batch.
+</p>
 
 <!-- ===================== 11.7 ===================== -->
 <h2 id="out">11.7 &nbsp;What lands on disk</h2>
@@ -581,9 +969,9 @@ for the rest of the pipeline.
 </p>
 <table>
 <tr><th>File</th><th>Contents</th><th>Read by</th></tr>
-<tr><td><code>files/theorems/theorems.txt</code></td><td>Raw MPL form of this batch's pruned essential-survivor theorems — the compressor's kept set, excluding externals and OR-consumed parents (the authoritative regression target — see Chapter&nbsp;10's note on method-tag drift).</td><td>The regression baseline; the verifier.</td></tr>
-<tr><td><code>files/theorems/compressed_external_theorems.txt</code></td><td>The compressor-kept subset, in the order Phase 2 produced them. This is the file the <i>next batch</i> loads as “external theorems”.</td><td>Next batch's main prover at startup.</td></tr>
-<tr><td><code>files/theorems/compressed_out_theorems.txt</code></td><td>The compressor-eliminated subset (the theorem strings only). Each entry is recoverable from the kept set via the verifier — they are not gone, just not first-class.</td><td>The verifier's <code>theorem goal reached</code> checker, when a kept theorem's chapter cites a compressed-out theorem.</td></tr>
+<tr><td><code>files/runs/&lt;run&gt;/&lt;batch&gt;/theorems/theorems.txt</code></td><td>Raw MPL form of this batch's pruned essential-survivor theorems — the compressor's kept set, excluding externals and OR-consumed parents (the authoritative regression target — see Chapter&nbsp;10's note on method-tag drift).</td><td>The regression baseline; the verifier.</td></tr>
+<tr><td><code>files/runs/&lt;run&gt;/&lt;batch&gt;/theorems/compressed_external_theorems.txt</code></td><td>The compressor-kept subset, in the order Phase 2 produced them. This is the file the <i>next batch</i> loads as “external theorems”.</td><td>Next batch's main prover at startup.</td></tr>
+<tr><td><code>files/runs/&lt;run&gt;/&lt;batch&gt;/theorems/compressed_out_theorems.txt</code></td><td>Every theorem a compression of the run removed (the theorem strings only): each batch's folder holds its own, the run's view joins them, kept from batch to batch until the run ends. They are not gone, just not first-class: a cited one keeps its chapter in the processed graph.</td><td>The commutative-law check after a batch, and a later batch's lookup of the lemmas the run proved already (the equivalence round).</td></tr>
 </table>
 
 <figure>
@@ -631,7 +1019,7 @@ losing the eliminated work.</figcaption>
 <dd>The fact-file name lookup failed silently. The path inference takes the
 anchor name, strips <code>Anchor</code>, lowercases — so
 <code>AnchorPeano</code> → <code>peano</code>, and the loader opens
-<code>files/simple_facts/simple_facts_peano_*.txt</code>. A typo in the anchor name
+<code>simple_facts/simple_facts_peano_*.txt</code> in the batch's folder <code>files/runs/&lt;run&gt;/&lt;batch&gt;/</code>. A typo in the anchor name
 yields zero file matches and no warning. <em>Check</em>: the fact files
 actually opened in the run log.</dd>
 
@@ -650,14 +1038,16 @@ refactor replaced it with <code>std::sort</code>, the output becomes flaky.</dd>
 
 <dt>“Compressor dropped a theorem another chapter needs.”</dt>
 <dd>A surviving chapter cites the dropped theorem. <em>Check</em>: the
-verifier reads <code>compressed_out_theorems.txt</code> for citation
-resolution. The theorem isn't gone — it has moved to the recoverable file.</dd>
+graph pruning keeps the chapter of every cited theorem, so the verifier finds it
+in <code>global_theorem_list.txt</code> of the processed graph (it does not read
+<code>compressed_out_theorems.txt</code>). The theorem isn't gone — compression
+only moved it out of the pool.</dd>
 
-<dt>“A CE-mode rule fires on the j-copy but never on the i-copy.”</dt>
-<dd>Almost certainly: the rule was installed with a textually-distinct
-binding requirement that holds against j-copies but not i-copies. <em>Check</em>:
-the fact table's i/j symmetry; a missing <code>j</code>-form is the usual
-culprit.</dd>
+<dt>“A false candidate with an obvious counterexample survives the filter.”</dt>
+<dd><em>Check</em>: whether the counterexample's numbers are in the fact table (the
+table holds the numbers up to 5 or 6), and whether the candidate has an
+expression nested in a premise or in its conclusion (“and”, “or”, “there
+exists”): such a candidate is kept untested (11.3).</dd>
 </dl>
 
 <div class="note">
@@ -665,34 +1055,34 @@ That closes the reference. The prover's main pass, the substrate it
 runs on, the mechanisms it composes, the parallelism that scales it, the
 provenance it leaves behind, the compilation that makes it sound, the anchors
 that fix its mathematics, the reformulation that multiplies its outputs, and
-the CE-filter / compressor modes that bracket it — every architectural piece
+the counterexample filter and the compressor that bracket it — every architectural piece
 the prover has, in one cross-linked document.
 </div>
 
 <div class="pager">
   <a href="reformulation.html">&larr; 10 · Reformulation &amp; head switch</a>
-  <a href="index.html">↑ Overview</a>
+  <a href="hardware.html">12 · Hardware compiler &rarr;</a>
 </div>
 
 <div class="foot">
 <b>License.</b> Generative Logic prover reference. © 2025-2026 Generative Logic UG
-(haftungsbeschränkt). Dual-licensed under the <b>GNU Affero General Public License
-v3 or later</b> and a <b>commercial license</b>; this document and the proof
-artefacts it describes inherit the same terms — commercial terms at
+(haftungsbeschränkt). Licensed under the <b>Business Source License 1.1</b>;
+production use requires a <b>commercial license</b>. This document and the
+published proof artifacts carry the same license — commercial terms at
 <a href="https://generative-logic.com/license">generative-logic.com/license</a>.
 </div>
 
 <section id="phase2-profiling">
 <h2>Phase 2 performance measurements</h2>
-<p>An optional observation layer connects each proof batch, Phase 2 iteration, task and GPU operation to a profiler timeline. Full logical-block chains identify the work. The observer preserves execution order and adds no GPU synchronization.</p>
-<p>Selected host scopes also record operating-system thread CPU time, separating user and system execution from elapsed waiting. Nested scopes on one thread are subtracted before totals are combined. CPU cycles remain a separate measure; short scopes retain the operating system’s accounting-resolution limits. Shared GPU windows are not assigned invented per-block seconds.</p>
-<figure><svg viewBox="0 0 760 120" role="img" aria-label="Phase 2 wall time contains host preparation, GPU kernels and transfers, and finalization; detailed counters describe activity inside kernels">
+<p>An optional observation layer connects each proof batch, Phase 2 iteration and task to a profiler timeline. Full logical-block chains identify the work. The observer preserves execution order.</p>
+<p>Selected host scopes also record operating-system thread CPU time, separating user and system execution from elapsed waiting. Nested scopes on one thread are subtracted before totals are combined. CPU cycles remain a separate measure; short scopes retain the operating system’s accounting-resolution limits.</p>
+<figure><svg viewBox="0 0 760 120" role="img" aria-label="Phase 2 wall time contains building the rows, the join and the finalize; thread CPU counters describe the work inside each scope">
 <rect x="10" y="10" width="740" height="35" rx="5" fill="#1C1F2B" stroke="#5DCAA5"/>
 <text x="380" y="33" fill="#F0E8DC" text-anchor="middle">Phase 2 elapsed wall time</text>
-<text x="22" y="72" fill="currentColor">Host preparation → kernels / transfers / gaps → finalization</text>
-<text x="22" y="105" fill="currentColor">Inside kernels: instructions · memory traffic · occupancy · waiting reasons</text>
-</svg><figcaption>Nested ranges explain work ownership; the device timeline measures actual kernel and copy intervals.</figcaption></figure>
-<p>Parallel activities can overlap. CPU time inside a synchronous copy can include waiting for a kernel, and one group of GPU threads can wait while another calculates. Reports therefore distinguish summed work, elapsed interval unions and sampled hardware activity. Profiling runs are compared with an ordinary run because collecting measurements can itself add overhead.</p>
+<text x="22" y="72" fill="currentColor">Build rows → join → finalize</text>
+<text x="22" y="105" fill="currentColor">Per scope: thread CPU time (user · system) · elapsed waiting</text>
+</svg><figcaption>Nested ranges explain work ownership; thread CPU counters separate working from waiting.</figcaption></figure>
+<p>Parallel activities can overlap, and one thread can wait while another calculates. Reports therefore distinguish summed work and elapsed interval unions. Profiling runs are compared with an ordinary run because collecting measurements can itself add overhead.</p>
 </section>
 
 </main>

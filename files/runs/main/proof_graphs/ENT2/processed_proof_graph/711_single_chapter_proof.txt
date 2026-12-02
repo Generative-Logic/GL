@@ -1,0 +1,16 @@
+(=[p,q])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,f̃](sequence[N,+,i0,m̃,f̃])(>[p̃](fold[N,s,+,*,f̃,i0,m̃,p̃])(>[q̃](fold[N,s,+,*,f̃,i0,m̃,q̃])(=[p̃,q̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(fold[N,s,+,*,f,i0,n,p])	main	(fold[N,s,+,*,f,i0,n,q])	main	(sequence[N,+,i0,n,f])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,f](sequence[N,+,i0,m,f])(>[p](fold[N,s,+,*,f,i0,m,p])(>[q](fold[N,s,+,*,f,i0,m,q])(=[p,q])))))	main	theorem
+(fold[N,s,+,*,f,i0,n,q])	main	equality1	(fold[N,s,+,*,g,i0,n,q])	main	(=[g,f])	main
+(=[g,f])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,ñ,P̃](powSeq[N,s,+,i0,i1,ã,ñ,P̃])(>[Q̃](powSeq[N,s,+,i0,i1,ã,ñ,Q̃])(=[P̃,Q̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(powSeq[N,s,+,i0,i1,a,n,f])	main	(powSeq[N,s,+,i0,i1,a,n,g])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,n,P](powSeq[N,s,+,i0,i1,a,n,P])(>[Q](powSeq[N,s,+,i0,i1,a,n,Q])(=[P,Q]))))	main	theorem
+(fold[N,s,+,*,g,i0,n,q])	main	disintegration	!(>[g](powSeq[N,s,+,i0,i1,a,n,g])!(fold[N,s,+,*,g,i0,n,q]))	main
+(powSeq[N,s,+,i0,i1,a,n,g])	main	disintegration	!(>[g](powSeq[N,s,+,i0,i1,a,n,g])!(fold[N,s,+,*,g,i0,n,q]))	main
+!(>[g](powSeq[N,s,+,i0,i1,a,n,g])!(fold[N,s,+,*,g,i0,n,q]))	main	expansion	(power[N,i0,s,+,*,i1,a,n,q])	main
+(fold[N,s,+,*,f,i0,n,p])	main	disintegration	!(>[f](powSeq[N,s,+,i0,i1,a,n,f])!(fold[N,s,+,*,f,i0,n,p]))	main
+(sequence[N,+,i0,n,f])	main	disintegration	(&(&(&(sequence[N,+,i0,n,f])(in[a,N]))(in2[i0,i1,f]))(implication8124[f,N,s,a]))	main
+(&(&(&(sequence[N,+,i0,n,f])(in[a,N]))(in2[i0,i1,f]))(implication8124[f,N,s,a]))	main	expansion	(powSeq[N,s,+,i0,i1,a,n,f])	main
+(powSeq[N,s,+,i0,i1,a,n,f])	main	disintegration	!(>[f](powSeq[N,s,+,i0,i1,a,n,f])!(fold[N,s,+,*,f,i0,n,p]))	main
+!(>[f](powSeq[N,s,+,i0,i1,a,n,f])!(fold[N,s,+,*,f,i0,n,p]))	main	expansion	(power[N,i0,s,+,*,i1,a,n,p])	main
+(power[N,i0,s,+,*,i1,a,n,q])	main	task formulation
+(power[N,i0,s,+,*,i1,a,n,p])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

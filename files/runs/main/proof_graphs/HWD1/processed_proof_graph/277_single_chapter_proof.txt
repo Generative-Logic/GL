@@ -1,0 +1,6 @@
+(=[m,n])	main	symmetry of equality	(=[n,m])	main
+(=[n,m])	main	implication	(>[](preorder[N,+,n,m])(=[n,m]))	main	(preorder[N,+,n,m])	main
+(>[](preorder[N,+,n,m])(=[n,m]))	main	disintegration	!(&(preorder[N,+,n,m])!(=[n,m]))	main
+!(&(preorder[N,+,n,m])!(=[n,m]))	main	expansion	!(strictOrder[N,+,n,m])	main
+!(strictOrder[N,+,n,m])	main	task formulation
+(preorder[N,+,n,m])	main	task formulation

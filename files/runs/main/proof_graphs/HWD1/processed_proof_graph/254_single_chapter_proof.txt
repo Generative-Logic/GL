@@ -1,0 +1,17 @@
+(strictOrder[N,+,b,c])	main	contradiction	(=[c,b])	main	!(=[c,b])	main	!(strictOrder[N,+,b,c])	main
+!(=[c,b])	main	equality1	!(=[b,c])	main	(=[b,c])	main	(=[c,b])	main
+(=[b,c])	main	symmetry of equality	(=[c,b])	main
+(=[c,b])	main	implication	(>[]!(strictOrder[N,+,b,c])(=[c,b]))	main	!(strictOrder[N,+,b,c])	main
+(>[]!(strictOrder[N,+,b,c])(=[c,b]))	main	expansion	(implication7164[N,+,b,c])	main
+(implication7164[N,+,b,c])	main	disintegration	!(&!(=[c,b])!(strictOrder[N,+,b,c]))	main
+!(&!(=[c,b])!(strictOrder[N,+,b,c]))	main	expansion	(or17[c,b,N,+])	main
+(or17[c,b,N,+])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(or17[c̃,ã,N,+])))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[b,a,c,+])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(or17[c,a,N,+])))	main	theorem
+(in3[b,a,c,+])	main	implication	(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(in3[b̃,ã,c̃,+])))	main	(AnchorPeano[N,i0,s,+,*,i1])	main	(in3[a,b,c,+])	main
+(AnchorPeano[N,i0,s,+,*,i1])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(AnchorPeano[N,i0,s,+,*,i1]))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main
+!(=[b,c])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(>[]!(preorder[N,*,b̃,c̃])!(=[b̃,c̃]))))	main	!(preorder[N,*,b,c])	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,b,c,+])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(>[]!(preorder[N,*,b,c])!(=[b,c]))))	main	theorem
+!(strictOrder[N,+,b,c])	main	task formulation
+!(preorder[N,*,b,c])	main	task formulation
+(in3[a,b,c,+])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

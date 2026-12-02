@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include "case_ledger_fixture.hpp"
@@ -56,6 +39,67 @@ gl::LogicalEntity preorder(const std::string& name, bool numbered) {
 
 std::string compile(gl::tests::ProverFixture& analyzer, const std::string& expression) {
     return analyzer.structuralCompiler.compileExpression(expression);
+}
+
+// The operator of a compact.
+std::string operatorOf(const std::string& compact) {
+    return gl::extractExpressionUniversalSpan(gl::StrSpan(compact)).toStdString();
+}
+
+// A gate of the HWD batch: the or of the four rows of its truth table, each
+// row the negated conjunction of its equalities, the bit constants i0 and i1
+// as parameters. `rows` holds the bits a, b, c of the four rows.
+std::string gateBody(const std::string& rows) {
+    const auto bit = [](char value) { return std::string(value == '0' ? "i0" : "i1"); };
+    std::vector<std::string> negated;
+    for (std::size_t row = 0; row < 4; ++row)
+        negated.push_back("!(&(=[a," + bit(rows[3 * row]) + "])(&(=[b," + bit(rows[3 * row + 1])
+            + "])(=[c," + bit(rows[3 * row + 2]) + "])))");
+    return "!(&" + negated[0] + "(&" + negated[1] + "(&" + negated[2] + negated[3] + ")))";
+}
+
+// The full adder of files/definitions/fullAdder.mpl: three binders, then two
+// final gates.
+const std::string kFullAdderBody =
+    "!(>[t](xorGate[i0,i1,a,b,t])(>[u](andGate[i0,i1,a,b,u])(>[v](andGate[i0,i1,t,c,v])"
+    "!(&(xorGate[i0,i1,t,c,x])(orGate[i0,i1,u,v,y])))))";
+
+// The same netlist with its first two binders exchanged and every variable
+// renamed: k0, k1, p, q, r, s, w for i0, i1, a, b, c, x, y.
+const std::string kReorderedFullAdder =
+    "!(>[m](andGate[k0,k1,p,q,m])(>[n](xorGate[k0,k1,p,q,n])(>[o](andGate[k0,k1,n,r,o])"
+    "!(&(xorGate[k0,k1,n,r,s])(orGate[k0,k1,m,o,w])))))";
+
+// Configure one public definition and compile it.
+void definePublic(gl::tests::ProverFixture& engine, const std::string& name, const std::string& parameters,
+                  int arity, const std::string& body) {
+    ce::CoreExpressionConfig config;
+    config.signature = "(" + name + "[" + parameters + "])";
+    config.arity = arity;
+    config.definition = body;
+    gl::CompiledDefinitionFixture::coreExpressionMap(engine.definitions)[name] = config;
+    ASSERT_EQ(compile(engine, config.signature), config.signature);
+}
+
+// The three gates and the full adder, compiled in the order of a batch
+// compile: and before or, so orGate is the second public name of its body.
+void defineHardware(gl::tests::ProverFixture& engine) {
+    definePublic(engine, "andGate", "i0,i1,a,b,c", 5, gateBody("000010100111"));
+    definePublic(engine, "orGate", "i0,i1,a,b,c", 5, gateBody("000011101111"));
+    definePublic(engine, "xorGate", "i0,i1,a,b,c", 5, gateBody("000011101110"));
+    definePublic(engine, "fullAdder", "i0,i1,a,b,c,x,y", 7, kFullAdderBody);
+}
+
+// The application of andGate that orGate's alias reads an application of
+// orGate with these arguments as.
+std::string andGateForOrGate(const gl::tests::ProverFixture& engine, const std::vector<std::string>& arguments) {
+    const auto& alias = engine.compilationReuse.aliases().at("orGate");
+    std::string text = "(" + alias.target + "[";
+    for (std::size_t position = 0; position < alias.arguments.size(); ++position) {
+        if (position) text += ',';
+        text += arguments[static_cast<std::size_t>(alias.arguments[position]) - 1];
+    }
+    return text + "])";
 }
 } // namespace
 
@@ -373,8 +417,7 @@ TEST(compilation_state, replacement_chain_is_composed_before_intermediate_defini
 TEST(compilation_reuse, owns_metadata_and_exposes_ordered_read_views) {
     gl::CompiledDefinitionRegistry definitions;
     gl::CompiledDefinitionFixture::compiledExpressions(definitions)["publicOr"] = gl::LogicalEntity("or", {"(p[u_1])", "(q[u_1])"}, "(publicOr[u_1])", 1);
-    std::map<int, std::vector<std::vector<int>>> permutations;
-    gl::CompilationReuse reuse(definitions, permutations);
+    gl::CompilationReuse reuse(definitions);
     const gl::CompilationReuseKey key{{"(p[u_1])", "(q[u_1])"}, "or"};
     const gl::CompilationReuseValue value{{{"u_1","u_1"}}, "publicOr", key.first};
     reuse.registerCompilationReuse(key, value, true);
@@ -406,8 +449,7 @@ TEST(compilation_reuse, owns_metadata_and_exposes_ordered_read_views) {
 TEST(compilation_reuse, state_round_trips_through_restore) {
     gl::CompiledDefinitionRegistry definitions;
     gl::CompiledDefinitionFixture::compiledExpressions(definitions)["publicOr"] = gl::LogicalEntity("or", {"(p[u_1])", "(q[u_1])"}, "(publicOr[u_1])", 1);
-    std::map<int, std::vector<std::vector<int>>> permutations;
-    gl::CompilationReuse source(definitions, permutations);
+    gl::CompilationReuse source(definitions);
     const gl::CompilationReuseKey key{{"(p[u_1])", "(q[u_1])"}, "or"};
     const gl::CompilationReuseValue value{{{"u_1","u_1"}}, "publicOr", key.first};
     source.registerCompilationReuse(key, value, true);
@@ -418,7 +460,7 @@ TEST(compilation_reuse, state_round_trips_through_restore) {
 
     // A fresh component bound to the same registry takes over every index,
     // the replacement metadata and the frozen phase.
-    gl::CompilationReuse target(definitions, permutations);
+    gl::CompilationReuse target(definitions);
     ASSERT_TRUE(target.entries().empty());
     ASSERT_FALSE(target.publicNamesFrozen());
     target.restoreState(recorded);
@@ -493,6 +535,280 @@ TEST(compilation_reuse, loaded_numbered_rule_is_found_whatever_its_stored_order)
               std::string("(implication7[a,b,c,plus,N])"));
     ASSERT_EQ(gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions).count("implication8"), std::size_t(0));
     fs::remove(path);
+}
+
+// A chain read flat: a positive numbered existence or conjunction gives its
+// elements, its parameters replaced by the application's arguments and its
+// witness by a fresh bound variable; a negated element and a public name stay.
+TEST(compilation_reuse, an_existence_chain_flattens_its_numbered_parts) {
+    gl::tests::ProverFixture analyzer("Peano");
+    clearCompiler(analyzer);
+    auto& registry = gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions);
+    registry["and5"] = gl::LogicalEntity("and", {"(in[u_1,u_2])", "(in[u_2,u_1])"}, "(and5[u_1,u_2])", 2);
+    registry["existence7"] = gl::LogicalEntity("existence", {"(in[u_1,1])", "(and5[1,u_2])"}, "(existence7[u_1,u_2])", 2);
+    registry["publicPair"] = gl::LogicalEntity("and", {"(in[u_1,u_2])", "(in[u_2,u_1])"}, "(publicPair[u_1,u_2])", 2);
+    const std::vector<gl::EncodedExpression> chain{gl::EncodedExpression("(in3[u_x,w,u_y,u_z])", "main"),
+        gl::EncodedExpression("(existence7[w,u_y])", "main"), gl::EncodedExpression("!(existence7[u_y,w])", "main"),
+        gl::EncodedExpression("(publicPair[w,u_z])", "main")};
+    const auto flat = analyzer.compilationReuse.flattenedExistenceChain(chain);
+    std::vector<std::string> texts;
+    for (const auto& element : flat) texts.push_back(element.original);
+    ASSERT_TRUE(texts == std::vector<std::string>({"(in3[u_x,w,u_y,u_z])", "(in[w,#1])", "(in[#1,u_y])",
+        "(in[u_y,#1])", "!(existence7[u_y,w])", "(publicPair[w,u_z])"}));
+    ASSERT_EQ(flat[1].arguments[0][0], std::string("False"));
+    ASSERT_EQ(flat[1].arguments[1][0], std::string("False"));
+    ASSERT_EQ(flat[2].arguments[1][0], std::string("True"));
+    ASSERT_EQ(flat[2].arguments[1][1], std::string("y"));
+}
+
+// The key of an existence is the key of its flattened chain: two chains that
+// bind the same two witnesses in the other order share it; a chain that
+// differs in one argument does not, nor does a conjunction, which is not
+// flattened.
+TEST(compilation_reuse, existence_keys_ignore_the_order_of_their_witnesses) {
+    gl::tests::ProverFixture analyzer("Peano");
+    clearCompiler(analyzer);
+    auto& registry = gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions);
+    // existence7 binds v with w given, existence9 binds w with v given.
+    registry["existence7"] = gl::LogicalEntity("existence", {"(in3[u_1,1,u_2,u_3])", "(in[1,u_4])"},
+        "(existence7[u_1,u_2,u_3,u_4])", 4);
+    registry["existence9"] = gl::LogicalEntity("existence", {"(in[1,u_4])", "(in3[1,u_1,u_2,u_3])"},
+        "(existence9[u_1,u_2,u_3,u_4])", 4);
+    const auto encode = [](std::initializer_list<const char*> texts) {
+        std::vector<gl::EncodedExpression> out;
+        for (const char* text : texts) out.emplace_back(text, "main");
+        return out;
+    };
+    const auto witnessFirst = encode({"(in[w,u_S])", "(existence7[w,u_y,u_f,u_T])"});
+    const auto otherFirst = encode({"(in[v,u_T])", "(existence9[v,u_y,u_f,u_S])"});
+    const auto otherWire = encode({"(in[w,u_S])", "(existence7[w,u_y,u_f,u_S])"});
+    const auto& reuse = analyzer.compilationReuse;
+    ASSERT_TRUE(reuse.registryReuseKey(witnessFirst, {}, "existence").first
+        == reuse.registryReuseKey(otherFirst, {}, "existence").first);
+    ASSERT_FALSE(gl::CompilationReuse::canonicalReuseKey(witnessFirst, {}).first
+        == gl::CompilationReuse::canonicalReuseKey(otherFirst, {}).first);
+    ASSERT_FALSE(reuse.registryReuseKey(witnessFirst, {}, "existence").first
+        == reuse.registryReuseKey(otherWire, {}, "existence").first);
+    ASSERT_FALSE(reuse.registryReuseKey(witnessFirst, {}, "and").first
+        == reuse.registryReuseKey(otherFirst, {}, "and").first);
+    // The flattened key carries the chain's free variables only.
+    const auto key = reuse.registryReuseKey(witnessFirst, {}, "existence");
+    ASSERT_EQ(key.first.size(), std::size_t(3));
+    std::size_t freeVariables = 0;
+    for (const auto& entry : key.second) freeVariables += entry.second.rfind("u_", 0) == 0 ? 1 : 0;
+    ASSERT_EQ(freeVariables, std::size_t(4));
+}
+
+// The full adder's netlist with its first two binders exchanged and every
+// variable renamed is the full adder: the compile returns its public compact
+// over the body's variables. Only the middle part of the chain, which binds
+// the xor witness first, is a new existence; the innermost part and its
+// conjunction are the full adder's own. A netlist with one other wire is
+// another entity.
+TEST(compilation_reuse, an_existence_chain_in_another_witness_order_reuses_its_name) {
+    gl::tests::ProverFixture engine("Peano");
+    defineHardware(engine);
+    const int existences = engine.definitions.nextExistence();
+    const int conjunctions = engine.definitions.nextConjunction();
+    ASSERT_EQ(compile(engine, kReorderedFullAdder), std::string("(fullAdder[k0,k1,p,q,r,s,w])"));
+    ASSERT_EQ(engine.definitions.nextExistence(), existences + 1);
+    ASSERT_EQ(engine.definitions.nextConjunction(), conjunctions);
+    // The xor of the final gates reads the wire p instead of n.
+    const std::string otherWire =
+        "!(>[m](andGate[k0,k1,p,q,m])(>[n](xorGate[k0,k1,p,q,n])(>[o](andGate[k0,k1,n,r,o])"
+        "!(&(xorGate[k0,k1,p,r,s])(orGate[k0,k1,m,o,w])))))";
+    ASSERT_NE(operatorOf(compile(engine, otherWire)), std::string("fullAdder"));
+}
+
+// With the bit constants as parameters orGate's body is andGate's with i0 and
+// i1 exchanged: orGate, compiled second, is an alias of andGate, and a body
+// applying orGate meets the same body applying andGate with the alias's
+// arguments. A body applying andGate in orGate's argument order is another
+// body.
+TEST(compilation_reuse, a_public_synonym_is_read_as_the_first_public_name) {
+    gl::tests::ProverFixture engine("Peano");
+    defineHardware(engine);
+    const auto& aliases = engine.compilationReuse.aliases();
+    ASSERT_EQ(aliases.count("andGate"), std::size_t(0));
+    ASSERT_EQ(aliases.count("xorGate"), std::size_t(0));
+    ASSERT_EQ(aliases.count("fullAdder"), std::size_t(0));
+    ASSERT_EQ(aliases.count("orGate"), std::size_t(1));
+    const auto& alias = aliases.at("orGate");
+    ASSERT_EQ(alias.target, std::string("andGate"));
+    // i0 and i1 exchanged; the inputs in either order, the table being
+    // symmetric in them.
+    ASSERT_TRUE(alias.arguments == std::vector<int>({2, 1, 3, 4, 5})
+        || alias.arguments == std::vector<int>({2, 1, 4, 3, 5}));
+    // Both names stay definitions.
+    ASSERT_EQ(engine.definitions.entries().count("orGate"), std::size_t(1));
+
+    const std::string viaAnd = compile(engine,
+        "!(>[t]" + andGateForOrGate(engine, {"i0", "i1", "a", "b", "t"}) + "!(xorGate[i0,i1,t,c,d]))");
+    const int existences = engine.definitions.nextExistence();
+    ASSERT_EQ(compile(engine, "!(>[t](orGate[i0,i1,a,b,t])!(xorGate[i0,i1,t,c,d]))"), viaAnd);
+    ASSERT_EQ(engine.definitions.nextExistence(), existences);
+    const std::string plainAnd = compile(engine, "!(>[t](andGate[i0,i1,a,b,t])!(xorGate[i0,i1,t,c,d]))");
+    ASSERT_NE(operatorOf(plainAnd), operatorOf(viaAnd));
+    ASSERT_EQ(engine.definitions.nextExistence(), existences + 1);
+}
+
+// An or keeps the names its disjuncts apply: the or of an OR theorem must
+// store exactly the disjuncts its proof derived (the verifier and the Lean
+// certificate compare them literally), so a disjunction applying orGate and
+// the same disjunction applying andGate in orGate's place are two ors, while
+// an existence reads the alias as its winner.
+TEST(compilation_reuse, an_or_keeps_the_names_it_applies) {
+    gl::tests::ProverFixture engine("Peano");
+    defineHardware(engine);
+    const std::string viaAnd = andGateForOrGate(engine, {"i0", "i1", "a", "b", "t"});
+    const int ors = engine.definitions.nextOr();
+    const std::string orOfAlias = compile(engine, "!(&!(orGate[i0,i1,a,b,t])!(xorGate[i0,i1,a,b,t]))");
+    const std::string orOfWinner = compile(engine, "!(&!" + viaAnd + "!(xorGate[i0,i1,a,b,t]))");
+    ASSERT_NE(operatorOf(orOfAlias), operatorOf(orOfWinner));
+    ASSERT_EQ(engine.definitions.nextOr(), ors + 2);
+
+    const auto encode = [](const std::string& text) {
+        return std::vector<gl::EncodedExpression>{gl::EncodedExpression(text, "main"),
+                                                  gl::EncodedExpression("(xorGate[i0,i1,a,b,t])", "main")};
+    };
+    const auto& reuse = engine.compilationReuse;
+    const auto aliasBody = encode("(orGate[i0,i1,a,b,t])");
+    const auto winnerBody = encode(viaAnd);
+    ASSERT_FALSE(reuse.registryReuseKey(aliasBody, {}, "or").first == reuse.registryReuseKey(winnerBody, {}, "or").first);
+    ASSERT_TRUE(reuse.registryReuseKey(aliasBody, {}, "and").first == reuse.registryReuseKey(winnerBody, {}, "and").first);
+}
+
+// Loaded public names register after the public names their bodies apply,
+// as a compile registers them: zAlias, applied by aUser, registers first and
+// is the first public name of its body; bWinner, the same body with its first
+// two slots exchanged, is its alias. A key reads an application of bWinner as
+// the application of zAlias the alias names.
+TEST(compilation_reuse, loaded_public_names_register_after_the_names_they_apply) {
+    gl::tests::ProverFixture analyzer("Peano");
+    clearCompiler(analyzer);
+    auto& registry = gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions);
+    registry["bWinner"] = gl::LogicalEntity("and", {"(in[u_1,u_2])", "(in3[u_1,u_2,u_3,u_4])"},
+        "(bWinner[u_1,u_2,u_3,u_4])", 4);
+    registry["zAlias"] = gl::LogicalEntity("and", {"(in3[u_2,u_1,u_3,u_4])", "(in[u_2,u_1])"},
+        "(zAlias[u_1,u_2,u_3,u_4])", 4);
+    registry["aUser"] = gl::LogicalEntity("existence", {"(in[1,u_1])", "(zAlias[u_1,1,u_2,u_3])"},
+        "(aUser[u_1,u_2,u_3])", 3);
+    analyzer.compilationReuse.registerLoadedNamedCompilations({"aUser", "bWinner", "zAlias"});
+    ASSERT_TRUE(analyzer.compilationReuse.state().namedCompilationOrder
+        == std::vector<std::string>({"zAlias", "aUser", "bWinner"}));
+    ASSERT_EQ(analyzer.compilationReuse.aliases().size(), std::size_t(1));
+    const auto& alias = analyzer.compilationReuse.aliases().at("bWinner");
+    ASSERT_EQ(alias.target, std::string("zAlias"));
+    ASSERT_TRUE(alias.arguments == std::vector<int>({2, 1, 3, 4}));
+
+    const auto encode = [](std::initializer_list<const char*> texts) {
+        std::vector<gl::EncodedExpression> out;
+        for (const char* text : texts) out.emplace_back(text, "main");
+        return out;
+    };
+    const auto viaAlias = encode({"(bWinner[u_a,u_b,u_c,u_d])", "(in[u_a,u_e])"});
+    const auto viaWinner = encode({"(in[u_a,u_e])", "(zAlias[u_b,u_a,u_c,u_d])"});
+    const auto otherOrder = encode({"(zAlias[u_a,u_b,u_c,u_d])", "(in[u_a,u_e])"});
+    const auto& reuse = analyzer.compilationReuse;
+    ASSERT_TRUE(reuse.registryReuseKey(viaAlias, {}, "and").first == reuse.registryReuseKey(viaWinner, {}, "and").first);
+    ASSERT_FALSE(reuse.registryReuseKey(viaAlias, {}, "and").first == reuse.registryReuseKey(otherOrder, {}, "and").first);
+    const auto resolved = reuse.resolvedAliases(viaAlias);
+    ASSERT_EQ(resolved[0].original, std::string("(zAlias[u_b,u_a,u_c,u_d])"));
+    ASSERT_EQ(resolved[1].original, std::string("(in[u_a,u_e])"));
+    // A rule keeps every name: a rule deriving bWinner is not the rule
+    // deriving zAlias, and its key reads no alias.
+    const auto premises = encode({"(in[u_a,u_e])"});
+    ASSERT_FALSE(reuse.registryReuseKey(premises, encode({"(bWinner[u_a,u_b,u_c,u_d])"}), "implication").first
+        == reuse.registryReuseKey(premises, encode({"(zAlias[u_b,u_a,u_c,u_d])"}), "implication").first);
+    ASSERT_TRUE(reuse.registryReuseKey(premises, encode({"(bWinner[u_a,u_b,u_c,u_d])"}), "implication").first
+        == gl::CompilationReuse::canonicalReuseKey(premises, encode({"(bWinner[u_a,u_b,u_c,u_d])"})).first);
+}
+
+// The permutation between two definitions of one key: slot j of the target
+// takes the source slot that shares its key slot.
+TEST(compilation_reuse, slot_permutation_maps_target_slots_to_source_slots) {
+    const gl::CompilationReuseValue source{{{"u_1", "u_2"}, {"u_2", "u_1"}, {"u_3", "u_3"}}, "source", {}};
+    const gl::CompilationReuseValue target{{{"u_1", "u_1"}, {"u_2", "u_3"}, {"u_3", "u_2"}}, "target", {}};
+    const auto permutation = gl::CompilationReuse::slotPermutation(source, target);
+    ASSERT_EQ(permutation.target, std::string("target"));
+    ASSERT_TRUE(permutation.arguments == std::vector<int>({2, 3, 1}));
+    ASSERT_TRUE(gl::CompilationReuse::slotPermutation(target, target).arguments == std::vector<int>({1, 2, 3}));
+}
+
+// The orientation of an equality is part of every key: a proof states a = b
+// and b = a as two statements, and the verifier and the Lean certificate
+// compare an entity's stored spelling with the proved one literally. A
+// conjunction with one equality turned round is a new conjunction, the same
+// conjunction with other variable names is not, and a gate table whose rows
+// write equalities the other way round is not the public gate.
+TEST(compilation_reuse, a_body_with_an_equality_turned_round_is_another_body) {
+    gl::tests::ProverFixture engine("Peano");
+    const int conjunctions = engine.definitions.nextConjunction();
+    const std::string first = compile(engine, "(&(=[a,b])(in3[a,b,c,f]))");
+    ASSERT_EQ(engine.definitions.nextConjunction(), conjunctions + 1);
+    ASSERT_EQ(operatorOf(compile(engine, "(&(in3[x,y,z,g])(=[x,y]))")), operatorOf(first));
+    ASSERT_EQ(engine.definitions.nextConjunction(), conjunctions + 1);
+    ASSERT_NE(operatorOf(compile(engine, "(&(=[b,a])(in3[a,b,c,f]))")), operatorOf(first));
+    ASSERT_EQ(engine.definitions.nextConjunction(), conjunctions + 2);
+
+    definePublic(engine, "gateTest", "i0,i1,a,b,c", 5, gateBody("000010101110"));
+    const std::string turned =
+        "!(&!(&(=[i0,a])(&(=[b,i0])(=[i0,c])))(&!(&(=[i0,a])(&(=[b,i1])(=[i0,c])))"
+        "(&!(&(=[i1,a])(&(=[b,i0])(=[i1,c])))!(&(=[i1,a])(&(=[i1,b])(=[c,i0]))))))";
+    ASSERT_NE(operatorOf(compile(engine, turned)), std::string("gateTest"));
+}
+
+// A GL binary written after a compile is keyed on load exactly as the
+// compile keyed it: every key that names a definition of the hardware
+// compile, with its slot mapping, and the alias. The loaded keys find the
+// compiled entities: the reordered full adder and the body applying orGate
+// mint nothing.
+TEST(compilation_reuse, keys_of_a_loaded_binary_equal_the_keys_at_compile_time) {
+    namespace fs = std::filesystem;
+    gl::tests::ProverFixture engine("Peano");
+    std::set<std::string> before;
+    for (const auto& entry : engine.definitions.entries()) before.insert(entry.first);
+    defineHardware(engine);
+    ASSERT_EQ(compile(engine, kReorderedFullAdder), std::string("(fullAdder[k0,k1,p,q,r,s,w])"));
+    const std::string synonymBody = "!(>[t](orGate[i0,i1,a,b,t])!(xorGate[i0,i1,t,c,d]))";
+    const std::string synonymCompact = compile(engine, synonymBody);
+    std::set<std::string> created;
+    for (const auto& entry : engine.definitions.entries())
+        if (!before.count(entry.first)) created.insert(entry.first);
+    const auto createdKeys = [&created](const gl::CompilationReuseMap& map) {
+        gl::CompilationReuseMap selected;
+        for (const auto& [key, value] : map)
+            if (created.count(std::get<1>(value))) selected.emplace(key, value);
+        return selected;
+    };
+    const gl::CompilationReuseMap compiledKeys = createdKeys(engine.compilationReuse.entries());
+    const gl::CompilationReuseMap compiledPublicKeys = createdKeys(engine.compilationReuse.publicEntries());
+    ASSERT_GE(compiledPublicKeys.size(), std::size_t(3));
+    ASSERT_GE(compiledKeys.size(), compiledPublicKeys.size());
+
+    const fs::path directory = fs::temp_directory_path() / "gl_reuse_key_round_trip";
+    fs::remove_all(directory);
+    ASSERT_TRUE(fs::create_directories(directory));
+    engine.compilationPersistence.exportCompiledExpressionsJSON(directory);
+    gl::tests::ProverFixture loaded("Peano");
+    gl::CompiledDefinitionFixture::compiledExpressions(loaded.definitions).clear();
+    loaded.compilationReuse.clear();
+    loaded.compilationPersistence.loadGlBinary(directory / "GL_binary_Peano.json");
+    fs::remove_all(directory);
+
+    ASSERT_TRUE(createdKeys(loaded.compilationReuse.entries()) == compiledKeys);
+    ASSERT_TRUE(createdKeys(loaded.compilationReuse.publicEntries()) == compiledPublicKeys);
+    const auto& compiledAlias = engine.compilationReuse.aliases().at("orGate");
+    const auto& loadedAlias = loaded.compilationReuse.aliases().at("orGate");
+    ASSERT_EQ(loadedAlias.target, compiledAlias.target);
+    ASSERT_TRUE(loadedAlias.arguments == compiledAlias.arguments);
+
+    const int existences = loaded.definitions.nextExistence();
+    const int conjunctions = loaded.definitions.nextConjunction();
+    ASSERT_EQ(compile(loaded, kReorderedFullAdder), std::string("(fullAdder[k0,k1,p,q,r,s,w])"));
+    ASSERT_EQ(compile(loaded, synonymBody), synonymCompact);
+    ASSERT_EQ(loaded.definitions.nextExistence(), existences);
+    ASSERT_EQ(loaded.definitions.nextConjunction(), conjunctions);
 }
 
 // The preparation passes' added-entry walk against a set of the names present

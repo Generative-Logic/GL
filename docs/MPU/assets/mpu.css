@@ -1,21 +1,34 @@
 /*
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 
-Stylesheet for MPU 0.1 (docs/MPU/index.html). Self-contained so the
+Stylesheet for the MPU booklet (docs/MPU/index.html). Self-contained so the
 folder ships standalone in the public release. Palette and type are the
-retro-futurist theme of the proof books, the user SwDD and the website (day
-side by default, night side under prefers-color-scheme: dark). Diagrams keep
-their markup and are recolored at the end of this file.
+retro-futurist theme of the proof books, the user SwDD and the website (its
+day side; the booklet is light only). Diagrams keep
+their markup and are recolored at the end of this file. The fonts are the
+website's own files, loaded from assets/fonts/ (no font service is contacted;
+licenses and sources in assets/fonts/FONTS.txt).
 */
 
+@font-face { font-family: "Jost"; src: url("fonts/Jost-400-Book.otf") format("opentype"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Jost"; src: url("fonts/Jost-500-Medium.otf") format("opentype"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "Jost"; src: url("fonts/Jost-600-Semi.otf") format("opentype"); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: "Newsreader"; src: url("fonts/Newsreader16pt-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Newsreader"; src: url("fonts/Newsreader16pt-Medium.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: "Newsreader"; src: url("fonts/Newsreader16pt-Italic.woff2") format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-Regular.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-Medium.woff2") format("woff2"); font-weight: 500; font-style: normal; font-display: swap; }
+
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+  --maxw: 940px;
   --font-ui: "Jost", "Futura", "Futura PT", "Century Gothic", "Avenir Next", "Segoe UI", system-ui, sans-serif;
   --font-text: "Newsreader", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
-  --font-mono: "IBM Plex Mono", "SF Mono", "Cascadia Code", Consolas, monospace;
+  --font-mono: "IBM Plex Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
   --horizon: linear-gradient(90deg, #7E2716 0%, #C2452A 16%, #E5672D 34%, #FFB54A 52%, #EF9AB3 74%, #5B2A55 100%);
   --bg: #F7EEDF;
   --bg-card: #FFF9EF;
@@ -38,8 +51,8 @@ their markup and are recolored at the end of this file.
   --shadow: rgb(74 38 20 / 0.22);
   --dg-card: #FFF9EF;
   --dg-card-2: #F6EBD6;
-  --dg-tint-teal: #E7ECEA;
-  --dg-tint-blue: #E9EEF3;
+  --dg-tint-teal: #DDEBE5;
+  --dg-tint-blue: #E1E9F5;
   --dg-tint-gold: #FBE7C3;
   --dg-tint-rose: #F7E6EA;
   --dg-ink: #22162A;
@@ -52,46 +65,6 @@ their markup and are recolored at the end of this file.
   --dg-steel: #5E6E86;
   --dg-sky: #2F6FA8;
   --dg-red: #B23A1E;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1C1124;
-    --bg-card: #26182E;
-    --bg-side: #160D1C;
-    --fg: #F7EEDF;
-    --fg-dim: #AE95A6;
-    --border: #3D2A46;
-    --border-strong: #573E60;
-    --rule-soft: #2F1F38;
-    --mint: #96BCB4;
-    --amber: #FFB54A;
-    --lavender: #B9A6F2;
-    --magenta: #E39AE6;
-    --red: #FF8A5B;
-    --accent: #FF9B5A;
-    --tint-mint: #2D3E3C;
-    --tint-amber: #3A2614;
-    --tint-red: #3A1A1C;
-    --glow-rgb: 229 103 45;
-    --shadow: rgb(0 0 0 / 0.55);
-    --dg-card: #26182E;
-    --dg-card-2: #1F1427;
-    --dg-tint-teal: #2D3E3C;
-    --dg-tint-blue: #1E2238;
-    --dg-tint-gold: #3A2614;
-    --dg-tint-rose: #301B2E;
-    --dg-ink: #F7EEDF;
-    --dg-ink-dim: #AE95A6;
-    --dg-rule: #4D3756;
-    --dg-teal: #96BCB4;
-    --dg-gold: #FFB54A;
-    --dg-violet: #B9A6F2;
-    --dg-magenta: #E39AE6;
-    --dg-steel: #93A6C4;
-    --dg-sky: #8EC1F2;
-    --dg-red: #FF8A5B;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -226,7 +199,13 @@ figure {
 figure svg { display: block; width: 100%; height: auto; }
 figcaption { margin-top: 12px; font-size: 13px; color: var(--fg-dim); text-align: center; }
 figcaption b { color: var(--fg); font-weight: 600; }
-svg text { font-family: "SF Mono", "Cascadia Code", Consolas, monospace; }
+/* diagram labels in the monospace face, slightly tightened so they fit the boxes
+   they were drawn for; a diagram drawn for a sans-serif face (font-family
+   attribute) and a diagram outside a figure frame were drawn for a proportional
+   face and keep one */
+svg text { font-family: var(--font-mono); letter-spacing: -0.02em; }
+svg[font-family="sans-serif" i] text, svg [font-family="sans-serif" i] text,
+svg text[font-family="sans-serif" i], svg:not(figure svg) text { font-family: var(--font-ui); }
 
 /* ---- callouts ---------------------------------------------------------- */
 
@@ -269,7 +248,7 @@ table {
 }
 th, td { border: 1px solid var(--border); padding: 8px 11px; text-align: left; vertical-align: top; }
 th { background: var(--bg-card); color: var(--mint); }
-td.num { font-family: "SF Mono", "Cascadia Code", Consolas, monospace; white-space: nowrap; }
+td.num { font-family: var(--font-mono); white-space: nowrap; }
 
 /* the four-tier cost table — emphasised */
 table.tiers th { color: var(--amber); }
@@ -306,7 +285,7 @@ dl.terms {
 }
 dl.terms dt {
   font-weight: 700; color: var(--amber); margin: 10px 0 2px;
-  font-family: "SF Mono", "Cascadia Code", Consolas, monospace; font-size: 13.5px;
+  font-family: var(--font-mono); font-size: 13.5px;
 }
 dl.terms dd { margin: 0 0 8px 0; font-size: 14px; color: var(--fg); }
 
@@ -325,7 +304,7 @@ dl.terms dd { margin: 0 0 8px 0; font-size: 14px; color: var(--fg); }
 .badge {
   display: inline-block; padding: 1px 6px; border-radius: 4px; background: var(--bg-card);
   border: 1px solid var(--border); font-size: 12px; color: var(--lavender);
-  font-family: "SF Mono", "Cascadia Code", Consolas, monospace; margin: 0 2px;
+  font-family: var(--font-mono); margin: 0 2px;
 }
 .badge.amber { color: var(--amber); border-color: var(--amber); }
 .badge.mint  { color: var(--mint);  border-color: var(--mint); }
@@ -388,32 +367,95 @@ th { letter-spacing: .06em; text-transform: uppercase; font-size: 12.5px; }
 /* ---- diagram recoloring ------------------------------------------------
    The inline SVG diagrams keep their markup; author CSS outranks SVG
    presentation attributes, so each previous palette color is mapped to a
-   diagram role that follows the day / night side. ------------------------ */
+   diagram role of the day side. Every color a diagram uses
+   has a role here: the dark cards and tints of the earlier dark house style
+   become light cards and tints, its light text becomes ink. The same list is
+   in the user SwDD's stylesheet (docs/user_swdd/assets/swdd.css). ------- */
 svg [fill="#262938" i],
 svg [fill="#20232F" i],
-svg [fill="#15171F" i] { fill: var(--dg-card); }
-svg [fill="#1C1F2B" i] { fill: var(--dg-card-2); }
-svg [fill="#23584B" i] { fill: var(--dg-tint-teal); }
+svg [fill="#181B27" i],
+svg [fill="#1D2636" i],
+svg [fill="#202635" i],
+svg [fill="#15171F" i],
+svg [fill="#14161F" i] { fill: var(--dg-card); }
+svg [fill="#1C1F2B" i],
+svg [fill="#171B2D" i] { fill: var(--dg-card-2); }
+/* #17212B is ink as text and a card as a box */
+svg rect[fill="#17212B" i] { fill: var(--dg-card-2); }
+svg [fill="#173A31" i],
+svg [fill="#183E38" i],
+svg [fill="#17352F" i],
+svg [fill="#24382C" i],
+svg [fill="#23584B" i],
+svg [fill="#245840" i],
+svg [fill="#1C2B22" i],
+svg [fill="#E1F1E8" i],
+svg [fill="#EEF8EF" i],
+svg [fill="#EEF7EE" i] { fill: var(--dg-tint-teal); }
 svg [fill="#17364B" i],
-svg [fill="#E8F0F7" i] { fill: var(--dg-tint-blue); }
-svg [fill="#3A2E16" i] { fill: var(--dg-tint-gold); }
-svg [fill="#2D2538" i] { fill: var(--dg-tint-rose); }
+svg [fill="#18334B" i],
+svg [fill="#17324D" i],
+svg [fill="#EAF1FB" i],
+svg [fill="#E8EEF5" i],
+svg [fill="#E8EEF7" i],
+svg [fill="#E8F0F7" i],
+svg [fill="#E7F0FA" i],
+svg [fill="#EEF5FF" i],
+svg [fill="#EDF4FA" i],
+svg [fill="#EFF6FF" i] { fill: var(--dg-tint-blue); }
+svg [fill="#3A2E16" i],
+svg [fill="#FFF0D9" i] { fill: var(--dg-tint-gold); }
+svg [fill="#282039" i],
+svg [fill="#241C2B" i],
+svg [fill="#2D2538" i],
+svg [fill="#FBEEEE" i] { fill: var(--dg-tint-rose); }
 svg [fill="#F0E8DC" i],
-svg [fill="#17212B" i] { fill: var(--dg-ink); }
+svg [fill="#D6D8E1" i],
+svg [fill="#D1C8BB" i],
+svg [fill="#C6BFB3" i],
+svg [fill="#B7D9EF" i],
+svg [fill="#E5E7F0" i],
+svg [fill="#172534" i],
+svg [fill="#172635" i],
+svg [fill="#17212B" i],
+svg [fill="#172B45" i],
+svg [fill="#172554" i],
+svg [fill="#123" i] { fill: var(--dg-ink); }
 svg [fill="#8B8FA5" i] { fill: var(--dg-ink-dim); }
-svg [stroke="#8B8FA5" i] { stroke: var(--dg-ink-dim); }
+svg [stroke="#8B8FA5" i],
+svg [stroke="#5C6070" i] { stroke: var(--dg-ink-dim); }
 svg [stroke="#3A3D4A" i] { stroke: var(--dg-rule); }
 svg [fill="#5DCAA5" i] { fill: var(--dg-teal); }
 svg [stroke="#5DCAA5" i],
-svg [stroke="#6E9E8D" i] { stroke: var(--dg-teal); }
+svg [stroke="#6E9E8D" i],
+svg [stroke="#80C9A0" i] { stroke: var(--dg-teal); }
+/* connectors drawn as an open polyline enclose no area */
+svg path[marker-end]:not([fill]) { fill: none; }
 svg [fill="#EF9F27" i] { fill: var(--dg-gold); }
 svg [stroke="#EF9F27" i] { stroke: var(--dg-gold); }
 svg [fill="#B084EB" i] { fill: var(--dg-violet); }
 svg [stroke="#B084EB" i] { stroke: var(--dg-violet); }
 svg [fill="#E879F9" i] { fill: var(--dg-magenta); }
 svg [stroke="#E879F9" i] { stroke: var(--dg-magenta); }
-svg [stroke="#476B84" i] { stroke: var(--dg-steel); }
+svg [fill="#607090" i],
+svg [fill="#52677D" i],
+svg [fill="#64748B" i] { fill: var(--dg-steel); }
+svg [stroke="#607090" i],
+svg [stroke="#466587" i],
+svg [stroke="#7EA2C4" i],
+svg [stroke="#526878" i],
+svg [stroke="#52677D" i],
+svg [stroke="#64748B" i],
+svg [stroke="#454C68" i],
+svg [stroke="#476B84" i],
+svg [stroke="#345" i] { stroke: var(--dg-steel); }
+svg [fill="#78A9FF" i] { fill: var(--dg-sky); }
+svg [stroke="#5AA9E6" i],
+svg [stroke="#78A9FF" i],
+svg [stroke="#68B8DF" i] { stroke: var(--dg-sky); }
 svg [fill="#F2766B" i] { fill: var(--dg-red); }
+svg [stroke="#D14D41" i],
+svg [stroke="#F2766B" i] { stroke: var(--dg-red); }
 
 /* named and short colors of some diagrams (text on cards, connector lines) */
 svg [fill="white" i], svg [fill="#fff" i], svg [fill="#eee" i], svg [fill="#ccc" i] { fill: var(--dg-ink); }
@@ -431,5 +473,7 @@ svg [stroke="#678" i] { stroke: var(--dg-steel); }
   .stats { display: grid; grid-template-columns: 1fr 1fr; }
 }
 
-/* long identifiers in table cells wrap instead of widening the column past the page */
+/* long identifiers in table cells wrap instead of widening the column past the page;
+   on phones the table scrolls sideways instead, so its columns keep whole words */
 th, td { overflow-wrap: anywhere; }
+@media (max-width: 880px) { main th, main td { overflow-wrap: break-word; } }

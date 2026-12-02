@@ -1,0 +1,4 @@
+(=[i0,a])	main	equality2	(=[i0,b])	main	(=[b,a])	main
+(=[i0,b])	main	symmetry of equality	(=[b,i0])	main
+(=[b,i0])	main	recursion
+(=[b,a])	main	task formulation

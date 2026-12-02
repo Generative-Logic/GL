@@ -1,0 +1,104 @@
+(in3[9,10,11,5])	main	equality1	(in3[9,10,it_0_lev_1_5,5])	main	(=[it_0_lev_1_5,11])	main
+(in3[9,10,it_0_lev_1_5,5])	main	disintegration	!(>[it_0_lev_1_5](in[it_0_lev_1_5,1])!(in3[9,10,it_0_lev_1_5,5]))	main
+!(>[it_0_lev_1_5](in[it_0_lev_1_5,1])!(in3[9,10,it_0_lev_1_5,5]))	main	expansion	(existence1[1,9,10,5])	main
+(existence1[1,9,10,5])	main	implication	(>[1](in[1,u_1])(>[2](in[2,u_1])(existence1[u_1,1,2,u_5])))	main	(in[10,1])	main	(in[9,1])	main
+(>[1](in[1,u_1])(>[2](in[2,u_1])(existence1[u_1,1,2,u_5])))	main	expansion	(implication18[1,1,1,5])	main
+(implication18[1,1,1,5])	main	disintegration	(&(&(&(&(implication11[5,1])(implication12[5,1]))(implication13[5,1]))(implication18[1,1,1,5]))(implication19[1,1,5]))	main
+(&(&(&(&(implication11[5,1])(implication12[5,1]))(implication13[5,1]))(implication18[1,1,1,5]))(implication19[1,1,5]))	main	expansion	(fXYZ[5,1,1,1])	main
+(fXYZ[5,1,1,1])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main	expansion	(NaturalNumbers[1,2,3,4,5])	main
+(NaturalNumbers[1,2,3,4,5])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main	expansion	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in[10,1])	main	or convergence	(andGate[2,6,9,10,11])	main	(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(andGate[2,6,9,10,11])	main	task formulation
+(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	equality1	(in[2,1])	main	(=[2,10])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(in[2,1])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(=[2,10])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	symmetry of equality	(=[10,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(=[10,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	disintegration	(&(&(=[9,2])(=[10,2]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(&(&(=[9,2])(=[10,2]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	expansion	(and31[9,2,10,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(and31[9,2,10,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	or disintegration	(andGate[2,6,9,10,11])	main
+(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	equality1	(in[6,1])	main	(=[6,10])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))
+(in[6,1])	main	disintegration	(&(in[2,1])(in[6,1]))	main
+(&(in[2,1])(in[6,1]))	main	expansion	(and20[2,1,6,1])	main
+(and20[2,1,6,1])	main	implication	(>[1,2](in2[1,2,u_3])(and20[1,u_1,2,u_1]))	main	(in2[2,6,3])	main
+(>[1,2](in2[1,2,u_3])(and20[1,u_1,2,u_1]))	main	implication grouping	(>[1,2](in2[1,2,u_3])(in[1,u_1]))	main	(>[1,2](in2[1,2,u_3])(in[2,u_1]))	main
+(>[1,2](in2[1,2,u_3])(in[1,u_1]))	main	expansion	(implication0[3,1])	main
+(implication0[3,1])	main	disintegration	(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main
+(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main	expansion	(fXY[3,1,1])	main
+(fXY[3,1,1])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(>[1,2](in2[1,2,u_3])(in[2,u_1]))	main	expansion	(implication1[3,1])	main
+(implication1[3,1])	main	disintegration	(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main
+(in2[2,6,3])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(=[6,10])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	symmetry of equality	(=[10,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))
+(=[10,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	disintegration	(&(&(=[9,6])(=[10,6]))(=[11,6]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))
+(&(&(=[9,6])(=[10,6]))(=[11,6]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	expansion	(and31[9,6,10,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))
+(and31[9,6,10,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	or disintegration	(andGate[2,6,9,10,11])	main
+(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	equality1	(in[2,1])	main	(=[2,10])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+(=[2,10])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	symmetry of equality	(=[10,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+(=[10,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	disintegration	(&(&(=[10,2])(=[9,6]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+(&(&(=[10,2])(=[9,6]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	expansion	(and32[10,2,9,6,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+(and32[10,2,9,6,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	or disintegration	(andGate[2,6,9,10,11])	main
+(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	equality1	(in[6,1])	main	(=[6,10])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(=[6,10])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	symmetry of equality	(=[10,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(=[10,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	disintegration	(&(&(=[9,2])(=[10,6]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(&(&(=[9,2])(=[10,6]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	expansion	(and32[9,2,10,6,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(and32[9,2,10,6,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	or disintegration	(andGate[2,6,9,10,11])	main
+(in[9,1])	main	or convergence	(andGate[2,6,9,10,11])	main	(in[9,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	(in[9,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	(in[9,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	(in[9,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(in[9,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	equality1	(in[2,1])	main	(=[2,9])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(=[2,9])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	symmetry of equality	(=[9,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(=[9,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	disintegration	(&(&(=[9,2])(=[10,2]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(in[9,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	equality1	(in[6,1])	main	(=[6,9])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))
+(=[6,9])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	symmetry of equality	(=[9,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))
+(=[9,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))	disintegration	(&(&(=[9,6])(=[10,6]))(=[11,6]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,6,10,11]))
+(in[9,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	equality1	(in[6,1])	main	(=[6,9])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+(=[6,9])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	symmetry of equality	(=[9,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+(=[9,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	disintegration	(&(&(=[10,2])(=[9,6]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+(in[9,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	equality1	(in[2,1])	main	(=[2,9])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(=[2,9])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	symmetry of equality	(=[9,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(=[9,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	disintegration	(&(&(=[9,2])(=[10,6]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(=[it_0_lev_1_5,11])	main	symmetry of equality	(=[11,it_0_lev_1_5])	main
+(=[11,it_0_lev_1_5])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,6,8,5])(=[7,8])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[11,6,it_0_lev_1_5,5])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in3[11,6,it_0_lev_1_5,5])	main	equality1	(in3[9,10,it_0_lev_1_5,5])	main	(=[10,6])	main	(=[9,11])	main
+(=[10,6])	main	disintegration	(&(&(=[9,6])(=[10,6]))(=[11,6]))	main
+(&(&(=[9,6])(=[10,6]))(=[11,6]))	main	expansion	(and31[9,6,10,11])	main
+(and31[9,6,10,11])	main	implication	(>[]!(and31[u_9,u_2,u_10,u_11])(and31[u_9,u_6,u_10,u_11]))	main	!(and31[9,2,10,11])	main
+(>[]!(and31[u_9,u_2,u_10,u_11])(and31[u_9,u_6,u_10,u_11]))	main	expansion	(implication8143[9,2,10,11,6])	main
+(implication8143[9,2,10,11,6])	main	disintegration	!(&!(and31[9,2,10,11])!(and31[9,6,10,11]))	main
+!(&!(and31[9,2,10,11])!(and31[9,6,10,11]))	main	expansion	(or56[9,2,10,11,6])	main
+(or56[9,2,10,11,6])	main	implication	(>[]!(and32[u_9,u_2,u_10,u_6,u_11])(or56[u_9,u_2,u_10,u_11,u_6]))	main	!(and32[9,2,10,6,11])	main
+(>[]!(and32[u_9,u_2,u_10,u_6,u_11])(or56[u_9,u_2,u_10,u_11,u_6]))	main	expansion	(implication8170[9,2,10,6,11])	main
+(implication8170[9,2,10,6,11])	main	disintegration	!(&(&!(and31[9,2,10,11])!(and32[9,2,10,6,11]))!(and31[9,6,10,11]))	main
+!(&(&!(and31[9,2,10,11])!(and32[9,2,10,6,11]))!(and31[9,6,10,11]))	main	expansion	(or48[9,2,10,11,6])	main
+(or48[9,2,10,11,6])	main	implication	(>[]!(and32[u_10,u_2,u_9,u_6,u_11])(or48[u_9,u_2,u_10,u_11,u_6]))	main	!(and32[10,2,9,6,11])	main
+(>[]!(and32[u_10,u_2,u_9,u_6,u_11])(or48[u_9,u_2,u_10,u_11,u_6]))	main	expansion	(implication8155[10,2,9,6,11])	main
+(implication8155[10,2,9,6,11])	main	disintegration	!(&(&(&!(and31[9,2,10,11])!(and32[9,2,10,6,11]))!(and32[10,2,9,6,11]))!(and31[9,6,10,11]))	main
+!(&(&(&!(and31[9,2,10,11])!(and32[9,2,10,6,11]))!(and32[10,2,9,6,11]))!(and31[9,6,10,11]))	main	expansion	(andGate[2,6,9,10,11])	main
+!(and32[10,2,9,6,11])	main	contradiction	!(in3[6,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	(in3[6,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+!(in3[6,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	equality1	!(in3[9,10,11,5])	main	(=[10,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	(=[9,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+!(in3[9,10,11,5])	main	task formulation
+(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	disintegration	(&(&(=[10,2])(=[9,6]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+(in3[6,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	equality1	(in3[6,2,10,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	(=[10,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))
+(in3[6,2,10,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	implication	(>[1](=[1,u_2])(>[2](in[2,u_1])(>[](in[1,u_1])(in3[2,u_2,1,u_5]))))	main	(=[10,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[10,2,9,6,11]))	(in[6,1])	main
+(>[1](=[1,u_2])(>[2](in[2,u_1])(>[](in[1,u_1])(in3[2,u_2,1,u_5]))))	main	expansion	(implication26[2,1,5])	main
+(implication26[2,1,5])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+!(and32[9,2,10,6,11])	main	contradiction	(in3[9,10,11,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	!(in3[9,10,11,5])	main
+(in3[9,10,11,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(in3[8,7,9,5])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[10,9,11,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(in3[10,9,11,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	equality1	(in3[6,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	(=[2,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	(=[2,9])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	(=[6,10])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(in3[6,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	equality1	(in3[10,2,11,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	(=[10,6])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(in3[10,2,11,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	implication	(>[1](=[1,u_2])(>[2](in[2,u_1])(>[](in[1,u_1])(in3[2,u_2,1,u_5]))))	main	(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	(in[11,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	disintegration	(&(&(=[9,2])(=[10,6]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(in[11,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	equality1	(in[2,1])	main	(=[2,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+(=[2,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))	symmetry of equality	(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and32[9,2,10,6,11]))
+!(and31[9,2,10,11])	main	contradiction	!(in3[2,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	(in3[2,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+!(in3[2,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	equality1	!(in3[9,10,11,5])	main	(=[10,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	(=[9,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	disintegration	(&(&(=[9,2])(=[10,2]))(=[11,2]))	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(in3[2,2,2,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	equality1	(in3[10,2,11,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	(=[10,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(in3[10,2,11,5])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	implication	(>[1](=[1,u_2])(>[2](in[2,u_1])(>[](in[1,u_1])(in3[2,u_2,1,u_5]))))	main	(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	(in[10,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	(in[11,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(in[11,1])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	equality1	(in[2,1])	main	(=[2,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(=[2,11])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))	symmetry of equality	(=[11,2])	main_boundary_ordis_(andGate[2,6,9,10,11])_((and31[9,2,10,11]))
+(=[9,11])	main	equality2	(=[9,6])	main	(=[6,11])	main
+(=[9,6])	main	disintegration	(&(&(=[9,6])(=[10,6]))(=[11,6]))	main
+(=[6,11])	main	symmetry of equality	(=[11,6])	main
+(=[11,6])	main	disintegration	(&(&(=[9,6])(=[10,6]))(=[11,6]))	main

@@ -1,26 +1,9 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
 #
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
-#
-# ------------------------------------------------------------------------------
-#
-# This software is also available under a commercial license. For details,
-# see: https://generative-logic.com/license
-#
-# Contributions to this project must be made under the terms of the
-# Contributor License Agreement (CLA). See the project's CONTRIBUTING.md file.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 """Failure tests for OR-family checkers (or theorem, or disintegration, or
 convergence, or branch proven, or branch assumption).
@@ -33,16 +16,17 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 
 from tests.test_harness import (  # noqa: E402
-    register, make_state_with_binaries, make_proof_line,
+    register, make_state_with_binaries, make_state_with_globals, make_proof_line,
     assert_failure, assert_pass, run_all_tests,
 )
 from verifier import (  # noqa: E402
     check_or_theorem, check_or_disintegration, check_or_convergence,
     check_or_branch_proven, check_or_branch_assumption,
     _negate_expr, _build_or_from_elements, _build_or_subimpls_from_elements,
-    _case_split_disjuncts,
+    _case_split_disjuncts, _implication_layers, _move_negated_premises_last,
 )
 
 
@@ -58,6 +42,28 @@ def _state_with_or3() -> object:
         "signature": "(or3[u_1,u_2,u_3])",
         "arity": 3,
         "elements": ["(=[u_1,X])", "(=[u_2,X])", "(=[u_3,X])"],
+    }
+    state.current_gl_binary = state.gl_binaries["Peano"]
+    return state
+
+
+_PEANO_ANCHOR = "(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])"
+# x ≠ 1, 1 ≤ x ⇒ 0 ≤ x: its negated premise comes first and binds x.
+_SOURCE = _PEANO_ANCHOR + "(>[x]!(=[i1,x])(>[](preorder[N,+,i1,x])(preorder[N,+,i0,x]))))"
+_OR_THEOREM = _PEANO_ANCHOR + "(>[x](preorder[N,+,i1,x])(or77[i1,x,N,+,i0])))"
+_COMPANION = _PEANO_ANCHOR + "(>[x](preorder[N,+,i1,x])(>[]!(preorder[N,+,i0,x])(=[i1,x]))))"
+
+
+def _state_with_or77(proved=(_SOURCE,)) -> object:
+    """Helper: the or ``x = 1 ∨ 0 ≤ x`` in the binaries, ``proved`` registered."""
+    state = make_state_with_globals([(t, "single chapter proof", "-1") for t in proved])
+    state.gl_binaries = dict(state.gl_binaries)
+    state.gl_binaries["Peano"] = dict(state.gl_binaries["Peano"])
+    state.gl_binaries["Peano"]["or77"] = {
+        "category": "or",
+        "signature": "(or77[u_1,u_2,u_3,u_4,u_5])",
+        "arity": 5,
+        "elements": ["(=[u_1,u_2])", "(preorder[u_3,u_4,u_5,u_2])"],
     }
     state.current_gl_binary = state.gl_binaries["Peano"]
     return state
@@ -226,6 +232,87 @@ def test_or_theorem_random_namespace():
         "(or2[a,b,c,d])", "subsidiary", "or theorem",
         "(some_existence)", "main",
     )
+    assert_failure(check_or_theorem, line, [line], state)
+
+
+@register
+def test_move_negated_premises_last_binds_at_first_use():
+    layers, head = _implication_layers(_SOURCE)
+    assert head == "(preorder[N,+,i0,x])"
+    assert _move_negated_premises_last(layers) == [
+        (["N", "i0", "s", "+", "*", "i1"], "(AnchorPeano[N,i0,s,+,*,i1])"),
+        (["x"], "(preorder[N,+,i1,x])"),
+        ([], "!(=[i1,x])"),
+    ]
+    ordered, _ = _implication_layers(_COMPANION)
+    assert _move_negated_premises_last(ordered) == ordered
+
+
+@register
+def test_or_theorem_from_reshuffled_parent_passes():
+    # The source's negated premise binds x; moved behind 1 ≤ x it binds
+    # nothing, so x = 1 ∨ 0 ≤ x follows under the premise 1 ≤ x.
+    state = _state_with_or77()
+    line = make_proof_line(_OR_THEOREM, "main", "or theorem",
+                           _SOURCE, "main", _COMPANION, "main")
+    assert_pass(check_or_theorem, line, [line], state)
+
+
+@register
+def test_or_theorem_with_two_moved_binders_passes():
+    # b + a = 0, a != b => a != 0, its negated premise binding a and b: moved
+    # behind the sum, the sum binds them in the order it names them (b, a),
+    # as the prover's renumbered or theorem does.
+    source = _PEANO_ANCHOR + "(>[x,y]!(=[x,y])(>[](in3[y,x,i0,+])!(=[i0,x]))))"
+    or_theorem = _PEANO_ANCHOR + "(>[a,b](in3[a,b,i0,+])(or78[b,a,i0])))"
+    companion = _PEANO_ANCHOR + "(>[a,b](in3[a,b,i0,+])(>[](=[i0,b])(=[b,a]))))"
+    state = _state_with_or77(proved=(source,))
+    state.gl_binaries["Peano"]["or78"] = {
+        "category": "or",
+        "signature": "(or78[u_1,u_2,u_3])",
+        "arity": 3,
+        "elements": ["(=[u_1,u_2])", "!(=[u_3,u_1])"],
+    }
+    line = make_proof_line(or_theorem, "main", "or theorem",
+                           source, "main", companion, "main")
+    assert_pass(check_or_theorem, line, [line], state)
+
+
+@register
+def test_or_theorem_unproved_source_fails():
+    state = _state_with_or77(proved=())
+    line = make_proof_line(_OR_THEOREM, "main", "or theorem",
+                           _SOURCE, "main", _COMPANION, "main")
+    assert_failure(check_or_theorem, line, [line], state)
+
+
+@register
+def test_or_theorem_other_disjunction_fails():
+    state = _state_with_or77()
+    state.gl_binaries["Peano"]["or77"] = dict(state.gl_binaries["Peano"]["or77"])
+    state.gl_binaries["Peano"]["or77"]["elements"] = ["(=[u_1,u_2])", "(preorder[u_3,u_4,u_2,u_5])"]
+    line = make_proof_line(_OR_THEOREM, "main", "or theorem",
+                           _SOURCE, "main", _COMPANION, "main")
+    assert_failure(check_or_theorem, line, [line], state)
+
+
+@register
+def test_or_theorem_companion_of_another_disjunction_fails():
+    state = _state_with_or77()
+    companion = _PEANO_ANCHOR + "(>[x](preorder[N,+,i1,x])(>[]!(preorder[N,+,i0,x])(=[i0,x]))))"
+    line = make_proof_line(_OR_THEOREM, "main", "or theorem",
+                           _SOURCE, "main", companion, "main")
+    assert_failure(check_or_theorem, line, [line], state)
+
+
+@register
+def test_or_theorem_folded_premise_binding_its_variable_fails():
+    # x is used by the negated premise alone: it stays bound there, so the
+    # premise cannot become a disjunct.
+    source = _PEANO_ANCHOR + "(>[x]!(=[i1,x])(preorder[N,+,i0,i1])))"
+    state = _state_with_or77(proved=(source,))
+    line = make_proof_line(_PEANO_ANCHOR + "(or77[i1,x,N,+,i0]))", "main", "or theorem",
+                           source, "main")
     assert_failure(check_or_theorem, line, [line], state)
 
 

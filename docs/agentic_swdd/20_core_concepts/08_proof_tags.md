@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -29,7 +30,7 @@ OR expansion replay applies the explicit De Morgan equivalence at every binary n
 
 An `expansion` row can publish a fixed direct helper from the exact positive OR exposing its conjunction. Its conclusion has no local binders. Positive conjunction descendants retain explicit projection paths. Saved indirect rows with an additional expanded contrapositive remain checkable, but the runtime no longer generates them.
 
-A guarded supporting helper instead cites exactly one expanded owning implication with the matching negated conjunction premise. `proof_export/conjunction_refutation.py`, `build_guarded_support_plan`, requires all immediate parts as guards, exactly one complemented signed part, complete and bijective binder correspondence, unchanged fixed arguments and exact repeated ports. Nested parts stay opaque. Existing source-presence and comparable-scope checks remain active.
+A guarded supporting helper is recorded as a [`helper formulation`](#helper-formulation) without dependency. Saved rows of the earlier form, an `expansion` citing exactly one expanded owning implication with the matching negated conjunction premise, remain checkable here. `python/proof_export/conjunction_refutation.py`, `build_guarded_support_plan`, requires all immediate parts as guards, exactly one complemented signed part, complete and bijective binder correspondence, unchanged fixed arguments and exact repeated ports. Nested parts stay opaque. Existing source-presence and comparable-scope checks remain active.
 
 `certificate.py`, `_chapter_certificate`, records `conjunction_refute` without redefining the source. `lean.py`, `_render_chapter_steps`, introduces helper binders and guards in their actual premise-chain order, assumes the whole conjunction, unfolds its immediate definition and contradicts the selected projection. Direct OR helpers retain their explicit positive descendant paths. For a unary owning implication, the guarded rule is a proof-only intermediate: an ordinary `implication composition` row cites that rule and the original owner to establish the direct final-head rule. Only the direct rule's compact is installed; the original owner is retained for independently available negative conjunctions. The existing strict composition checker and Lean replay validate complete binder correspondence and exact scopes. No new tag or verifier exemption is used. Ordinary compilation and implication firing rows keep their normal contracts.
 
@@ -46,7 +47,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 ## Tag index
 
-37 `TAG_CHECKERS` registry entries. `implication grouping` and `contraposition` share the strict auxiliary checker; each retains its own proof contract and counter. `equalize variable` is a retired alias, while `multiplied from` remains active. The verifier iterates in registry order; see [`10_pipeline/08_verifier.md`](../10_pipeline/08_verifier.md).
+39 `TAG_CHECKERS` registry entries. `implication grouping` and `contraposition` share the strict auxiliary checker; each retains its own proof contract and counter. `equalize variable` is a retired alias, while `multiplied from` remains active. The verifier iterates in registry order; see [`10_pipeline/08_verifier.md`](../10_pipeline/08_verifier.md).
 
 - [`anchor handling`](#anchor-handling) — pin raw bound-variable index to anchor-slot name.
 - [`compilation`](#compilation) — implication compiled to its compact `(implication<N>[…])` named form (ASIC-prep provenance).
@@ -58,6 +59,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 - [`equalize variable`](#equalize-variable--multiplied-from) — (shared with `multiplied from`; dead alias).
 - [`expansion`](#expansion) — named expression rewritten to compiled form.
 - [`expansion for integration`](#expansion-for-integration) — mirror of expansion on integration side.
+- [`helper formulation`](#helper-formulation) — guarded helper read off a conjunction's definition; cites nothing.
 - [`externally provided theorem`](#externally-provided-theorem) — from `externally_provided_theorems.txt`.
 - [`implication`](#implication) — compiled implication rule fired.
 - [`implication composition`](#implication-composition) — a producer chain and unary consumer composed with scoped proof support; the result may list the producer premises in any order.
@@ -80,6 +82,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 - [`reformulation for integration >[bound]`](#reformulation-for-integration-bound) — for an `existence` with non-empty outer bounds.
 - [`symmetry of equality`](#symmetry-of-equality) — `(=[b,a])` from `(=[a,b])`.
 - [`symmetry of inequality`](#symmetry-of-inequality) — `!(=[b,a])` from `!(=[a,b])`.
+- [`table join`](#table-join) — one table from finite tables that share arguments.
 - [`task formulation`](#task-formulation) — a root premise of the theorem under proof.
 - [`theorem`](#theorem) — a previously-proven theorem fired as an inference rule.
 - [`vacuous truth`](#vacuous-truth) — the premise chain is self-contradictory.
@@ -95,7 +98,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 **Raw-graph-only tags** — written by the prover, removed by processing, never seen by the verifier:
 
-- [`induction scope`](#induction-scope-raw-graph-only) — a goal reached inside an induction scope, registered at the scope's root in the same absorb.
+- [`induction scope`](#induction-scope-raw-graph-only) — a goal reached inside an induction scope or an `_if_` scope, registered at the fence's root in the same absorb.
 - [`int scope`](#int-scope-raw-graph-only) — a statement of a finished int scope, registered at the scope's parent when every premise of its goal group has finished.
 
 ---
@@ -111,7 +114,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 **Exporter.** [`proof/proof_reconstructor.hpp`](../../../GL_Quick_VS/GL_Quick/src/proof/proof_reconstructor.hpp) / `liftToShallowestOriginAncestor` preserves an exact zoom-in result instead of lifting it away. `ProofReconstructor::buildStack` preserves the recorded source scope while traversing that dependency. Processing preserves exact theorem spelling for the source instead of turning it into a theorem-citation alias. Both endpoint rows remain auditable.
 
-**Lean.** `proof_export/certificate.py` records a `scope_inherit` action with an exact local source step. `proof_export/lean.py` / `_scope_inheritance_proof` enters the target context and applies the cited parent proof to its own parameters, assumptions, and witness guards. Extra child assumptions remain unused. Existing witnesses and existential bundles are inherited, not minted again. No axiom or proof search is introduced.
+**Lean.** `python/proof_export/certificate.py` records a `scope_inherit` action with an exact local source step. `python/proof_export/lean.py` / `_scope_inheritance_proof` enters the target context and applies the cited parent proof to its own parameters, assumptions, and witness guards. Extra child assumptions remain unused. Existing witnesses and existential bundles are inherited, not minted again. No axiom or proof search is introduced.
 
 **Decision.** [D-342](../40_decisions.md#d-342). **Invariant.** [I-223](../30_invariants.md#i-223).
 
@@ -119,11 +122,11 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 ## `induction scope` (raw graph only)
 
-**Purpose.** Record that a goal reached inside an induction scope leaves the scope tree: a statement that is an open goal at the tree's root (the nearest scope that is not an induction scope) or above it is registered at the root as well, in the same absorb, so the goal closes in the burst that derived it. The producer is the statement door, `logical_block/statement_memory.hpp` / `StatementMemory::addStatement` (`ScopeSyntax::inductionGoalExit`); no other statement leaves an induction scope.
+**Purpose.** Record that a goal reached inside an induction scope leaves the scope tree: a statement that is an open goal at the tree's root (the nearest scope that is not an induction scope) or above it is registered at the root as well, in the same absorb, so the goal closes in the burst that derived it. The producer is the statement door, `logical_block/statement_memory.hpp` / `StatementMemory::addStatement` (`ScopeSyntax::inductionGoalExit`); no other statement leaves an induction scope. An `_if_` scope, where the head of one hypothesis firing lives ([D-723](../40_decisions.md#d-723)), is left the same way, to its fence root (`ScopeSyntax::fenceRootOf`, the nearest scope that is neither an induction scope nor an `_if_` scope); a goal the equality-class drain produces in an induction scope or an `_if_` scope leaves too (`EqualityPropagation::drainStagedEquiProducts`).
 
 **Schematic row.** `G root_scope induction scope G leaf_scope` — one dependency, the identical expression at the induction scope it was derived in.
 
-**Never checked.** Induction scopes carry no assumption, and the processed graph deletes them from every validity name (`process_proof_graphs.py` / `strip_induction_scopes`). The row then cites itself and is replaced by the leaf's derivation, so neither the verifier, the Lean export nor the HTML sees the tag; processing asserts that none survives. A `zoom in` of a source into an induction scope becomes an identity the same way and is replaced by its source.
+**Never checked.** Induction scopes and `_if_` scopes carry no assumption, and the processed graph deletes them from every validity name (`process_proof_graphs.py` / `strip_induction_scopes`). The row then cites itself and is replaced by the leaf's derivation, so neither the verifier, the Lean export nor the HTML sees the tag; processing asserts that none survives. A `zoom in` of a source into an induction scope becomes an identity the same way and is replaced by its source.
 
 **Exporter.** `ProofReconstructor::buildStack` keeps the row's dependency at the leaf's exact scope, as for `zoom in`: lifting it to the shallowest origin-bearing ancestor would cite the row itself.
 
@@ -139,7 +142,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 **Never checked.** As for `induction scope`: the processed graph deletes the `int_scope_` segments from every validity name (`process_proof_graphs.py` / `strip_induction_scopes`), the row then cites itself and is replaced by the leaf's derivation, and processing asserts that none survives. A `zoom in` of a witness's source into an int scope becomes an identity and is replaced by its source.
 
-**Exporter.** `ProofReconstructor::buildStack` and `DerivationTree::chooseRow` keep the row's dependency at the leaf's exact scope, as for `zoom in` and `induction scope`.
+**Exporter.** `ProofReconstructor::buildStack` keeps the row's dependency at the leaf's exact scope, as for `zoom in` and `induction scope`.
 
 **Decision.** [D-578](../40_decisions.md#d-578). **Invariant.** [I-343](../30_invariants.md#i-343).
 
@@ -183,7 +186,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 <compact (implication<N>[args])>  main  compilation  <original expanded implication>  main
 ```
 
-`line.expression` is the compact form (LEFT); `rest[0]` is the original expanded implication (RIGHT); `rest[1]` its namespace. Both are always `"main"` (the mail implications channel is main-only by [I-26](../30_invariants.md#i-26)).
+`line.expression` is the compact form (LEFT); `rest[0]` is the original expanded implication (RIGHT); `rest[1]` its namespace. Both name the same scope: `"main"` for the mail compaction (the mail implications channel is main-only by [I-26](../30_invariants.md#i-26)), the publishing scope for the in-burst producers below.
 
 **What the checker validates:**
 
@@ -191,6 +194,8 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 - `line.expression`'s core has a GL-binary entry of `category == "implication"` whose `elements`/`signature`, instantiated with the compact's actual args, reconstruct (via `_try_expand` → `_build_implication_from_elements`, modulo normalize-with-unchangeables) the original implication in `rest[0]`. A miss is a real failure the verifier surfaces — failures are first-class.
 
 **Prover-side emission.** The eight `updateGlobalSingleChapter` / `updateGlobal` broadcast sites (plus the two formerly-backup-less producers — `broadcastTheorems` load-time and `addExprToMemoryBlock` recovered-implication re-broadcast — per [D-83](../40_decisions.md#d-83)) call `recordPendingCompaction`; the single-threaded post-`pool.join` drain compiles each via `StructuralCompiler::compileImplicationToCompact` and emits the `compilation` paired origin (gated on `parameters.trackHistory`; also discharges the receiver's [D-45](../40_decisions.md#d-45) paired-origin requirement). On the legacy `mailOut.implications.insert` sites are retired with the channel itself ([D-78](../40_decisions.md#d-78)); only the compact-form deposit on `mailOut.statements` remains. See [`03_mail_system.md`](03_mail_system.md#additive-compact-implication-deposit-asic-01-prep-d-76) and the [prover chapter](../10_pipeline/04_prover.md#compileimplicationtocompact).
+
+**In-burst producers.** Three producers publish a compact statement together with its `compilation` row at their own scope: `DisintegrationProcessor::collectContrapositionProducts` (supporting and contraposed compacts of an owner, `logical_block/disintegration_processor.cpp`), `DisintegrationProcessor::publishConjunctionRefutation` (the refutation compacts of an admitted OR's conjunction alternatives, same file), and `UnaryIntegrationProcessor::publishSubproofCompact` (`logical_block/unary_integration_processor.cpp`: the compact of an open implication subproof that a composed implication proves, citing the composed implication, [D-670](../40_decisions.md#d-670)).
 
 ---
 
@@ -202,7 +207,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 **Checker.** `check_contradiction` at [`verifier.py`](../../verifier.py). Accepts the row/seed relation in either polarity: the row's expression and the seed (`cleanOp`, rest[4]) must be exact negations of each other — `"!"+cleanOp` for a verbatim positive-seed LB, `cleanOp == "!"+expression` for a complement negated-seed LB ([D-214](../40_decisions.md#d-214)).
 
-**Scope-carrying reductio variant** (sequenced-ordis campaign; emitted by `dischargeContradictionScopes` and `ordisMerge`'s branch-contradiction refutation): exactly FOUR rest fields — `X` at the marked child scope (rest[0..1]) and `negate(X)` at the scope where it is known (rest[2..3]). The checker validates: the two are exact negations; rest[3] is rest[1] or one of its `_boundary_`-ancestors; `line.namespace` is rest[1] minus its last `_boundary_<payload>` segment; and `line.expression` negates the scope's assumption (the negated seed of a `contradiction_<!S>` payload verbatim, or the disjunct's negation for an `ordis_<sig>_(<disjunct>)` payload). The companion `task formulation` checker accepts the contradiction scope's own positive seed row at that scope; the `contradiction trace` meta-check traces the new shape to the child scope's own seed row.
+**Scope-carrying reductio variant** (sequenced-ordis campaign; emitted by `dischargeContradictionScopes` and `ordisMerge`'s branch-contradiction refutation): exactly FOUR rest fields — `X` at the marked child scope (rest[0..1]) and `negate(X)` at the scope where it is known (rest[2..3]). The checker validates: the two are exact negations; rest[3] is rest[1] or one of its `_boundary_`-ancestors; `line.namespace` is rest[1] minus its last `_boundary_<payload>` segment; and `line.expression` negates the scope's assumption (the negated seed of a `contradiction_<!S>` payload verbatim, or the disjunct's negation for an `ordis_<sig>_(<disjunct>)` payload). The companion `task formulation` checker accepts the contradiction scope's own positive seed row at that scope; the `contradiction trace` meta-check traces the new shape to the child scope's own seed row. The exporter keeps rest[1] at the refuted scope even when an ancestor derives `X` too (`ProofReconstructor::citesAtOwnScope`, [D-694](../40_decisions.md#d-694)).
 
 **Rest fields.** Origin chain — references the two contradicting expressions and the discharged assumption.
 
@@ -235,7 +240,7 @@ Rest fields **alternate** `(expression, namespace)` pairs — i.e. `rest[0]` is 
 
 **Validation.** The LHS must be a constituent of the RHS according to the GL binary's `elements` list for the RHS's named expression.
 
-**Or-cohort rule rows.** For an or-category compact, the row's expression is a flat hash rule over the disjuncts, accepted in either of two shapes (`_check_or_disintegration_implication`): the K mutual-exclusion form — k−1 premises equal to the negations of the other disjuncts, head one disjunct — or the SUBSET-EXCLUSION form ([D-269](../40_decisions.md#d-269), `_check_or_subset_exclusion`): j premises (1 ≤ j ≤ k−2) equal, as a MULTISET, to the negations of the excluded disjuncts, and a reduced (k−j)-ary or-compact head whose flattened disjunct list embeds in the parent's as an order-preserving subsequence (k ≥ 3 parents only; the reduced operator is pre-minted by the producer). Negations use double-negation cancellation throughout (I-175).
+**Or-cohort rule rows.** For an or-category compact, the row's expression is a flat hash rule over the disjuncts, accepted in either of two shapes (`_check_or_disintegration_implication`): the K mutual-exclusion form — k−1 premises equal to the negations of the other disjuncts, head one disjunct — or the SUBSET-EXCLUSION form ([D-269](../40_decisions.md#d-269), `_check_or_subset_exclusion`): j premises (1 ≤ j ≤ k−2) equal, as a MULTISET, to the negations of the excluded disjuncts, and a reduced (k−j)-ary or-compact head whose flattened disjuncts are the parent's minus the excluded ones as a multiset: a disjunction is order-free, and one or-compact serves every order of its disjuncts ([I-323](../30_invariants.md#i-323)), so the reduced operator may list the survivors in another order ([D-684](../40_decisions.md#d-684); k ≥ 3 parents only; the reduced operator is pre-minted by the producer). Negations use double-negation cancellation throughout (I-175).
 
 ---
 
@@ -299,6 +304,8 @@ A copy binds each name once along each scope chain: a merged class keeps its out
 
 **Rest fields.** The source (unmultiplied) theorem + the partition.
 
+**Processed spelling.** The copy is an instance of the cited theorem: processing spells its head in citation form (`w`/`W`, a tilde in the book), as the rows that cite it do, except when the row is the chapter's goal ([D-719](../40_decisions.md#d-719)).
+
 ---
 
 ## `expansion`
@@ -307,9 +314,23 @@ A copy binds each name once along each scope chain: a merged class keeps its out
 
 **Checker.** `check_expansion` at [`verifier.py`](../../verifier.py).
 
-**Conjunction-alternative introduction.** An implication compact with an OR premise also licenses introduction from one of that OR's alternatives. Positive conjunction alternatives unfold to their complete ordered premise chains; negative conjunctions remain signed leaves. `proof_export/or_introduction.py`, `match_or_introduction`, checks exact fixed parameters, signs, binder visibility and bijective local renaming. The certificate records the conjunction tree and OR position for explicit Lean construction, without redefining the cited compact. See [I-264](../30_invariants.md#i-264).
+**Conjunction-alternative introduction.** An implication compact with an OR premise also licenses introduction from one of that OR's alternatives. Positive conjunction alternatives unfold to their complete ordered premise chains; negative conjunctions remain signed leaves. `python/proof_export/or_introduction.py`, `match_or_introduction`, checks exact fixed parameters, signs, binder visibility and bijective local renaming. The certificate records the conjunction tree and OR position for explicit Lean construction, without redefining the cited compact. See [I-264](../30_invariants.md#i-264).
 
 **Validation.** Ordinary expansion substitutes the compact's actual arguments into its complete category-specific defining form, with the compact source present at the same scope. For a conjunction, the result is the whole defining conjunction; selecting one member is the separate `disintegration` operation. Negative compounds and the explicitly supported auxiliary implication forms have their own structural checks in `check_expansion` and `_try_expand`. The conjunction-refutation subcases above cite either a concrete OR or an expanded owning implication at comparable scopes; they do not redefine the cited expression.
+
+---
+
+## `helper formulation`
+
+**Purpose.** A guarded supporting helper of a negated conjunction premise ([D-402](../40_decisions.md#d-402)): an implication whose conclusion negates a conjunction compact and whose premises are that conjunction's immediate parts in definition order, exactly one of them complemented, for example ¬(a ≤ b) ∧ a ≠ b ⇒ ¬(a < b) for a < b:= a ≤ b ∧ a ≠ b. It holds by the conjunction's definition alone, so the row cites nothing. The implication whose negated premise occasioned the helper is not a logical source (D-648).
+
+**Producer.** `logical_block/disintegration_processor.cpp`, `DisintegrationProcessor::collectContrapositionProducts`, records every helper, plain or composed, with `OriginTag::helperFormulation` and no dependency. A unary owner's composed rule keeps its `implication composition` row citing the helper and the owner's expanded form.
+
+**Checker.** `check_helper_formulation` at [`verifier.py`](../../../python/verifier.py): the row has no dependency, and `python/proof_export/conjunction_refutation.py`, `build_helper_formulation_plan`, accepts it against the first chapter binary that defines the refuted head as a conjunction. Signed parts are compared literally, nested parts stay opaque, binders are introduced before use, never repeated and all covered by a premise.
+
+**Processed form.** The processor restates an applied helper with the chapter's anchor arguments (`process_proof_graphs.py`, `specialize_helper_formulations`): a binder that the applying `implication` row fills with an anchor argument such as `N` or `+` becomes that argument, so the row reads through the anchor's notations (¬(w₁ ≤ w₂) ∧ w₁ ≠ w₂ ⇒ ¬(w₁ < w₂)). See [the processor chapter](../10_pipeline/06_process_proof_graph.md).
+
+**Lean.** The certificate maps the tag to `conjunction_refute` with the same plan; `lean.py`, `_render_chapter_steps`, introduces binders and guards, unfolds the conjunction and contradicts the selected member The definitions are unfolded with `unfold`, outermost first, not with `simp only`: when two arguments of the definition are the same variable (`b < b`), `simp` rewrites the member `b = b` to `True` and the projection no longer has the member's type.
 
 ---
 
@@ -323,13 +344,13 @@ A copy binds each name once along each scope chain: a merged class keeps its out
 - `and` — LEFT must equal `_build_and_from_elements(elements)` (left-nested `(&E1E2)`, `(&(&E1E2)E3)`, …).
 - `implication` — LEFT must equal `_build_implication_from_elements(elements, unchangeables)` (binds first-appearance variables in `>[…]`).
 - `existence` — LEFT must equal `_build_existence_from_elements(elements)` (occupied-or-pi-bound) OR `_build_existence_empty_binding(elements)` (occupied bound vars stripped to `>[]`).
-- `or` — LEFT must equal **either** `_build_or_from_elements(elements)` (the De Morgan form `!(&!E1!E2…!Ek)`, primary acceptance) **or** any of the K per-branch sub-implication forms `(>[](AND-of-negated-others)(D_k))` produced by `_build_or_subimpls_from_elements(elements)` ([D-52](../40_decisions.md#d-52)). The sub-implication branch corresponds to the `_orint_` (OR-introduction) goal-flow rows the producer emits at the OR's parent scope when opening per-branch sub-proofs. See [`07_or_branching.md` §3a](07_or_branching.md#3a-orint-or-integration-single-branch-proves) for the full mental model.
+- `or` — LEFT must equal **either** `_build_or_from_elements(elements)` (the De Morgan form: the negated conjunction of the complemented elements, `!(&!E1!E2)` for two and nested to the left from the third on, `!(&(&!E1!E2)!E3)`, where a negative element's complement drops its `!` ([I-175](../30_invariants.md#i-175)); primary acceptance) **or** any of the K per-branch sub-implication forms `(>[](AND-of-negated-others)(D_k))` produced by `_build_or_subimpls_from_elements(elements)` ([D-52](../40_decisions.md#d-52)). The sub-implication branch corresponds to the `_orint_` (OR-introduction) goal-flow rows the producer emits at the OR's parent scope when opening per-branch sub-proofs. See [`07_or_branching.md` §3a](07_or_branching.md#3a-orint-or-integration-single-branch-proves) for the full mental model.
 
 ---
 
 ## `externally provided theorem`
 
-**Purpose.** A theorem injected via `files/theorems/externally_provided_theorems.txt` — an axiomatic boundary for the current batch.
+**Purpose.** A theorem injected via `files/runs/main/theorems/externally_provided_theorems.txt` — an axiomatic boundary for the current batch.
 
 **Checker.** `check_externally_provided_theorem` at [`verifier.py`](../../verifier.py).
 
@@ -345,6 +366,8 @@ A copy binds each name once along each scope chain: a merged class keeps its out
 **Purpose.** A compiled implication rule fired — its premise pattern was matched in hash memory at this scope and its conclusion was emitted.
 
 **Checker.** `check_implication` at [`verifier.py`](../../verifier.py) — the most frequently-fired checker.
+
+**Reflexive premises.** In a batch that runs the join engine a premise `(=[v,v])` cited at `main` may have no row in the chapter: it holds by reflexivity, the axiom of equality, where the join bound both sides of an equality premise to one name ([D-864](../40_decisions.md#d-864)). The chapter walk settles it without a row, the origin check accepts it, the reader shows it as reflexivity and the Lean export proves it by `rfl`.
 
 **Example (0_single_chapter_proof.txt, first row):**
 
@@ -368,7 +391,7 @@ Decoded:
 1. Every PAIR of constituent namespaces (impl + each premise) must be comparable (parent-child via [`comparable / deeperOf`](04_validity_stack.md#comparablea-b) in the validity-stack chapter — one is an ancestor of the other, or they are equal). Sibling scopes are rejected.
 2. The row's namespace (`line.namespace`) must EQUAL the deepest constituent namespace. Equivalently, `line.namespace ∈ {impl_ns} ∪ {premise_nss}`.
 
-The C++ prover's hash-kernel ([`generateEncodedRequestsStatic`](../../../GL_Quick_VS/GL_Quick/src/memory.cpp)) accumulates the joined-scope of combined facts via `nm.deeperOf(...)` — the result of an implication firing lives at the deepest scope of its inputs, never at a strictly deeper scope no constituent reaches. The verifier mirrors this. See [I-38](../30_invariants.md#i-38) and [D-58](../40_decisions.md#d-58) for the full rule + sound-under-validity-stack-semantics rationale.
+The C++ prover's firing gate ([`HashRuleEvaluator::prepareFiringPremises`](../../../GL_Quick_VS/GL_Quick/src/inference/hash_rule_evaluator.cpp)) accumulates the joined scope of combined facts (`ScopeSyntax::joinFactScopes`) — the result of an implication firing lives at the deepest scope of its inputs, never at a strictly deeper scope no constituent reaches. The verifier mirrors this. See [I-38](../30_invariants.md#i-38) and [D-58](../40_decisions.md#d-58) for the full rule + sound-under-validity-stack-semantics rationale.
 
 **Concrete failing example (pre-fix, rung-1 incubator branch).**
 
@@ -382,7 +405,7 @@ Every constituent (impl + 3 premises) at `main`; result at `main_boundary_(impli
 
 ## `incubator back reformulation`
 
-**Purpose.** Incubator-only. A proved existence-form theorem `(>[...](Anchor)(>[w](BODY)(=[w,c])))` — "∃w: BODY(w) ∧ w=c" — is back-reformulated into the direct operator form `(>[...](Anchor)(BODY[w:=c]))` by eliminating the existential witness through its equality. E.g. `(>[w1](in3[i1,i1,w1,+])(=[w1,i2]))` → `(in3[i1,i1,i2,+])`.
+**Purpose.** Incubator-only. A proved value implication `(>[...](Anchor)(>[w](BODY)(=[w,c])))` — "for every w, BODY(w) implies w = c" (`>[w]` is a universally quantified implication, [`03_mpl.md`](../03_mpl.md)) — is back-reformulated into the direct operator form `(>[...](Anchor)(BODY[w:=c]))` by substituting c for w. The step omits the proof that some w with BODY(w) exists, which is why it stays incubator-only. E.g. `(>[w1](in3[i1,i1,w1,+])(=[w1,i2]))` → `(in3[i1,i1,i2,+])`.
 
 **Checker.** `check_incubator_back_reformulation` at [`verifier.py`](../../verifier.py). Verifies the rewrite **structurally** via the shared helper `_check_back_reformulation`: the source head must be an equality `(=[w,c])`, the source's last premise is the witness `BODY`, the direct form's premises equal the source's premises minus `BODY`, and the direct head equals `BODY` with the witness token substituted by `c`. The same helper backs the `back_reformulated_statement` chapter-goal check. The tag stays in `_ORIGIN_EXEMPT_TAGS` — this checker certifies the reformulation *step*, not the cited source's own provenance (an incubator-side verification target).
 
@@ -403,7 +426,7 @@ Every constituent (impl + 3 premises) at `main`; result at `main_boundary_(impli
 **Validation (strict per Codex rounds 2 + 3, 2026-05-03):**
 
 1. `len(rest) == 2` exactly. The tag is in `_ORIGIN_EXEMPT_TAGS`, so any extra rest pairs would be silently accepted by the generic origin check; reject up front so the row's contract stays auditable.
-2. `rest[0]` ends with `_integration_goal`; stripping the suffix yields a compiled OR `(or<N>[…])` with a known GL-binary entry whose arity matches the OR's argument count.
+2. `rest[0]` ends with `_integration_goal`; stripping the suffix yields a compiled OR (an `or<N>` or a name the GL binary lists with category `or`, [D-825](../40_decisions.md#d-825)) with a known GL-binary entry whose arity matches the OR's argument count.
 3. `line.expression` is `!<disjunct>` where `<disjunct>` is one of the OR's disjuncts modulo equality symmetry.
 4. `line.namespace` is **EXACTLY** `parent + "_boundary_orint_" + or_expr + "_(" + <asserted> + ")"` for some disjunct `<asserted>` of the OR — no substring search, no trailing content allowed. The asserted disjunct is parsed by walking one balanced parens group inside the wrapper.
 5. The asserted disjunct (parsed in step 4) is DIFFERENT from the negated one (modulo equality symmetry). The row asserts a disjunct's negation only in branches where ANOTHER disjunct is asserted.
@@ -442,7 +465,7 @@ History: pre-D-35 the tag was claimed retired (replaced by `or theorem`). `or th
 
 ## `or convergence`
 
-**Equality-supported extension.** A row can cite different actual case facts plus positive equalities. `proof_export/or_convergence.py`, `match_equality_convergence`, checks one source and the necessary equality paths separately under each case scope, using that scope and ancestors only and accounting for every dependency. Retired cases retain explicit refutations. The verifier requires every cited pair to exist; the certificate records dependency indexes; Lean applies equalities inside each case before OR elimination. The exact-expression layout below remains the legacy contract. See [I-263](../30_invariants.md#i-263).
+**Equality-supported extension.** A row can cite different actual case facts plus positive equalities. `python/proof_export/or_convergence.py`, `match_equality_convergence`, checks one source and the necessary equality paths separately under each case scope, using that scope and ancestors only and accounting for every dependency. Retired cases retain explicit refutations. The verifier requires every cited pair to exist; the certificate records dependency indexes; Lean applies equalities inside each case before OR elimination. The exact-expression layout below remains the legacy contract. See [I-263](../30_invariants.md#i-263).
 
 **Purpose (mathematical contract).** An `or convergence` row certifies that the conclusion `line.expression` holds under EVERY branch of the case split on the OR cited in `rest[0]` — derived in each surviving branch, and discharged by reductio in each retired branch (dead-branch retirement: the branch's asserted disjunct is refuted) — and is therefore promoted to the OR's parent scope cited in `rest[1]`.
 
@@ -459,7 +482,7 @@ History: pre-D-35 the tag was claimed retired (replaced by `or theorem`). `or th
 ```
 
 For an OR with `K` disintegration leaves, the rest field has `2 + 2*K` slots. `K` is the recursively flattened, ordered non-OR leaf count for a contiguous nested OR; `rest[0]` remains the original outer compact signature:
-- `rest[0]` = OR (compiled `(or<N>[…])`)
+- `rest[0]` = OR (a compiled OR (an `or<N>` or a name the GL binary lists with category `or`, [D-825](../40_decisions.md#d-825)))
 - `rest[1]` = parent (the OR's parent scope; must equal `line.namespace`)
 - one two-field entry per flattened disjunct: `rest[2*i + 2]` (an expression) and `rest[2*i + 3]` (a namespace)
 
@@ -471,7 +494,7 @@ For the row to PASS, all of:
 
 1. **Layout.** `len(rest) == 2 + 2*K`; `len(rest)` is even; `len(rest) >= 6` (so `K >= 2`).
 2. **Parent-scope match.** `line.namespace == rest[1]`.
-3. **OR is real.** `rest[0]` is a compiled `(or<N>[…])` with a known GL-binary entry of `category == "or"`; recursively flattening every substituted OR child yields at least two ordered non-OR leaves, and that leaf count `K` matches the entry count. A negated-conjunction integration premise `!(name[…])` of category `and` is also a source: its `K` leaves are its complemented conjuncts ([D-460](../40_decisions.md#d-460)).
+3. **OR is real.** `rest[0]` is a compiled OR (an `or<N>` or a name the GL binary lists with category `or`, [D-825](../40_decisions.md#d-825)) with a known GL-binary entry of `category == "or"`; recursively flattening every substituted OR child yields at least two ordered non-OR leaves, and that leaf count `K` matches the entry count. A negated-conjunction integration premise `!(name[…])` of category `and` is also a source: its `K` leaves are its complemented conjuncts ([D-460](../40_decisions.md#d-460)).
 4. **Entry classification + coverage.** Every entry matches one uncovered disjunct — a survivor entry by the disjunct payload embedded in its `_ordis_` branch scope (`parent + "_boundary_ordis_" + OR + "_(" + D_i + ")"`), a retired entry by `negate(D_i)` plus a parent-visible scope — and the K entries cover all K disjuncts exactly once.
 5. **Per-entry derivation evidence ("each ingredient has its own line").** For every entry `(expr, ns)`, a chapter row exists with `expression == expr` and `namespace == ns` under any tag — a survivor's branch derivation of `C`, or a retired branch's refutation.
 
@@ -500,7 +523,7 @@ A side-effect of the producer fix: 4 previously-hidden `or disintegration` rows 
 **Validation (D-36):**
 
 1. `len(rest) == 2` exactly. Same `_ORIGIN_EXEMPT_TAGS` rationale as the other OR-tag checkers.
-2. `rest[0]` is a known compiled OR `(or<N>[…])` whose recursively substituted contiguous OR tree yields at least two ordered non-OR leaves (matching arity at every node), or a negated conjunction `!(name[…])` of category `and` — split only as the premise of an implication being integrated — whose leaves are its complemented conjuncts in definition order ([D-460](../40_decisions.md#d-460); `_case_split_disjuncts`).
+2. `rest[0]` is a known compiled OR (an `or<N>` or a name the GL binary lists with category `or`, [D-825](../40_decisions.md#d-825)) whose recursively substituted contiguous OR tree yields at least two ordered non-OR leaves (matching arity at every node), or a negated conjunction `!(name[…])` of category `and` — split only as the premise of an implication being integrated — whose leaves are its complemented conjuncts in definition order ([D-460](../40_decisions.md#d-460); `_case_split_disjuncts`).
 3. `line.expression` is one of those flattened leaves (modulo equality symmetry); an intermediate compiled OR is not a leaf.
 4. `line.namespace` is **EXACTLY** `rest[1] + "_boundary_ordis_" + rest[0] + "_(" + <leaf> + ")"` for `<leaf>` matching `line.expression` (modulo equality symmetry). The outer OR stays in the namespace even when the leaf came from an inner OR. No substring search.
 5. **The OR has an independent derivation row at parent scope.** A chapter row exists with `expression == rest[0]`, `namespace == rest[1]`, and `tag!= "or disintegration"` — i.e. the OR was actually derived (via `implication`, `expansion`, `theorem`, …) before being case-split. This check IS well-founded for `_ordis_`: case-split CONSUMES an existing OR. The analogous check on `check_or_branch_proven` was dropped per [D-36](../40_decisions.md#d-36) because `_orint_` PRODUCES an OR — no separate derivation exists by design. This is the exact semantic asymmetry that motivated the round-3 correction.
@@ -513,7 +536,7 @@ Pre-D-36 the checker accepted only the expanded `!(&!(…))` form in `rest[0]` a
 
 **Purpose.** An OR-shaped theorem was reached as a goal — `line.expression` is the proven theorem and its head is an `or<N>[…]` node. Distinct from [`or branch proven`](#or-branch-proven), which records an `_orint_` subproof discharging its parent OR goal; `or theorem` is the chapter-conclusion record for theorems whose statement IS an OR.
 
-**Checker.** `check_or_theorem` at [`verifier.py`](../../verifier.py).
+**Checker.** `check_or_theorem` at [`verifier.py`](../../verifier.py) — a full structural check since [D-690](../40_decisions.md#d-690) (before, a stub that accepted any row at `main` with two cells): the source theorem `rest[0]` resolves against the global theorem registry (`_or_elim_citation_resolves`; the companion `rest[2]` needs no proof of its own); each parent, its negated premises moved behind its other premises as the prover moves them (`_move_negated_premises_last`), states the or theorem's premises layer by layer under one binder renaming plus premises that bind nothing (`_or_parent_disjuncts`); and the or head's elements, decoded one level through the GL binaries (`_or_disjuncts_from_compiled`), are exactly the negations of those folded premises plus the parent's head, as a set, with literal polarity ([I-175](../30_invariants.md#i-175)), every element distinct.
 
 ---
 
@@ -521,13 +544,27 @@ Pre-D-36 the checker accepted only the expanded `!(&!(…))` form in `rest[0]` a
 
 **Purpose.** The pre-split merge ([D-289](../40_decisions.md#d-289)): `line.expression` is a DERIVED theorem obtained by classical or-elimination from two previously proved guard variants — rows identical except one binder-free innermost guard premise — under a previously proved or theorem whose two disjuncts are exactly those guards. The row is the whole chapter (`<N>_or_elimination.txt`, fabricated by `generateRawProofGraph` like or-theorem chapters), with three citations: `rest[0]` variant A, `rest[2]` variant B, `rest[4]` the licensing or theorem.
 
-**Checker.** `check_or_elimination` at [`verifier.py`](../../verifier.py) — a full structural check, not a stub: all three citations resolve against the global theorem registry (exact / w-to-v revert / normalized); the variants disintegrate to equal heads and equal chains except the innermost premise (shared-map `_normalize_expr_list` comparison; the guards must differ); the merged claim equals the common chain plus head (normalized); the or theorem's head decodes through the GL binaries (`_or_disjuncts_from_compiled`, flattened) to exactly two leaves aligning with the two guards under ONE variable bijection with literal polarity (`_or_elim_align`, [I-175](../30_invariants.md#i-175)); and every or-theorem side premise is covered by the common premises (byte-present under the bijection, or a typing atom whose mapped variable occurs in a common premise). Origin-exempt (citations are proved theorems, not local rows); the exemption also enrolls all three citation cells in the theorem-usage acyclicity graph.
+**Checker.** `check_or_elimination` at [`verifier.py`](../../verifier.py) — a full structural check, not a stub: all three citations resolve against the global theorem registry (exact / w-to-v revert / normalized); the variants disintegrate to equal heads and equal chains except the innermost premise, each renamed into canonical names (`_or_elim_frame`: shared premises and head first, then the guard), so variants the graph names apart compare in one naming; the guards must differ; the merged claim equals the common chain, then zero or more typings `(in[x,X])` in the guard's place, then the head; the or theorem's head decodes through the GL binaries (`_or_disjuncts_from_compiled`, flattened) to exactly two leaves aligning with the two canonical guards under ONE variable bijection with literal polarity (`_or_elim_align`, [I-175](../30_invariants.md#i-175)); and every or-theorem side premise is covered: a common premise, a typing the merged theorem states, or a typing the common premises imply through the compiled definitions (`_premises_type_variable`); every stated typing is needed. A variable's occurrence in a common premise types nothing (`(1)` is the universe, `N` a subset): `x ≠ y` puts neither in `N` ([D-684](../40_decisions.md#d-684)). Origin-exempt (citations are proved theorems, not local rows); the exemption also enrolls all three citation cells in the theorem-usage acyclicity graph.
+
+---
+
+## `table join`
+
+**Purpose.** `line.expression` is a finite table that follows from two or more finite tables which share arguments ([D-807](../40_decisions.md#d-807)): its rows are the row combinations of the cited tables that do not put two anchor arguments into one class. The row cites the tables and, where a dropped combination proves no row of the joined table, the inequality of the two anchor arguments that combination joins, each with its namespace.
+
+**Producer.** `logical_block/case_processor.cpp`, `CaseProcessor::joinTableCohorts`, records the row with `OriginTag::tableJoin` when it mails the joined table to its own block.
+
+**Checker.** `check_table_join` at [`verifier.py`](../../verifier.py). At least two cited tables; every cited statement is another row of the same chapter in the cited namespace, which is the row's namespace or a strict ancestor; every citation that is no table is an inequality `!(=[a,b])`. The compiled registry of the chapter must define the claimed table and every cited table as finite tables. `proof_export.definition_projection.build_table_join_plan` then walks every combination of one row per cited table: it must connect the two sides of a cited inequality through its equalities, or prove every equality of one row of the claimed table. Not origin-exempt.
+
+**Lean.** `python/proof_export/lean.py`, action `table_join`: nested case analysis over the cited tables; a leaf either refutes its combination with the cited inequality or proves one row of the joined table.
 
 ---
 
 ## `premise element`
 
 **Purpose.** During integration, one specific premise of the source implication is called out as a dependency of the integrated step.
+
+**Opening of a closed subproof.** A chapter that closes a subproof (`validity name`) writes every premise element of that subproof at the subproof's scope, also one that no row cites: the subproof's goal may follow without it, and the element still states the scope's context ([D-683](../40_decisions.md#d-683)).
 
 **Checker.** `check_premise_element` at [`verifier.py`](../../verifier.py).
 
@@ -538,9 +575,9 @@ Pre-D-36 the checker accepted only the expanded `!(&!(…))` form in `rest[0]` a
 **Purpose.** Induction-hypothesis step.
 
 - In a `check_zero` chapter: the induction variable is identified with `i0`.
-- In a `check_induction_condition` chapter: the successor form is asserted as the inductive step's premise, and the hypothesis implication is asserted. Under method `induction` the hypothesis is the theorem at the predecessor (other digit arguments fixed); under method `strong induction` it is the theorem at every `m` below the induction variable `n`, bounded by `(in3[m,y,n,+])` and `!(=[m,n])`, every non-anchor variable except `n` universal ([D-500](../40_decisions.md#d-500)).
+- In a `check_induction_condition` chapter: the successor form is asserted as the inductive step's premise, and the hypothesis implication is asserted. Under method `induction` the hypothesis is the theorem at the predecessor (other digit arguments fixed); under method `strong induction` it is the theorem at every `m` below the induction variable `n`, bounded by `(in3[m,y,n,+])` and `!(=[m,n])`, every non-anchor variable except `n` universal ([D-500](../40_decisions.md#d-500)), or the step's multiplication catcher, bounded by `(in3[y,m,n,*])` and `!(=[m,n])` ([D-566](../40_decisions.md#d-566)).
 
-**Checker.** `check_recursion` at [`verifier.py`](../../verifier.py); the strong hypothesis is rebuilt by `_strong_induction_hypothesis` and compared up to renaming of bound names.
+**Checker.** `check_recursion` at [`verifier.py`](../../verifier.py); the strong hypothesis and the catcher are rebuilt by `_strong_induction_hypothesis` and compared up to renaming of bound names.
 
 **Example (13_check_induction_condition.txt):**
 
@@ -692,6 +729,8 @@ Read: the head `(in3[i1,v1,i0,*])` is vacuously true because the premise `(in2[v
 
 **Scope.** The row lands at the subproof scope's parent, the scope that opened the subproof: `main` for every goal-carrying subproof, the opening scope for a bare subproof opened below `main` (the contradiction-scope demand opens them inside `contradiction_` scopes). The subproof's proof may use every fact of its opening scope, so its compact holds there and below, never above ([D-562](../40_decisions.md#d-562), [I-332](../30_invariants.md#i-332)).
 
+**Opening.** The chapter also holds the closed subproof's premise elements, cited or not, which lead to the integration's `expansion for integration` row this check reads ([D-683](../40_decisions.md#d-683)).
+
 **Checker.** `check_validity_name` at [`verifier.py`](../../verifier.py).
 
 ---
@@ -738,7 +777,7 @@ C++ cleanup of the genuinely retired (`reaction to hypo`, `necessity for equalit
 
 ## `reformulation for integration flattened`
 
-An additional root integration rule whose definition tree is unfolded through multiple levels. The one dependency is the same-scope compact with its `_integration_goal` suffix. Generated conjunction/existence wrappers dissolve; configured containers may remain intact or expand; all other leaves keep their polarity. `verifier.py` and `check_reformulation_for_integration_flattened` require the exact resulting premise multiset and injective witness renaming; a premise the definition tree reaches twice (an existence's binder premise that is also the first conjunct of the bundle it binds) counts once, as the prover names it once. `proof_export/flat_integration.py` constructs a certificate of premise positions and witnesses for explicit Lean replay. See [D-352](../40_decisions.md#d-352). A disjunct's flat rule ([D-508](../40_decisions.md#d-508)) cites `<disjunct>_integration_goal` and binds the disjunct's open arguments, which stand at argument positions of its head: both checkers accept the head equal to the template up to an injective renaming of those binders onto template arguments the rule does not otherwise use, and the construction builds the head itself.
+An additional root integration rule whose definition tree is unfolded through multiple levels. The one dependency is the same-scope compact with its `_integration_goal` suffix. Generated conjunction/existence wrappers dissolve; configured containers may remain intact or expand; all other leaves keep their polarity. `verifier.py` and `check_reformulation_for_integration_flattened` require the exact resulting premise multiset and injective witness renaming; a premise the definition tree reaches twice (an existence's binder premise that is also the first conjunct of the bundle it binds) counts once, as the prover names it once. `python/proof_export/flat_integration.py` constructs a certificate of premise positions and witnesses for explicit Lean replay. See [D-352](../40_decisions.md#d-352). A disjunct's flat rule ([D-508](../40_decisions.md#d-508)) cites `<disjunct>_integration_goal` and binds the disjunct's open arguments, which stand at argument positions of its head: both checkers accept the head equal to the template up to an injective renaming of those binders onto template arguments the rule does not otherwise use, and the construction builds the head itself.
 
 ### Compact-first integration rows
 
@@ -749,7 +788,7 @@ Since [D-503](../40_decisions.md#d-503) every integration rule is installed from
 (>[](p[a,b])(>[](q[b,a])(and<M>[a,b])))	main	expansion	(implication<N>[a,b])	main
 ```
 
-The verifier checks a compact row on its expansion through the binary entry (`verifier.py::_integration_rule_line`); the certificate proves the expansion in a derived step and folds it into the compact (`proof_export/integration_compact.py`, action `integration_compact`).
+The verifier checks a compact row on its expansion through the binary entry (`verifier.py::_integration_rule_line`); the certificate proves the expansion in a derived step and folds it into the compact (`python/proof_export/integration_compact.py`, action `integration_compact`).
 
 
 ## Weaknesses
@@ -781,26 +820,26 @@ The verifier checks a compact row on its expansion through the binary entry (`ve
 
 Records an additional implication obtained from a complete producer premise chain and one unary consumer. The result retains all producer premises, in the producer's order or in a permutation of it: the compiler identifies rules up to the order of their premises, so a composed rule can be stored with the chain permuted ([D-509](../40_decisions.md#d-509)). Each producer premise is paired with one result premise of the same sign, operator and arity; the pairings are tried in lexicographic order, the identity first, and the first under which all ports unify is recorded as `premise_order`. The four dependency cells are the producer expression and its validity, followed by the consumer expression and its validity. The intermediate atoms match with a bijection of both complete binder sets; both source binders map onto the complete result binder. Bound-to-fixed specialization and binder collapse are rejected. Repeated arguments, polarity and fixed parameters remain unchanged. The result uses the deeper of the comparable source scopes. Normal origin checking requires both source derivations, either local rows or main-scope citations resolved against the theorem registries. Both registered source citations contribute theorem-usage edges; an unresolved source is an origin failure.
 
-Producers: `logical_block/unary_integration_processor.cpp`, `drainUnaryComposition` (premises always in order), and `logical_block/disintegration_processor.cpp`, `collectContrapositionProducts` (the composed supporting rule of a negated-conjunction premise, expanded from its compiled entity, possibly permuted). Checker: `verifier.py`, `check_implication_composition`. `proof_export/implication_composition.py`, `build_implication_composition_plan`, records explicit source instantiations and `premise_order`; the `implication_compose` action in `proof_export/lean.py`, `_render_chapter_steps`, introduces every result binder group and premise in the result's order, applies each producer premise to the result premise `premise_order` pairs it with, then applies the unary consumer. The composition row is also written to outgoing history through `Memory::addMailOutOrigin`, because the installed rule has no statement delta. Firing the installed result remains an ordinary `implication` row.
+Producers: `logical_block/unary_integration_processor.cpp`, `drainUnaryComposition` (premises always in order), and `logical_block/disintegration_processor.cpp`, `collectContrapositionProducts` (the composed supporting rule of a negated-conjunction premise, expanded from its compiled entity, possibly permuted). Checker: `verifier.py`, `check_implication_composition`. `python/proof_export/implication_composition.py`, `build_implication_composition_plan`, records explicit source instantiations and `premise_order`; the `implication_compose` action in `python/proof_export/lean.py`, `_render_chapter_steps`, introduces every result binder group and premise in the result's order, applies each producer premise to the result premise `premise_order` pairs it with, then applies the unary consumer. The composition row is also written to outgoing history through `Memory::addMailOutOrigin`, because the installed rule has no statement delta. Firing the installed result remains an ordinary `implication` row.
 
 ## `implication grouping`
 
 The result is a single-premise implication with a conjunction head. Every dependency pair names a contributing unary rule and its scope. All complete binder sets align bijectively through the common signed premise; fixed parameters and repeated ports remain rigid. The head uses each cited conclusion exactly once, following its actual compiled conjunction structure. The result scope is the deepest comparable source scope. This is an auxiliary derived rule, not a supplied conjecture or additional defining element.
 
-Producer: `compiler/supporting_rule_compiler.cpp`, `collectContrapositionProducts`. Checker: `verifier.py`, `check_contraposition_auxiliary`. The certificate records explicit substitutions and a conjunction-construction tree through `proof_export/contraposition.py`, `build_grouping_plan`; Lean applies every cited rule to the same premise and constructs that tree. Ordinary origin checks remain mandatory.
+Producer: `compiler/supporting_rule_compiler.cpp`, `collectContrapositionProducts`. Checker: `verifier.py`, `check_contraposition_auxiliary`. The certificate records explicit substitutions and a conjunction-construction tree through `python/proof_export/contraposition.py`, `build_grouping_plan`; Lean applies every cited rule to the same premise and constructs that tree. Ordinary origin checks remain mandatory.
 
 ## `contraposition`
 
 The result reverses one cited unary implication and complements both ends, cancelling double negation. Its sole dependency pair names the exact original or grouped source and its scope. The complete binder set must occur at both source ends and map bijectively to the result. Signs, repetitions and fixed parameters are checked. The result retains the source scope.
 
-Producer and checker are the same auxiliary doors as grouping. `proof_export/contraposition.py`, `build_contraposition_plan`, supplies the explicit source arguments; Lean applies that source under the opposite assumption and derives a contradiction. No new provenance exemption, theorem axiom or proof-admission shortcut is introduced.
+Producer and checker are the same auxiliary doors as grouping. `python/proof_export/contraposition.py`, `build_contraposition_plan`, supplies the explicit source arguments; Lean applies that source under the opposite assumption and derives a contradiction. No new provenance exemption, theorem axiom or proof-admission shortcut is introduced.
 
 ## `definition projection`
-Processed-only row: `target`, namespace, `definition projection`, source, the same namespace. The source must be an actual row of the chapter. `proof_export/definition_projection.py`, `build_definition_projection_plan`, admits only positive named conjunction unfolding and binary conjunction projection. Parameter instantiation is capture-free; lexical bound-name comparison preserves every free argument. Implications, negations, disjunctions and existence definitions are opaque: a whole such proposition can be a conjunct, but this rule never enters it or introduces a witness.
+Processed-only row: `target`, namespace, `definition projection`, source, the same namespace. The source must be an actual row of the chapter. `python/proof_export/definition_projection.py`, `build_definition_projection_plan`, admits only positive named conjunction unfolding and binary conjunction projection. Parameter instantiation is capture-free; lexical bound-name comparison preserves every free argument. Implications, negations, disjunctions and existence definitions are opaque: a whole such proposition can be a conjunct, but this rule never enters it or introduces a witness.
 
 The GL verifier's `check_definition_projection` checks the emitted row against its own chapter registry, preserving all normal origin, cycle and goal checks. The neutral certificate records each definition head, constituent index and primitive projection path. The Lean writer rechecks that plan and emits a direct product-projection term through transparent definitions. The planner is shared structural code; the Lean kernel independently checks the resulting proof term. No discarded original derivation is a proof input. Expanded definition/projection operations are reported alongside physical rows.
 
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

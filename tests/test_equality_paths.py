@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Earlier equality support and irrelevant-argument projection shortcuts."""
@@ -70,5 +70,19 @@ class EqualityPathTests(unittest.TestCase):
             (root/'GL_binary_Peano.json').write_text(json.dumps(REGISTRY),encoding='utf-8')
             result=shortcut_main_equalities([[theorem],[other]],stacks,[['a'],['b']],root)
             self.assertEqual(len(result['a']),3);self.assertEqual(result['b'],stacks['b'])
+
+
+    def test_numbered_batch_uses_only_the_selected_registry(self):
+        theorem='(>[N](AnchorPeano[N])(in[x,N]))'
+        stacks={'a':projection_rows()}
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            (root/'GL_binary_Peano.json').write_text(json.dumps(REGISTRY),encoding='utf-8')
+            selected={'AnchorPeano':'Peano2'}
+            with self.assertRaisesRegex(AssertionError,'missing exact'):
+                shortcut_main_equalities([[theorem]],stacks,[['a']],root,anchor_batches=selected)
+            (root/'GL_binary_Peano2.json').write_text(json.dumps(REGISTRY),encoding='utf-8')
+            result=shortcut_main_equalities([[theorem]],stacks,[['a']],root,anchor_batches=selected)
+            self.assertEqual(len(result['a']),3)
 
 if __name__=='__main__':unittest.main()

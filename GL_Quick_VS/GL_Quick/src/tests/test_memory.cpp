@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Phase-1 smoke tests for the memory module.
@@ -50,13 +33,14 @@
 /// More tests for `NameMap::encodePush`, `NameMap::idToSub` reference
 /// stability (I-3), `pairMap` / `comparable`, `ChunkPool` static
 /// storage (I-13), `HashMemory` round-trip, `Memory` parent chain,
-/// `EquivalenceClass` merge, gen-arena key store, and
-/// `IntNormalizedKey` hash determinism land in Phase 2 alongside the
-/// `memory.hpp` doxygen pass.
+/// `EquivalenceClass` merge and gen-arena key store land in Phase 2
+/// alongside the `memory.hpp` doxygen pass.
 
 #include <cstddef>
 #include <utility>
 #include "test_harness.hpp"
+#include "join_mode_guard.hpp"
+#include "../logical_block/statement_knowledge.hpp"
 #include "prover_fixture.hpp"
 #include "proof_grid_builder_fixture.hpp"
 #include "proof_reconstructor_fixture.hpp"
@@ -87,6 +71,7 @@
 #include "scope_lifecycle_fixture.hpp"
 
 #include "../memory.hpp"
+#include "../inference/join_rules.hpp"
 #include "../memory_infra/temporary_witness_store.hpp"
 #include "../compiler.hpp"
 #include "../logical_block/or_introduction_rules.hpp"
@@ -105,6 +90,7 @@
 #include <regex>
 #include <set>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
@@ -535,51 +521,23 @@ TEST(memory, namemap_lazy_seed_on_first_encode) {
     ASSERT_EQ(nm.ancAt(a, 1), a);          // self at back
 }
 
-// OwnerSetBlob reads hasLooseOwner / uSigOffset straight off the
-// Codec<OwnerSet> bytes -- the no-decode peek the subkey probe uses instead of
-// materializing the OwnerSet. The view's offsets must match the codec's layout.
-TEST(memory, ownerset_blob_view_field_readers) {
-    gl::OwnerSet os;
-    os.hasLooseOwner = false;
-    os.uSignatures.insert(
-        std::vector<std::pair<gl::NameId, gl::NameId>>{ { 2, 5 }, { 0, 9 } });
-    os.uSignatures.insert(std::vector<std::pair<gl::NameId, gl::NameId>>{ { 1, 4 } });
-
-    std::vector<char> buf = gl::Codec<gl::OwnerSet>::serialize(os);
-    const gl::OwnerSetBlob v{ buf.data(), static_cast<int32_t>(buf.size()) };
-
-    ASSERT_TRUE(v.hasLooseOwner() == os.hasLooseOwner);
-    // uSigOffset points at the uSignatures count int32, right after byte 0.
-    ASSERT_EQ(v.uSigOffset(), 1);
-    ASSERT_EQ(gl::OwnerSetBlob::rdI32(v.p + v.uSigOffset()),
-              static_cast<int32_t>(os.uSignatures.size()));
-
-    // The loose flag round-trips as true too.
-    gl::OwnerSet loose;
-    loose.hasLooseOwner = true;
-    std::vector<char> lbuf = gl::Codec<gl::OwnerSet>::serialize(loose);
-    const gl::OwnerSetBlob lv{ lbuf.data(), static_cast<int32_t>(lbuf.size()) };
-    ASSERT_TRUE(lv.hasLooseOwner());
-    // loose byte + zero signature count + zero owner count.
-    ASSERT_EQ(static_cast<int>(lbuf.size()), 9);
-    ASSERT_EQ(lv.ownersOffset(), 5);
-    ASSERT_EQ(lv.ownerCount(lv.ownersOffset()), 0);
-}
-
 // ---- NameId 32-bit-widening battery (int16 -> int32 migration) --------------
 
 // The IntEncodedExpr POD is byte-hashed and pointer-keyed, so it must stay a
-// flat record with zero padding: 8 scalar 32-bit fields, two NameId arrays,
-// two int16_t arrays and one int8_t array (240 bytes), so that a 2 KiB page of
-// a paged statement column holds 8 rows. Guards against a future field-type
-// edit reintroducing interior padding or widening a row past 256 bytes.
-TEST(memory, int_encoded_expr_layout_is_240_bytes) {
+// flat record without implicit padding: 8 scalar 32-bit fields, two NameId
+// arrays, two int16_t arrays and one int8_t array of 21 arguments, and the two
+// explicit pad members (308 bytes). A paged statement column holds the largest
+// power of two of rows that fits a page, so a 2 KiB page holds 4 rows. Guards
+// against a future field-type edit reintroducing implicit padding.
+TEST(memory, int_encoded_expr_layout_is_308_bytes) {
     static_assert(std::has_unique_object_representations_v<gl::IntEncodedExpr>,
                   "IntEncodedExpr must have no padding bits");
     static_assert(std::is_trivially_copyable_v<gl::IntEncodedExpr>,
                   "IntEncodedExpr must be trivially copyable");
-    ASSERT_EQ(static_cast<int>(sizeof(gl::IntEncodedExpr)), 240);
-    ASSERT_EQ(static_cast<int>(2048 / sizeof(gl::IntEncodedExpr)), 8);
+    ASSERT_EQ(static_cast<int>(sizeof(gl::IntEncodedExpr)), 308);
+    int32_t rowsPerPage = 1;
+    while (rowsPerPage * 2 <= static_cast<int32_t>(2048 / sizeof(gl::IntEncodedExpr))) rowsPerPage *= 2;
+    ASSERT_EQ(rowsPerPage, 4);
     // The id fields are NameId (32-bit); the per-arg number arrays are narrow.
     ASSERT_EQ(static_cast<int>(sizeof(gl::NameId)), 4);
     ASSERT_EQ(static_cast<int>(sizeof(gl::IntEncodedExpr{}.argIteration[0])), 2);
@@ -610,38 +568,6 @@ TEST(memory, validity_node_is_8_bytes) {
     gl::ValidityNode n{ 200000, 1000000 };   // both past the old ceiling
     ASSERT_EQ(n.parentId, 200000);
     ASSERT_EQ(n.ownSubId, 1000000);
-}
-
-// Codec<OwnerSet> + OwnerSetBlob round-trip with u_-signature ids past the old
-// 16-bit ceiling — the subkey blob must carry full 32-bit ids (uSig pairs
-// (int32, NameId)).
-TEST(memory, owner_set_blob_roundtrip_wide_id) {
-    gl::OwnerSet os;
-    os.hasLooseOwner = false;
-    os.uSignatures.insert(
-        std::vector<std::pair<int32_t, gl::NameId>>{ { 2, 70000 }, { 0, 1000000 } });
-    os.uSignatures.insert(
-        std::vector<std::pair<int32_t, gl::NameId>>{ { 1, 200000 } });
-
-    const std::vector<char> buf = gl::Codec<gl::OwnerSet>::serialize(os);
-    const gl::OwnerSetBlob v{ buf.data(), static_cast<int32_t>(buf.size()) };
-
-    // uSignatures — walk the blob and compare each wide (slot, id) pair.
-    ASSERT_EQ(v.uSigCount(), static_cast<int32_t>(os.uSignatures.size()));
-    int32_t off = v.firstSigOffset();
-    for (const auto& sig : os.uSignatures) {
-        ASSERT_EQ(v.sigPairCount(off), static_cast<int32_t>(sig.size()));
-        for (int32_t j = 0; j < static_cast<int32_t>(sig.size()); ++j) {
-            ASSERT_EQ(v.sigPairFirstAt(off, j), sig[static_cast<std::size_t>(j)].first);
-            ASSERT_EQ(v.sigPairSecondAt(off, j), sig[static_cast<std::size_t>(j)].second);
-        }
-        off += v.sigBytes(off);
-    }
-
-    // Full decode round-trips.
-    const gl::OwnerSet back =
-        gl::Codec<gl::OwnerSet>::deserialize(buf.data(), static_cast<int32_t>(buf.size()));
-    ASSERT_TRUE(back.uSignatures == os.uSignatures);
 }
 
 // Honest proof that the id STORAGE layer supports ids past the old 16-bit
@@ -912,16 +838,14 @@ TEST(memory, hashmemory_empty_and_clear) {
     gl::LbArena lb(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::HashMemory hm(&lb, &d);
-    ASSERT_EQ(((hm).encodedMap).count(), 0);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), 0);
-    ASSERT_EQ(((hm).maxKeyLength), static_cast<gl::NameId>(0));
+    ASSERT_EQ(((hm).premisePatterns).count(), 0);
     ASSERT_EQ(((hm).originals).count(), 0);
     ASSERT_EQ(((hm).admissionMap).count(), 0);
     ASSERT_EQ(((hm).rejectedMap).count(), 0);
-    ASSERT_EQ(((hm).varsInRejectedMapIntegrationKeys).count(), 0);
 
     hm.clear();   // idempotent on empty
-    ASSERT_EQ(((hm).encodedMap).count(), 0);
+    ASSERT_EQ(((hm).premisePatterns).count(), 0);
+    ASSERT_EQ(((hm).originals).count(), 0);
 }
 
 // WorkInstruction — the arena-backed working twin of Instruction. Build via the
@@ -949,6 +873,7 @@ TEST(memory, work_instruction_build_and_read) {
 
     const std::string goal = "(goal[x])";
     wi.setMarkedGoal(gl::StrSpan(goal));
+    wi.setGoal(gl::StrSpan(goal));
 
     ASSERT_EQ(wi.entityCount(), 2);
     ASSERT_TRUE(gl::equalSpans(wi.category(0), gl::StrSpan(cat0)));
@@ -3213,9 +3138,11 @@ TEST(prover, mirror_alpha_variant_recognition) {
 
 // A scoped goal can close from a fact that was already known at an ancestor
 // before the goal was prepared. Root-to-goal visibility selects main over a
-// nearer ancestor, and the emitted origin/levels identify that strongest
-// source without inserting the fact at the child. A second provable sibling
-// sorts later by expression; cleanup from the first goal suppresses it.
+// nearer ancestor; the or-branch-proven row cites the leaf at the branch
+// scope, a zoom-in row restates it there from that strongest source
+// (D-791), and the fact is not inserted at the child.
+// A second provable sibling sorts later by expression; cleanup from the
+// first goal suppresses it.
 TEST(prover, ancestor_visible_goal_uses_shallowest_source) {
     gl::tests::ProverFixture analyzer("Peano");
     analyzer.parameters.trackHistory = true;
@@ -3268,8 +3195,17 @@ TEST(prover, ancestor_visible_goal_uses_shallowest_source) {
     ASSERT_EQ(originIt->second.size(), static_cast<std::size_t>(1));
     ASSERT_EQ(originIt->second[0].first, std::string("or branch proven"));
     ASSERT_EQ(originIt->second[0].second.size(), static_cast<std::size_t>(1));
+    const std::string goalName = ((memory).nameMap).decode(goalId);
     ASSERT_EQ(originIt->second[0].second[0].original, std::string("(=[a,X])"));
-    ASSERT_EQ(originIt->second[0].second[0].validityName, std::string("main"));
+    ASSERT_EQ(originIt->second[0].second[0].validityName, goalName);
+    const auto zoomIt = ((mail).exprOriginMap).find(
+        gl::ExpressionWithValidity("(=[a,X])", goalName));
+    ASSERT_TRUE(zoomIt != ((mail).exprOriginMap).end());
+    ASSERT_EQ(zoomIt->second.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(zoomIt->second[0].first, std::string("zoom in"));
+    ASSERT_EQ(zoomIt->second[0].second.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(zoomIt->second[0].second[0].original, std::string("(=[a,X])"));
+    ASSERT_EQ(zoomIt->second[0].second[0].validityName, std::string("main"));
 
     ASSERT_TRUE(((memory).pendingWipeScopes).contains(goalId));
     ASSERT_TRUE(((memory).pendingWipeScopes).contains(siblingId));
@@ -3280,9 +3216,9 @@ TEST(prover, ancestor_visible_goal_uses_shallowest_source) {
 }
 
 // If the goal exists first and the ancestor fact arrives in the current delta,
-// the inherited post-pass closes it after the exact delta walk. Provenance and
-// levels come from the ancestor while cleanup remains anchored to the goal's
-// direct parent.
+// the inherited post-pass closes it after the exact delta walk. Levels come
+// from the ancestor, which the zoom-in row cites; cleanup remains anchored to
+// the goal's direct parent.
 TEST(prover, ancestor_visible_goal_closes_after_fact_arrival) {
     gl::tests::ProverFixture analyzer("Peano");
     analyzer.parameters.trackHistory = true;
@@ -3327,8 +3263,17 @@ TEST(prover, ancestor_visible_goal_closes_after_fact_arrival) {
     ASSERT_EQ(originIt->second.size(), static_cast<std::size_t>(1));
     ASSERT_EQ(originIt->second[0].first, std::string("or branch proven"));
     ASSERT_EQ(originIt->second[0].second.size(), static_cast<std::size_t>(1));
+    const std::string goalName = ((memory).nameMap).decode(goalId);
     ASSERT_EQ(originIt->second[0].second[0].original, std::string("(=[a,X])"));
-    ASSERT_EQ(originIt->second[0].second[0].validityName, parentName);
+    ASSERT_EQ(originIt->second[0].second[0].validityName, goalName);
+    const auto zoomIt = ((mail).exprOriginMap).find(
+        gl::ExpressionWithValidity("(=[a,X])", goalName));
+    ASSERT_TRUE(zoomIt != ((mail).exprOriginMap).end());
+    ASSERT_EQ(zoomIt->second.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(zoomIt->second[0].first, std::string("zoom in"));
+    ASSERT_EQ(zoomIt->second[0].second.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(zoomIt->second[0].second[0].original, std::string("(=[a,X])"));
+    ASSERT_EQ(zoomIt->second[0].second[0].validityName, parentName);
     ASSERT_TRUE(((memory).pendingWipeScopes).contains(goalId));
     ASSERT_TRUE(((memory).intKnownStatements).find(
         gl::StatementKey{ expressionId, goalId }) == nullptr);
@@ -3396,8 +3341,11 @@ TEST(memory, disintegration_instruction_view_matches_ordered_concrete_copies) {
     source.commitEntity(gl::StrSpan("existence"), gl::StrSpan("(existence96[u_a])"),
         gl::StrSpan("N"), 1, start);
     source.setMarkedGoal(gl::StrSpan("(in[pi_lev_1_1,u_a])"));
-    const gl::StrReplacement outer{gl::StrSpan("pi_lev_1_1"), gl::StrSpan("u_outer")};
-    const gl::StrReplacement inner{gl::StrSpan("pi_lev_1_2"), gl::StrSpan("u_inner")};
+    source.setGoal(gl::StrSpan("(in[pi_lev_1_1,u_a])"));
+    // Literal spans (pointer and length): a span built through a temporary
+    // std::string would dangle after the declaration.
+    const gl::StrReplacement outer{gl::StrSpan("pi_lev_1_1", 10), gl::StrSpan("u_outer", 7)};
+    const gl::StrReplacement inner{gl::StrSpan("pi_lev_1_2", 10), gl::StrSpan("u_inner", 7)};
     const auto copy = [&](const gl::WorkInstruction& input, gl::WorkInstruction& output,
                           const gl::StrReplacement& replacement) {
         for (int32_t i = 0; i < input.entityCount(); ++i) {
@@ -3409,6 +3357,7 @@ TEST(memory, disintegration_instruction_view_matches_ordered_concrete_copies) {
                 input.definedSet(i), input.arity(i), mark);
         }
         output.setMarkedGoal(input.markedGoal());
+        output.setGoal(input.goal());
     };
     copy(source, first, outer); copy(first, second, inner);
     gl::DisintInstructionView root(source), a(root, outer), b(a, inner);
@@ -3442,6 +3391,42 @@ TEST(memory, disintegration_instruction_view_matches_ordered_concrete_copies) {
     ASSERT_TRUE(gl::equalSpans(sibling.elemAt(0,0,strings),source.elemAt(0,0)));
 }
 
+TEST(memory, disint_instruction_view_concrete_signature_keeps_the_prefix) {
+    // concreteSignature reads the nearest concrete table, and the instantiated
+    // signature keeps its text up to the first '[' or ',': a substitution
+    // replaces only after one of them, even when its key is the predicate.
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount()-1);
+    gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount()-1);
+    gl::ScratchScope frame(strings);
+    gl::WorkInstruction source(&arena);
+    int32_t start = source.elemMark();
+    source.addElement(gl::StrSpan("(in[pi_a,u_b])"));
+    source.commitEntity(gl::StrSpan("existence"), gl::StrSpan("(existence7[pi_a,in])"),
+        gl::StrSpan("N"), 2, start);
+    start = source.elemMark();
+    source.commitEntity(gl::StrSpan("atomic"), gl::StrSpan("(in[in,pi_a])"),
+        gl::StrSpan("N"), 2, start);
+    // Literal spans (pointer and length): a span built through a temporary
+    // std::string would dangle after the declaration.
+    const gl::StrReplacement first{gl::StrSpan("pi_a", 4), gl::StrSpan("u_w", 3)};
+    const gl::StrReplacement predicate{gl::StrSpan("in", 2), gl::StrSpan("u_x", 3)};
+    gl::DisintInstructionView root(source), a(root, first), b(a, predicate);
+    const char* expected[2] = {"(existence7[u_w,u_x])", "(in[u_x,u_w])"};
+    for (int32_t i = 0; i < b.entityCount(); ++i) {
+        ASSERT_TRUE(gl::equalSpans(b.concreteSignature(i), source.signature(i)));
+        ASSERT_TRUE(gl::equalSpans(a.concreteSignature(i), source.signature(i)));
+        const gl::StrSpan instantiated = b.signature(i, strings);
+        ASSERT_TRUE(gl::equalSpans(instantiated, gl::StrSpan(std::string(expected[i]))));
+        int32_t prefix = 0;
+        while (prefix < instantiated.len && instantiated.ptr[prefix] != '[' && instantiated.ptr[prefix] != ',') ++prefix;
+        ASSERT_TRUE(prefix < instantiated.len);
+        ASSERT_EQ(std::memcmp(instantiated.ptr, b.concreteSignature(i).ptr, static_cast<std::size_t>(prefix + 1)), 0);
+    }
+    gl::WorkInstruction& concrete = b.materialize(strings);
+    for (int32_t i = 0; i < b.entityCount(); ++i)
+        ASSERT_TRUE(gl::equalSpans(b.concreteSignature(i), concrete.signature(i)));
+}
+
 TEST(prover, disintegration_core_view_reads_without_materializing_parent) {
     gl::tests::ProverFixture analyzer("Peano");
     gl::Memory memory;
@@ -3450,7 +3435,7 @@ TEST(prover, disintegration_core_view_reads_without_materializing_parent) {
     instruction.commitEntity(gl::StrSpan("atomic"),gl::StrSpan("(in[u_a,pi_lev_1_0])"),
         gl::StrSpan("N"),2,instruction.elemMark());
     gl::DisintInstructionView root(instruction);
-    const gl::StrReplacement substitution{gl::StrSpan("pi_lev_1_0"),gl::StrSpan("u_w")};
+    const gl::StrReplacement substitution{gl::StrSpan("pi_lev_1_0", 10),gl::StrSpan("u_w", 3)};
     gl::DisintInstructionView view(root,substitution);
     gl::CollectedArena collected(&arena);
     gl::NewVarStore variables(&arena);
@@ -3478,16 +3463,19 @@ TEST(memory, work_instruction_codec_round_trip) {
         "existence", { "(in[a,N])", "(in[b,N])" }, "(s0[a,b])", 2, "N"));
     instr.data.push_back(gl::LogicalEntity("and", {}, "(s1)", 0, ""));
     instr.markedGoal = "(goal[x])";
+    instr.goal = "(orig[x,y])";
 
     const gl::IntInstruction ii0 = gl::encodeInstruction(instr, vi);
 
     gl::WorkInstruction wi(&lb);
     gl::loadFromIntInstruction(wi, ii0, vi);
+    ASSERT_TRUE(gl::equalSpans(wi.goal(), gl::StrSpan(instr.goal)));
     const gl::IntInstruction ii1 = gl::encodeWorkInstruction(wi, vi);
 
     // One interner -> stable ids, so the re-encoded form matches field for field.
     ASSERT_EQ(ii1.data.size(), ii0.data.size());
     ASSERT_EQ(ii1.markedGoal, ii0.markedGoal);
+    ASSERT_EQ(ii1.goal, ii0.goal);
     for (std::size_t i = 0; i < ii0.data.size(); ++i) {
         const gl::IntLogicalEntity& a = ii0.data[i];
         const gl::IntLogicalEntity& b = ii1.data[i];
@@ -3509,9 +3497,10 @@ TEST(memory, work_instruction_codec_round_trip) {
 // ValueIdSet, DecodedInstructionLess>) byte-for-byte: build from a recordsAt run, then
 // flatten / findOrEmplace / insertValue parity, including the sort after a mutation.
 namespace {
-    // Field-equality of two IntInstructions (id form): same data + markedGoal.
+    // Field-equality of two IntInstructions (id form): same data, markedGoal
+    // and original goal.
     inline bool sameIntInstruction(const gl::IntInstruction& a, const gl::IntInstruction& b) {
-        if (a.markedGoal != b.markedGoal || a.data.size() != b.data.size()) return false;
+        if (a.markedGoal != b.markedGoal || a.goal != b.goal || a.data.size() != b.data.size()) return false;
         for (std::size_t i = 0; i < a.data.size(); ++i) {
             const gl::IntLogicalEntity& x = a.data[i];
             const gl::IntLogicalEntity& y = b.data[i];
@@ -3698,6 +3687,251 @@ TEST(memory, arena_integration_map_matches_heap) {
     ASSERT_EQ(amMiss.size(), 0);
 }
 
+// writeToColdIncremental writes the bytes writeToCold writes: entries appended
+// to a map built from a canonical run (placed among the stored records by
+// binary search) and values added to listed stored entries (re-encoded in
+// place), every other stored record copied. Oracle: two identical cold maps,
+// one written each way, compared record by record; with a neighbouring key so
+// the replaced run sits inside the pool.
+TEST(memory, arena_integration_incremental_write_matches_full_write) {
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 1 << 22, 1 << 18 });
+    gl::LbArena lb(&g);
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::ColdStringTable valTable(&lb, &d);
+    gl::ValueInterner vi;
+    vi.bind(&valTable);
+
+    uint32_t state = 7u;
+    const auto next = [&](uint32_t bound) {
+        state = state * 1103515245u + 12345u;
+        return static_cast<int>((state >> 16) % bound);
+    };
+    const auto mkInstr = [&](int k) {
+        gl::Instruction inst;
+        const std::string a = "a" + std::to_string(k % 5), b = "b" + std::to_string(k % 7);
+        inst.data.push_back(gl::LogicalEntity(k % 2 ? "existence" : "and",
+            std::vector<std::string>{ "(in[" + a + ",N])", "(in[" + b + ",N" + std::to_string(k % 3) + "])" },
+            "(p" + std::to_string(k % 4) + "[" + a + "," + b + "])", 2, "N"));
+        if (k % 6 == 0)
+            inst.data.push_back(gl::LogicalEntity("and", std::vector<std::string>{}, "(q[" + a + "])", 1, "M"));
+        inst.markedGoal = "(g" + std::to_string(k % 11) + ")";
+        gl::IntInstruction ii = gl::encodeInstruction(inst, vi);
+        ii.forbidden.premiseLevel = k % 2;
+        return ii;
+    };
+    const auto sameRuns = [&](const gl::TypedColdBlobMap<int64_t, gl::IntegrationEntry>& x,
+                              const gl::TypedColdBlobMap<int64_t, gl::IntegrationEntry>& y,
+                              int64_t pk) {
+        const int32_t ix = x.lookup(pk), iy = y.lookup(pk);
+        if (ix == 0 || iy == 0 || x.runLen(ix) != y.runLen(iy)) return false;
+        std::vector<char> sx, sy;
+        for (int32_t j = 0; j < x.runLen(ix); ++j) {
+            int32_t lx = 0, ly = 0;
+            const char* px = x.peekRecordBytes(ix, j, lx, sx);
+            const char* py = y.peekRecordBytes(iy, j, ly, sy);
+            if (lx != ly || std::memcmp(px, py, static_cast<std::size_t>(lx)) != 0) return false;
+        }
+        return true;
+    };
+
+    for (int round = 0; round < 12; ++round) {
+        gl::TypedColdBlobMap<int64_t, gl::IntegrationEntry> full(&lb, &d), incremental(&lb, &d);
+        const int64_t pk = 0x00050001, neighbour = 0x00050002;
+        const int32_t storedN = round % 4 == 0 ? 0 : 1 + next(25);
+        if (storedN > 0) {
+            gl::ArenaIntegrationMap seed(&lb, &vi);
+            for (int32_t i = 0; i < storedN; ++i) {
+                const int32_t ei = seed.findOrEmplace(mkInstr(next(400)));
+                for (int v = next(5); v > 0; --v) seed.insertValue(ei, vi.encode("v" + std::to_string(next(30))));
+            }
+            seed.writeToCold(full, pk);
+            seed.writeToCold(incremental, pk);
+        }
+        gl::ArenaIntegrationMap other(&lb, &vi);
+        other.insertValue(other.findOrEmplace(mkInstr(401)), vi.encode("w"));
+        other.writeToCold(full, neighbour);
+        other.writeToCold(incremental, neighbour);
+
+        gl::ArenaIntegrationMap a(&lb, &vi), b(&lb, &vi);
+        a.buildFromCold(full, pk);
+        b.buildFromCold(incremental, pk);
+        const int32_t storedCount = a.size();
+        ASSERT_EQ(b.size(), storedCount);
+        std::vector<int32_t> changed;
+        if (storedCount > 0) {
+            for (int c = 1 + next(3); c > 0; --c) {
+                const int32_t ei = next(static_cast<uint32_t>(storedCount));
+                const int32_t v = vi.encode("v" + std::to_string(next(40)));
+                a.insertValue(ei, v);
+                b.insertValue(ei, v);
+                if (std::find(changed.begin(), changed.end(), ei) == changed.end()) changed.push_back(ei);
+            }
+        }
+        for (int c = round % 3 == 1 ? 0 : 1 + next(4); c > 0; --c) {
+            const gl::IntInstruction ins = mkInstr(next(400));
+            const int32_t ea = a.findOrEmplace(ins);
+            const int32_t eb = b.findOrEmplace(ins);
+            ASSERT_EQ(ea, eb);
+            if (ea >= storedCount && next(2) == 0) {
+                const int32_t v = vi.encode("v" + std::to_string(next(40)));
+                a.insertValue(ea, v);
+                b.insertValue(eb, v);
+            }
+        }
+        if (a.size() == storedCount && changed.empty()) continue;
+        a.writeToCold(full, pk);
+        b.writeToColdIncremental(incremental, pk, storedCount,
+            changed.empty() ? nullptr : changed.data(), static_cast<int32_t>(changed.size()));
+        ASSERT_TRUE(sameRuns(full, incremental, pk));
+        ASSERT_TRUE(sameRuns(full, incremental, neighbour));
+    }
+}
+
+// fileInstruction files a flattened instruction into a canonical run as the map
+// path does (buildFromCold, findOrEmplace, writeToCold after an append): the
+// same answer and the same bytes, for instructions differing in every compared
+// field. compareRecordToRun orders a stored record against a run as
+// compareEntries orders the two entries. flattenRun lays out and mints like
+// flattenWorkInstructionInto.
+TEST(memory, arena_integration_file_instruction_matches_map_path) {
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 1 << 22, 1 << 18 });
+    gl::LbArena lb(&g);
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::ColdStringTable valTable(&lb, &d);
+    gl::ValueInterner vi;
+    vi.bind(&valTable);
+    gl::ScratchArena& scratch = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+
+    uint32_t state = 11u;
+    const auto next = [&](uint32_t bound) {
+        state = state * 1103515245u + 12345u;
+        return static_cast<int>((state >> 16) % bound);
+    };
+    const auto mkInstr = [&]() {
+        gl::IntInstruction in;
+        for (int e = 1 + next(2); e > 0; --e) {
+            gl::IntLogicalEntity le;
+            le.category = vi.encode(next(2) ? "existence" : "and");
+            le.signature = vi.encode("(p" + std::to_string(next(3)) + "[a,b])");
+            le.arity = 1 + next(2);
+            le.definedSet = vi.encode(next(2) ? "N" : "M");
+            for (int k = next(3); k > 0; --k) le.elements.push_back(vi.encode("(e" + std::to_string(next(3)) + ")"));
+            in.data.push_back(le);
+        }
+        in.markedGoal = vi.encode("(g" + std::to_string(next(3)) + ")");
+        // A root carries its marked goal; a nested instruction another goal.
+        in.goal = next(2) == 0 ? in.markedGoal : vi.encode("(o" + std::to_string(next(3)) + ")");
+        in.pathVariables = next(3) == 0 ? 0 : vi.encode("[x" + std::to_string(next(2)) + "]");
+        in.forbidden.variables = static_cast<uint64_t>(next(3)) << (next(2) * 33);
+        in.forbidden.levels = static_cast<uint64_t>(next(2));
+        in.forbidden.premiseLevel = next(2);
+        return in;
+    };
+    const auto runOf = [](const gl::IntInstruction& in) {
+        std::vector<int32_t> r;
+        r.push_back(static_cast<int32_t>(in.data.size()));
+        for (const gl::IntLogicalEntity& le : in.data) {
+            r.push_back(le.category);
+            r.push_back(le.signature);
+            r.push_back(le.arity);
+            r.push_back(le.definedSet);
+            r.push_back(static_cast<int32_t>(le.elements.size()));
+            for (const int32_t e : le.elements) r.push_back(e);
+        }
+        r.push_back(in.markedGoal);
+        r.push_back(in.goal);
+        r.push_back(in.pathVariables);
+        r.push_back(gl::forbiddenSetWord(in.forbidden.variables, false));
+        r.push_back(gl::forbiddenSetWord(in.forbidden.variables, true));
+        r.push_back(gl::forbiddenSetWord(in.forbidden.levels, false));
+        r.push_back(gl::forbiddenSetWord(in.forbidden.levels, true));
+        r.push_back(in.forbidden.premiseLevel);
+        return r;
+    };
+    const auto sameRuns = [&](const gl::TypedColdBlobMap<int64_t, gl::IntegrationEntry>& x,
+                              const gl::TypedColdBlobMap<int64_t, gl::IntegrationEntry>& y,
+                              int64_t pk) {
+        const int32_t ix = x.lookup(pk), iy = y.lookup(pk);
+        if (ix == 0 || iy == 0 || x.runLen(ix) != y.runLen(iy)) return false;
+        std::vector<char> sx, sy;
+        for (int32_t j = 0; j < x.runLen(ix); ++j) {
+            int32_t lx = 0, ly = 0;
+            const char* px = x.peekRecordBytes(ix, j, lx, sx);
+            const char* py = y.peekRecordBytes(iy, j, ly, sy);
+            if (lx != ly || std::memcmp(px, py, static_cast<std::size_t>(lx)) != 0) return false;
+        }
+        return true;
+    };
+
+    for (int round = 0; round < 8; ++round) {
+        gl::TypedColdBlobMap<int64_t, gl::IntegrationEntry> viaMap(&lb, &d), viaRun(&lb, &d);
+        const int64_t pk = 0x00060001;
+        if (round % 3 != 0) {
+            gl::ArenaIntegrationMap seed(&lb, &vi);
+            for (int i = 1 + next(12); i > 0; --i) {
+                const int32_t ei = seed.findOrEmplace(mkInstr());
+                for (int v = next(3); v > 0; --v) seed.insertValue(ei, vi.encode("v" + std::to_string(next(20))));
+            }
+            seed.writeToCold(viaMap, pk);
+            seed.writeToCold(viaRun, pk);
+        }
+        for (int step = 0; step < 30; ++step) {
+            const gl::IntInstruction in = mkInstr();
+            const std::vector<int32_t> run = runOf(in);
+            gl::ArenaIntegrationMap map(&lb, &vi);
+            map.buildFromCold(viaMap, pk);
+            const int32_t before = map.size();
+            const int32_t at = map.findOrEmplace(in);
+            const int32_t id = viaMap.lookup(pk);
+            std::vector<char> spill;
+            for (int32_t j = 0; j < before; ++j) {
+                int32_t len = 0;
+                const char* record = viaMap.peekRecordBytes(id, j, len, spill);
+                const int byRecord = gl::ArenaIntegrationMap::compareRecordToRun(record, len,
+                    run.data(), static_cast<int32_t>(run.size()), vi);
+                const int byEntries = map.compareEntries(j, at);
+                ASSERT_EQ(byRecord < 0 ? -1 : byRecord > 0 ? 1 : 0, byEntries < 0 ? -1 : byEntries > 0 ? 1 : 0);
+            }
+            const bool appended = map.size() != before;
+            if (appended) map.writeToCold(viaMap, pk);
+            const bool filed = gl::ArenaIntegrationMap::fileInstruction(viaRun, pk, run.data(),
+                static_cast<int32_t>(run.size()), vi, scratch);
+            ASSERT_EQ(filed, appended);
+            ASSERT_TRUE(sameRuns(viaMap, viaRun, pk));
+        }
+    }
+
+    // flattenRun: the flattenWorkInstructionInto layout and mint order.
+    gl::DirtyState dA = gl::DirtyState::Clean, dB = gl::DirtyState::Clean;
+    gl::ColdStringTable tA(&lb, &dA), tB(&lb, &dB);
+    gl::ValueInterner viA, viB;
+    viA.bind(&tA);
+    viB.bind(&tB);
+    gl::WorkInstruction wi(&lb);
+    {
+        const std::string e00 = "(in[a,N])", e01 = "(in[b,N])";
+        const int32_t m = wi.elemMark();
+        wi.addElement(gl::StrSpan(e00));
+        wi.addElement(gl::StrSpan(e01));
+        wi.commitEntity(gl::StrSpan("existence", 9), gl::StrSpan("(zeta[a,b])", 11), gl::StrSpan("N", 1), 2, m);
+    }
+    wi.setMarkedGoal(gl::StrSpan("(g0)", 4));
+    wi.setGoal(gl::StrSpan("(g0)", 4));
+    gl::ArenaIntegrationMap am(&lb, &viA);
+    gl::PagedVector<int32_t> pool(&lb, &d);
+    const gl::ArenaIntegrationMap::FlatRange fr = am.flattenWorkInstructionInto(wi, viA, pool);
+    gl::ScratchScope frame(scratch);
+    int32_t len = 0;
+    const int32_t* flat = gl::ArenaIntegrationMap::flattenRun(wi, viB, scratch, len);
+    ASSERT_EQ(len, fr.len);
+    for (int32_t i = 0; i < len; ++i) ASSERT_EQ(flat[i], pool[fr.start + i]);
+    ASSERT_EQ(viA.table->count(), viB.table->count());
+    for (int32_t i = 1; i <= viA.table->count(); ++i)
+        ASSERT_TRUE(gl::equalSpans(viA.decodeView(i), viB.decodeView(i)));
+}
+
 // Caller-fill twin of ArenaIntegrationMap::sortedIndices(): the (out,cap) form
 // writes the identical DecodedInstructionLess entry-index permutation into a
 // caller stack buffer, element-for-element the heap-vector oracle.
@@ -3722,11 +3956,13 @@ TEST(memory, arena_integration_sorted_indices_fill_matches_vector) {
     // (1) Empty map: fill count 0, matching sortedIndices().size() == 0.
     {
         gl::ArenaIntegrationMap amEmpty(&lb, &vi);
-        int32_t idx[gl::ExecutionParameters::MAX_INTEGRATION_ENTRIES];
-        const int32_t n = amEmpty.sortedIndices(
-            idx, gl::ExecutionParameters::MAX_INTEGRATION_ENTRIES);
+        int32_t idx[1];
+        const int32_t n = amEmpty.sortedIndices(idx, 1);
         ASSERT_EQ(n, 0);
         ASSERT_EQ(static_cast<int32_t>(amEmpty.sortedIndices().size()), 0);
+        int32_t arrayN = -1;
+        amEmpty.sortedIndexArray(arrayN);
+        ASSERT_EQ(arrayN, 0);
     }
 
     // (2) Multi-entry map built via findOrEmplace in a NON-decoded insertion
@@ -3739,12 +3975,18 @@ TEST(memory, arena_integration_sorted_indices_fill_matches_vector) {
     ASSERT_GE(am.size(), 4);
 
     const std::vector<int32_t> heapIdx = am.sortedIndices();
-    int32_t idx[gl::ExecutionParameters::MAX_INTEGRATION_ENTRIES];
-    const int32_t n = am.sortedIndices(
-        idx, gl::ExecutionParameters::MAX_INTEGRATION_ENTRIES);
+    std::vector<int32_t> idx(heapIdx.size());
+    const int32_t n = am.sortedIndices(idx.data(), static_cast<int32_t>(idx.size()));
     ASSERT_EQ(n, static_cast<int32_t>(heapIdx.size()));
     for (int32_t i = 0; i < n; ++i)
-        ASSERT_EQ(idx[i], heapIdx[static_cast<std::size_t>(i)]);
+        ASSERT_EQ(idx[static_cast<std::size_t>(i)], heapIdx[static_cast<std::size_t>(i)]);
+
+    // The any-count door on the map's arena gives the same permutation.
+    int32_t arrayN = 0;
+    const int32_t* arrayIdx = am.sortedIndexArray(arrayN);
+    ASSERT_EQ(arrayN, n);
+    for (int32_t i = 0; i < n; ++i)
+        ASSERT_EQ(arrayIdx[i], heapIdx[static_cast<std::size_t>(i)]);
 }
 
 // Caller-fill twin of ArenaIntegrationMap::valuesAt(): the (ei,out,cap) form
@@ -3781,17 +4023,50 @@ TEST(memory, arena_integration_values_at_fill_matches_vector) {
     am.insertValue(eMulti, vi.encode("vA"));   // dedup
 
     const std::vector<int32_t> heapMulti = am.valuesAt(eMulti);
-    int32_t vals[gl::ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES];
-    const int32_t nMulti = am.valuesAt(
-        eMulti, vals, gl::ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES);
+    int32_t vals[8];
+    const int32_t nMulti = am.valuesAt(eMulti, vals, 8);
     ASSERT_EQ(nMulti, static_cast<int32_t>(heapMulti.size()));
     for (int32_t i = 0; i < nMulti; ++i)
         ASSERT_EQ(vals[i], heapMulti[static_cast<std::size_t>(i)]);
 
-    const int32_t nEmpty = am.valuesAt(
-        eEmpty, vals, gl::ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES);
+    const int32_t nEmpty = am.valuesAt(eEmpty, vals, 8);
     ASSERT_EQ(nEmpty, 0);
     ASSERT_EQ(static_cast<int32_t>(am.valuesAt(eEmpty).size()), 0);
+
+    // The any-count door on the map's arena gives the same sequence.
+    int32_t arrayN = 0;
+    const int32_t* arrayVals = am.sortedValueArray(eMulti, arrayN);
+    ASSERT_EQ(arrayN, nMulti);
+    for (int32_t i = 0; i < nMulti; ++i)
+        ASSERT_EQ(arrayVals[i], heapMulti[static_cast<std::size_t>(i)]);
+    am.sortedValueArray(eEmpty, arrayN);
+    ASSERT_EQ(arrayN, 0);
+}
+
+// The any-count doors iterate more entries and values than one arena block
+// holds as int32 (65,536): the index array spreads over a contiguous run.
+TEST(memory, arena_integration_any_count_doors_pass_one_block) {
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 1 << 24, 1 << 18 });
+    gl::LbArena lb(&g);
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::ColdStringTable valTable(&lb, &d);
+    gl::ValueInterner vi;
+    vi.bind(&valTable);
+    gl::Instruction inst;
+    inst.data.push_back(gl::LogicalEntity("and", std::vector<std::string>{}, "(alpha[a])", 0, ""));
+    inst.markedGoal = "(goal)";
+    gl::ArenaIntegrationMap am(&lb, &vi);
+    const int32_t entry = am.findOrEmplace(gl::encodeInstruction(inst, vi));
+    const int32_t values = 70000;
+    for (int32_t v = 0; v < values; ++v)
+        am.insertValue(entry, vi.encode("v" + std::to_string(v)));
+    int32_t n = 0;
+    const int32_t* ids = am.sortedValueArray(entry, n);
+    ASSERT_EQ(n, values);
+    const std::vector<int32_t> oracle = am.valuesAt(entry);
+    for (int32_t i = 0; i < n; ++i)
+        ASSERT_EQ(ids[i], oracle[static_cast<std::size_t>(i)]);
 }
 
 // Door 1 — loadInstructionInto(ei, wi, vi) is the heap-free twin of
@@ -3854,7 +4129,7 @@ TEST(memory, flatten_work_instruction_into_matches_encode) {
     viA.bind(&tA); viB.bind(&tB);
 
     // wi: entity 0 = two elements + a signature that lex-sorts after them; entity
-    // 1 = empty elements + empty definedSet; a marked goal.
+    // 1 = empty elements + empty definedSet; a marked goal and its original goal.
     gl::WorkInstruction wi(&lb);
     {
         const std::string e00 = "(in[a,N])", e01 = "(in[b,N])";
@@ -3870,6 +4145,7 @@ TEST(memory, flatten_work_instruction_into_matches_encode) {
                         gl::StrSpan("", 0), 0, m);
     }
     wi.setMarkedGoal(gl::StrSpan("(g0)", 4));
+    wi.setGoal(gl::StrSpan("(g0)", 4));
 
     // Oracle: encode through viA, then hand-flatten in the door's layout.
     const gl::IntInstruction ii = gl::encodeWorkInstruction(wi, viA);
@@ -3884,6 +4160,7 @@ TEST(memory, flatten_work_instruction_into_matches_encode) {
         for (const int32_t e : le.elements) want.push_back(e);
     }
     want.push_back(ii.markedGoal);
+    want.push_back(ii.goal);
     want.push_back(ii.pathVariables);
     want.push_back(gl::forbiddenSetWord(ii.forbidden.variables, false));
     want.push_back(gl::forbiddenSetWord(ii.forbidden.variables, true));
@@ -3930,7 +4207,8 @@ TEST(memory, find_or_emplace_flattened_matches_heap) {
         return gl::encodeInstruction(inst, vi);
     };
     // Hand-flatten an IntInstruction into the door's layout (markedGoal, the
-    // path list, the four forbidden-set words and the premise level LAST).
+    // original goal, the path list, the four forbidden-set words and the
+    // premise level LAST).
     const auto runOf = [](const gl::IntInstruction& q, std::vector<int32_t>& out) {
         out.clear();
         out.push_back(static_cast<int32_t>(q.data.size()));
@@ -3943,6 +4221,7 @@ TEST(memory, find_or_emplace_flattened_matches_heap) {
             for (const int32_t e : le.elements) out.push_back(e);
         }
         out.push_back(q.markedGoal);
+        out.push_back(q.goal);
         out.push_back(q.pathVariables);
         out.push_back(gl::forbiddenSetWord(q.forbidden.variables, false));
         out.push_back(gl::forbiddenSetWord(q.forbidden.variables, true));
@@ -4020,6 +4299,7 @@ TEST(memory, find_or_emplace_work_matches_encode_find) {
                         gl::StrSpan("", 0), 0, m);
     }
     wi.setMarkedGoal(gl::StrSpan("(g0)", 4));
+    wi.setGoal(gl::StrSpan("(g0)", 4));
 
     gl::ArenaIntegrationMap amO(&lb, &viA);
     gl::ArenaIntegrationMap amN(&lb, &viB);
@@ -4080,6 +4360,7 @@ TEST(memory, clean_instruction_work_matches_heap) {
       src.commitEntity(gl::StrSpan(AND), gl::StrSpan(OTHER), gl::StrSpan(EMPTY), 0, m); }
     const std::string GOAL = "GOAL";
     src.setMarkedGoal(gl::StrSpan(GOAL));
+    src.setGoal(gl::StrSpan(GOAL));
 
     gl::WorkInstruction dst(&lb);
     gl::cleanInstructionWork(src, dst, EXPR);
@@ -4125,6 +4406,7 @@ TEST(memory, clean_instruction_work_span_matches_string) {
       src.commitEntity(gl::StrSpan(AND), gl::StrSpan(OTHER), gl::StrSpan(EMPTY), 0, m); }
     const std::string GOAL = "GOAL";
     src.setMarkedGoal(gl::StrSpan(GOAL));
+    src.setGoal(gl::StrSpan(GOAL));
 
     // std::string forwarder into dstStr; StrSpan overload into dstSpan.
     gl::WorkInstruction dstStr(&lb);
@@ -4414,8 +4696,58 @@ TEST(prover, retire_settled_implication_subproofs_tie_keeps_smaller_payload) {
     ASSERT_TRUE(((m).pendingWipeScopes).contains(second));
 }
 
-// retireSettledImplicationSubproofs — goal-driven payloads, wiped scopes,
-// unrelated implications and prepared templates without a scope stay.
+// retireSettledImplicationSubproofs — a goal-driven subproof whose implication
+// is known at its parent, here under another class member, is queued for the
+// wipe like a bare one: its goal uses the known compact.
+TEST(prover, retire_settled_implication_subproofs_wipes_known_goal_driven_part) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory m;
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, ((m).nameMap));
+    m.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(m);
+    const gl::NameId goalDriven = openMainSubproof(m, "(fold[x])_subproof_(implication7[a])");
+    const gl::NameId open = openMainSubproof(m, "(fold[x])_subproof_(implication8[a])");
+    gl::upsertStatementKey(((m).intKnownStatements),
+        gl::packStatementKey(((m).nameMap).encode("(implication7[b])"), gl::NameMap::MAIN_ID),
+        /*local=*/true, /*fullyDisintegrated=*/false);
+
+    ea.implicationSubproofs.retireSettledImplicationSubproofs(m);
+
+    ASSERT_TRUE(((m).pendingWipeScopes).contains(goalDriven));
+    ASSERT_FALSE(((m).pendingWipeScopes).contains(open));
+}
+
+// retireSettledImplicationSubproofs — a goal-driven subproof follows its goal
+// otherwise: a refuted implication keeps it, while the bare subproof of a
+// refuted implication goes, and class-equal goal-driven twins do not collapse.
+TEST(prover, retire_settled_implication_subproofs_goal_driven_only_known_part) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory m;
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, ((m).nameMap));
+    m.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(m);
+    const gl::NameId refutedGoalDriven = openMainSubproof(m, "(fold[x])_subproof_(implication9[a])");
+    const gl::NameId refutedBare = openMainSubproof(m, "(implication8[a])");
+    const gl::NameId first = openMainSubproof(m, "(fold[x])_subproof_(implication7[a])");
+    const gl::NameId second = openMainSubproof(m, "(fold[y])_subproof_(implication7[b])");
+    addScopedStatement(m, "(in[1,b])", second);
+    for (const char* refutation : { "!(implication9[a])", "!(implication8[a])" })
+        gl::upsertStatementKey(((m).intKnownStatements),
+            gl::packStatementKey(((m).nameMap).encode(refutation), gl::NameMap::MAIN_ID),
+            /*local=*/true, /*fullyDisintegrated=*/false);
+
+    ea.implicationSubproofs.retireSettledImplicationSubproofs(m);
+
+    ASSERT_FALSE(((m).pendingWipeScopes).contains(refutedGoalDriven));
+    ASSERT_TRUE(((m).pendingWipeScopes).contains(refutedBare));
+    ASSERT_FALSE(((m).pendingWipeScopes).contains(first));
+    ASSERT_FALSE(((m).pendingWipeScopes).contains(second));
+}
+
+// retireSettledImplicationSubproofs — wiped scopes, unrelated implications
+// and prepared templates without a scope stay.
 TEST(prover, retire_settled_implication_subproofs_ignores_non_candidates) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory m;
@@ -4423,8 +4755,6 @@ TEST(prover, retire_settled_implication_subproofs_ignores_non_candidates) {
     cls.setMembersFromNames({ "a", "b" }, ((m).nameMap));
     m.assignClassesById(gl::NameMap::MAIN_ID, { cls });
     seedFixtureCanonicalClasses(m);
-    // Goal-driven subproof of a known implication: follows its goal.
-    const gl::NameId goalDriven = openMainSubproof(m, "(fold[x])_subproof_(implication7[a])");
     // Already wiped subproof of a known implication.
     const gl::NameId wiped = openMainSubproof(m, "(implication9[a])");
     ((m).intValidityNamesToFilter).mint(wiped);
@@ -4443,7 +4773,6 @@ TEST(prover, retire_settled_implication_subproofs_ignores_non_candidates) {
 
     ea.implicationSubproofs.retireSettledImplicationSubproofs(m);
 
-    ASSERT_FALSE(((m).pendingWipeScopes).contains(goalDriven));
     ASSERT_TRUE(((m).pendingWipeScopes).empty());
 }
 
@@ -5629,6 +5958,31 @@ TEST(step_win, induction_typing_probe_reads_the_goal_block) {
 
 // Only main-scope goals count: the goal block and each step block hold the
 // head; the anchor block holds none.
+// A block's own goals are settled once a goal was registered at its main
+// scope and none is left there (D-792): the goal
+// block before and after its goal is erased; a primed contradiction block
+// and the anchor block, whose main never held a goal, are never settled.
+TEST(step_win, own_goals_settled_only_after_the_last_main_goal_is_proved) {
+    StepWinGrid g;
+    ASSERT_TRUE(g.goal->hadMainGoal);
+    ASSERT_FALSE(gl::ImplicationSubproofs::ownGoalsSettled(*g.goal));
+    std::vector<int64_t> mainKeys;
+    for (int32_t id = 1; id <= g.goal->intToBeProved.count(); ++id) {
+        const int64_t key = g.goal->intToBeProved.keyAt(id);
+        if (gl::Codec<gl::StatementKey>::decode(key).validity == gl::NameMap::MAIN_ID)
+            mainKeys.push_back(key);
+    }
+    ASSERT_EQ(static_cast<int>(mainKeys.size()), 1);
+    for (const int64_t key : mainKeys) g.goal->intToBeProved.eraseSet(key);
+    ASSERT_TRUE(gl::ImplicationSubproofs::ownGoalsSettled(*g.goal));
+    g.goal->primedForContradiction = true;
+    ASSERT_FALSE(gl::ImplicationSubproofs::ownGoalsSettled(*g.goal));
+    g.goal->primedForContradiction = false;
+    gl::Memory* anchorBlock = g.chainBlock(3);
+    ASSERT_FALSE(anchorBlock->hadMainGoal);
+    ASSERT_FALSE(gl::ImplicationSubproofs::ownGoalsSettled(*anchorBlock));
+}
+
 TEST(step_win, main_goal_count_counts_only_main_scope_goals) {
     StepWinGrid g;
     ASSERT_EQ(gl::tests::ScopeLifecycleFixture::mainGoalCount(g.ea.scopeLifecycle, *g.goal), 1);
@@ -5828,6 +6182,30 @@ TEST(step_win, induction_levels_count_as_the_union_of_step_and_base) {
     g.ea.theoremPublisher.updateGlobal(*auxies.rbegin(), (uint64_t(1) << 3) | (uint64_t(1) << 4), 0);
     ASSERT_EQ(g.ea.globalDependencies.originalAuxyMap.at(original).levelsUsed, uint64_t(0x1A));
     ASSERT_TRUE(g3InductionOnBPublished(g.ea));
+}
+
+// A lemma added only as a bridge that an induction proved closes its goal and
+// is recorded without a registration: no induction row, one record in the
+// full-bind spelling, counted as a proved bridge-only row for the merge
+// (D-770).
+TEST(step_win, bridge_only_induction_closes_its_goal_without_registration) {
+    StepWinGrid g;
+    g.seedTyping();
+    gl::Memory* step0 = g.closeStep("(in2[rec0,10,3])");
+    g.settle(step0);
+    const int original = g.ea.globalDependencies.stepBlockOriginal.at(step0);
+    const std::string conjecture = g.ea.globalDependencies.originalAuxyMap.at(original).expr;
+    g.ea.recordSurvivorSpellings({ conjecture }, { true }, { false }, { true });
+    const std::set<int> auxies = g.ea.globalDependencies.originalAuxyMap.at(original).auxies;
+    const std::size_t published = g.ea.globalTheoremList.size();
+    g.ea.theoremPublisher.updateGlobal(*auxies.begin(), (uint64_t(1) << 1) | (uint64_t(1) << 4), 0);
+    g.ea.theoremPublisher.updateGlobal(*auxies.rbegin(), (uint64_t(1) << 3) | (uint64_t(1) << 4), 0);
+    ASSERT_FALSE(g3InductionOnBPublished(g.ea));
+    ASSERT_EQ(g.ea.globalTheoremList.size(), published);
+    const std::vector<std::string>& records = g.ea.theoremPublisher.bridgeOnlyInductionProofs;
+    ASSERT_EQ(records.size(), static_cast<std::size_t>(1));
+    ASSERT_TRUE(g.ea.theoremPublisher.bridgeOnlyConjectures.count(records[0]) != 0);
+    ASSERT_TRUE(g.ea.provedBridgeOnlyRows() == records);
 }
 
 // A premise level neither proof used: the triad closes and registers nothing.
@@ -6357,12 +6735,13 @@ TEST(prover, origin_scope_alternatives_list_every_origin_scope_shallowest_first)
     ASSERT_TRUE(pinned[0] == gl::ExpressionWithValidity("(r[c])", sub));
 }
 
-// A contradiction scope is a lift barrier for its own assumption: the
-// assumption cited at the scope or below it stays at the scope although an
-// ancestor holds a record of the same statement; any other statement still
-// lifts to the ancestor, the assumption cited outside the scope is not
-// affected, and a positive scope product assumes its negation.
-TEST(prover, lift_keeps_a_contradiction_assumption_inside_its_scope) {
+// A contradiction scope is a lift barrier for everything recorded in it: a
+// statement cited at the scope or below it, with a record there, stays at the
+// deepest such scope although an ancestor holds a record of the same
+// statement, the assumption and any derived statement alike, for a negated and
+// a positive scope product; a statement recorded only above the scope still
+// lifts, and a citation outside the scope is not affected.
+TEST(prover, lift_keeps_everything_recorded_in_a_contradiction_scope_inside_it) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory& m = ea.body;
     const gl::NameId mainId = ((m).nameMap).encode(std::string("main"));
@@ -6386,19 +6765,26 @@ TEST(prover, lift_keeps_a_contradiction_assumption_inside_its_scope) {
     record("!(t[e])", positive);
     record("(t[e])", "main");
     record("(t[e])", positive);
+    record("(u[f])", "main");
     using Fixture = gl::tests::ProofReconstructorFixture;
     ASSERT_TRUE(Fixture::liftToShallowestOriginAncestor(m, gl::ExpressionWithValidity("(r[c])", reductio))
         == gl::ExpressionWithValidity("(r[c])", reductio));
     ASSERT_TRUE(Fixture::liftToShallowestOriginAncestor(m, gl::ExpressionWithValidity("(r[c])", inner))
         == gl::ExpressionWithValidity("(r[c])", reductio));
     ASSERT_TRUE(Fixture::liftToShallowestOriginAncestor(m, gl::ExpressionWithValidity("(s[d])", reductio))
+        == gl::ExpressionWithValidity("(s[d])", reductio));
+    ASSERT_TRUE(Fixture::liftToShallowestOriginAncestor(m, gl::ExpressionWithValidity("(s[d])", outer))
         == gl::ExpressionWithValidity("(s[d])", outer));
     ASSERT_TRUE(Fixture::liftToShallowestOriginAncestor(m, gl::ExpressionWithValidity("(r[c])", outer))
         == gl::ExpressionWithValidity("(r[c])", outer));
     ASSERT_TRUE(Fixture::liftToShallowestOriginAncestor(m, gl::ExpressionWithValidity("!(t[e])", positive))
         == gl::ExpressionWithValidity("!(t[e])", positive));
     ASSERT_TRUE(Fixture::liftToShallowestOriginAncestor(m, gl::ExpressionWithValidity("(t[e])", positive))
+        == gl::ExpressionWithValidity("(t[e])", positive));
+    ASSERT_TRUE(Fixture::liftToShallowestOriginAncestor(m, gl::ExpressionWithValidity("(t[e])", "main"))
         == gl::ExpressionWithValidity("(t[e])", "main"));
+    ASSERT_TRUE(Fixture::liftToShallowestOriginAncestor(m, gl::ExpressionWithValidity("(u[f])", reductio))
+        == gl::ExpressionWithValidity("(u[f])", "main"));
     const auto alternatives = Fixture::originScopeAlternatives(m, gl::ExpressionWithValidity("(r[c])", inner));
     ASSERT_EQ(alternatives.size(), static_cast<std::size_t>(1));
     ASSERT_TRUE(alternatives[0] == gl::ExpressionWithValidity("(r[c])", reductio));
@@ -6435,9 +6821,224 @@ TEST(prover, build_stack_cites_a_reductio_assumption_at_its_scope) {
     }));
 }
 
+// citesAtOwnScope: every dependency of a zoom-in, induction-scope or
+// int-scope line keeps its scope; of a scope-carrying contradiction line only
+// the first citation, and only when it sits at the scope refuting the line's
+// own product at the product's scope. The negation's citation, a citation at
+// another reductio's scope or at the parent, a main contradiction with its
+// seed (three citations) and any other line's dependencies lift.
+TEST(prover, cites_at_own_scope_keeps_the_refuted_scope_of_a_contradiction_row) {
+    using Fixture = gl::tests::ProofReconstructorFixture;
+    const gl::ExpressionWithValidity product("!(s[a])", "main");
+    const std::string refuted = "main_boundary_contradiction_!(s[a])";
+    const std::vector<gl::ExpressionWithValidity> scoped{
+        gl::ExpressionWithValidity("(r[c])", refuted), gl::ExpressionWithValidity("!(r[c])", "main") };
+    ASSERT_TRUE(Fixture::citesAtOwnScope("contradiction", product, scoped, 0));
+    ASSERT_FALSE(Fixture::citesAtOwnScope("contradiction", product, scoped, 1));
+    ASSERT_FALSE(Fixture::citesAtOwnScope("implication", product, scoped, 0));
+    ASSERT_FALSE(Fixture::citesAtOwnScope("contradiction",
+        gl::ExpressionWithValidity("!(s[a])", refuted), scoped, 0));
+    const std::vector<gl::ExpressionWithValidity> otherScope{
+        gl::ExpressionWithValidity("(r[c])", "main_boundary_contradiction_!(v[z])"),
+        gl::ExpressionWithValidity("!(r[c])", "main") };
+    ASSERT_FALSE(Fixture::citesAtOwnScope("contradiction", product, otherScope, 0));
+    const std::vector<gl::ExpressionWithValidity> atParent{
+        gl::ExpressionWithValidity("(r[c])", "main"), gl::ExpressionWithValidity("!(r[c])", "main") };
+    ASSERT_FALSE(Fixture::citesAtOwnScope("contradiction", product, atParent, 0));
+    const std::vector<gl::ExpressionWithValidity> seeded{
+        gl::ExpressionWithValidity("(r[c])", refuted), gl::ExpressionWithValidity("!(r[c])", "main"),
+        gl::ExpressionWithValidity("(s[a])", "main") };
+    ASSERT_FALSE(Fixture::citesAtOwnScope("contradiction", product, seeded, 0));
+    for (const char* exact : {"zoom in", "induction scope", "int scope"}) {
+        ASSERT_TRUE(Fixture::citesAtOwnScope(exact, product, seeded, 0));
+        ASSERT_TRUE(Fixture::citesAtOwnScope(exact, product, seeded, 2));
+    }
+}
+
+// A reductio under a contradictory parent: its scope derives (r[c]), the
+// parent holds !(r[c]) and derives (r[c]) as well. The row of the scope's
+// product cites (r[c]) at the scope, not the parent's copy, and the chapter
+// derives it there; the negation is cited at the parent.
+TEST(prover, build_stack_keeps_a_reductio_citation_at_its_scope_under_a_contradictory_parent) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory& m = ea.body;
+    const gl::NameId mainId = m.nameMap.encode(std::string("main"));
+    const std::string reductio = m.nameMap.decode(
+        m.nameMap.encodePush(mainId, std::string("contradiction_!(s[a])")));
+    ASSERT_TRUE(reductio == "main_boundary_contradiction_!(s[a])");
+    const auto key = [&](const std::string& expression, const std::string& scope) {
+        return gl::mintOriginKey(m.originInterner, expression, scope);
+    };
+    const int64_t sourceKey = key("(u[x])", "main");
+    const int64_t scopedKey = key("(r[c])", reductio);
+    const int64_t parentCopyKey = key("(r[c])", "main");
+    const int64_t negationKey = key("!(r[c])", "main");
+    const int64_t productKey = key("!(s[a])", "main");
+    m.exprOriginMap.assignRun(sourceKey, std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::taskFormulation, {})});
+    m.exprOriginMap.assignRun(scopedKey, std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::implication, {sourceKey})});
+    m.exprOriginMap.assignRun(parentCopyKey, std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::taskFormulation, {})});
+    m.exprOriginMap.assignRun(negationKey, std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::taskFormulation, {})});
+    m.exprOriginMap.assignRun(productKey,
+        std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::contradiction, {scopedKey, negationKey})});
+    std::vector<std::vector<std::string>> rows;
+    std::set<gl::ExpressionWithValidity> covered;
+    ASSERT_TRUE(ea.proofReconstructor.buildStack(m, gl::ExpressionWithValidity("!(s[a])", "main"), rows, covered));
+    ASSERT_TRUE(std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
+        return row == std::vector<std::string>{"!(s[a])", "main", "contradiction", "(r[c])", reductio, "!(r[c])", "main"};
+    }));
+    ASSERT_TRUE(std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
+        return row == std::vector<std::string>{"(r[c])", reductio, "implication", "(u[x])", "main"};
+    }));
+    ASSERT_TRUE(std::none_of(rows.begin(), rows.end(), [&](const auto& row) {
+        return row[0] == "(r[c])" && row[1] == "main";
+    }));
+}
+
+// In a join batch a cited `(=[x,x])` holds by reflexivity and has no history
+// line: the walk settles it without a row, so a firing that cites it as a
+// premise and a contradiction whose other side is `!(=[x,x])` are both
+// written (D-864, D-866).
+TEST(prover, build_stack_settles_a_cited_reflexive_equality_without_a_row) {
+    gl::tests::ProverFixture ea("Peano");
+    const gl::tests::JoinModeOn joinBatch;
+    gl::Memory& m = ea.body;
+    m.nameMap.encode(std::string("main"));
+    const auto key = [&](const std::string& expression, const std::string& validity) {
+        return gl::mintOriginKey(m.originInterner, expression, validity);
+    };
+    const auto recordRun = [&](const std::string& expression, const std::string& validity,
+                               std::vector<gl::IdOrigin> origins) {
+        m.exprOriginMap.assignRun(key(expression, validity), std::move(origins));
+    };
+    recordRun("(p[a])", "main", { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+    recordRun("(q[a])", "main",
+        { gl::IdOrigin(gl::OriginTag::implication, {key("(p[a])", "main"), key("(=[a,a])", "main")}) });
+    recordRun("!(=[b,b])", "main", { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+    recordRun("!(s[a])", "main",
+        { gl::IdOrigin(gl::OriginTag::contradiction, {key("!(=[b,b])", "main"), key("(=[b,b])", "main")}) });
+    for (const char* conclusion : { "(q[a])", "!(s[a])" }) {
+        std::vector<std::vector<std::string>> rows;
+        std::set<gl::ExpressionWithValidity> covered;
+        ASSERT_TRUE(ea.proofReconstructor.buildStack(m, gl::ExpressionWithValidity(conclusion, "main"), rows, covered));
+        const auto has = [&](const std::vector<std::string>& wanted) {
+            return std::any_of(rows.begin(), rows.end(), [&](const auto& row) { return row == wanted; });
+        };
+        if (std::string(conclusion) == "(q[a])") {
+            ASSERT_TRUE(has({"(q[a])", "main", "implication", "(p[a])", "main", "(=[a,a])", "main"}));
+        } else {
+            ASSERT_TRUE(has({"!(s[a])", "main", "contradiction", "!(=[b,b])", "main", "(=[b,b])", "main"}));
+        }
+        ASSERT_TRUE(std::none_of(rows.begin(), rows.end(), [&](const auto& row) {
+            return row[0] == "(=[a,a])" || row[0] == "(=[b,b])";
+        }));
+    }
+}
+
+// In a join batch a cited `(=[a,a])` may hold a history line although no
+// block states it: the line of a fired head the door refused, which cites the
+// statement that cites the equality. The walk settles the citation by
+// reflexivity and does not read that line, so the chapter has no cycle and no
+// row for the equality (D-866).
+TEST(prover, build_stack_settles_a_cited_reflexive_equality_whatever_its_records) {
+    gl::tests::ProverFixture ea("Peano");
+    const gl::tests::JoinModeOn joinBatch;
+    gl::Memory& m = ea.body;
+    m.nameMap.encode(std::string("main"));
+    const auto key = [&](const std::string& expression, const std::string& validity) {
+        return gl::mintOriginKey(m.originInterner, expression, validity);
+    };
+    const auto recordRun = [&](const std::string& expression, const std::string& validity,
+                               std::vector<gl::IdOrigin> origins) {
+        m.exprOriginMap.assignRun(key(expression, validity), std::move(origins));
+    };
+    recordRun("(p[a])", "main", { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+    recordRun("(q[a])", "main",
+        { gl::IdOrigin(gl::OriginTag::implication, {key("(p[a])", "main"), key("(=[a,a])", "main")}) });
+    recordRun("(=[a,a])", "main",
+        { gl::IdOrigin(gl::OriginTag::implication, {key("(q[a])", "main")}) });
+    std::vector<std::vector<std::string>> rows;
+    std::set<gl::ExpressionWithValidity> covered;
+    ASSERT_TRUE(ea.proofReconstructor.buildStack(m, gl::ExpressionWithValidity("(q[a])", "main"), rows, covered));
+    ASSERT_TRUE(std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
+        return row == std::vector<std::string>{"(q[a])", "main", "implication", "(p[a])", "main", "(=[a,a])", "main"};
+    }));
+    ASSERT_TRUE(std::none_of(rows.begin(), rows.end(), [&](const auto& row) {
+        return row[0] == "(=[a,a])";
+    }));
+}
+
+// In a hash batch a cited `(=[a,a])` with its own history line is an ordinary
+// statement: the walk follows its line and writes its row.
+TEST(prover, build_stack_writes_the_row_of_a_cited_reflexive_equality_in_a_hash_batch) {
+    gl::tests::ProverFixture ea("Peano");
+    ASSERT_FALSE(gl::join_mode::enabled());
+    gl::Memory& m = ea.body;
+    m.nameMap.encode(std::string("main"));
+    const auto key = [&](const std::string& expression, const std::string& validity) {
+        return gl::mintOriginKey(m.originInterner, expression, validity);
+    };
+    const auto recordRun = [&](const std::string& expression, const std::string& validity,
+                               std::vector<gl::IdOrigin> origins) {
+        m.exprOriginMap.assignRun(key(expression, validity), std::move(origins));
+    };
+    recordRun("(p[a])", "main", { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+    recordRun("(=[a,a])", "main", { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+    recordRun("(q[a])", "main",
+        { gl::IdOrigin(gl::OriginTag::implication, {key("(p[a])", "main"), key("(=[a,a])", "main")}) });
+    std::vector<std::vector<std::string>> rows;
+    std::set<gl::ExpressionWithValidity> covered;
+    ASSERT_TRUE(ea.proofReconstructor.buildStack(m, gl::ExpressionWithValidity("(q[a])", "main"), rows, covered));
+    ASSERT_TRUE(std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
+        return row == std::vector<std::string>{"(=[a,a])", "main", "task formulation"};
+    }));
+}
+
+// Lemma X's zero case in miniature: the proof by contradiction of !(a[x])
+// assumes (a[x]) in its scope, derives (b[x]) there from the assumption and
+// (c[x]) from (b[x]), against !(c[x]) at the parent. The parent is
+// contradictory and holds its own (b[x]) and (c[x]). The chapter cites the
+// scope's own derivation down to the assumption, never the parent's copies;
+// the negation, recorded at the parent, stays cited there.
+TEST(prover, build_stack_cites_a_reductio_derivation_inside_its_scope_under_a_contradictory_parent) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory& m = ea.body;
+    const gl::NameId mainId = m.nameMap.encode(std::string("main"));
+    const std::string scope = m.nameMap.decode(
+        m.nameMap.encodePush(mainId, std::string("contradiction_!(a[x])")));
+    const auto key = [&](const std::string& expression, const std::string& validity) {
+        return gl::mintOriginKey(m.originInterner, expression, validity);
+    };
+    const auto recordRun = [&](const std::string& expression, const std::string& validity,
+                               std::vector<gl::IdOrigin> origins) {
+        m.exprOriginMap.assignRun(key(expression, validity), std::move(origins));
+    };
+    recordRun("(a[x])", scope, { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+    recordRun("(b[x])", scope, { gl::IdOrigin(gl::OriginTag::disintegration, {key("(a[x])", scope)}) });
+    recordRun("(c[x])", scope, { gl::IdOrigin(gl::OriginTag::implication, {key("(b[x])", scope)}) });
+    recordRun("(b[x])", "main", { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+    recordRun("(c[x])", "main", { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+    recordRun("!(c[x])", "main", { gl::IdOrigin(gl::OriginTag::taskFormulation, {}) });
+    recordRun("!(a[x])", "main",
+        { gl::IdOrigin(gl::OriginTag::contradiction, {key("(c[x])", scope), key("!(c[x])", "main")}) });
+    std::vector<std::vector<std::string>> rows;
+    std::set<gl::ExpressionWithValidity> covered;
+    ASSERT_TRUE(ea.proofReconstructor.buildStack(m, gl::ExpressionWithValidity("!(a[x])", "main"), rows, covered));
+    const auto has = [&](const std::vector<std::string>& wanted) {
+        return std::any_of(rows.begin(), rows.end(), [&](const auto& row) { return row == wanted; });
+    };
+    ASSERT_TRUE(has({"!(a[x])", "main", "contradiction", "(c[x])", scope, "!(c[x])", "main"}));
+    ASSERT_TRUE(has({"(c[x])", scope, "implication", "(b[x])", scope}));
+    ASSERT_TRUE(has({"(b[x])", scope, "disintegration", "(a[x])", scope}));
+    ASSERT_TRUE(has({"(a[x])", scope, "task formulation"}));
+    ASSERT_TRUE(std::none_of(rows.begin(), rows.end(), [&](const auto& row) {
+        return (row[0] == "(b[x])" || row[0] == "(c[x])") && row[1] == "main";
+    }));
+}
+
 namespace {
 // A subproof proves the implication R through its goal H, which follows by
-// equality from P at the subproof. P's subproof record derives it from
+// equality from P at the subproof and the subproof's assumption a = x (its
+// premise element, citing R's template). P's subproof record derives it from
 // `subproofDependency`; P's main record from `mainDependencies`.
 struct DeeperCopyFixture {
     gl::tests::ProverFixture ea{"Peano"};
@@ -6459,7 +7060,8 @@ struct DeeperCopyFixture {
         const int64_t pMain = gl::mintOriginKey(m.originInterner, "(P[a,a])", "main");
         m.exprOriginMap.assignRun(key("(R[a])"), std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::validityName, {key("(H[a,x])")})});
         m.exprOriginMap.assignRun(key("(H[a,x])"), std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::equality1, {key("(P[a,a])"), key("(=[a,x])")})});
-        m.exprOriginMap.assignRun(key("(=[a,x])"), std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::taskFormulation, {})});
+        const int64_t rTemplate = gl::mintOriginKey(m.originInterner, "(>[x](=[a,x])(H[a,x]))_integration_goal", "main");
+        m.exprOriginMap.assignRun(key("(=[a,x])"), std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::premiseElement, {rTemplate})});
         m.exprOriginMap.assignRun(key("(P[a,a])"), std::vector<gl::IdOrigin>{gl::IdOrigin(gl::OriginTag::implication, keys(subproofDependency))});
         m.exprOriginMap.assignRun(pMain, std::vector<gl::IdOrigin>{mainDependencies.empty()
             ? gl::IdOrigin(gl::OriginTag::taskFormulation, {})
@@ -6469,7 +7071,6 @@ struct DeeperCopyFixture {
 
     bool plainWalk(std::vector<std::vector<std::string>>& rows) {
         std::set<gl::ExpressionWithValidity> covered;
-        ea.proofReconstructor.beginRootTraversal();
         return ea.proofReconstructor.buildStack(m, gl::ExpressionWithValidity("(R[a])", "main"), rows, covered);
     }
 
@@ -6650,6 +7251,29 @@ TEST(prover, source_rejection_consumes_no_permanent_witness_or_history) {
     output.statements.forEachSorted([&](gl::StrSpan text, gl::StrSpan) {
         ASSERT_FALSE(gl::containsSpan(text, gl::StrSpan("__gl_temporary_witness_",23)));
     });
+}
+
+// A batch that admits no witness stores no parked source: the expansion that
+// parks both constructions of the source in an ordinary batch (mode 0) leaves
+// both parked maps empty under `ban_disintegration` (mode 1) and under
+// `compressor_mode` (mode 2), and queues no replay although a demand waits
+// under the park key (D-661).
+TEST(prover, a_batch_that_admits_no_witness_parks_no_source) {
+    for (const int mode : {0, 1, 2}) {
+        SourceReplayFixture f;
+        f.analyzer.parameters.ban_disintegration = mode == 1;
+        f.analyzer.parameters.compressor_mode = mode == 2;
+        if (mode != 0) f.demand("main");
+        gl::DisintProducts output(&f.arena);
+        const int start = ((f.memory).startInt);
+        f.analyzer.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(f.source), f.memory, 0, false,
+            gl::StrSpan("main",4), output, true, false, f.levels, 2, true);
+        ASSERT_EQ(((f.memory).startInt), start);
+        ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMap).empty() == (mode != 0));
+        ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMapIntegration).empty() == (mode != 0));
+        ASSERT_TRUE(((f.memory).sameIterationInternalMail).statementsEmpty());
+        ASSERT_TRUE(((f.memory).existenceReplays).empty());
+    }
 }
 
 TEST(prover, canonical_maintenance_coalesces_wakes_until_sources_and_demands_settle) {
@@ -6892,6 +7516,470 @@ TEST(prover, induction_double_key_wakes_only_lemma_input_sources) {
     }
 }
 
+namespace {
+/// @brief File one route-3 integration instruction under a marked key.
+///
+/// @details
+/// The instruction is a single atomic part, the key itself, with a goal
+/// that names the key's predicate; its presence under the key is all a
+/// demand probe reads. The cold run is rebuilt and its canonical demand
+/// index told of the change, as the production filing does.
+///
+/// @param m        The memory block.
+/// @param arena    The page-tier scratch arena.
+/// @param key      The key in its stored spelling (`u_` arguments and `marker`).
+/// @param validity The scope that owns the key.
+void fileRouteThreeDemand(gl::Memory& m, gl::ScratchArena& arena, const std::string& key,
+                          const std::string& validity) {
+    gl::ScratchScope frame(arena);
+    gl::WorkInstruction wi(&arena);
+    const int32_t mark = wi.elemMark();
+    wi.commitEntity(gl::StrSpan("atomic", 6), gl::StrSpan(key), gl::StrSpan("", 0), 4, mark);
+    wi.setMarkedGoal(gl::StrSpan("(goal96[marker])", 16));
+    wi.setGoal(gl::StrSpan("(goal96[marker])", 16));
+    const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, validity);
+    gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
+    entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
+    entries.findOrEmplaceWork(wi, m.valueInterner);
+    entries.writeToCold(m.overallHashMemory.admissionMapIntegration, pk);
+    m.lbMemory.canonicalUses.integrationDemands.changed(pk);
+}
+}
+
+// The induction gates of an original, one decision for the split and the
+// replay check: recursion-owned values serve an original of numbers without
+// repetition (I-285, D-530); the strong demands catch for lemma input values
+// outside the refused digits, none repeated, whose inputs are induction
+// variables, and never at or below an `_if_` scope; an unregistered scope
+// lies below none (D-502, D-601, D-723,
+// D-726).
+TEST(prover, original_induction_gates_follow_the_original_and_the_scope) {
+    SourceReplayFixture f;
+    gl::Memory& mb = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    const gl::NameId ifScope = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("if_(in[3,1])"));
+    const gl::NameId below = mb.nameMap.encodePush(ifScope, std::string("ordis_(or9[a,6,9])_((=[a,9]))"));
+    const gl::NameId plain = mb.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("child"));
+    // Outside a strong step block only the digit gates read the original.
+    gl::OriginalInductionGates g = gate.originalInductionGates(mb, gl::StrSpan("(existence96[1,2,3,4])"), plain);
+    ASSERT_TRUE(g.recursionValues);
+    ASSERT_TRUE(g.strongDemands);
+    g = gate.originalInductionGates(mb, gl::StrSpan("(existence96[1,it_0_lev_1_9,3,4])"), gl::NameMap::MAIN_ID);
+    ASSERT_FALSE(g.recursionValues);
+    ASSERT_FALSE(g.strongDemands);
+    g = gate.originalInductionGates(mb, gl::StrSpan("(existence96[1,rec,3,4])"), gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(g.recursionValues);
+    ASSERT_FALSE(g.strongDemands);
+    g = gate.originalInductionGates(mb, gl::StrSpan("(existence96[1,3,3,4])"), gl::NameMap::MAIN_ID);
+    ASSERT_FALSE(g.recursionValues);
+    ASSERT_FALSE(g.strongDemands);
+    // A strong step block: inputs must be induction variables, digits not refused.
+    mb.inductionDoubleKey = gl::mintTemplateKey(mb.templateInterner, mb.nameMap,
+        "(in3[marker1,u_3,marker2,u_4])", "main");
+    mb.inductionVariableDigits[mb.inductionVariableDigitCount++] = 3;
+    g = gate.originalInductionGates(mb, gl::StrSpan("(existence96[1,2,3,4])"), plain);
+    ASSERT_FALSE(g.strongDemands);
+    mb.inductionVariableDigits[mb.inductionVariableDigitCount++] = 2;
+    g = gate.originalInductionGates(mb, gl::StrSpan("(existence96[1,2,3,4])"), plain);
+    ASSERT_TRUE(g.strongDemands);
+    ASSERT_TRUE(g.recursionValues);
+    g = gate.originalInductionGates(mb, gl::StrSpan("(existence96[1,2,3,4])"), 0);
+    ASSERT_TRUE(g.strongDemands);
+    mb.inductionParameterDigits[0] = 2;
+    mb.inductionParameterDigitCount = 1;
+    g = gate.originalInductionGates(mb, gl::StrSpan("(existence96[1,2,3,4])"), plain);
+    ASSERT_FALSE(g.strongDemands);
+    ASSERT_TRUE(g.recursionValues);
+    mb.inductionParameterDigitCount = 0;
+    // At and below an `_if_` scope the strong demands never catch.
+    for (const gl::NameId scope : { ifScope, below }) {
+        g = gate.originalInductionGates(mb, gl::StrSpan("(existence96[1,2,3,4])"), scope);
+        ASSERT_FALSE(g.strongDemands);
+        ASSERT_TRUE(g.recursionValues);
+    }
+}
+
+// The route of one constituent through the shared decision: an algebra slot
+// asks an operator fact's admission demand only; an integration slot asks
+// route 3, then 4, then 5; a slot that only route 5 may admit ignores routes 3
+// and 4; the strong demand counts only under its gate; route 3 reads the
+// split's gates or, from a park, the instructions' refusal marks
+// (D-726).
+TEST(prover, slot_constituent_route_asks_the_routes_of_the_slot) {
+    SourceReplayFixture f;
+    f.analyzer.parameters.trackHistory = false;
+    gl::Memory& mb = f.memory;
+    auto& gate = f.analyzer.admissionMemory;
+    const gl::StrSpan main("main", 4);
+    const std::string candidateText = "(in3[2,3,w,4])";
+    const std::string markedText = "(in3[2,3,marker,4])";
+    const std::string sourceText = "(existence96[1,2,3,4])";
+    const std::string typingText = "(in[w,1])";
+    const gl::StrSpan candidate(candidateText);
+    const gl::StrSpan variable("w", 1);
+    const gl::StrSpan marked(markedText);
+    const gl::StrSpan source(sourceText);
+    gl::OriginalInductionGates open;
+    open.recursionValues = true;
+    open.strongDemands = true;
+    gl::OriginalInductionGates closed;
+    gl::InstructionRoutesGate split;
+    split.arriving = &source;
+    gl::InstructionRoutesGate park;
+    park.parkedSource = &source;
+    gl::WitnessAdmissionMetrics metrics{0, 0};
+    const auto route = [&](gl::SlotRoutes routes, const gl::OriginalInductionGates& gates,
+                           const gl::InstructionRoutesGate& instructions, gl::StrSpan text, gl::StrSpan name) {
+        return gate.slotConstituentRoute(mb, routes, gates, text, name, marked, main, &metrics, nullptr, instructions);
+    };
+
+    // Nothing filed: no route for any slot.
+    ASSERT_EQ(route(gl::SlotRoutes::algebra, open, split, candidate, variable), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::integration, open, split, candidate, variable), 0);
+    // Algebra: an admission demand admits through route 1; a constituent that
+    // is no operator fact never does.
+    f.demand("main", false);
+    ASSERT_EQ(route(gl::SlotRoutes::algebra, open, split, candidate, variable), 1);
+    ASSERT_EQ(route(gl::SlotRoutes::algebra, open, split, gl::StrSpan(typingText), variable), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::integration, open, split, candidate, variable), 0);
+    // Route 4, then route 3 before it; a route-5-only slot asks neither.
+    f.demand("main", true);
+    ASSERT_EQ(route(gl::SlotRoutes::integration, open, split, candidate, variable), 4);
+    fileRouteThreeDemand(mb, f.arena, "(in3[u_2,u_3,marker,u_4])", "main");
+    ASSERT_EQ(route(gl::SlotRoutes::integration, open, split, candidate, variable), 3);
+    ASSERT_EQ(route(gl::SlotRoutes::integration, open, park, marked, gl::StrSpan("marker", 6)), 3);
+    ASSERT_EQ(route(gl::SlotRoutes::doubleMarkerOnly, open, split, candidate, variable), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::doubleMarkerOnly, open, park, marked, gl::StrSpan("marker", 6)), 0);
+    // Route 5: the strong demand admits a route-5-only slot only under its gate.
+    const int64_t key = gl::mintTemplateKey(mb.templateInterner, mb.nameMap, "(in3[marker1,u_3,marker2,u_4])", "main");
+    mb.overallHashMemory.admissionMapIntegrationDouble.insert(key, int64_t(0));
+    mb.inductionDoubleKey = key;
+    mb.inductionDoubleChainId = mb.nameMap.encode(std::string("(in3[marker1,u_3,marker2,u_4])"));
+    mb.inductionVariableDigits[mb.inductionVariableDigitCount++] = 3;
+    mb.inductionVariableDigits[mb.inductionVariableDigitCount++] = 2;
+    ASSERT_EQ(route(gl::SlotRoutes::doubleMarkerOnly, open, split, candidate, variable), 5);
+    ASSERT_EQ(route(gl::SlotRoutes::doubleMarkerOnly, closed, split, candidate, variable), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::doubleMarkerOnly, open, park, marked, gl::StrSpan("marker", 6)), 5);
+    ASSERT_EQ(route(gl::SlotRoutes::integration, closed, split, candidate, variable), 3);
+}
+
+// A parked source whose witness only a double-marker demand may admit (one
+// algebra-witness input, a visible double-marker key of its constituent's
+// predicate: the I-268 exception of I-302) is woken only through that route.
+// A route-3 instruction or a route-4 admission-set demand under its park key
+// wakes nothing, since the split asks route 5 alone and would refuse the
+// source and park it again in every absorb: rung 1.8's loop, where
+// `(preorder[1,5,6,it_0_lev_3_102])` parked under
+// `(in3[6,marker,it_0_lev_3_102,5])` met the sum catch `(in3[marker1,marker2,u_10,u_4])`
+// and a route-3 instruction. A double-marker key that catches the
+// constituent wakes it, and the replay admits the witness
+// (D-726).
+TEST(prover, double_marker_only_park_wakes_only_through_route_five) {
+    for (const bool instruction : { true, false }) {
+        SourceReplayFixture f;
+        f.analyzer.parameters.trackHistory = false;
+        f.source = "(existence96[1,it_0_lev_1_9,3,4])";
+        f.marker = "(in3[it_0_lev_1_9,3,marker,4])";
+        auto& hm = (f.memory).overallHashMemory;
+        hm.admissionMapIntegrationDouble.insert(gl::mintTemplateKey((f.memory).templateInterner,
+            (f.memory).nameMap, "(in3[marker1,marker2,u_10,u_4])", "main"), int64_t(0));
+        if (instruction) fileRouteThreeDemand(f.memory, f.arena, "(in3[u_it_0_lev_1_9,u_3,marker,u_4])", "main");
+        else f.demand("main", true);
+        gl::DisintProducts output(&f.arena);
+        f.analyzer.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(f.source), f.memory, 0, false,
+            gl::StrSpan("main", 4), output, true, false, f.levels, 2, true);
+        ASSERT_EQ((f.memory).startInt, 0);
+        ASSERT_FALSE(hm.rejectedMapIntegration.empty());
+        // Neither the rendezvous at the end of the split nor a later wake
+        // replays the source.
+        ASSERT_TRUE((f.memory).sameIterationInternalMail.statementsEmpty());
+        f.wake("main", true);
+        ASSERT_TRUE((f.memory).sameIterationInternalMail.statementsEmpty());
+        // A key that catches the constituent wakes it; the replay admits.
+        const std::string catching = "(in3[marker1,u_3,marker2,u_4])";
+        hm.admissionMapIntegrationDouble.insert(gl::mintTemplateKey((f.memory).templateInterner,
+            (f.memory).nameMap, catching, "main"), int64_t(0));
+        f.analyzer.rejectedSourceReplay.revisitRejectedIntegrationDouble(f.memory, gl::StrSpan(catching),
+            gl::StrSpan("main", 4));
+        ASSERT_FALSE((f.memory).sameIterationInternalMail.statementsEmpty());
+        f.absorb();
+        const gl::NameId original = f.analyzer.rejectedSources.canonicalExistenceId(f.memory,
+            gl::StrSpan(f.source), gl::NameMap::MAIN_ID);
+        ASSERT_TRUE((f.analyzer.rejectedSources.existenceStateAt(f.memory, original, gl::NameMap::MAIN_ID) & 2) != 0);
+    }
+}
+
+// Neither strong demand catches at or below an `_if_` scope
+// (D-723), so neither wakes a source parked there: the source
+// `existence96[1,2,3,4]` of lemma input values parks in an `_if_` scope
+// although the sum demand matches its constituent, and neither the
+// rendezvous nor a wake replays it, which the split would refuse again. In a
+// plain child scope the same split admits it at once
+// (D-726).
+TEST(prover, strong_demand_wakes_no_source_parked_below_an_if_scope) {
+    for (const bool ifScope : { true, false }) {
+        SourceReplayFixture f;
+        f.analyzer.parameters.trackHistory = false;
+        const std::string key = "(in3[marker1,u_3,marker2,u_4])";
+        const int64_t packed = gl::mintTemplateKey((f.memory).templateInterner, (f.memory).nameMap, key, "main");
+        (f.memory).overallHashMemory.admissionMapIntegrationDouble.insert(packed, int64_t(0));
+        (f.memory).inductionDoubleKey = packed;
+        (f.memory).inductionDoubleChainId = (f.memory).nameMap.encode(key);
+        (f.memory).inductionVariableDigits[(f.memory).inductionVariableDigitCount++] = 3;
+        (f.memory).inductionVariableDigits[(f.memory).inductionVariableDigitCount++] = 2;
+        const gl::NameId scopeId = ifScope
+            ? (f.memory).nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("if_(in[3,1])"))
+            : (f.memory).nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("child"));
+        f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, scopeId);
+        const std::string scope = (f.memory).nameMap.decode(scopeId);
+        gl::DisintProducts output(&f.arena);
+        f.analyzer.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(f.source), f.memory, 0, false,
+            gl::StrSpan(scope), output, true, false, f.levels, 2, true);
+        const gl::NameId original = f.analyzer.rejectedSources.canonicalExistenceId(f.memory,
+            gl::StrSpan(f.source), scopeId);
+        ASSERT_EQ((f.analyzer.rejectedSources.existenceStateAt(f.memory, original, scopeId) & 2) != 0, !ifScope);
+        if (!ifScope) continue;
+        ASSERT_FALSE((f.memory).overallHashMemory.rejectedMapIntegration.empty());
+        ASSERT_TRUE((f.memory).sameIterationInternalMail.statementsEmpty());
+        f.marker = "(in3[2,3,marker,4])";
+        f.wake(scope, true);
+        ASSERT_TRUE((f.memory).sameIterationInternalMail.statementsEmpty());
+    }
+}
+
+// The filing test of a slot with one algebra-witness input: some double-marker
+// key visible at the scope (filed there or at a strict ancestor) with the
+// constituent's predicate, for `in3` the same operator or an open operator
+// place, and for the strong step's two induction keys a scope above every
+// `_if_` scope. Goal-owned keys pass at every scope; other predicates keep the
+// name test; the result place is not read (I-302,
+// D-726).
+TEST(prover, double_marker_key_can_catch_reads_predicate_operator_and_if_scope) {
+    gl::Memory mb;
+    mb.nameMap.encode("main");
+    const gl::NameId main = gl::NameMap::MAIN_ID;
+    const gl::NameId child = mb.nameMap.encodePush(main, std::string("child"));
+    const gl::NameId ifScope = mb.nameMap.encodePush(main, std::string("if_(in[3,1])"));
+    const gl::NameId belowIf = mb.nameMap.encodePush(ifScope, std::string("ordis_(or9[a,6,9])_((=[a,9]))"));
+    const gl::NameId sibling = mb.nameMap.encodePush(main, std::string("sibling"));
+    const auto file = [&](const std::string& key, gl::NameId scope) {
+        const int64_t packed = gl::mintTemplateKey(mb.templateInterner, mb.nameMap, key, mb.nameMap.decode(scope));
+        mb.overallHashMemory.admissionMapIntegrationDouble.insert(packed, int64_t(0));
+        return packed;
+    };
+    const auto catches = [&](const std::string& constituent, gl::NameId scope) {
+        return gl::AdmissionMemory::doubleMarkerKeyCanCatch(mb, gl::StrSpan(constituent), scope);
+    };
+    // "1 * k = x" and "1 + k = x" over a witness x, in the expansion's spelling.
+    const std::string product = "(in3[u_6,k,u_it_0_lev_3_102,u_5])";
+    const std::string sum = "(in3[u_6,k,u_it_0_lev_3_102,u_4])";
+
+    ASSERT_FALSE(catches(product, main));
+    // The sum catch takes no product, and no slot at or below an `_if_` scope.
+    mb.inductionDoubleKey = file("(in3[marker1,marker2,u_10,u_4])", main);
+    ASSERT_FALSE(catches(product, main));
+    ASSERT_TRUE(catches(sum, main));
+    ASSERT_TRUE(catches(sum, child));
+    ASSERT_FALSE(catches(sum, ifScope));
+    ASSERT_FALSE(catches(sum, belowIf));
+    ASSERT_FALSE(catches(sum, 0));
+    // The product catch: the same for products.
+    mb.inductionProductKey = file("(in3[marker1,marker2,u_10,u_5])", main);
+    ASSERT_TRUE(catches(product, main));
+    ASSERT_TRUE(catches(product, child));
+    ASSERT_FALSE(catches(product, ifScope));
+    // A goal-owned key of the product passes at and below the `_if_` scope,
+    // whatever its result place holds.
+    file("(in3[marker1,marker2,u_12,u_5])", main);
+    ASSERT_TRUE(catches(product, ifScope));
+    ASSERT_TRUE(catches(product, belowIf));
+    ASSERT_FALSE(catches(sum, ifScope));
+    // A key filed at a sibling scope is not visible.
+    file("(in3[marker1,marker2,u_7,u_4])", sibling);
+    ASSERT_FALSE(catches(sum, ifScope));
+    ASSERT_FALSE(catches(sum, belowIf));
+    // An open operator place takes any operator, where the key is visible.
+    const std::string other = "(in3[u_6,k,u_it_0_lev_3_102,u_8])";
+    ASSERT_FALSE(catches(other, ifScope));
+    file("(in3[u_6,marker1,u_9,marker2])", ifScope);
+    ASSERT_TRUE(catches(other, ifScope));
+    ASSERT_TRUE(catches(other, belowIf));
+    ASSERT_TRUE(catches(sum, ifScope));
+    ASSERT_FALSE(catches(other, child));
+    ASSERT_FALSE(catches(other, main));
+    // A negated constituent needs a negated key.
+    ASSERT_FALSE(catches("!(in3[u_6,k,u_it_0_lev_3_102,u_5])", main));
+    // Another predicate: the name test.
+    ASSERT_FALSE(catches("(in2[k,u_3,u_7])", main));
+    file("(in2[marker1,marker2,u_3])", main);
+    ASSERT_TRUE(catches("(in2[k,u_3,u_7])", main));
+    ASSERT_TRUE(catches("(in2[k,u_3,u_7])", ifScope));
+}
+
+namespace {
+/// @brief Register `existence95`, "there is a w in `u_1` with `u_2 u_4 w = u_3`"
+///        (`in3[u_2,w,u_3,u_4]`), in the fixture's compiled definitions.
+///
+/// @details
+/// With an algebra witness as `u_3`, the source has one algebra-witness input
+/// and its witness the shape of rung 1.8's "1 * k = x" when `u_2` is 6 and
+/// `u_4` is 5.
+///
+/// @param f The fixture whose definitions receive the existence.
+void addProductExistence(SourceReplayFixture& f) {
+    auto& compiled = gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions);
+    compiled["existence95"] = gl::LogicalEntity("existence",
+        {"(in[w,u_1])", "(in3[u_2,w,u_3,u_4])"}, "(existence95[u_1,u_2,u_3,u_4])", 4);
+    f.analyzer.supportingRuleCompiler.compileDisintegrationPackages();
+}
+
+/// @brief Count the route-5-only park records (flag 16) of a block.
+///
+/// @param m The memory block.
+/// @return The number of `rejectedMapIntegration` records carrying the flag.
+int32_t routeFiveOnlyParks(gl::Memory& m) {
+    auto& rmi = m.overallHashMemory.rejectedMapIntegration;
+    int32_t flagged = 0;
+    for (int32_t id = 1; id <= rmi.count(); ++id)
+        for (const auto& record : gl::rejectedIntegrationRecordsAt(rmi, rmi.keyAt(id), m.valueInterner))
+            if ((record.flags & gl::kRejectedFlagDoubleMarkerOnly) != 0) ++flagged;
+    return flagged;
+}
+}
+
+// A slot with one algebra-witness input is kept for route 5, and parked on a
+// miss, only when a visible double-marker key can catch it; otherwise I-268
+// disables it: no park and nothing to wake. Rung 1.8's "1 * k = x" over a
+// witness x: the sum catch alone never takes it; with the product catch it
+// parks, but not in an `_if_` scope, where neither strong catch takes
+// anything, and neither does the sum slot "1 + k = x" there. A goal-owned key
+// of the product keeps it parked in the `_if_` scope (I-302,
+// D-726).
+TEST(prover, one_algebra_input_slot_parks_only_for_a_key_that_can_catch_it) {
+    struct Case {
+        const char* operation;
+        bool productKey;
+        bool goalKey;
+        bool ifScope;
+        bool parked;
+    };
+    const Case cases[] = {
+        {"5", false, false, false, false},
+        {"5", true, false, false, true},
+        {"5", true, false, true, false},
+        {"4", true, false, true, false},
+        {"5", true, true, true, true},
+    };
+    for (const Case& c : cases) {
+        SourceReplayFixture f;
+        f.analyzer.parameters.trackHistory = false;
+        addProductExistence(f);
+        gl::Memory& mb = f.memory;
+        f.source = std::string("(existence95[1,6,it_0_lev_1_9,") + c.operation + "])";
+        const auto file = [&](const std::string& key) {
+            const int64_t packed = gl::mintTemplateKey(mb.templateInterner, mb.nameMap, key, "main");
+            mb.overallHashMemory.admissionMapIntegrationDouble.insert(packed, int64_t(0));
+            return packed;
+        };
+        mb.inductionDoubleKey = file("(in3[marker1,marker2,u_10,u_4])");
+        mb.inductionDoubleChainId = mb.nameMap.encode(std::string("(in3[marker1,marker2,u_10,u_4])"));
+        if (c.productKey) {
+            mb.inductionProductKey = file("(in3[marker1,marker2,u_10,u_5])");
+            mb.inductionProductChainId = mb.nameMap.encode(std::string("(in3[marker1,marker2,u_10,u_5])"));
+        }
+        if (c.goalKey) file("(in3[marker1,marker2,u_12,u_5])");
+        mb.inductionVariableDigits[mb.inductionVariableDigitCount++] = 6;
+        const gl::NameId scopeId = c.ifScope
+            ? mb.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("if_(in[3,1])"))
+            : mb.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("child"));
+        f.analyzer.canonicalizer.initializeCanonicalScope(mb, scopeId);
+        const std::string scope = mb.nameMap.decode(scopeId);
+        gl::DisintProducts output(&f.arena);
+        f.analyzer.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(f.source), mb, 0, false,
+            gl::StrSpan(scope), output, true, false, f.levels, 2, true);
+        ASSERT_EQ(mb.overallHashMemory.rejectedMapIntegration.empty(), !c.parked);
+        ASSERT_EQ(routeFiveOnlyParks(mb) > 0, c.parked);
+        const gl::NameId original = f.analyzer.rejectedSources.canonicalExistenceId(mb, gl::StrSpan(f.source), scopeId);
+        ASSERT_EQ(f.analyzer.rejectedSources.existenceStateAt(mb, original, scopeId) & 2, 0);
+        ASSERT_TRUE(mb.sameIterationInternalMail.statementsEmpty());
+    }
+}
+
+// The filing test does not read the result place, which the classes can
+// change: "x * k = 7" over a witness x parks for the product key "a * d = 10",
+// which cannot take it while 7 and 10 differ. A class that makes 7 equal to
+// 10 rewrites the park; its algebra input stays, so it keeps flag 16, the
+// rewrite wakes it through route 5, and the replay admits the witness
+// (D-726).
+TEST(prover, class_change_lets_a_key_take_a_kept_route_five_park) {
+    SourceReplayFixture f;
+    f.analyzer.parameters.trackHistory = false;
+    addProductExistence(f);
+    gl::Memory& mb = f.memory;
+    f.source = "(existence95[1,it_0_lev_1_9,7,5])";
+    mb.overallHashMemory.admissionMapIntegrationDouble.insert(gl::mintTemplateKey(mb.templateInterner,
+        mb.nameMap, "(in3[marker1,marker2,u_10,u_5])", "main"), int64_t(0));
+    gl::DisintProducts output(&f.arena);
+    f.analyzer.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(f.source), mb, 0, false,
+        gl::StrSpan("main", 4), output, true, false, f.levels, 2, true);
+    ASSERT_EQ(routeFiveOnlyParks(mb), 1);
+    ASSERT_TRUE(mb.sameIterationInternalMail.statementsEmpty());
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "10", "7" }, mb.nameMap);
+    gl::DirtyState bucketDirty = gl::DirtyState::Clean;
+    gl::RejectedValidityBuckets buckets(&f.arena, &bucketDirty);
+    ASSERT_EQ(f.analyzer.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapIntegration(
+        cls, mb, gl::StrSpan("main", 4), buckets), 1);
+    ASSERT_EQ(routeFiveOnlyParks(mb), 1);
+    ASSERT_FALSE(mb.sameIterationInternalMail.statementsEmpty());
+    f.absorb();
+    const std::string rewritten = "(existence95[1,it_0_lev_1_9,10,5])";
+    const gl::NameId original = f.analyzer.rejectedSources.canonicalExistenceId(mb, gl::StrSpan(rewritten),
+        gl::NameMap::MAIN_ID);
+    ASSERT_TRUE((f.analyzer.rejectedSources.existenceStateAt(mb, original, gl::NameMap::MAIN_ID) & 2) != 0);
+}
+
+// A class that makes the algebra input of a route-5-only park an ordinary
+// value: "x * k = 7" over a witness x parks for the product key; the
+// integration admission set holds "12 * k = 7". Once a class makes x equal to
+// 12 the slot has no algebra input, and the split of the rewritten source asks
+// routes 3, 4 and 5. The rewrite removes the key's only algebra witness, so the
+// rewritten park drops flag 16, the wake asks route 4 as well, and the replay
+// admits the witness; with the flag kept it would wait for route 5 alone
+// (D-726).
+TEST(prover, class_change_that_removes_the_algebra_input_reopens_routes_three_and_four) {
+    SourceReplayFixture f;
+    f.analyzer.parameters.trackHistory = false;
+    addProductExistence(f);
+    gl::Memory& mb = f.memory;
+    f.source = "(existence95[1,it_0_lev_1_9,7,5])";
+    mb.overallHashMemory.admissionMapIntegrationDouble.insert(gl::mintTemplateKey(mb.templateInterner,
+        mb.nameMap, "(in3[marker1,marker2,u_10,u_5])", "main"), int64_t(0));
+    f.marker = "(in3[12,marker,7,5])";
+    f.demand("main", true);
+    gl::DisintProducts output(&f.arena);
+    f.analyzer.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(f.source), mb, 0, false,
+        gl::StrSpan("main", 4), output, true, false, f.levels, 2, true);
+    ASSERT_EQ(routeFiveOnlyParks(mb), 1);
+    ASSERT_TRUE(mb.sameIterationInternalMail.statementsEmpty());
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "12", "it_0_lev_1_9" }, mb.nameMap);
+    gl::DirtyState bucketDirty = gl::DirtyState::Clean;
+    gl::RejectedValidityBuckets buckets(&f.arena, &bucketDirty);
+    ASSERT_EQ(f.analyzer.equivalenceAdmissionRewriter.applyEquivalenceClassToRejectedMapIntegration(
+        cls, mb, gl::StrSpan("main", 4), buckets), 1);
+    ASSERT_EQ(routeFiveOnlyParks(mb), 0);
+    ASSERT_FALSE(mb.overallHashMemory.rejectedMapIntegration.empty());
+    ASSERT_FALSE(mb.sameIterationInternalMail.statementsEmpty());
+    f.absorb();
+    const std::string rewritten = "(existence95[1,12,7,5])";
+    const gl::NameId original = f.analyzer.rejectedSources.canonicalExistenceId(mb, gl::StrSpan(rewritten),
+        gl::NameMap::MAIN_ID);
+    ASSERT_TRUE((f.analyzer.rejectedSources.existenceStateAt(mb, original, gl::NameMap::MAIN_ID) & 2) != 0);
+}
+
 // D1's shape, `exists r: exists t: (t linked to r) and exists p: r + p = b`:
 // the strong step's demand matches only the innermost p, and its route-5
 // hit brings the enclosing t and r along when the path's facts link them
@@ -7014,6 +8102,52 @@ TEST(prover, admission_value_only_rewrite_preserves_excluded_anchor_rows) {
     const auto epoch=((((m).overallHashMemory)).admissionMap).inner().insertEpoch();
     f.analyzer.equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMap(cls,m,gl::StrSpan("main"));
     ASSERT_EQ(((((m).overallHashMemory)).admissionMap).inner().insertEpoch(),epoch);
+}
+
+// A changed key's values reach its canonical key in one run write while the
+// wakes of the canonical maintenance pass are deferred, one write per value
+// otherwise: both leave the same records, and the deferred pass queues the
+// key's general and ordis wakes instead of running them.
+TEST(prover, admission_key_rewrite_groups_values_while_wakes_are_deferred) {
+    const auto rewritten = [](bool deferred, std::vector<std::string>& rows, int32_t& wakeKinds) {
+        SourceReplayFixture f;
+        auto& m = f.memory;
+        const int64_t key = gl::mintTemplateKey(((m).templateInterner), ((m).nameMap), "(in3[b,marker,d])", "main");
+        gl::AdmissionMapValue first, second, third;
+        first.key = { ((m).valueInterner).encode("(in[b])") };
+        second.key = { ((m).valueInterner).encode("(in2[b,c])") };
+        second.remainingArgs = { ((m).valueInterner).encode("c") };
+        third.key = { ((m).valueInterner).encode("(in[d])") };
+        gl::insertAdmissionValue(((((m).overallHashMemory)).admissionMap), key, first, ((m).valueInterner), f.arena);
+        gl::insertAdmissionValue(((((m).overallHashMemory)).admissionMap), key, second, ((m).valueInterner), f.arena);
+        gl::insertAdmissionValue(((((m).overallHashMemory)).admissionMap), key, third, ((m).valueInterner), f.arena);
+        gl::EquivalenceClass cls; cls.setMembersFromNames({ "a", "b" }, ((m).nameMap));
+        auto& uses = ((m).lbMemory).canonicalUses;
+        uses.deferWakes = deferred;
+        f.analyzer.equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMap(cls, m, gl::StrSpan("main"));
+        ASSERT_EQ(((((m).overallHashMemory)).admissionMap).lookup(key), 0);
+        const int64_t canonical = gl::mintTemplateKey(((m).templateInterner), ((m).nameMap), "(in3[a,marker,d])", "main");
+        for (const auto& row : gl::admissionRecordsAt(((((m).overallHashMemory)).admissionMap), canonical, ((m).valueInterner))) {
+            std::string text;
+            for (int32_t id : row.key) text += ((m).valueInterner).decode(id) + ";";
+            text += "|";
+            for (int32_t id : row.remainingArgs) text += ((m).valueInterner).decode(id) + ";";
+            rows.push_back(text);
+        }
+        const int32_t* kinds = uses.wakeKinds.find(canonical);
+        wakeKinds = kinds == nullptr ? 0 : *kinds;
+        uses.wakeKinds.resetToFresh();
+        uses.deferWakes = false;
+    };
+    std::vector<std::string> immediateRows, deferredRows;
+    int32_t immediateKinds = -1, deferredKinds = -1;
+    rewritten(false, immediateRows, immediateKinds);
+    rewritten(true, deferredRows, deferredKinds);
+    ASSERT_TRUE(immediateRows.size() >= size_t(2));
+    ASSERT_TRUE(immediateRows == deferredRows);
+    ASSERT_TRUE(std::find(deferredRows.begin(), deferredRows.end(), std::string("(in[a]);|")) != deferredRows.end());
+    ASSERT_EQ(immediateKinds, 0);
+    ASSERT_EQ(deferredKinds, 1 | 4);
 }
 
 TEST(memory, canonical_source_index_replaces_only_the_selected_owner) {
@@ -7144,30 +8278,6 @@ TEST(prover, counterexample_negative_head_and_nested_constructor_keep_binders_se
     ASSERT_TRUE(facts.count("(in3[" + outer + ",2," + inner + ",3])") == 1);
 }
 
-// The forced disintegration of an induction head records every witness it
-// publishes; an ordinary forced disintegration records none
-// (I-286).
-TEST(prover, induction_head_disintegration_records_its_witnesses) {
-    for (const bool recursionHead : { true, false }) {
-        SourceReplayFixture f;
-        gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication96"] = gl::LogicalEntity("implication",
-            {"(in[w,u_1])", "(existence96[u_1,w,u_2,u_3])", "!(=[w,u_2])"},
-            "(implication96[u_1,u_2,u_3])", 3);
-        const std::string source = "!(implication96[1,2,3])";
-        gl::DisintProducts output(&f.arena);
-        const int start = ((f.memory).startInt);
-        f.analyzer.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(source), f.memory, 0, true,
-            gl::StrSpan("main", 4), output, true, false, f.levels, 2, false,
-            0, false, -1, recursionHead);
-        ASSERT_EQ(((f.memory).startInt), start + 2);
-        const std::string outer = "force_lev_2_" + std::to_string(start);
-        const std::string inner = "force_lev_2_" + std::to_string(start + 1);
-        ASSERT_EQ(((f.memory).recursionHeadWitnesses).count(), recursionHead ? 2 : 0);
-        ASSERT_EQ(((f.memory).recursionHeadWitnesses).lookup(gl::StrSpan(outer)) != 0, recursionHead);
-        ASSERT_EQ(((f.memory).recursionHeadWitnesses).lookup(gl::StrSpan(inner)) != 0, recursionHead);
-    }
-}
-
 // A recursion block records the witnesses whose own source existence has an
 // argument that is not a number (I-292): the
 // inner witness's source names the outer witness, the outer witness's source
@@ -7191,7 +8301,6 @@ TEST(prover, recursion_block_records_hidden_argument_witnesses) {
         ASSERT_EQ(((f.memory).hiddenArgumentWitnesses).count(), recursionBlock ? 1 : 0);
         ASSERT_TRUE(((f.memory).hiddenArgumentWitnesses).lookup(gl::StrSpan(outer)) == 0);
         ASSERT_EQ(((f.memory).hiddenArgumentWitnesses).lookup(gl::StrSpan(inner)) != 0, recursionBlock);
-        ASSERT_EQ(((f.memory).recursionHeadWitnesses).count(), 0);
         ASSERT_EQ(((f.memory).builtOnListedWitnesses).count(), 0);
     }
 }
@@ -7217,7 +8326,7 @@ TEST(prover, recursion_block_records_witnesses_built_on_listed_witnesses) {
         SourceReplayFixture f;
         ((f.memory).isPartOfRecursion) = c.recursionBlock;
         if (c.listSourceArgument)
-            ((f.memory).recursionHeadWitnesses).mint(gl::StrSpan("force_lev_1_7", 13));
+            ((f.memory).hiddenArgumentWitnesses).mint(gl::StrSpan("force_lev_1_7", 13));
         gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["implication96"] = gl::LogicalEntity("implication",
             {"(in[w,u_1])", "(existence96[u_1,w,u_2,u_3])", "!(=[w,u_2])"},
             "(implication96[u_1,u_2,u_3])", 3);
@@ -7393,6 +8502,101 @@ TEST(prover, induction_admission_value_requires_a_numbers_only_original) {
     f.demand("main");
     ASSERT_TRUE(f.analyzer.admissionMemory.isAdmittedIncludingAncestors(f.memory, gl::StrSpan(product), witness,
         gl::StrSpan(f.marker), main, nullptr, false, false));
+}
+
+// An induction chain holds an original when every argument of it that is not
+// a number is one of the chain's names, as written or through the scope's
+// classes; an original that repeats an argument, names another witness or is
+// empty is not held (D-782).
+TEST(prover, chain_holds_original_reads_numbers_held_names_and_classes) {
+    SourceReplayFixture f;
+    auto& gate = f.analyzer.admissionMemory;
+    const gl::NameId main = gl::NameMap::MAIN_ID;
+    const gl::StrSpan held[3] = { gl::StrSpan("4", 1), gl::StrSpan("x1", 2), gl::StrSpan("x2", 2) };
+    ASSERT_TRUE(gate.chainHoldsOriginal(f.memory, gl::StrSpan("(existence96[1,x1,x2,4])"), held, 3, main));
+    ASSERT_TRUE(gate.chainHoldsOriginal(f.memory, gl::StrSpan("(existence96[1,2,3,4])"), held, 3, main));
+    ASSERT_TRUE(gate.chainHoldsOriginal(f.memory, gl::StrSpan("(existence96[1,u_x1,x2,4])"), held, 3, main));
+    ASSERT_FALSE(gate.chainHoldsOriginal(f.memory, gl::StrSpan("(existence96[1,x1,x3,4])"), held, 3, main));
+    ASSERT_FALSE(gate.chainHoldsOriginal(f.memory, gl::StrSpan("(existence96[1,x1,x1,4])"), held, 3, main));
+    ASSERT_FALSE(gate.chainHoldsOriginal(f.memory, gl::StrSpan(), held, 3, main));
+    // x3 joins x2's class at main: the held x2 shares its representative.
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({"x2", "x3"}, ((f.memory).nameMap));
+    f.memory.assignClassesById(main, {cls});
+    seedFixtureCanonicalClasses(f.memory);
+    ASSERT_TRUE(gate.chainHoldsOriginal(f.memory, gl::StrSpan("(existence96[1,x1,x3,4])"), held, 3, main));
+    ASSERT_FALSE(gate.chainHoldsOriginal(f.memory, gl::StrSpan("(existence96[1,x1,x4,4])"), held, 3, main));
+}
+
+// A recursion-owned value serves a product of an original that is not
+// numbers-only when its chain holds the original's other arguments, and not
+// otherwise; without the original it keeps I-285's refusal
+// (D-782).
+TEST(prover, induction_admission_value_serves_an_original_its_chain_holds) {
+    SourceReplayFixture f;
+    const std::string marked = "(in3[x1,x2,marker,4])";
+    f.inductionDemandAt(marked, "main", {"(in3[x1,x2,9,4])"}, {"4", "x1", "x2"});
+    auto& gate = f.analyzer.admissionMemory;
+    const std::string product = "(in3[x1,x2,it_0_lev_2_0,4])";
+    const gl::StrSpan witness("it_0_lev_2_0", 12), main("main", 4);
+    const auto admits = [&](bool inductionAllowed, const std::string& original) {
+        return gate.isAdmittedIncludingAncestors(f.memory, gl::StrSpan(product), witness, gl::StrSpan(marked),
+            main, nullptr, false, inductionAllowed, nullptr, gl::StrSpan(original));
+    };
+    ASSERT_TRUE(admits(true, std::string()));
+    ASSERT_FALSE(admits(false, std::string()));
+    ASSERT_TRUE(admits(false, "(existence96[1,x1,x2,4])"));
+    ASSERT_FALSE(admits(false, "(existence96[1,x1,x3,4])"));
+    ASSERT_FALSE(admits(false, "(existence96[1,x1,x1,4])"));
+}
+
+// No induction scope opens at or below an `_if_` scope: the hypothesis's
+// chain at `main` opens its induction scope for a deposit at `main`, but a
+// deposit in an `_if_` scope below `main` opens none
+// (D-723).
+TEST(prover, induction_admission_opens_no_scope_in_an_if_scope) {
+    for (const bool inIf : {false, true}) {
+        SourceReplayFixture f;
+        const std::string scope = inIf ? f.child("if_(in[9,1])") : std::string("main");
+        f.inductionDemand("main", {"(in3[2,3,9,4])"}, {"2", "3", "4"});
+        f.depositAt(f.source, scope);
+        ASSERT_EQ(f.inductionScopes().size(), inIf ? std::size_t(0) : std::size_t(1));
+    }
+}
+
+// A hypothesis head arriving in its `_if_` scope records the firing at the
+// scope it fired in, the `_if_` scope's parent: the induction leaf there is
+// recorded for settlement and marked as shot, the `_if_` scope is not
+// (D-520, D-572, D-723).
+TEST(prover, hypothesis_head_in_an_if_scope_records_its_firing_scope) {
+    SourceReplayFixture f;
+    gl::NameMap& nm = f.memory.nameMap;
+    const gl::NameId leaf = nm.encodePush(gl::NameMap::MAIN_ID, std::string("is_(in3[2,3,marker,4])_it_0_lev_2_7"));
+    f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, leaf);
+    const gl::NameId fired = nm.encodePush(leaf, std::string("if_(in3[2,3,it_0_lev_2_7,4])"));
+    f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, fired);
+    const std::string firedName = nm.decode(fired);
+    f.analyzer.statementMemory.addExprToMemoryBlock(gl::StrSpan("(in[5,1])", 9), f.memory, 0, 1, f.levels, 2,
+        gl::TransientOrigin{true, gl::OriginTag::taskFormulation, nullptr, 0},
+        -1, -1, gl::StrSpan(firedName), false, false, nullptr, true);
+    ASSERT_TRUE(f.memory.lbMemory.inductionFirings.lookup(leaf) != 0);
+    ASSERT_TRUE(f.memory.lbMemory.inductionFirings.lookup(fired) == 0);
+    ASSERT_TRUE(f.memory.lbMemory.hypothesisShots.lookup(leaf) != 0);
+    ASSERT_TRUE(f.memory.lbMemory.hypothesisShots.lookup(fired) == 0);
+}
+
+// The hypothesis's chain advances nowhere at or below an `_if_` scope: a chain
+// filed there (an equivalence rewrite's copy, say) and fed in place there
+// files no advanced demand and opens no induction scope; the same feed at
+// `main` files it (in_place_feed_of_the_hypothesis_opens_an_induction_scope)
+// (D-723).
+TEST(prover, in_place_feed_in_an_if_scope_advances_no_hypothesis_chain) {
+    SourceReplayFixture f;
+    const std::string fired = f.child("if_(in[9,1])");
+    f.inductionDemand(fired, {"(in3[2,3,9,4])", "(in3[9,5,10,4])"}, {"2", "3", "4", "5"});
+    f.depositAt("(in3[2,3,7,4])", fired);
+    ASSERT_TRUE(f.inductionScopes().empty());
+    ASSERT_FALSE(f.demandFiled("(in3[7,5,marker,4])", fired));
 }
 
 TEST(prover, induction_admission_parks_an_original_with_hidden_arguments) {
@@ -7814,7 +9018,7 @@ TEST(unary_composition, transferred_integration_demand_releases_one_existing_wit
     f.analyzer.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(rule),strings,chain,chainCount,
         installedHead,remaining,remainingCount);
     f.analyzer.hashRuleInstaller.addToHashMemory(chain,chainCount,installedHead,remaining,remainingCount,
-        f.memory,((f.memory).overallHashMemory),nullptr,0,gl::StrSpan(rule),
+        f.memory,gl::JoinRuleStore::kPoolAll,nullptr,0,gl::StrSpan(rule),
         f.analyzer.parameters.maxIterationNumberVariable,f.analyzer.parameters.standardMaxSecondaryNumber,
         false,f.analyzer.parameters.minNumOperatorsKey,gl::StrSpan("implication"),true,
         gl::StrSpan(rule),gl::StrSpan("main"));
@@ -7994,34 +9198,86 @@ namespace {
         int32_t count() const { return static_cast<int32_t>(spans.size()); }
     };
 
-    /// Count encodedMap LMV records, split by the ordisOnly tag.
-    void countLmvRecords(gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue>& em,
-                         int32_t& tagged, int32_t& untagged) {
+    /// The rule data blob of one join record, copied out of its store; read
+    /// it through `gl::LmvBlobView`.
+    std::vector<char> joinRecordData(const gl::JoinRuleStore& store,
+                                     const gl::JoinRuleRecord& record) {
+        std::vector<char> bytes(static_cast<std::size_t>(record.dataLength));
+        store.copyData(record, bytes.data());
+        return bytes;
+    }
+
+    /// The originalImplicationId of every join record a pool of a store
+    /// holds, in record order.
+    std::vector<int32_t> joinPoolOriginals(const gl::JoinRuleStore& store, int32_t pool) {
+        std::vector<int32_t> out;
+        for (int32_t i = 0; i < store.rules.size(); ++i) {
+            const gl::JoinRuleRecord record = store.rules[i];
+            if (!store.inPool(record, pool)) continue;
+            const std::vector<char> bytes = joinRecordData(store, record);
+            out.push_back(gl::LmvBlobView(bytes.data(), record.dataLength).originalImplicationId());
+        }
+        return out;
+    }
+
+    /// The distinct copies (packed copy owners) whose join records a rule
+    /// text (its rule-interner id, at any scope) owns in a pool of a store,
+    /// ascending; rule id 0 takes every owning rule.
+    std::vector<int64_t> joinOwnedCopies(const gl::JoinRuleStore& store, int32_t pool, int32_t ruleId) {
+        std::set<int64_t> copies;
+        for (int32_t i = 0; i < store.rules.size(); ++i) {
+            const gl::JoinRuleRecord record = store.rules[i];
+            if (!store.ownedIn(record, pool)) continue;
+            if (ruleId != 0 && static_cast<int32_t>(static_cast<uint64_t>(record.ruleOwner) >> 32) != ruleId)
+                continue;
+            copies.insert(record.owner);
+        }
+        return std::vector<int64_t>(copies.begin(), copies.end());
+    }
+
+    /// How many of some copies (packed copy owners) no rule owns in a pool of
+    /// a store.
+    int32_t joinRuleLessCopies(const gl::JoinRuleStore& store, int32_t pool,
+                               const std::vector<int64_t>& copies) {
+        int32_t ruleLess = 0;
+        for (const int64_t copy : copies) {
+            int64_t owners[gl::JoinRuleStore::kMaxCopyRuleOwners];
+            if (store.copyRuleOwners(copy, pool, owners, gl::JoinRuleStore::kMaxCopyRuleOwners) == 0) ++ruleLess;
+        }
+        return ruleLess;
+    }
+
+    /// Count the join records of a store that a pool holds, split by the
+    /// ordisOnly tag.
+    void countJoinRecords(const gl::JoinRuleStore& store, int32_t pool,
+                          int32_t& tagged, int32_t& untagged) {
         tagged = 0;
         untagged = 0;
-        for (int32_t id = 1; id <= em.count(); ++id) {
-            for (int32_t j = 0; j < em.runLen(id); ++j) {
-                const gl::LocalMemoryValue v = em.recordAt(id, j);
-                if (v.ordisOnly) ++tagged; else ++untagged;
-            }
+        for (int32_t i = 0; i < store.rules.size(); ++i) {
+            const gl::JoinRuleRecord record = store.rules[i];
+            if (!store.inPool(record, pool)) continue;
+            const std::vector<char> bytes = joinRecordData(store, record);
+            const gl::LmvBlobView view(bytes.data(), record.dataLength);
+            if (view.ordisOnly()) ++tagged; else ++untagged;
         }
     }
 
-    /// True when an installed derivative LMV retains an anchor premise.
-    bool lmvKeyContainsAnchor(const gl::LocalMemoryValue& lmv,
-                              const gl::ValueInterner& interner) {
-        for (const int32_t id : lmv.keyIds) {
-            const std::string elem = interner.decode(id);
+    /// True when an installed derivative rule's key retains an anchor
+    /// premise.
+    bool joinKeyContainsAnchor(const gl::LmvBlobView& view,
+                               const gl::ValueInterner& interner) {
+        for (int32_t i = 0; i < view.keyIdCount(); ++i) {
+            const std::string elem = interner.decode(view.keyIdAt(i));
             if (elem.rfind("(Anchor", 0) == 0) return true;
         }
         return false;
     }
 } // namespace
 
-// Admission keys normalize equality classes rather than pinning source names.
-// A lone premise therefore cannot distinguish which anchor slot supplied an
-// argument. Retaining the anchor restores that distinction while preserving
-// ordinary alpha-renaming of the complete anchored key.
+// A rule's join atoms number its variables by first appearance rather than
+// pinning source names. A lone premise therefore cannot distinguish which
+// anchor slot supplied an argument. Retaining the anchor restores that
+// distinction while preserving ordinary alpha-renaming of the anchored premises.
 TEST(prover, admission_normalization_retained_anchor_preserves_bindings) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory m;
@@ -8032,25 +9288,33 @@ TEST(prover, admission_normalization_retained_anchor_preserves_bindings) {
             encoded.push_back(gl::encodeExpression(
                 gl::StrSpan(expression), gl::StrSpan("main", 4), ((m).nameMap)));
         }
-        gl::NameId buffer[gl::ExecutionParameters::MAX_KEY_SLOTS];
-        const gl::NameId length = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncoded(
-            encoded.data(), static_cast<gl::NameId>(encoded.size()), false,
-            buffer, gl::ExecutionParameters::MAX_KEY_SLOTS);
-        return gl::NormKey{ static_cast<int32_t>(encoded.size()),
-                            std::vector<gl::NameId>(buffer, buffer + length) };
+        gl::JoinAtom atoms[gl::ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+        gl::NameId variableNames[gl::ExecutionParameters::MAX_KEY_SLOTS];
+        const int32_t count = static_cast<int32_t>(encoded.size());
+        gl::joinAtomsFromEncoded(encoded.data(), count, atoms, variableNames);
+        std::vector<int32_t> shape;
+        for (int32_t p = 0; p < count; ++p) {
+            shape.push_back(atoms[p].nameId);
+            shape.push_back(atoms[p].negation);
+            for (int32_t a = 0; a < atoms[p].arity; ++a) {
+                shape.push_back(atoms[p].variable[a]);
+                shape.push_back(atoms[p].fixedId[a]);
+            }
+        }
+        return std::make_pair(count, shape);
     };
 
-    const gl::NormKey loneSlot6 = normalized({ "(preorder[1,4,6,9])" });
-    const gl::NormKey loneSlot2 = normalized({ "(preorder[1,4,2,9])" });
+    const auto loneSlot6 = normalized({ "(preorder[1,4,6,9])" });
+    const auto loneSlot2 = normalized({ "(preorder[1,4,2,9])" });
     ASSERT_TRUE(loneSlot6 == loneSlot2);
 
-    const gl::NormKey anchoredSlot6 = normalized({
+    const auto anchoredSlot6 = normalized({
         "(AnchorFTA[1,2,3,4,5,6,7,8])", "(preorder[1,4,6,9])" });
-    const gl::NormKey anchoredSlot2 = normalized({
+    const auto anchoredSlot2 = normalized({
         "(AnchorFTA[1,2,3,4,5,6,7,8])", "(preorder[1,4,2,9])" });
     ASSERT_FALSE(anchoredSlot6 == anchoredSlot2);
 
-    const gl::NormKey renamedSlot6 = normalized({
+    const auto renamedSlot6 = normalized({
         "(AnchorFTA[11,12,13,14,15,16,17,18])",
         "(preorder[11,14,16,19])" });
     ASSERT_TRUE(anchoredSlot6 == renamedSlot6);
@@ -8106,7 +9370,7 @@ TEST(prover, ordis_route_qualifies_predicate) {
 
 // The ordis candidate loop end-to-end through makeNormalizedKeysForAdmission:
 // the row-34 shape (fails every regular gate) installs ordisOnly-tagged
-// marker LMVs for candidate 11 — at a config input slot of its premise,
+// marker join records for candidate 11 — at a config input slot of its premise,
 // present at a head input slot, confined, concrete. The per-candidate
 // negatives (head-slot miss, confinement, concreteness) install nothing.
 TEST(prover, ordis_route_installs_tagged_marker) {
@@ -8119,23 +9383,23 @@ TEST(prover, ordis_route_installs_tagged_marker) {
         gl::Memory m;
         SpanRun run(key);
         ea.admissionMarkers.makeNormalizedKeysForAdmission(run.data(), run.count(),
-            ((m).overallHashMemory), ((m).nameMap), ((m).ruleInterner),
-            gl::StrSpan(head), 2, gl::StrSpan(origImpl), gl::StrSpan(vld));
-        countLmvRecords(((((m).overallHashMemory)).encodedMap), tagged, untagged);
-        for (int32_t id = 1; id <= ((((m).overallHashMemory)).encodedMap).count(); ++id) {
-            for (int32_t j = 0;
-                 j < ((((m).overallHashMemory)).encodedMap).runLen(id); ++j) {
-                const gl::LocalMemoryValue lmv =
-                    ((((m).overallHashMemory)).encodedMap).recordAt(id, j);
-                if (!lmv.ordisOnly) continue;
-                ASSERT_EQ(lmvKeyContainsAnchor(lmv, ((m).ruleInterner)), expectAnchor);
-            }
+            m.joinRules, gl::JoinRuleStore::kPoolAll, ((m).nameMap), ((m).ruleInterner),
+            gl::StrSpan(head), 2, gl::StrSpan(origImpl), gl::StrSpan(vld), /*ruleOwner=*/0);
+        const gl::JoinRuleStore& store = m.joinRules;
+        countJoinRecords(store, gl::JoinRuleStore::kPoolAll, tagged, untagged);
+        for (int32_t i = 0; i < store.rules.size(); ++i) {
+            const gl::JoinRuleRecord record = store.rules[i];
+            if (!store.inPool(record, gl::JoinRuleStore::kPoolAll)) continue;
+            const std::vector<char> bytes = joinRecordData(store, record);
+            const gl::LmvBlobView view(bytes.data(), record.dataLength);
+            if (!view.ordisOnly()) continue;
+            ASSERT_EQ(joinKeyContainsAnchor(view, ((m).ruleInterner)), expectAnchor);
         }
     };
 
     int32_t tagged = 0, untagged = 0;
 
-    // Positive: candidate 11 in (in2[11,7,3]) — marker LMVs land tagged;
+    // Positive: candidate 11 in (in2[11,7,3]) — marker records land tagged;
     // the regular route contributes nothing (all regular gates fail).
     install({ "(in3[7,8,9,4])", "(in2[8,10,3])", "(in2[11,7,3])" },
             "(in3[10,11,9,4])", false, tagged, untagged);
@@ -8187,25 +9451,26 @@ TEST(prover, regular_admission_route_retains_anchor_context) {
                   "(in3[9,10,11,4])", "(in2[11,12,3])",
                   "(in3[13,14,15,4])", "(in3[16,17,18,4])" });
     ea.admissionMarkers.makeNormalizedKeysForAdmission(run.data(), run.count(),
-        ((m).overallHashMemory), ((m).nameMap), ((m).ruleInterner),
+        m.joinRules, gl::JoinRuleStore::kPoolAll, ((m).nameMap), ((m).ruleInterner),
         gl::StrSpan("(in3[13,16,19,4])"), 2, gl::StrSpan("(regular-original)"),
-        gl::StrSpan("main"));
+        gl::StrSpan("main"), /*ruleOwner=*/0);
 
     int regularCount = 0;
     bool foundAnchorBoundOutput = false;
-    for (int32_t id = 1; id <= ((((m).overallHashMemory)).encodedMap).count(); ++id) {
-        for (int32_t j = 0; j < ((((m).overallHashMemory)).encodedMap).runLen(id); ++j) {
-            const gl::LocalMemoryValue lmv =
-                ((((m).overallHashMemory)).encodedMap).recordAt(id, j);
-            if (lmv.ordisOnly || lmv.ordis2Demand) continue;
-            ++regularCount;
-            ASSERT_TRUE(lmvKeyContainsAnchor(lmv, ((m).ruleInterner)));
-            const std::string value = ((m).ruleInterner).decode(lmv.valueId);
-            ASSERT_FALSE(value.rfind("(Anchor", 0) == 0);
-            if (value == "(in2[7,marker,3])") {
-                foundAnchorBoundOutput = true;
-                ASSERT_EQ(lmv.keyIds.size(), static_cast<std::size_t>(5));
-            }
+    const gl::JoinRuleStore& store = m.joinRules;
+    for (int32_t i = 0; i < store.rules.size(); ++i) {
+        const gl::JoinRuleRecord record = store.rules[i];
+        if (!store.inPool(record, gl::JoinRuleStore::kPoolAll)) continue;
+        const std::vector<char> bytes = joinRecordData(store, record);
+        const gl::LmvBlobView view(bytes.data(), record.dataLength);
+        if (view.ordisOnly() || view.ordis2Demand()) continue;
+        ++regularCount;
+        ASSERT_TRUE(joinKeyContainsAnchor(view, ((m).ruleInterner)));
+        const std::string value = ((m).ruleInterner).decode(view.valueId());
+        ASSERT_FALSE(value.rfind("(Anchor", 0) == 0);
+        if (value == "(in2[7,marker,3])") {
+            foundAnchorBoundOutput = true;
+            ASSERT_EQ(view.keyIdCount(), 5);
         }
     }
     ASSERT_TRUE(regularCount > 0);
@@ -8472,8 +9737,7 @@ TEST(prover, apply_equi_rejected_demanded_compound_still_mails) {
     ASSERT_EQ(history[2].second[0].second[1].original, std::string("(=[it_5_lev_1_2,it_0_lev_1_2])"));
 }
 // Integration twin: the park is re-keyed under the bare canonical key with
-// concrete / compound / siblings rewritten, the canonical key's arguments
-// join varsInRejectedMapIntegrationKeys, the rewritten product gets its
+// concrete / compound / siblings rewritten, the rewritten product gets its
 // equality1 row, the unchanged sibling none; nothing is mailed.
 TEST(prover, apply_equi_rejected_integration_rekeys_in_place) {
     gl::tests::ProverFixture ea("Peano");
@@ -8491,8 +9755,6 @@ TEST(prover, apply_equi_rejected_integration_rekeys_in_place) {
                                               marked, std::string("main"));
     gl::insertRejectedIntegrationIdsBlob(
             rmi, oldPk, ((m).valueInterner).encode(gl::StrSpan(compound)), 0, 2, nullptr, 0, nullptr, 0, ((m).valueInterner), tArena);
-    ((((m).overallHashMemory)).varsInRejectedMapIntegrationKeys).mint(
-        ((m).templateInterner).encode("q"));
 
     gl::EquivalenceClass cls;
     cls.setMembersFromNames({ "p", "q" }, ((m).nameMap));   // canonical: p
@@ -8516,9 +9778,6 @@ TEST(prover, apply_equi_rejected_integration_rekeys_in_place) {
 
     ASSERT_TRUE(((m).valueInterner).decode(v.sourceExpression) == "(existence0[1,p,3])");
 
-
-    ASSERT_TRUE(((((m).overallHashMemory)).varsInRejectedMapIntegrationKeys).contains(
-        ((m).templateInterner).lookup(gl::StrSpan("p", 1))));
     ASSERT_TRUE(((m).mutatedThisBurst));
     ASSERT_EQ(gl::decodeInternalMailStatements(((m).sameIterationInternalMail),
         ((m).nameMap)).size(), static_cast<std::size_t>(0));
@@ -9879,7 +11138,7 @@ TEST(memory, generate_set_partitions_arena_matches_heap) {
 // trivial-equality head.
 TEST(memory, multiply_implication_span_matches_heap) {
     gl::tests::ProverFixture ea("Peano");
-    gl::ImplicationMultiplier multiplier(ea.definitions, ea.parameters, ea.ceFilteringActive);
+    gl::ImplicationMultiplier multiplier(ea.definitions, ea.parameters);
     ea.parameters.allow_multiplication = true;   // exercise the multiply path
 
     gl::ScratchArena& strArena = gl::scratchArenas().forSlot(
@@ -9891,7 +11150,7 @@ TEST(memory, multiply_implication_span_matches_heap) {
         "(>[v0,v1](in[v0])(in2[v0,v1]))",
         "(>[v0,v1,v2](in3[v0,v1,v2])(in[v0]))",
         "(>[u_1,v0,v1](in[u_1])(in2[v0,v1]))",
-        "(>[v0](in[v0]))",                            // single bound var -> early out
+        "(>[v0](in[v0])(in[v0]))",                    // single bound var -> early out
         "(in[v0,v1])",                                // no implication chain
         "(>[v0,v1](in2[v0,v1])(=[v0,v1]))",           // trivial-equality head shape
     };
@@ -9914,275 +11173,28 @@ TEST(memory, multiply_implication_span_matches_heap) {
     }
 }
 
-// Row-300 write doors (batch 7 c10) — each byte-identical to its owning-form
-// oracle. encodeNormKeyInto == Codec<NormKey>::encode.
-TEST(memory, encode_norm_key_into_matches_codec) {
-    struct C { gl::NameId ne; std::vector<gl::NameId> data; };
-    const std::vector<C> cases = {
-        { 3, {} }, { 1, { 5 } }, { 2, { -1, 0, 7, 32000 } },
-        { 8, { 1, 2, 3, 4, 5 } },
-    };
-    for (const C& c : cases) {
-        const gl::NormKey nk{ c.ne, c.data };
-        const std::string ref = gl::Codec<gl::NormKey>::encode(nk);
-        char buf[gl::ExecutionParameters::kMaxNormKeyBytes];
-        const int32_t n = gl::encodeNormKeyInto(c.ne,
-            c.data.empty() ? nullptr : c.data.data(),
-            static_cast<int32_t>(c.data.size()), buf,
-            gl::ExecutionParameters::kMaxNormKeyBytes);
-        ASSERT_EQ(n, static_cast<int32_t>(ref.size()));
-        ASSERT_TRUE(std::memcmp(buf, ref.data(), ref.size()) == 0);
-    }
-}
+// Both forms of multiplyImplication drop a variable the I-267 typing makes a
+// set (M-b): in v2 in v0 and v2 in v1 => v0 = v1, v0 and v1 sit at `=`'s (1)
+// slots but are sets, so v2 alone is one-typed and both forms emit the input
+// alone.
+TEST(memory, multiply_implication_drops_set_typed_variables_in_both_forms) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::ImplicationMultiplier multiplier(ea.definitions, ea.parameters);
+    ea.parameters.allow_multiplication = true;
+    const std::string impl = "(>[v0,v1,v2](in[v2,v0])(>[](in[v2,v1])(=[v0,v1])))";
+    const std::vector<std::string> oracle = multiplier.multiplyImplication(impl);
+    ASSERT_EQ(static_cast<int32_t>(oracle.size()), 1);
+    ASSERT_EQ(oracle[0], impl);
 
-// buildUSignatureRunInto == the (slot, argFullId) run + hasUArg flag that the
-// IntEncodedExpr recordUSignature builds before it range-constructs the
-// signature vector. Covers a tight owner (two premises, cross-expression slot
-// accumulation) and a loose owner (no u_ args).
-TEST(memory, build_usignature_run_matches_record_usignature) {
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-
-    gl::EncodedExpression e0("(in3[a,b,u_p])", "main");   // u_p at slot 2
-    gl::EncodedExpression e1("(in3[c,u_q,f])", "main");   // u_q at slot 4
-    gl::IntEncodedExpr enc[2] = { gl::encodeExpression(e0, nm),
-                                  gl::encodeExpression(e1, nm) };
-
-    gl::OwnerSet osInt;                              // oracle
-    gl::recordUSignature(osInt, enc, static_cast<gl::NameId>(2));
-
-    std::pair<gl::NameId, gl::NameId> run[2 * gl::ExecutionParameters::MAX_ARITY];
-    bool hasUArg = false;
-    const int32_t n = gl::buildUSignatureRunInto(enc, 2, run,
-        2 * gl::ExecutionParameters::MAX_ARITY, hasUArg);
-
-    ASSERT_EQ(hasUArg, !osInt.hasLooseOwner);
-    ASSERT_TRUE(hasUArg);
-    ASSERT_EQ((int)osInt.uSignatures.size(), 1);
-    const std::vector<std::pair<gl::NameId, gl::NameId>>& sig = *osInt.uSignatures.begin();
-    ASSERT_EQ((int)sig.size(), (int)n);
-    for (int32_t i = 0; i < n; ++i) {
-        ASSERT_EQ(run[i].first, sig[static_cast<size_t>(i)].first);
-        ASSERT_EQ(run[i].second, sig[static_cast<size_t>(i)].second);
-    }
-
-    // Loose owner: no u_ args -> hasUArg false, zero pairs, loose flag set.
-    gl::EncodedExpression e2("(in2[a,b])", "main");
-    gl::IntEncodedExpr encLoose[1] = { gl::encodeExpression(e2, nm) };
-    gl::OwnerSet osLoose;
-    gl::recordUSignature(osLoose, encLoose, static_cast<gl::NameId>(1));
-    bool hasU2 = true;
-    const int32_t n2 = gl::buildUSignatureRunInto(encLoose, 1, run,
-        gl::ExecutionParameters::MAX_ARITY, hasU2);
-    ASSERT_EQ(n2, 0);
-    ASSERT_FALSE(hasU2);
-    ASSERT_TRUE(osLoose.hasLooseOwner);
-}
-
-// Blob-native mergeSubkeySignatures == the heap oracle (recordUSignature +
-// Codec<OwnerSet>::serialize) across a SEQUENCE of merges on ONE 3-premise
-// subkey: fresh key + u_ sig, a dup sig (no-op), a second DISTINCT sig, another
-// dup, and a LOOSE owner. serialize(recordAt) must match the oracle at each
-// step, and the record never carries an owner scope.
-TEST(memory, merge_subkey_signatures_raw_blob_matches_record_usignature) {
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
+    gl::ScratchArena& strArena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchArena& genArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::ScratchScope sScope(strArena);
     gl::DirtyState d = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::OwnerSet> mapRaw(&lb, &d);
-
-    gl::EncodedExpression eA("(in3[a,b,u_p])", "main");  // u_p @ slot 2 + 4
-    gl::EncodedExpression eB("(in3[c,u_q,f])", "main");  // u_q @ slot 1 + 4
-    gl::EncodedExpression eC("(in2[a,b])", "main");      // no u_ (loose)
-    const gl::IntEncodedExpr r1 =
-        gl::encodeExpression(gl::EncodedExpression("(in[a,b])", "main"), nm);
-    const gl::IntEncodedExpr r2 =
-        gl::encodeExpression(gl::EncodedExpression("(in[b,c])", "main"), nm);
-    const gl::IntEncodedExpr iA = gl::encodeExpression(eA, nm);
-    const gl::IntEncodedExpr iB = gl::encodeExpression(eB, nm);
-    const gl::IntEncodedExpr iC = gl::encodeExpression(eC, nm);
-
-    const gl::NameId ne = 3;
-    const std::vector<gl::NameId> data = { 1, 2 };
-    const gl::NormKey nk{ ne, data };
-
-    // Each step is one owner's install; owners arrive out of sorted order so
-    // the sorted owner list and the signature-index renumbering (the second
-    // distinct signature sorts BELOW the first: eB's slot 5 < eA's slot 6) are
-    // both exercised. The last step repeats an owner (the same rule reaching
-    // the subkey through a second permutation) — a no-op.
-    const std::vector<std::pair<std::vector<gl::IntEncodedExpr>, gl::RuleOwner>> steps = {
-        { { r1, r2, iA }, gl::packRuleOwner(9, 1) },   // fresh key + u_ sig
-        { { r1, r2, iA }, gl::packRuleOwner(3, 1) },   // same sig, new owner
-        { { r1, r2, iB }, gl::packRuleOwner(5, 2) },   // a SECOND distinct sig
-        { { r1, r2, iA }, gl::packRuleOwner(1, 1) },   // dup sig, new owner
-        { { r1, r2, iC }, gl::packRuleOwner(7, 1) },   // a LOOSE owner -> hasLooseOwner set, no new sig
-        { { r1, r2, iA }, gl::packRuleOwner(3, 1) },   // repeated owner -> no-op
-    };
-
-    gl::OwnerSet oracle;
-    for (const auto& step : steps) {
-        const auto& enc = step.first;
-        gl::recordSubkeyOwner(oracle, enc.data(), static_cast<gl::NameId>(enc.size()),
-                              step.second);
-        gl::tests::HashRuleInstallerFixture::mergeSubkeySignatures(mapRaw, ne, data.data(),
-            static_cast<int32_t>(data.size()),
-            enc.data(), static_cast<gl::NameId>(enc.size()), step.second);
-        const int32_t ir = mapRaw.lookup(nk);
-        ASSERT_TRUE(ir != 0);
-        ASSERT_TRUE(gl::Codec<gl::OwnerSet>::serialize(oracle)
-                 == gl::Codec<gl::OwnerSet>::serialize(mapRaw.recordAt(ir, 0)));
-    }
-    ASSERT_TRUE(oracle.hasLooseOwner);
-    ASSERT_EQ(static_cast<int>(oracle.uSignatures.size()), 2);
-    ASSERT_EQ(static_cast<int>(oracle.owners.size()), 5);
-    // Sorted by owner; eB's signature is index 0, eA's index 1, the loose
-    // owner -1.
-    ASSERT_EQ(oracle.owners[0].first, gl::packRuleOwner(1, 1));
-    ASSERT_EQ(oracle.owners[0].second, 1);
-    ASSERT_EQ(oracle.owners[1].first, gl::packRuleOwner(3, 1));
-    ASSERT_EQ(oracle.owners[1].second, 1);
-    ASSERT_EQ(oracle.owners[2].first, gl::packRuleOwner(5, 2));
-    ASSERT_EQ(oracle.owners[2].second, 0);
-    ASSERT_EQ(oracle.owners[3].first, gl::packRuleOwner(7, 1));
-    ASSERT_EQ(oracle.owners[3].second, -1);
-    ASSERT_EQ(oracle.owners[4].first, gl::packRuleOwner(9, 1));
-    ASSERT_EQ(oracle.owners[4].second, 1);
-    // The zero-copy view walks the owner section identically.
-    {
-        const int32_t ir = mapRaw.lookup(nk);
-        std::vector<char> blob;
-        int32_t blen = 0;
-        const char* bp = mapRaw.peekRecordBytes(ir, 0, blen, blob);
-        const gl::OwnerSetBlob v{ bp, blen };
-        const int32_t oo = v.ownersOffset();
-        ASSERT_EQ(v.ownerCount(oo), 5);
-        for (int32_t i = 0; i < 5; ++i) {
-            ASSERT_EQ(v.ownerAt(oo, i), oracle.owners[static_cast<std::size_t>(i)].first);
-            ASSERT_EQ(v.ownerSigIndexAt(oo, i), oracle.owners[static_cast<std::size_t>(i)].second);
-        }
-    }
-}
-
-// appendLmvIdsRecord == encodedMap.appendRecord(NormKey, LocalMemoryValue) with
-// the marker install's field set (levels empty, justification none, pod false).
-TEST(memory, append_lmv_ids_record_matches_value) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> mapOwn(&lb, &d);
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> mapRaw(&lb, &d);
-    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
-        gl::genScratchArenas().slotCount() - 1);
-
-    struct L { gl::NameId ne; std::vector<gl::NameId> data; int32_t valueId;
-               bool isMarker; std::vector<int32_t> keyIds;
-               std::vector<int32_t> remIds; int32_t origImpl; gl::NameId vid; };
-    const std::vector<L> ls = {
-        { 3, { 1, 2 }, 42, true, { 7, 8 }, { 9 }, 100, 5 },
-        { 3, { 1, 2 }, 43, false, {}, {}, 100, 5 },        // same key, second record
-        { 2, { 5 }, 44, true, { 1, 2, 3 }, { 4, 5 }, 200, 1 },
-    };
-    std::vector<gl::NormKey> keys;
-    for (const L& l : ls) {
-        gl::LocalMemoryValue lmv;
-        lmv.valueId = l.valueId;
-        lmv.isMarker = l.isMarker;
-        lmv.keyIds = l.keyIds;
-        lmv.remainingArgIds = l.remIds;
-        lmv.originalImplicationId = l.origImpl;
-        lmv.validityId = l.vid;
-        const gl::NormKey nk{ l.ne, l.data };
-        mapOwn.appendRecord(nk, lmv);
-        gl::appendLmvIdsRecord(mapRaw, l.ne,
-            l.data.empty() ? nullptr : l.data.data(),
-            static_cast<int32_t>(l.data.size()), l.valueId, l.isMarker,
-            l.keyIds.empty() ? nullptr : l.keyIds.data(),
-            static_cast<int32_t>(l.keyIds.size()),
-            l.remIds.empty() ? nullptr : l.remIds.data(),
-            static_cast<int32_t>(l.remIds.size()), l.origImpl, l.vid, tArena);
-        keys.push_back(nk);
-    }
-    for (const gl::NormKey& nk : keys) {
-        const int32_t io = mapOwn.lookup(nk);
-        const int32_t ir = mapRaw.lookup(nk);
-        ASSERT_TRUE(io != 0 && ir != 0);
-        ASSERT_EQ(mapOwn.runLen(io), mapRaw.runLen(ir));
-        for (int32_t j = 0; j < mapOwn.runLen(io); ++j)
-            ASSERT_TRUE(gl::Codec<gl::LocalMemoryValue>::serialize(mapOwn.recordAt(io, j))
-                     == gl::Codec<gl::LocalMemoryValue>::serialize(mapRaw.recordAt(ir, j)));
-    }
-}
-
-// appendLmvIdsRecord extended params (levels, levelN, justification, productOf)
-// == the owning LocalMemoryValue with those fields set — the HEAD install path
-// (addToHashMemory). The default-param marker path is covered above.
-TEST(memory, append_lmv_ids_record_head_matches_value) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> mapOwn(&lb, &d);
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> mapRaw(&lb, &d);
-    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
-        gl::genScratchArenas().slotCount() - 1);
-
-    struct H { gl::NameId ne; std::vector<gl::NameId> data; int32_t valueId;
-               bool isMarker; std::vector<int32_t> keyIds;
-               std::vector<int32_t> remIds; int32_t origImpl; gl::NameId vid;
-               std::vector<int> levels; gl::RuleJustification just; bool pod;
-               bool da; bool ordis; };
-    const std::vector<H> hs = {
-        { 3, { 1, 2 }, 42, false, { 7, 8 }, { 9 }, 100, 5,
-          { 1, 3, 7 }, gl::RuleJustification::implication, true, true, false },
-        { 3, { 1, 2 }, 43, false, {}, {}, 100, 5,
-          {}, gl::RuleJustification::integration, false, false, false },   // same key, empty levels
-        { 2, { 5 }, 44, true, { 1, 2, 3 }, { 4, 5 }, 200, 1,
-          { 2 }, gl::RuleJustification::implication, false, false, false },
-        { 2, { 6 }, 45, true, { 1, 2 }, { 4 }, 201, 1,
-          {}, gl::RuleJustification::none, false, true, true },   // ordis-route marker
-    };
-    std::vector<gl::NormKey> keys;
-    for (const H& h : hs) {
-        gl::LocalMemoryValue lmv;
-        lmv.valueId = h.valueId;
-        lmv.isMarker = h.isMarker;
-        lmv.keyIds = h.keyIds;
-        lmv.remainingArgIds = h.remIds;
-        lmv.originalImplicationId = h.origImpl;
-        lmv.validityId = h.vid;
-        lmv.levels = std::set<int>(h.levels.begin(), h.levels.end());
-        lmv.justification = h.just;
-        lmv.productOfDisintegration = h.pod;
-        lmv.disintegrationAllowed = h.da;
-        lmv.ordisOnly = h.ordis;
-        const gl::NormKey nk{ h.ne, h.data };
-        mapOwn.appendRecord(nk, lmv);
-        gl::appendLmvIdsRecord(mapRaw, h.ne,
-            h.data.empty() ? nullptr : h.data.data(),
-            static_cast<int32_t>(h.data.size()), h.valueId, h.isMarker,
-            h.keyIds.empty() ? nullptr : h.keyIds.data(),
-            static_cast<int32_t>(h.keyIds.size()),
-            h.remIds.empty() ? nullptr : h.remIds.data(),
-            static_cast<int32_t>(h.remIds.size()), h.origImpl, h.vid, tArena,
-            h.levels.empty() ? nullptr : h.levels.data(),
-            static_cast<int32_t>(h.levels.size()), h.just, h.pod, h.da,
-            h.ordis);
-        keys.push_back(nk);
-    }
-    for (const gl::NormKey& nk : keys) {
-        const int32_t io = mapOwn.lookup(nk);
-        const int32_t ir = mapRaw.lookup(nk);
-        ASSERT_TRUE(io != 0 && ir != 0);
-        ASSERT_EQ(mapOwn.runLen(io), mapRaw.runLen(ir));
-        for (int32_t j = 0; j < mapOwn.runLen(io); ++j)
-            ASSERT_TRUE(gl::Codec<gl::LocalMemoryValue>::serialize(mapOwn.recordAt(io, j))
-                     == gl::Codec<gl::LocalMemoryValue>::serialize(mapRaw.recordAt(ir, j)));
-    }
+    gl::PagedVector<gl::CopyRef> copies(&genArena, &d);
+    multiplier.multiplyImplication(gl::StrSpan(impl), strArena, copies);
+    ASSERT_EQ(copies.size(), 1);
+    const gl::CopyRef cr = copies[0];
+    ASSERT_EQ(std::string(reinterpret_cast<const char*>(strArena.resolve(cr.off)), static_cast<std::size_t>(cr.len)), impl);
 }
 
 // encodeIdVecKeyInto == Codec<IdVecKey>::encode, byte-for-byte (empty + multi).
@@ -10273,46 +11285,6 @@ TEST(prover, find_definition_set_matches_map) {
             ASSERT_TRUE(got == nullptr);
         else
             ASSERT_TRUE(got == &it->second);
-    }
-}
-
-// insertRemainingArgsNormKey raw-run overload == the set/NormKey forwarder.
-TEST(memory, insert_remaining_args_normkey_raw_matches_owning) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::Int16SetKey, gl::NormKey> mapOwn(&lb, &d);
-    gl::TypedColdBlobMap<gl::Int16SetKey, gl::NormKey> mapRaw(&lb, &d);
-    gl::ReverseArgsIndex revOwn(&lb);
-    gl::ReverseArgsIndex revRaw(&lb);
-    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
-        gl::genScratchArenas().slotCount() - 1);
-
-    struct I { std::vector<gl::NameId> arg; gl::NameId ne; std::vector<gl::NameId> data; };
-    const std::vector<I> is = {
-        { { 1, 2 }, 3, { 5, 6 } }, { { 1, 2 }, 3, { 4, 6 } },   // same key, sorts
-        { { 7 }, 2, { 9 } }, { { 1, 2 }, 3, { 5, 6 } },         // duplicate (no-op)
-    };
-    std::vector<gl::Int16SetKey> keys;
-    for (const I& it : is) {
-        const std::set<gl::NameId> argSet(it.arg.begin(), it.arg.end());
-        const gl::NormKey nk{ it.ne, it.data };
-        gl::HashRuleIndex::insertRemainingArgsNormKey(mapOwn, revOwn, argSet, nk, tArena);
-        gl::HashRuleIndex::insertRemainingArgsNormKey(mapRaw, revRaw,
-            it.arg.data(), static_cast<int32_t>(it.arg.size()), it.ne,
-            it.data.empty() ? nullptr : it.data.data(),
-            static_cast<int32_t>(it.data.size()), tArena);
-        keys.push_back(gl::Int16SetKey{ std::vector<gl::NameId>(argSet.begin(), argSet.end()) });
-    }
-    for (const gl::Int16SetKey& k : keys) {
-        const int32_t io = mapOwn.lookup(k);
-        const int32_t ir = mapRaw.lookup(k);
-        ASSERT_TRUE(io != 0 && ir != 0);
-        ASSERT_EQ(mapOwn.runLen(io), mapRaw.runLen(ir));
-        for (int32_t j = 0; j < mapOwn.runLen(io); ++j)
-            ASSERT_TRUE(gl::Codec<gl::NormKey>::serialize(mapOwn.recordAt(io, j))
-                     == gl::Codec<gl::NormKey>::serialize(mapRaw.recordAt(ir, j)));
     }
 }
 
@@ -10981,54 +11953,74 @@ TEST(memory, internal_disintegration_signal_span_door_twin) {
     }
 }
 
-// LmvBlobView (S4 C6): every accessor reads the exact field the LMV codec
-// wrote — checked against Codec<LocalMemoryValue>::deserialize AND the input,
-// across empty/multi levels x empty/multi keyIds x empty/multi remainingArgIds
-// x both bool combos; keyIdsBytes is byte-identical to re-serializing just
-// the keyIds run.
+// LmvBlobView: every accessor reads the exact field serializeLmvIdsBlob
+// wrote, across empty/multi levels x empty/multi keyIds x empty/multi
+// remainingArgIds x the flag and justification combinations; keyIdsBytes is
+// byte-identical to the keyIds run.
 namespace {
-    inline gl::LocalMemoryValue mkLmv(int32_t valueId, int32_t implId,
-        gl::NameId vid, bool marker, bool pod, std::set<int> levels,
+    /// The input fields of one rule data blob for the LmvBlobView test.
+    struct LmvBlobFields {
+        int32_t valueId = 0;
+        int32_t implId = 0;
+        gl::NameId vid = 0;
+        bool marker = false;
+        bool pod = false;
+        std::vector<int> levels;
+        std::vector<int32_t> keyIds;
+        std::vector<int32_t> remaining;
+        gl::RuleJustification justification = gl::RuleJustification::implication;
+        bool disintegrationAllowed = true;
+        bool ordisOnly = false;
+        bool subsetExclusion = false;
+        bool ordis2Demand = false;
+    };
+
+    /// A field set with the implication justification, disintegration
+    /// allowed and every tag off; the levels are ascending and unique.
+    inline LmvBlobFields mkLmvFields(int32_t valueId, int32_t implId,
+        gl::NameId vid, bool marker, bool pod, std::vector<int> levels,
         std::vector<int32_t> keyIds, std::vector<int32_t> remaining) {
-        gl::LocalMemoryValue v;
-        v.valueId = valueId;
-        v.originalImplicationId = implId;
-        v.justification = gl::RuleJustification::implication;
-        v.validityId = vid;
-        v.isMarker = marker;
-        v.productOfDisintegration = pod;
-        v.levels = std::move(levels);
-        v.keyIds = std::move(keyIds);
-        v.remainingArgIds = std::move(remaining);
-        return v;
+        LmvBlobFields f;
+        f.valueId = valueId;
+        f.implId = implId;
+        f.vid = vid;
+        f.marker = marker;
+        f.pod = pod;
+        f.levels = std::move(levels);
+        f.keyIds = std::move(keyIds);
+        f.remaining = std::move(remaining);
+        return f;
     }
 }
 
-TEST(memory, lmv_blob_view_matches_codec) {
-    auto check = [](const gl::LocalMemoryValue& v) {
-        const std::vector<char> blob =
-            gl::Codec<gl::LocalMemoryValue>::serialize(v);
-        const int32_t n = static_cast<int32_t>(blob.size());
+TEST(memory, lmv_blob_view_reads_serialized_fields) {
+    gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(
+        gl::genScratchArenas().slotCount() - 1);
+    auto check = [&gArena](const LmvBlobFields& v) {
+        const gl::ArenaOffset mark = gArena.cursor();
+        int32_t n = 0;
+        const char* p = gl::serializeLmvIdsBlob(gArena, v.valueId, v.marker,
+            v.keyIds.empty() ? nullptr : v.keyIds.data(),
+            static_cast<int32_t>(v.keyIds.size()),
+            v.remaining.empty() ? nullptr : v.remaining.data(),
+            static_cast<int32_t>(v.remaining.size()),
+            v.implId, v.vid,
+            v.levels.empty() ? nullptr : v.levels.data(),
+            static_cast<int32_t>(v.levels.size()),
+            v.justification, v.pod, v.disintegrationAllowed, v.ordisOnly,
+            v.subsetExclusion, v.ordis2Demand, n);
+        const std::vector<char> blob(p, p + n);
+        gArena.popTo(mark);
         const gl::LmvBlobView view(blob.data(), n);
-        const gl::LocalMemoryValue back =
-            gl::Codec<gl::LocalMemoryValue>::deserialize(blob.data(), n);
 
-        ASSERT_EQ(view.originalImplicationId(), back.originalImplicationId);
-        ASSERT_EQ(view.originalImplicationId(), v.originalImplicationId);
-        ASSERT_EQ(view.validityId(), back.validityId);
-        ASSERT_EQ(view.validityId(), v.validityId);
-        ASSERT_EQ(view.validityId(),
-                  gl::lmvBlobValidityId(blob.data(), n));
+        ASSERT_EQ(view.originalImplicationId(), v.implId);
+        ASSERT_EQ(view.validityId(), v.vid);
         ASSERT_EQ(view.levelCount(), static_cast<int32_t>(v.levels.size()));
         ASSERT_EQ(view.keyIdCount(), static_cast<int32_t>(v.keyIds.size()));
         ASSERT_EQ(view.keyIdsByteLen(),
                   static_cast<int32_t>(4 * v.keyIds.size()));
-        for (int32_t i = 0; i < view.keyIdCount(); ++i) {
-            ASSERT_EQ(view.keyIdAt(i),
-                      v.keyIds[static_cast<std::size_t>(i)]);
-            ASSERT_EQ(view.keyIdAt(i),
-                      back.keyIds[static_cast<std::size_t>(i)]);
-        }
+        for (int32_t i = 0; i < view.keyIdCount(); ++i)
+            ASSERT_EQ(view.keyIdAt(i), v.keyIds[static_cast<std::size_t>(i)]);
         // keyIdsBytes region == the raw int32 run of the keyIds vector.
         if (!v.keyIds.empty()) {
             ASSERT_TRUE(std::memcmp(view.keyIdsBytes(), v.keyIds.data(),
@@ -11036,166 +12028,55 @@ TEST(memory, lmv_blob_view_matches_codec) {
                         == 0);
         }
 
-        // C2 (_firing_check) extension: the firing-check value loop's accessors.
+        // The firing-check value loop's accessors.
         ASSERT_EQ(view.valueId(), v.valueId);
-        ASSERT_EQ(view.valueId(), back.valueId);
         ASSERT_EQ(static_cast<int>(view.justification()),
                   static_cast<int>(v.justification));
-        ASSERT_EQ(static_cast<int>(view.justification()),
-                  static_cast<int>(back.justification));
-        ASSERT_EQ(view.isMarker(), v.isMarker);
-        ASSERT_EQ(view.productOfDisintegration(), v.productOfDisintegration);
+        ASSERT_EQ(view.isMarker(), v.marker);
+        ASSERT_EQ(view.productOfDisintegration(), v.pod);
+        ASSERT_EQ(view.disintegrationAllowed(), v.disintegrationAllowed);
+        ASSERT_EQ(view.ordisOnly(), v.ordisOnly);
         ASSERT_EQ(view.subsetExclusion(), v.subsetExclusion);
-        ASSERT_EQ(view.subsetExclusion(), back.subsetExclusion);
         ASSERT_EQ(view.ordis2Demand(), v.ordis2Demand);
-        ASSERT_EQ(view.ordis2Demand(), back.ordis2Demand);
-        // levelAt(i) reproduces the ascending std::set<int> iteration order.
-        {
-            int32_t i = 0;
-            for (const int lv : v.levels) { ASSERT_EQ(view.levelAt(i), lv); ++i; }
-        }
+        // levelAt(i) reproduces the ascending levels run.
+        for (int32_t i = 0; i < view.levelCount(); ++i)
+            ASSERT_EQ(view.levelAt(i), v.levels[static_cast<std::size_t>(i)]);
         ASSERT_EQ(view.remainingCount(),
-                  static_cast<int32_t>(v.remainingArgIds.size()));
-        for (int32_t i = 0; i < view.remainingCount(); ++i) {
+                  static_cast<int32_t>(v.remaining.size()));
+        for (int32_t i = 0; i < view.remainingCount(); ++i)
             ASSERT_EQ(view.remainingArgIdAt(i),
-                      v.remainingArgIds[static_cast<std::size_t>(i)]);
-            ASSERT_EQ(view.remainingArgIdAt(i),
-                      back.remainingArgIds[static_cast<std::size_t>(i)]);
-        }
+                      v.remaining[static_cast<std::size_t>(i)]);
     };
 
-    check(mkLmv(1, 0, 5, false, false, {}, {}, {}));
-    check(mkLmv(2, 77, 3, true, false, { 0, 2, 9 }, { 10, 11, 12 }, { 4 }));
-    check(mkLmv(3, 77, 3, false, true, { 1 }, {}, { 8, 9 }));
-    check(mkLmv(4, 5, 12, true, true, {}, { 42 }, {}));
-    // A non-default justification (mkLmv hardcodes `implication`) so the
+    check(mkLmvFields(1, 0, 5, false, false, {}, {}, {}));
+    check(mkLmvFields(2, 77, 3, true, false, { 0, 2, 9 }, { 10, 11, 12 }, { 4 }));
+    check(mkLmvFields(3, 77, 3, false, true, { 1 }, {}, { 8, 9 }));
+    check(mkLmvFields(4, 5, 12, true, true, {}, { 42 }, {}));
+    // A non-default justification (mkLmvFields sets `implication`) so the
     // justification() accessor's tag is actually exercised.
-    gl::LocalMemoryValue jv =
-        mkLmv(9, 3, 7, false, true, { 2, 5, 11 }, { 1, 2 }, { 8, 9, 20 });
+    LmvBlobFields jv =
+        mkLmvFields(9, 3, 7, false, true, { 2, 5, 11 }, { 1, 2 }, { 8, 9, 20 });
     jv.justification = gl::RuleJustification::integration;
     check(jv);
-    // The subsetExclusion byte @20 (park-first tag) round-trips and shifts
-    // no neighbouring section.
-    gl::LocalMemoryValue sx =
-        mkLmv(11, 4, 6, false, true, { 1, 3 }, { 7 }, { 5, 6 });
+    // The subsetExclusion byte (park-first tag) round-trips and shifts no
+    // neighbouring section.
+    LmvBlobFields sx =
+        mkLmvFields(11, 4, 6, false, true, { 1, 3 }, { 7 }, { 5, 6 });
     sx.subsetExclusion = true;
     check(sx);
-    // The ordis2Demand byte @21 (qualifying-slot marker variant)
-    // round-trips independently of its neighbours.
-    gl::LocalMemoryValue o2d =
-        mkLmv(12, 5, 8, true, false, { 2 }, { 3, 4 }, { 9 });
+    // The ordis2Demand byte (qualifying-slot marker variant) round-trips
+    // independently of its neighbours.
+    LmvBlobFields o2d =
+        mkLmvFields(12, 5, 8, true, false, { 2 }, { 3, 4 }, { 9 });
     o2d.ordis2Demand = true;
     check(o2d);
-}
-
-// eradicateEncodedMapForImpl (S4 C6): the two-pass verbatim splice + chain
-// side channel is byte-identical to the retired heap oracle (decode ->
-// erase matching LMVs -> resetToFresh -> typed assignRun, with a std::set
-// chain collection) — same key count/bytes, same run lengths, same per-blob
-// bytes, same chain SET. Cases: fully-dropped key, partially-filtered key,
-// untouched key, keyIds-empty matching LMV (drops without a chain), a
-// duplicate chain across keys (set dedup), and a matching-rule-id-but-
-// different-scope LMV (survives).
-TEST(memory, eradicate_encoded_map_splice_matches_heap_oracle) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 21, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::DirtyState dA = gl::DirtyState::Clean;
-    gl::DirtyState dB = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> A(&lb, &dA);
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> B(&lb, &dB);
-
-    const int32_t implId = 77;
-    const gl::NameId implVid = 3;
-
-    const gl::NormKey k1{ 1, { 100, 101 } };        // fully dropped
-    const gl::NormKey k2{ 2, { 200 } };             // partially filtered
-    const gl::NormKey k3{ 1, { 300, 301, 302 } };   // untouched
-    const gl::NormKey k4{ 3, { 400 } };             // keyIds-empty match + dup chain
-
-    const std::vector<gl::LocalMemoryValue> run1{
-        mkLmv(1, implId, implVid, false, false, { 1 }, { 10, 11 }, {}),
-        mkLmv(2, implId, implVid, true, false, {}, { 12 }, { 5 }) };
-    const std::vector<gl::LocalMemoryValue> run2{
-        mkLmv(3, implId, implVid, false, true, { 0 }, { 10, 11 }, {}),  // dup chain
-        mkLmv(4, 99, implVid, false, false, { 2 }, { 13 }, {}),         // other rule
-        mkLmv(5, implId, 8, false, false, {}, { 14 }, {}) };            // other scope
-    const std::vector<gl::LocalMemoryValue> run3{
-        mkLmv(6, 99, 8, true, true, { 3, 4 }, { 15, 16 }, { 7 }) };
-    const std::vector<gl::LocalMemoryValue> run4{
-        mkLmv(7, implId, implVid, false, false, { 5 }, {}, { 9 }) };    // no chain
-
-    for (auto* m : { &A, &B }) {
-        m->assignRun(k1, run1);
-        m->assignRun(k2, run2);
-        m->assignRun(k3, run3);
-        m->assignRun(k4, run4);
-    }
-
-    // ORACLE on A — verbatim replica of the retired eraseFromHashMem body.
-    std::set<std::vector<int32_t>> oracleChains;
-    {
-        const int32_t encN = A.count();
-        std::vector<std::pair<gl::NormKey, std::vector<gl::LocalMemoryValue>>>
-            survivors;
-        for (int32_t id = 1; id <= encN; ++id) {
-            std::vector<gl::LocalMemoryValue> lmvs = A.recordsAt(id);
-            for (auto it = lmvs.begin(); it != lmvs.end(); ) {
-                if (it->originalImplicationId == implId &&
-                    it->validityId == implVid) {
-                    if (!it->keyIds.empty()) oracleChains.insert(it->keyIds);
-                    it = lmvs.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-            if (!lmvs.empty())
-                survivors.emplace_back(A.decodeKey(id), std::move(lmvs));
-        }
-        A.resetToFresh();
-        for (auto& kv : survivors)
-            A.assignRun(kv.first, kv.second);
-    }
-
-    // PRODUCTION on B.
-    gl::ScratchArena gArena;
-    gArena.bind(&gl::staticMemory());
-    const gl::ArenaOffset mark = gArena.cursor();
-    {
-        gl::DirtyState chainsDirty = gl::DirtyState::Clean;
-        gl::ColdHashSet<gl::BytesKeyStore> erasedChains(&gArena, &chainsDirty);
-        gl::eradicateEncodedMapForImpl(B, implId, implVid, gArena,
-                                       erasedChains);
-
-        // Chain sets equal AS SETS: same size; every oracle chain's raw
-        // bytes present in the cold set.
-        ASSERT_EQ(static_cast<int32_t>(oracleChains.size()),
-                  erasedChains.count());
-        for (const std::vector<int32_t>& ch : oracleChains) {
-            ASSERT_TRUE(erasedChains.lookup(gl::StrSpan(
-                reinterpret_cast<const char*>(ch.data()),
-                static_cast<int32_t>(4 * ch.size()))) != 0);
-        }
-    }
-    gArena.popTo(mark);
-
-    // Map facet equality: counts, key bytes, run lengths, per-blob bytes.
-    ASSERT_EQ(A.count(), B.count());
-    std::vector<char> scrA, scrB;
-    for (int32_t id = 1; id <= A.count(); ++id) {
-        ASSERT_TRUE(gl::equalSpans(A.inner().decode(id), B.inner().decode(id)));
-        ASSERT_EQ(A.runLen(id), B.runLen(id));
-        for (int32_t j = 0; j < A.runLen(id); ++j) {
-            int32_t la = 0, lb2 = 0;
-            const char* pa = A.peekRecordBytes(id, j, la, scrA);
-            const char* pb = B.peekRecordBytes(id, j, lb2, scrB);
-            ASSERT_EQ(la, lb2);
-            ASSERT_TRUE(std::memcmp(pa, pb, static_cast<std::size_t>(la)) == 0);
-        }
-    }
-    // Sanity on the expected shape: k1 (both LMVs match) and k4 (its single
-    // chain-less LMV matches) drop fully -> k2 + k3 remain.
-    ASSERT_EQ(A.count(), 2);
+    // An ordis-route marker: ordisOnly set and disintegration not allowed.
+    LmvBlobFields ordis =
+        mkLmvFields(13, 6, 9, true, false, {}, { 1, 2 }, { 4 });
+    ordis.justification = gl::RuleJustification::none;
+    ordis.ordisOnly = true;
+    ordis.disintegrationAllowed = false;
+    check(ordis);
 }
 
 // bestSanitizePeer (C2 shared scan core) — span result byte-equal to the
@@ -11567,6 +12448,7 @@ TEST(prover, integration_admission_cold_roundtrip) {
     ile.definedSet = ((m).valueInterner).encode("N");
     iinstr.data.push_back(ile);
     iinstr.markedGoal = ((m).valueInterner).encode("marker");
+    iinstr.goal = iinstr.markedGoal;
 
     // Round trip 1: register the instruction with a two-id payload.
     {
@@ -11601,40 +12483,6 @@ TEST(prover, integration_admission_cold_roundtrip) {
     ASSERT_TRUE(gl::admissionIntegrationRecordsAt(ami, absentPk, ((m).valueInterner)).empty());
 }
 
-
-// IntNormalizedKey hash determinism — equal keys hash to the same value;
-// distinct keys hash to (almost certainly) different values.
-TEST(memory, intnormalizedkey_hash_determinism) {
-    gl::NameId buf1[4] = {1, 0, 5, 1};
-    gl::NameId buf2[4] = {1, 0, 5, 1};
-    gl::NameId buf3[4] = {1, 0, 5, 2};
-    gl::IntNormalizedKey k1(1, buf1, 4);
-    gl::IntNormalizedKey k2(1, buf2, 4);
-    gl::IntNormalizedKey k3(1, buf3, 4);
-
-    gl::IntNormalizedKeyHash h;
-    ASSERT_EQ(h(k1), h(k2));        // determinism on identical content
-    ASSERT_NE(h(k1), h(k3));        // very likely distinct hashes
-    ASSERT_TRUE(k1 == k2);
-    ASSERT_FALSE(k1 == k3);
-    ASSERT_FALSE(k1 < k2);
-    ASSERT_TRUE(k1 < k3);
-}
-
-// LocalMemoryValue — default constructor produces the documented baseline,
-// including validityName == "main" and productOfDisintegration == false.
-TEST(memory, localmemoryvalue_default) {
-    gl::LocalMemoryValue lmv;
-    ASSERT_EQ(lmv.valueId, 0);
-    ASSERT_TRUE(lmv.levels.empty());
-    ASSERT_EQ(lmv.originalImplicationId, 0);
-    ASSERT_TRUE(lmv.justification == gl::RuleJustification::none);
-    ASSERT_TRUE(lmv.keyIds.empty());
-    ASSERT_TRUE(lmv.remainingArgIds.empty());
-    ASSERT_EQ(lmv.validityId, gl::NameMap::MAIN_ID);
-    ASSERT_FALSE(lmv.isMarker);
-    ASSERT_FALSE(lmv.productOfDisintegration);
-}
 
 // ExpressionWithValidity ordering — lexicographic over (original, validityName).
 TEST(memory, expressionwithvalidity_ordering) {
@@ -12171,6 +13019,38 @@ TEST(memory, namemap_deeperof_self) {
     ASSERT_EQ(nm.deeperOf(mainId, mainId), mainId);
 }
 
+// ---------- StatementKnowledge::gatedDepositScope ----------
+// A gated OR copy's head goes where the original rule's firing on the other
+// premises puts it: the gate's scope counts only where another constituent
+// reaches it (D-752).
+TEST(memory, gated_deposit_scope_leaves_out_a_deeper_gate) {
+    NameMapRig nmRig;
+    gl::NameMap& nm = nmRig.nm;
+    const gl::NameId mainId = nm.encode("main");
+    const gl::NameId subproof = nm.encodePush(mainId, "subproof");
+    const gl::NameId branch = nm.encodePush(subproof, "branch");
+    const gl::NameId sibling = nm.encodePush(mainId, "sibling");
+    // The rule at main, a premise in the subproof, the gate in the OR branch.
+    const gl::NameId deeperGate[] = { mainId, mainId, subproof, branch };
+    ASSERT_EQ(gl::StatementKnowledge::gatedDepositScope(nm, deeperGate, 4, 3, branch), subproof);
+    // Every other constituent at main: the head goes to main.
+    const gl::NameId mainRule[] = { mainId, mainId, branch };
+    ASSERT_EQ(gl::StatementKnowledge::gatedDepositScope(nm, mainRule, 3, 2, branch), mainId);
+    // A gate no deeper than another premise changes nothing.
+    const gl::NameId shallowGate[] = { mainId, branch, subproof };
+    ASSERT_EQ(gl::StatementKnowledge::gatedDepositScope(nm, shallowGate, 3, 2, branch), branch);
+    // The rule's own scope counts like a premise's.
+    const gl::NameId deepRule[] = { branch, mainId, mainId };
+    ASSERT_EQ(gl::StatementKnowledge::gatedDepositScope(nm, deepRule, 3, 1, branch), branch);
+    // A premise off the hit scope's chain (an `_if_` scope's fact a sibling
+    // sees): the engine's placement stands.
+    const gl::NameId offChain[] = { mainId, sibling, branch, mainId };
+    ASSERT_EQ(gl::StatementKnowledge::gatedDepositScope(nm, offChain, 4, 3, branch), branch);
+    // The gate alone off the chain: the others decide, as the engine did.
+    const gl::NameId gateOffChain[] = { mainId, sibling, subproof };
+    ASSERT_EQ(gl::StatementKnowledge::gatedDepositScope(nm, gateOffChain, 3, 1, subproof), subproof);
+}
+
 // ---------- Comparability span/id twins (I-138) ----------
 
 // isStrictAncestor(gl::NameId,gl::NameId) — id form agrees with the string form on
@@ -12411,6 +13291,28 @@ TEST(memory, batch_byte_sharing_singletons_are_process_wide_and_active) {
     arena.releaseAll();
 }
 
+// Single format (D-635): a flat page-span copy of the
+// dictionary's entry bytes resolves a reference at byte -reference - 1.
+TEST(memory, batch_dictionary_byte_column_resolves_references) {
+    gl::BatchByteDictionary& dictionary = gl::batchByteDictionary();
+    gl::BatchByteCandidateRegistry& candidates = gl::batchByteCandidates();
+    gl::initBatchByteSharing();
+    const std::string payload = "single-format/dictionary-byte-column/entry";
+    const gl::StrSpan bytes(payload);
+    const uint64_t hash = gl::coldKeyHash(bytes);
+    candidates.nominate(bytes, hash);
+    candidates.nominate(bytes, hash);
+    ASSERT_EQ(dictionary.promoteNominations(candidates), 1);
+    const int32_t reference = dictionary.referenceOf(bytes, hash);
+    ASSERT_TRUE(reference < 0);
+    const gl::PagedVector<char>& column = dictionary.byteColumn();
+    std::vector<char> flat(static_cast<std::size_t>(column.size()));
+    column.copyRunTo(0, column.size(), flat.data());
+    const int64_t start = -static_cast<int64_t>(reference) - 1;
+    ASSERT_TRUE(start + static_cast<int64_t>(payload.size()) <= static_cast<int64_t>(flat.size()));
+    ASSERT_TRUE(std::string(flat.data() + start, payload.size()) == payload);
+}
+
 // exprKeyView is the zero-copy span twin of exprKey (C1 _firing_check): the
 // interned bytes with no heap std::string, an EMPTY span for the id-0 sentinel.
 TEST(memory, expr_key_view_matches_string) {
@@ -12430,43 +13332,6 @@ TEST(memory, expr_key_view_matches_string) {
     // Back to empty -> empty span again.
     m.setExprKey("");
     ASSERT_EQ(m.exprKeyView().len, 0);
-}
-
-// int16SetKey byte helpers (C1 _firing_check): count / id peeks off a
-// serialized Int16SetKey, and int16SetKeyLexCompare == std::set<gl::NameId>::
-// operator< (SIGNED element lex, shorter-is-prefix) — NOT the count-prefixed
-// byte order, the R1 candidate-enumeration-order trap.
-TEST(memory, int16_set_key_helpers_match_std_set) {
-    auto enc = [](const std::set<gl::NameId>& s) {
-        gl::Int16SetKey k;
-        k.ids.assign(s.begin(), s.end());   // ascending == std::set order
-        return gl::Codec<gl::Int16SetKey>::encode(k);
-    };
-    const std::vector<std::set<gl::NameId>> sets = {
-        {}, {5}, {1, 2, 3}, {-3, -1, 7}, {-32768, 0, 32767}, {2, 4}, {2, 4, 6} };
-    // count + id peeks reproduce the set's ascending iteration.
-    for (const std::set<gl::NameId>& s : sets) {
-        const std::string bytes = enc(s);
-        const gl::StrSpan span(bytes);
-        ASSERT_EQ(gl::int16SetKeyCount(span), static_cast<gl::NameId>(s.size()));
-        int idx = 0;
-        for (gl::NameId e : s) {
-            ASSERT_EQ(gl::int16SetKeyIdAt(span, idx), e);
-            ++idx;
-        }
-    }
-    // lex-compare sign == std::set<gl::NameId>::operator< over every ordered pair.
-    for (const std::set<gl::NameId>& a : sets) {
-        const std::string ba = enc(a);
-        for (const std::set<gl::NameId>& b : sets) {
-            const std::string bb = enc(b);
-            const int c =
-                gl::int16SetKeyLexCompare(gl::StrSpan(ba), gl::StrSpan(bb));
-            if (a < b)      { ASSERT_TRUE(c < 0); }
-            else if (b < a) { ASSERT_TRUE(c > 0); }
-            else            { ASSERT_EQ(c, 0); }
-        }
-    }
 }
 
 // mailInterner() is the process-wide, never-deloaded GLOBAL mail string interner
@@ -12546,21 +13411,12 @@ TEST(memory, hashmemory_clear_after_populate) {
     gl::LbArena lb(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::HashMemory hm(&lb, &d);
-    gl::NameId buf[2] = {1, 2};
-    // encodedMap is now the cold blob map: NormKey -> run of LMVs.
-    gl::NormKey nk{ 1, std::vector<gl::NameId>(buf, buf + 2) };
-    ((hm).encodedMap).assignRun(nk,
-        std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
-    // The whole-key index is a bare key set: mint one key for the count checks.
-    gl::NormKey nkOwner{ 1, std::vector<gl::NameId>(buf, buf + 2) };
-    ((hm).normalizedEncodedKeys).assignRun(nkOwner, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(1, 1) } });
-    ((hm).maxKeyLength) = 5;
-    ASSERT_EQ(((hm).encodedMap).count(),            1);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), 1);
+    // One chain with one owner for the count checks.
+    const gl::IdVecKey chain{ { 1, 2 } };
+    ((hm).originals).assignRun(chain, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(1, 1) } });
+    ASSERT_EQ(((hm).originals).count(), 1);
     hm.clear();
-    ASSERT_EQ(((hm).encodedMap).count(),            0);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), 0);
-    ASSERT_EQ(((hm).maxKeyLength),                 static_cast<gl::NameId>(0));
+    ASSERT_EQ(((hm).originals).count(), 0);
 }
 
 TEST(memory, hashmemory_clear_preserves_struct_validity) {
@@ -12572,35 +13428,12 @@ TEST(memory, hashmemory_clear_preserves_struct_validity) {
     hm.clear();          // clear on already-empty
     hm.clear();          // double clear
     // Struct still valid for re-use: insert a fresh entry.
-    gl::NameId buf[1] = {7};
-    gl::NormKey nk{ 1, std::vector<gl::NameId>(buf, buf + 1) };
-    ((hm).normalizedEncodedKeys).assignRun(nk, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(1, 1) } });
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), 1);
+    const gl::IdVecKey chain{ { 7 } };
+    ((hm).originals).assignRun(chain, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(1, 1) } });
+    ASSERT_EQ(((hm).originals).count(), 1);
 }
 
 
-
-// ---------- IntNormalizedKey hash + ordering ----------
-TEST(memory, intnormalizedkey_ordering_by_numberexpressions_first) {
-    gl::NameId b1[2] = {9, 9};
-    gl::NameId b2[2] = {1, 1};
-    gl::IntNormalizedKey k1(1, b1, 2);
-    gl::IntNormalizedKey k2(2, b2, 2);
-    // numberExpressions=1 < numberExpressions=2, regardless of data.
-    ASSERT_TRUE(k1 < k2);
-    ASSERT_FALSE(k2 < k1);
-}
-
-TEST(memory, intnormalizedkey_ordering_by_length_then_data) {
-    gl::NameId b1[2] = {3, 4};
-    gl::NameId b2[3] = {3, 4, 5};
-    gl::NameId b3[2] = {3, 5};
-    gl::IntNormalizedKey k1(1, b1, 2);
-    gl::IntNormalizedKey k2(1, b2, 3);
-    gl::IntNormalizedKey k3(1, b3, 2);
-    ASSERT_TRUE(k1 < k2);   // same numberExpressions, shorter < longer
-    ASSERT_TRUE(k1 < k3);   // same length, content {3,4} < {3,5}
-}
 
 // ---------- EquivalenceClass levels map ----------
 TEST(memory, equivalenceclass_levels_map_carries_entries) {
@@ -12758,34 +13591,6 @@ TEST(memory, encodeexpression_span_twin_byte_identical) {
             ASSERT_EQ(a.argFullId[i],      b.argFullId[i]);
         }
     }
-}
-
-// ---------- LocalMemoryValue id form ----------
-// Install-shaped round trip: fields encode in the LB's rule interner and
-// decode back; remainingArgIds storage is decoded-lex sorted.
-TEST(memory, localmemoryvalue_id_round_trip) {
-    gl::Memory m;
-    gl::LocalMemoryValue lmv;
-    lmv.valueId = ((m).ruleInterner).encode("(q[1])");
-    lmv.isMarker = false;
-    lmv.originalImplicationId = ((m).ruleInterner).encode(">[1,1](p[u_1])(q[u_1])");
-    lmv.justification = gl::ruleJustificationFromString("implication");
-    std::set<std::string> rem{"b", "a"};
-    lmv.remainingArgIds = gl::encodeValueSetSorted(rem, ((m).ruleInterner));
-    lmv.keyIds = encodeValueVectorOracle({"(p[1])"}, ((m).ruleInterner));
-    lmv.validityId = gl::NameMap::MAIN_ID;
-
-    ASSERT_EQ(((m).ruleInterner).decode(lmv.valueId), std::string("(q[1])"));
-    ASSERT_EQ(((m).ruleInterner).decode(lmv.originalImplicationId),
-              std::string(">[1,1](p[u_1])(q[u_1])"));
-    ASSERT_TRUE(lmv.justification == gl::RuleJustification::implication);
-    const std::set<std::string> remBack =
-        gl::decodeValueVectorToSet(lmv.remainingArgIds, ((m).ruleInterner));
-    ASSERT_TRUE(remBack == rem);
-    // Decoded-lex storage order: "a" before "b" regardless of mint order.
-    ASSERT_EQ(((m).ruleInterner).decode(lmv.remainingArgIds[0]), std::string("a"));
-    ASSERT_EQ(((m).ruleInterner).decode(lmv.remainingArgIds[1]), std::string("b"));
-    ASSERT_EQ(((m).ruleInterner).decode(lmv.keyIds[0]), std::string("(p[1])"));
 }
 
 // ---------- gl::EncodedExpressionNormalizer::lessByName / lessByOriginal ----------
@@ -12955,498 +13760,6 @@ TEST(memory, encodedexpression_parseargument) {
     ASSERT_EQ(c[4],      std::string("plain"));
 }
 
-// ---------- recordUSignature / ownerSetUSatisfied (u_ literal prune) ----------
-// D-120: the four normalizedEncoded* maps are ignoreU=false
-// (u_ literals erased), so a structurally-matched request may be doomed by a u_
-// literal it can never satisfy. recordUSignature caches each owner's u_ literal
-// signature at insert; ownerSetUSatisfied checks it at request generation as a
-// sound necessary condition for firing. recordUSignature reads literals via the
-// non-minting NameMap::lookup, so a test must intern the literal first (the real
-// flow interns it in the preceding ignoreU=true key build) — encodeExpression is
-// used as that interning step here.
-
-TEST(memory, record_usignature_loose_when_no_u_args) {
-    // No u_ (unchangeable) args -> no signature, owner-set flagged loose
-    // (the "0 u_, nothing to check" fast path).
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    std::vector<gl::EncodedExpression> encList = {
-        gl::EncodedExpression("(in[a,b])", "main")
-    };
-    gl::recordUSignature(os, encList, nm);
-    ASSERT_TRUE(os.hasLooseOwner);
-    ASSERT_TRUE(os.uSignatures.empty());
-}
-
-TEST(memory, record_usignature_unknown_literal_flags_loose) {
-    // A u_ arg whose literal is NOT yet interned -> lookup returns 0 -> the key
-    // is conservatively flagged loose (no signature recorded). Sound: the request
-    // is kept, never wrongly pruned.
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    std::vector<gl::EncodedExpression> encList = {
-        gl::EncodedExpression("(in3[a,b,u_p])", "main")   // "p" never interned
-    };
-    gl::recordUSignature(os, encList, nm);
-    ASSERT_TRUE(os.hasLooseOwner);
-    ASSERT_TRUE(os.uSignatures.empty());
-}
-
-TEST(memory, record_usignature_tight_records_slot_and_literal) {
-    // A u_ arg with an interned literal records (linear-arg-slot, lookup(arg[1]))
-    // — the same id encodeExpression stores in argFullId, i.e. what the firing
-    // gate matches.
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    gl::EncodedExpression rule("(in3[a,b,u_p])", "main");
-    gl::encodeExpression(rule, nm);                // intern arg[1]s (ignoreU=true analog)
-    std::vector<gl::EncodedExpression> encList = { rule };
-    gl::recordUSignature(os, encList, nm);
-    ASSERT_FALSE(os.hasLooseOwner);
-    ASSERT_EQ((int)os.uSignatures.size(), 1);
-    const std::vector<std::pair<gl::NameId,gl::NameId>>& sig = *os.uSignatures.begin();
-    ASSERT_EQ((int)sig.size(), 1);                 // only the u_p slot
-    ASSERT_EQ((int)sig[0].first, 2);               // 3rd flattened arg slot
-    ASSERT_EQ(sig[0].second, nm.lookup("p"));      // literal == argFullId
-}
-
-TEST(memory, record_usignature_dedup_identical_signatures) {
-    // Two owners with the same u_ signature collapse to one entry (deduped set).
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    gl::EncodedExpression a("(in3[a,b,u_p])", "main");
-    gl::EncodedExpression b("(in3[c,d,u_p])", "main");
-    gl::encodeExpression(a, nm);
-    gl::encodeExpression(b, nm);
-    std::vector<gl::EncodedExpression> la = { a };
-    std::vector<gl::EncodedExpression> lb = { b };
-    gl::recordUSignature(os, la, nm);
-    gl::recordUSignature(os, lb, nm);              // same slot+literal -> dedup
-    ASSERT_EQ((int)os.uSignatures.size(), 1);
-    ASSERT_FALSE(os.hasLooseOwner);
-}
-
-TEST(memory, record_usignature_int_arena_matches_string_oracle) {
-    // Byte-twin for the heap-free int-form recordUSignature: the gen-scratch
-    // arena-run build + os.uSignatures.emplace(first,last) must yield the
-    // identical OwnerSet as the retained string oracle for a shared premise
-    // set. Args interned via encodeExpression so the string form's lookup(arg)
-    // equals the int form's argFullId (no unknown-literal loose fallback).
-    // Two premises exercise cross-expression slot accumulation.
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-
-    gl::EncodedExpression e0("(in3[a,b,u_p])", "main");   // u_p at slot 2
-    gl::EncodedExpression e1("(in3[c,u_q,f])", "main");   // u_q at slot 4
-    gl::IntEncodedExpr i0 = gl::encodeExpression(e0, nm); // interns args
-    gl::IntEncodedExpr i1 = gl::encodeExpression(e1, nm);
-
-    // String oracle path (retained).
-    gl::OwnerSet osStr;
-    std::vector<gl::EncodedExpression> encListStr = { e0, e1 };
-    gl::recordUSignature(osStr, encListStr, nm);
-
-    // Int arena-run path (statified).
-    gl::OwnerSet osInt;
-    gl::IntEncodedExpr encListInt[2] = { i0, i1 };
-    gl::recordUSignature(osInt, encListInt, static_cast<gl::NameId>(2));
-
-    ASSERT_EQ(osStr.hasLooseOwner, osInt.hasLooseOwner);
-    ASSERT_FALSE(osInt.hasLooseOwner);
-    ASSERT_TRUE(osStr.uSignatures == osInt.uSignatures);
-    ASSERT_EQ((int)osInt.uSignatures.size(), 1);
-    const std::vector<std::pair<gl::NameId, gl::NameId>>& sig = *osInt.uSignatures.begin();
-    ASSERT_EQ((int)sig.size(), 2);
-    ASSERT_EQ((int)sig[0].first, 2);
-    ASSERT_EQ(sig[0].second, nm.lookup("p"));
-    ASSERT_EQ((int)sig[1].first, 4);
-    ASSERT_EQ(sig[1].second, nm.lookup("q"));
-}
-
-TEST(memory, record_usignature_mixed_loose_and_tight_flags_loose) {
-    // A loose owner (no u_ args) alongside a tight one flags the key loose, so
-    // ownerSetUSatisfied skips it (a loose owner can always fire).
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    gl::EncodedExpression tight("(in3[a,b,u_p])", "main");
-    gl::encodeExpression(tight, nm);
-    std::vector<gl::EncodedExpression> lt = { tight };
-    std::vector<gl::EncodedExpression> ll = { gl::EncodedExpression("(in3[a,b,c])", "main") };
-    gl::recordUSignature(os, lt, nm);
-    gl::recordUSignature(os, ll, nm);
-    ASSERT_TRUE(os.hasLooseOwner);
-    ASSERT_EQ((int)os.uSignatures.size(), 1);
-}
-
-TEST(memory, owner_set_u_satisfied_loose_keeps_unconditionally) {
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    os.hasLooseOwner = true;
-    gl::IntEncodedExpr req = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,q])", "main"), nm);
-    const gl::IntEncodedExpr* exprs[1] = { &req };
-    ASSERT_TRUE(gl::ownerSetUSatisfied(os, exprs, 1));   // skip -- could fire
-}
-
-TEST(memory, owner_set_u_satisfied_empty_keeps) {
-    // No signatures and not loose -> no basis to prune -> keep (sound).
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    gl::IntEncodedExpr req = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,p])", "main"), nm);
-    const gl::IntEncodedExpr* exprs[1] = { &req };
-    ASSERT_TRUE(gl::ownerSetUSatisfied(os, exprs, 1));
-}
-
-TEST(memory, owner_set_u_satisfied_match_keeps_mismatch_prunes) {
-    // One owner requires "p" at slot 2. A request carrying "p" is kept; one
-    // carrying "q" is pruned (no owner can fire it).
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    gl::EncodedExpression rule("(in3[a,b,u_p])", "main");
-    gl::encodeExpression(rule, nm);
-    std::vector<gl::EncodedExpression> lr = { rule };
-    gl::recordUSignature(os, lr, nm);
-    ASSERT_EQ((int)os.uSignatures.size(), 1);
-
-    gl::IntEncodedExpr ok  = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,p])", "main"), nm);
-    gl::IntEncodedExpr bad = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,q])", "main"), nm);
-    const gl::IntEncodedExpr* okE[1]  = { &ok };
-    const gl::IntEncodedExpr* badE[1] = { &bad };
-    ASSERT_TRUE(gl::ownerSetUSatisfied(os, okE, 1));
-    ASSERT_FALSE(gl::ownerSetUSatisfied(os, badE, 1));
-}
-
-// ownerSetUSatisfied(OwnerSetBlob) (the no-decode twin) must agree with the
-// const-OwnerSet& overload on the loose, single-signature, and MULTI-signature
-// cases -- the last verifies the byte cursor advances past every pair of a
-// non-matching signature so a later matching signature is still found.
-TEST(memory, ownerset_blob_u_satisfied_matches_value) {
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-
-    // Single tight owner requiring "p" at slot 2.
-    gl::OwnerSet os;
-    gl::EncodedExpression rule("(in3[a,b,u_p])", "main");
-    gl::encodeExpression(rule, nm);
-    std::vector<gl::EncodedExpression> lr = { rule };
-    gl::recordUSignature(os, lr, nm);
-    ASSERT_FALSE(os.hasLooseOwner);
-    std::vector<char> buf = gl::Codec<gl::OwnerSet>::serialize(os);
-    const gl::OwnerSetBlob v{ buf.data(), static_cast<int32_t>(buf.size()) };
-
-    gl::IntEncodedExpr okx = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,p])", "main"), nm);
-    gl::IntEncodedExpr badx = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,q])", "main"), nm);
-    const gl::IntEncodedExpr* okE[1]  = { &okx };
-    const gl::IntEncodedExpr* badE[1] = { &badx };
-    ASSERT_TRUE(gl::ownerSetUSatisfied(v, okE, 1) == gl::ownerSetUSatisfied(os, okE, 1));
-    ASSERT_TRUE(gl::ownerSetUSatisfied(v, badE, 1) == gl::ownerSetUSatisfied(os, badE, 1));
-    ASSERT_TRUE(gl::ownerSetUSatisfied(v, okE, 1));     // keep
-    ASSERT_FALSE(gl::ownerSetUSatisfied(v, badE, 1));   // prune
-
-    // Loose owner-set: both keep unconditionally (reads only the hasLooseOwner byte).
-    gl::OwnerSet loose;
-    loose.hasLooseOwner = true;
-    std::vector<char> lbuf = gl::Codec<gl::OwnerSet>::serialize(loose);
-    const gl::OwnerSetBlob lv{ lbuf.data(), static_cast<int32_t>(lbuf.size()) };
-    ASSERT_TRUE(gl::ownerSetUSatisfied(lv, badE, 1));
-
-    // Two tight signatures with different slots. Set order puts [(0,x)] before
-    // [(2,p)], so a request matching the SECOND ("p" at slot 2) forces the byte
-    // walk to advance past the first signature's pairs.
-    gl::OwnerSet os2;
-    gl::EncodedExpression r1("(in3[a,b,u_p])", "main");
-    gl::EncodedExpression r2("(in3[u_x,b,c])", "main");
-    gl::encodeExpression(r1, nm);
-    gl::encodeExpression(r2, nm);
-    std::vector<gl::EncodedExpression> l1 = { r1 };
-    std::vector<gl::EncodedExpression> l2 = { r2 };
-    gl::recordUSignature(os2, l1, nm);
-    gl::recordUSignature(os2, l2, nm);
-    ASSERT_FALSE(os2.hasLooseOwner);
-    ASSERT_EQ(static_cast<int>(os2.uSignatures.size()), 2);
-    std::vector<char> b2 = gl::Codec<gl::OwnerSet>::serialize(os2);
-    const gl::OwnerSetBlob v2{ b2.data(), static_cast<int32_t>(b2.size()) };
-
-    gl::IntEncodedExpr keep2  = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,p])", "main"), nm);
-    gl::IntEncodedExpr prune2 = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,3])", "main"), nm);
-    const gl::IntEncodedExpr* keep2E[1]  = { &keep2 };
-    const gl::IntEncodedExpr* prune2E[1] = { &prune2 };
-    ASSERT_TRUE(gl::ownerSetUSatisfied(v2, keep2E, 1) == gl::ownerSetUSatisfied(os2, keep2E, 1));
-    ASSERT_TRUE(gl::ownerSetUSatisfied(v2, prune2E, 1) == gl::ownerSetUSatisfied(os2, prune2E, 1));
-    ASSERT_TRUE(gl::ownerSetUSatisfied(v2, keep2E, 1));    // matches the 2nd sig
-    ASSERT_FALSE(gl::ownerSetUSatisfied(v2, prune2E, 1));  // matches neither
-}
-
-// insertRemainingArgsNormKey RMWs a NormKey into the cold secondary index: two
-// distinct NormKeys under one arg-set accumulate in ONE sorted-unique run; a
-// duplicate insert is a no-op; a different arg-set is a separate key.
-TEST(memory, insert_remaining_args_norm_key_rmw) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::Int16SetKey, gl::NormKey> map(&lb, &d);
-    gl::ReverseArgsIndex rev(&lb);
-    gl::LbArena scratch(&g);   // separate RMW scratch arena (never the map's own)
-
-    const std::set<gl::NameId> argSetA{ 1, 2 };
-    const std::set<gl::NameId> argSetB{ 3 };
-    gl::NameId a1[1] = { 10 };
-    gl::NameId a2[1] = { 20 };
-    const gl::NormKey nk1{ 1, std::vector<gl::NameId>(a1, a1 + 1) };
-    const gl::NormKey nk2{ 1, std::vector<gl::NameId>(a2, a2 + 1) };
-
-    // Insert out of order; the run must come back sorted by (numberExpressions, data).
-    gl::HashRuleIndex::insertRemainingArgsNormKey(map, rev, argSetA, nk2, scratch);
-    gl::HashRuleIndex::insertRemainingArgsNormKey(map, rev, argSetA, nk1, scratch);
-    gl::HashRuleIndex::insertRemainingArgsNormKey(map, rev, argSetA, nk1, scratch);  // duplicate -> no-op
-    gl::HashRuleIndex::insertRemainingArgsNormKey(map, rev, argSetB, nk1, scratch);
-
-    ASSERT_EQ(map.count(), 2);                                       // two arg-set keys
-    const int32_t idA = map.lookup(
-        gl::Int16SetKey{ std::vector<gl::NameId>(argSetA.begin(), argSetA.end()) });
-    ASSERT_TRUE(idA != 0);
-    const std::vector<gl::NormKey> runA = map.recordsAt(idA);
-    ASSERT_EQ(static_cast<int>(runA.size()), 2);                     // deduped to nk1+nk2
-    ASSERT_EQ(runA[0].data[0], static_cast<gl::NameId>(10));            // sorted ascending by data
-    ASSERT_EQ(runA[1].data[0], static_cast<gl::NameId>(20));
-    const int32_t idB = map.lookup(
-        gl::Int16SetKey{ std::vector<gl::NameId>(argSetB.begin(), argSetB.end()) });
-    ASSERT_TRUE(idB != 0);
-    ASSERT_EQ(static_cast<int>(map.recordsAt(idB).size()), 1);
-}
-
-// insertRemainingArgsNormKeyBatch: a whole batch into one key is byte-identical
-// to N sequential insertRemainingArgsNormKey calls (the retained oracle), for
-// the forward run AND the reverse-index answers — with duplicates in the batch
-// and a pre-existing run.
-TEST(memory, insert_remaining_args_batch_matches_sequential) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
-    gl::LbArena lbSeq(&g);
-    gl::LbArena lbBatch(&g);
-    gl::LbArena lbScratch(&g);
-    gl::DirtyState dSeq = gl::DirtyState::Clean;
-    gl::DirtyState dBatch = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::Int16SetKey, gl::NormKey> mapSeq(&lbSeq, &dSeq);
-    gl::TypedColdBlobMap<gl::Int16SetKey, gl::NormKey> mapBatch(&lbBatch, &dBatch);
-    gl::ReverseArgsIndex revSeq(&lbSeq);
-    gl::ReverseArgsIndex revBatch(&lbBatch);
-    gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec> ownersBatch(&lbBatch, &dBatch);
-
-    const std::set<gl::NameId> key{ 1, 2 };
-    gl::NameId keyArr[2] = { 1, 2 };
-
-    // Pre-existing run installed the SAME way into both maps (sequential), so the
-    // batch merges against a non-empty run.
-    const gl::NormKey pre1{ 1, { 30 } };
-    const gl::NormKey pre2{ 2, { 40, 41 } };
-    for (const gl::NormKey* nk : { &pre1, &pre2 }) {
-        gl::HashRuleIndex::insertRemainingArgsNormKey(mapSeq, revSeq, key, *nk, lbScratch);
-        gl::HashRuleIndex::insertRemainingArgsNormKey(mapBatch, revBatch, key, *nk, lbScratch);
-    }
-
-    // The batch, in permutation-ish order with duplicates and one key already
-    // present (pre1) — a mix of new, dup-within-batch, and already-present.
-    const std::vector<gl::NormKey> batchKeys = {
-        gl::NormKey{ 1, { 20 } },        // new
-        gl::NormKey{ 1, { 10 } },        // new (sorts before {20})
-        gl::NormKey{ 1, { 20 } },        // dup within batch -> one edge
-        gl::NormKey{ 1, { 30 } },        // already present (pre1) -> no edge
-        gl::NormKey{ 3, { 5, 6, 7 } },   // new
-    };
-
-    // Oracle: N sequential inserts.
-    for (const gl::NormKey& nk : batchKeys)
-        gl::HashRuleIndex::insertRemainingArgsNormKey(mapSeq, revSeq, key, nk, lbScratch);
-
-    // Batched: accumulate the SAME NormKeys as Codec<NormKey> byte blobs on the
-    // scratch arena, then ONE batched insert.
-    {
-        const gl::ArenaOffset bMark = lbScratch.cursor();
-        gl::DirtyState bDirty = gl::DirtyState::Clean;
-        gl::PagedVector<gl::RemArgsBatchBlob> batch(&lbScratch, &bDirty);
-        for (const gl::NormKey& nk : batchKeys) {
-            const std::vector<char> bytes = gl::Codec<gl::NormKey>::serialize(nk);
-            const int32_t bl = static_cast<int32_t>(bytes.size());
-            const gl::ArenaOffset off = lbScratch.alloc(bl, 1);
-            std::memcpy(lbScratch.resolve(off), bytes.data(),
-                        static_cast<std::size_t>(bl));
-            batch.push_back(gl::RemArgsBatchBlob{ off, bl });
-        }
-        gl::HashRuleIndex::insertRemainingArgsNormKeyBatch(
-            mapBatch, revBatch, ownersBatch, keyArr, 2, batch,
-            gl::packRuleOwner(7, 1), lbScratch);
-        lbScratch.popTo(bMark);
-    }
-
-    // Owner edges: one per DISTINCT batch key ({20}, {10}, {30}, {5,6,7} —
-    // the already-present {30} included), each with the one owner; a second
-    // batch by another rule adds its owner to the shared edges only.
-    ASSERT_EQ(ownersBatch.count(), 4);
-    for (int32_t id = 1; id <= ownersBatch.count(); ++id) {
-        ASSERT_EQ(ownersBatch.runLen(id), 1);
-        ASSERT_EQ(ownersBatch.recordAt(id, 0).owner, gl::packRuleOwner(7, 1));
-    }
-    {
-        const gl::ArenaOffset bMark = lbScratch.cursor();
-        gl::DirtyState bDirty = gl::DirtyState::Clean;
-        gl::PagedVector<gl::RemArgsBatchBlob> batch(&lbScratch, &bDirty);
-        const std::vector<char> bytes = gl::Codec<gl::NormKey>::serialize(gl::NormKey{ 1, { 20 } });
-        const int32_t bl = static_cast<int32_t>(bytes.size());
-        const gl::ArenaOffset off = lbScratch.alloc(bl, 1);
-        std::memcpy(lbScratch.resolve(off), bytes.data(), static_cast<std::size_t>(bl));
-        batch.push_back(gl::RemArgsBatchBlob{ off, bl });
-        gl::HashRuleIndex::insertRemainingArgsNormKeyBatch(
-            mapBatch, revBatch, ownersBatch, keyArr, 2, batch,
-            gl::packRuleOwner(2, 1), lbScratch);
-        lbScratch.popTo(bMark);
-        ASSERT_EQ(ownersBatch.count(), 4);
-        gl::NameId edgeArgs[3] = { 2, 1, 2 };
-        char eBuf[gl::HashRuleIndex::kMaxRemArgsEdgeKeyBytes];
-        const int32_t eLen = gl::HashRuleIndex::remArgsEdgeKeyInto(
-            edgeArgs, 3, bytes.data(), bl,
-            eBuf, gl::HashRuleIndex::kMaxRemArgsEdgeKeyBytes);
-        const int32_t eid = ownersBatch.inner().lookup(gl::StrSpan(eBuf, eLen));
-        ASSERT_TRUE(eid != 0);
-        ASSERT_EQ(ownersBatch.runLen(eid), 2);
-        ASSERT_EQ(ownersBatch.recordAt(eid, 0).owner, gl::packRuleOwner(2, 1));
-        ASSERT_EQ(ownersBatch.recordAt(eid, 1).owner, gl::packRuleOwner(7, 1));
-    }
-
-    // Forward run byte-identical.
-    const int32_t idSeq = mapSeq.lookup(gl::Int16SetKey{ { 1, 2 } });
-    const int32_t idBatch = mapBatch.lookup(gl::Int16SetKey{ { 1, 2 } });
-    ASSERT_TRUE(idSeq != 0 && idBatch != 0);
-    ASSERT_EQ(mapSeq.runLen(idSeq), mapBatch.runLen(idBatch));
-    for (int32_t j = 0; j < mapSeq.runLen(idSeq); ++j) {
-        const std::vector<gl::NormKey> rs = mapSeq.recordsAt(idSeq);
-        const std::vector<gl::NormKey> rb = mapBatch.recordsAt(idBatch);
-        ASSERT_TRUE(rs[j] == rb[j]);
-    }
-
-    // Reverse-index answers identical for every referenced NormKey (order-free:
-    // sort each owner run before comparing).
-    const std::vector<gl::NormKey> universe = {
-        pre1, pre2, gl::NormKey{ 1, { 10 } }, gl::NormKey{ 1, { 20 } },
-        gl::NormKey{ 3, { 5, 6, 7 } }, gl::NormKey{ 9, { 99 } } /* never stored */ };
-    for (const gl::NormKey& nk : universe) {
-        const std::vector<char> b = gl::Codec<gl::NormKey>::serialize(nk);
-        std::vector<int32_t> os, ob;
-        revSeq.reverseIndexRunOf(gl::StrSpan(b.data(), static_cast<int32_t>(b.size())),
-            [&](int32_t id) { os.push_back(id); });
-        revBatch.reverseIndexRunOf(gl::StrSpan(b.data(), static_cast<int32_t>(b.size())),
-            [&](int32_t id) { ob.push_back(id); });
-        std::sort(os.begin(), os.end());
-        std::sort(ob.begin(), ob.end());
-        ASSERT_TRUE(os == ob);
-    }
-}
-
-// The over-block widening branch must preserve existing pool-backed records
-// before assignRun opens their source run empty. This is the direct regression
-// for retaining those pointers across the mutation.
-TEST(memory, insert_remaining_args_batch_widening_preserves_existing_run) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
-    gl::LbArena lbMap(&g);
-    gl::LbArena lbScratch(&g);
-    gl::DirtyState dirty = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::Int16SetKey, gl::NormKey> map(&lbMap, &dirty);
-    gl::ReverseArgsIndex rev(&lbMap);
-    gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec> owners(&lbMap, &dirty);
-
-    constexpr int32_t kExisting = 512;
-    std::vector<char> concat;
-    std::vector<int32_t> lens;
-    std::vector<gl::NormKey> expected;
-    for (int32_t i = 0; i < kExisting; ++i) {
-        std::vector<gl::NameId> data(
-            static_cast<std::size_t>(gl::ExecutionParameters::MAX_KEY_SLOTS),
-            static_cast<gl::NameId>(0));
-        data[0] = static_cast<gl::NameId>(i);
-        expected.push_back(gl::NormKey{ 1, std::move(data) });
-        const std::vector<char> bytes =
-            gl::Codec<gl::NormKey>::serialize(expected.back());
-        lens.push_back(static_cast<int32_t>(bytes.size()));
-        concat.insert(concat.end(), bytes.begin(), bytes.end());
-    }
-    ASSERT_TRUE(static_cast<int32_t>(concat.size())
-        > gl::ExecutionParameters::kMaxAdmissionRunBytes);
-
-    const gl::Int16SetKey typedKey{ { 1, 2 } };
-    const std::string keyBytes = gl::Codec<gl::Int16SetKey>::encode(typedKey);
-    map.inner().assignRun(gl::StrSpan(keyBytes), concat.data(), lens.data(),
-                          kExisting);
-
-    std::vector<gl::NameId> newData(
-        static_cast<std::size_t>(gl::ExecutionParameters::MAX_KEY_SLOTS),
-        static_cast<gl::NameId>(0));
-    newData[0] = 250;
-    newData[1] = 1;   // sorts between existing [250,0,...] and [251,0,...]
-    const gl::NormKey added{ 1, std::move(newData) };
-    expected.insert(expected.begin() + 251, added);
-    const std::vector<char> addedBytes = gl::Codec<gl::NormKey>::serialize(added);
-
-    const gl::ArenaOffset mark = lbScratch.cursor();
-    gl::DirtyState batchDirty = gl::DirtyState::Clean;
-    gl::PagedVector<gl::RemArgsBatchBlob> batch(
-        &lbScratch, &batchDirty);
-    const gl::ArenaOffset addedOff = lbScratch.alloc(
-        static_cast<int32_t>(addedBytes.size()), 1);
-    std::memcpy(lbScratch.resolve(addedOff), addedBytes.data(), addedBytes.size());
-    batch.push_back(gl::RemArgsBatchBlob{
-        addedOff, static_cast<int32_t>(addedBytes.size()) });
-    gl::NameId keyArr[2] = { 1, 2 };
-    gl::HashRuleIndex::insertRemainingArgsNormKeyBatch(
-        map, rev, owners, keyArr, 2, batch, gl::packRuleOwner(1, 1), lbScratch);
-    lbScratch.popTo(mark);
-
-    const int32_t id = map.lookup(typedKey);
-    ASSERT_TRUE(id != 0);
-    const std::vector<gl::NormKey> actual = map.recordsAt(id);
-    ASSERT_EQ(static_cast<int32_t>(actual.size()), kExisting + 1);
-    ASSERT_TRUE(actual == expected);
-}
-
-// wholeKeyPresent / addWholeKeyOwner: the whole-key index maps a key to its
-// owner run. An installed key is present; a second owner joins the run (same
-// count, run of two, ascending); a repeated owner is a no-op; the same payload
-// under another premise count and an absent key are false.
-TEST(memory, whole_key_present_reads_presence_only) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::RuleOwnerRec> map(&lb, &d);
-    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(
-        gl::genScratchArenas().slotCount() - 1);
-
-    gl::NameId kb[3] = { 5, 6, 7 };
-    gl::tests::HashRuleInstallerFixture::addWholeKeyOwner(map, 1, kb, 3, gl::packRuleOwner(9, 1), arena);
-    ASSERT_EQ(map.count(), 1);
-    gl::tests::HashRuleInstallerFixture::addWholeKeyOwner(map, 1, kb, 3, gl::packRuleOwner(4, 2), arena);
-    gl::tests::HashRuleInstallerFixture::addWholeKeyOwner(map, 1, kb, 3, gl::packRuleOwner(9, 1), arena);
-    ASSERT_EQ(map.count(), 1);
-    ASSERT_TRUE(gl::HashRuleIndex::wholeKeyPresent(map, kb, 3, 1));
-    ASSERT_FALSE(gl::HashRuleIndex::wholeKeyPresent(map, kb, 3, 2));
-    gl::NameId miss[3] = { 9, 9, 9 };
-    ASSERT_FALSE(gl::HashRuleIndex::wholeKeyPresent(map, miss, 3, 1));
-    // The owning-key door agrees with the raw one; the run is sorted-unique.
-    const gl::NormKey key{ 1, std::vector<gl::NameId>(kb, kb + 3) };
-    const int32_t id = map.lookup(key);
-    ASSERT_TRUE(id != 0);
-    ASSERT_EQ(map.runLen(id), 2);
-    ASSERT_EQ(map.recordAt(id, 0).owner, gl::packRuleOwner(4, 2));
-    ASSERT_EQ(map.recordAt(id, 1).owner, gl::packRuleOwner(9, 1));
-}
 
 // addOwnerToRun: the shared owner-run door — a new key gets the one-owner
 // run; owners inserted in any order land ascending; a repeated owner returns
@@ -13480,181 +13793,13 @@ TEST(memory, add_owner_to_run_sorted_unique) {
     ASSERT_EQ(map.recordAt(ib, 0).owner, gl::packRuleOwner(5, 1));
 }
 
-// remArgsEdgeKeyInto: the edge key is the arg-set run followed by the NormKey
-// blob's NameId run, as one IdVecKey-shaped id run (count first) — decodable
-// by Codec<IdVecKey>.
-TEST(memory, rem_args_edge_key_layout) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    const gl::NameId argKey[3] = { 2, 11, 12 };
-    const std::vector<char> nk = gl::Codec<gl::NormKey>::serialize(gl::NormKey{ 1, { 7, 8 } });
-    char buf[gl::HashRuleIndex::kMaxRemArgsEdgeKeyBytes];
-    const int32_t len = gl::HashRuleIndex::remArgsEdgeKeyInto(
-        argKey, 3, nk.data(), static_cast<int32_t>(nk.size()),
-        buf, gl::HashRuleIndex::kMaxRemArgsEdgeKeyBytes);
-    const gl::IdVecKey back = gl::Codec<gl::IdVecKey>::decode(gl::StrSpan(buf, len));
-    const std::vector<int32_t> expected = { 2, 11, 12, 1, 2, 7, 8 };
-    ASSERT_TRUE(back.ids == expected);
-    (void)lb;
-}
-
-// G-72 regression: the edge key used to be built at the arena cursor and read
-// back at the pre-allocation cursor mark. `LbArena::alloc` pads to the next
-// block when the request would straddle the current block (and aligns the
-// cursor), so near a block end the returned offset is NOT the mark and the
-// mark reads the poisoned tail of the previous block (0xCDCDCDCD — exactly the
-// bytes the aborting removal looked up). The key now lives in a caller
-// buffer, so its bytes are position-independent; the second half of the test
-// pins the arena behaviour that made the old pattern wrong.
-TEST(memory, rem_args_edge_key_independent_of_block_wrap) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    const gl::NameId argKey[3] = { 2, 11, 12 };
-    const std::vector<char> nk = gl::Codec<gl::NormKey>::serialize(gl::NormKey{ 1, { 7, 8 } });
-    const std::vector<int32_t> expected = { 2, 11, 12, 1, 2, 7, 8 };
-    const int32_t edgeBytes = static_cast<int32_t>((1 + expected.size()) * sizeof(int32_t));
-    // Park the cursor 8 bytes before the end of the first block.
-    const gl::ArenaOffset base = lb.cursor();
-    (void)lb.alloc(lb.blockBytes() - 8, 1);
-    const gl::ArenaOffset mark = lb.cursor();
-    ASSERT_EQ(static_cast<int32_t>(mark - base), lb.blockBytes() - 8);
-    // The key is correct regardless of where the cursor sits.
-    char buf[gl::HashRuleIndex::kMaxRemArgsEdgeKeyBytes];
-    const int32_t len = gl::HashRuleIndex::remArgsEdgeKeyInto(
-        argKey, 3, nk.data(), static_cast<int32_t>(nk.size()),
-        buf, gl::HashRuleIndex::kMaxRemArgsEdgeKeyBytes);
-    ASSERT_EQ(len, edgeBytes);
-    ASSERT_TRUE(gl::Codec<gl::IdVecKey>::decode(gl::StrSpan(buf, len)).ids == expected);
-    ASSERT_EQ(lb.cursor(), mark);   // no arena state touched
-    // The hazard the old pattern hit: an allocation that would straddle the
-    // block is placed at the NEXT block, not at the mark.
-    const gl::ArenaOffset off = lb.alloc(edgeBytes, static_cast<int32_t>(alignof(int32_t)));
-    ASSERT_TRUE(off != mark);
-    ASSERT_EQ(static_cast<int32_t>(off - base), lb.blockBytes());
-    lb.popTo(base);
-}
-
-// subkeyUSatisfied: the growth probe reads presence + the u_ signature and
-// nothing else, and the signature only from kSubkeyUCheckMinElements (3)
-// premises on. A 1-premise subkey holds the empty record and keeps any
-// request; a 3-premise subkey's signature record (no owner id) prunes a "q"
-// request and keeps a "p" request at flattened slot 6; an absent key is false.
-TEST(memory, subkey_u_satisfied_reads_signature_only) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::OwnerSet> map(&lb, &d);
-
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    ASSERT_EQ(gl::HashRuleIndex::kSubkeyUCheckMinElements, 3);
-    gl::EncodedExpression rule("(in3[a,b,u_p])", "main");
-    gl::encodeExpression(rule, nm);                // intern "p": the signature is tight
-
-    // 1-premise subkey: the empty record, presence only.
-    gl::NameId kb[3] = { 5, 6, 7 };
-    gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(map, 1, kb, 3);
-    gl::IntEncodedExpr ok =
-        gl::encodeExpression(gl::EncodedExpression("(in3[1,2,p])", "main"), nm);
-    gl::IntEncodedExpr bad =
-        gl::encodeExpression(gl::EncodedExpression("(in3[1,2,q])", "main"), nm);
-    const gl::IntEncodedExpr* okE[1] = { &ok };
-    const gl::IntEncodedExpr* badE[1] = { &bad };
-    ASSERT_TRUE(gl::tests::HashRequestGeneratorFixture::subkeyUSatisfied(map, kb, 3, okE, 1));
-    ASSERT_TRUE(gl::tests::HashRequestGeneratorFixture::subkeyUSatisfied(map, kb, 3, badE, 1));
-    gl::NameId miss[3] = { 9, 9, 9 };
-    ASSERT_FALSE(gl::tests::HashRequestGeneratorFixture::subkeyUSatisfied(map, miss, 3, okE, 1));
-
-    // 3-premise subkey: the signature record decides. u_p sits at flattened
-    // slot 6 (2 + 2 + 3 args); the record carries no owner id.
-    gl::IntEncodedExpr owner3[3] = {
-        gl::encodeExpression(gl::EncodedExpression("(in[a,b])", "main"), nm),
-        gl::encodeExpression(gl::EncodedExpression("(in[b,c])", "main"), nm),
-        gl::encodeExpression(rule, nm) };
-    gl::NameId kb3[7] = { 5, 6, 7, 8, 9, 10, 11 };
-    gl::tests::HashRuleInstallerFixture::mergeSubkeySignatures(map, 3, kb3, 7, owner3, 3, gl::packRuleOwner(1, 1));
-    {
-        const gl::OwnerSet os = map.recordAt(
-            gl::HashRuleIndex::normKeyLookup(map, kb3, 7, 3), 0);
-        ASSERT_FALSE(os.hasLooseOwner);
-        ASSERT_EQ((int)os.uSignatures.size(), 1);
-    }
-    gl::IntEncodedExpr r1 =
-        gl::encodeExpression(gl::EncodedExpression("(in[1,2])", "main"), nm);
-    gl::IntEncodedExpr r2 =
-        gl::encodeExpression(gl::EncodedExpression("(in[2,3])", "main"), nm);
-    const gl::IntEncodedExpr* ok3[3]  = { &r1, &r2, &ok };
-    const gl::IntEncodedExpr* bad3[3] = { &r1, &r2, &bad };
-    ASSERT_TRUE(gl::tests::HashRequestGeneratorFixture::subkeyUSatisfied(map, kb3, 7, ok3, 3));
-    ASSERT_FALSE(gl::tests::HashRequestGeneratorFixture::subkeyUSatisfied(map, kb3, 7, bad3, 3));
-}
-
-// Short subkeys are fixed empty records regardless of repeated installs.
-// Three-premise keys retain exact owner/signature tracking.
-TEST(memory, short_subkey_empty_record) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::OwnerSet> map(&lb, &d);
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::NameId kb[2] = { 5, 6 };
-    const gl::OwnerSet empty;
-    const gl::RuleOwner o1 = gl::packRuleOwner(9, 1);
-    const gl::RuleOwner o2 = gl::packRuleOwner(2, 1);
-    for (gl::NameId count = 1; count <= 2; ++count) {
-        gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(map, count, kb, 2);
-        const int32_t id = gl::HashRuleIndex::normKeyLookup(map, kb, 2, count);
-        ASSERT_TRUE(id != 0);
-        for (int repeat = 0; repeat < 100; ++repeat)
-            gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(map, count, kb, 2);
-        ASSERT_EQ(gl::HashRuleIndex::normKeyLookup(map, kb, 2, count), id);
-        ASSERT_EQ(map.runLen(id), 1);
-        const gl::OwnerSet actual = map.recordAt(id, 0);
-        ASSERT_FALSE(actual.hasLooseOwner);
-        ASSERT_TRUE(actual.uSignatures.empty());
-        ASSERT_TRUE(actual.owners.empty());
-        ASSERT_EQ(gl::Codec<gl::OwnerSet>::serialize(actual).size(), 9u);
-        ASSERT_TRUE(gl::Codec<gl::OwnerSet>::serialize(actual)
-            == gl::Codec<gl::OwnerSet>::serialize(empty));
-    }
-
-    // A 3-premise key: two owners with the same signature share it.
-    gl::EncodedExpression rule("(in3[a,b,u_p])", "main");
-    gl::encodeExpression(rule, nm);
-    gl::IntEncodedExpr owner3[3] = {
-        gl::encodeExpression(gl::EncodedExpression("(in[a,b])", "main"), nm),
-        gl::encodeExpression(gl::EncodedExpression("(in[b,c])", "main"), nm),
-        gl::encodeExpression(rule, nm) };
-    gl::NameId kb3[7] = { 5, 6, 7, 8, 9, 10, 11 };
-    gl::tests::HashRuleInstallerFixture::mergeSubkeySignatures(map, 3, kb3, 7, owner3, 3, o1);
-    gl::tests::HashRuleInstallerFixture::mergeSubkeySignatures(map, 3, kb3, 7, owner3, 3, o2);
-    const int32_t id3 = gl::HashRuleIndex::normKeyLookup(map, kb3, 7, 3);
-    ASSERT_TRUE(id3 != 0);
-    const gl::OwnerSet os3 = map.recordAt(id3, 0);
-    ASSERT_EQ((int)os3.uSignatures.size(), 1);
-    ASSERT_FALSE(os3.hasLooseOwner);
-    ASSERT_EQ(static_cast<int>(os3.owners.size()), 2);
-    ASSERT_EQ(os3.owners[0].first, o2);
-    ASSERT_EQ(os3.owners[0].second, 0);
-    ASSERT_EQ(os3.owners[1].first, o1);
-    ASSERT_EQ(os3.owners[1].second, 0);
-}
-
-// requestGatesPass: the three map-independent gates preEvaluateFromEncoded runs
-// before probing a normalized-key index. Split out so the unified request generator can
-// build the key once and probe two maps with it; the gates must keep the exact
-// verdicts the inlined version gave.
+// requestGatesPass: the gates the join runs on each complete binding.
 //
 // The secondary-variable gate is not exercised here: it is the only branch that
 // reads the cold productsOfRecursionIds set, and it is unreachable for premises
 // whose args all carry argIteration == -1 (which encodeExpression produces for
 // plain lowercase args).
-TEST(memory, request_gates_pass_hypo_scope_and_length) {
+TEST(memory, request_gates_pass_hypo_scope) {
     // Heavy gl::tests::ProverFixture construction is unavoidable: the gates read
     // `parameters`, which is a member (mirrors the other ea("Peano") tests).
     gl::tests::ProverFixture ea("Peano");
@@ -13676,15 +13821,8 @@ TEST(memory, request_gates_pass_hypo_scope_and_length) {
 
     const gl::IntEncodedExpr* two[2] = { &a, &b };
 
-    // --- positive: no hypothesis, within length.
-    ((((m).overallHashMemory)).maxKeyLength) = 2;
+    // --- positive: no hypothesis.
     ASSERT_TRUE(gl::tests::HashRequestGeneratorFixture::requestGatesPass(ea.requestGenerator, two, 2, m, kMain));
-
-    // --- negative: longer than the LB's longest installed key.
-    ((((m).overallHashMemory)).maxKeyLength) = 1;
-    ASSERT_FALSE(gl::tests::HashRequestGeneratorFixture::requestGatesPass(ea.requestGenerator, two, 2, m, kMain));
-
-    ((((m).overallHashMemory)).maxKeyLength) = 2;
 
     // --- negative: two hypothetical premises straddling two hypothesis scopes.
     a.isHypo = 1;  a.validityId = kHypoA;
@@ -13744,7 +13882,6 @@ TEST(memory, request_gates_pass_orint_scoped_secondary_cap) {
     c.isHypo = 0; c.isAnchor = 0;
     const gl::IntEncodedExpr* three[3] = { &a, &b, &c };
 
-    ((((m).overallHashMemory)).maxKeyLength) = 3;
     ASSERT_EQ(ea.parameters.maxNumberSecondaryVariables, 2);
 
     // --- negative: 3 distinct secondaries, widening unconfigured (orint cap
@@ -13775,938 +13912,12 @@ TEST(memory, request_gates_pass_orint_scoped_secondary_cap) {
     a.validityId = kOrint; b.validityId = kOrint; c.validityId = kOrint;
     d.validityId = kOrint;
     const gl::IntEncodedExpr* five[4] = { &a, &b, &c, &d };
-    ((((m).overallHashMemory)).maxKeyLength) = 4;
     ASSERT_FALSE(gl::tests::HashRequestGeneratorFixture::requestGatesPass(ea.requestGenerator, five, 4, m, kMain));
 
     // --- positive control: dropping to 2 distinct secondaries passes under
     //     the STANDARD cap regardless of scope shape.
     const gl::IntEncodedExpr* twoOf[2] = { &a, &b };
     ASSERT_TRUE(gl::tests::HashRequestGeneratorFixture::requestGatesPass(ea.requestGenerator, twoOf, 2, m, kMain));
-}
-
-// filterIntEncodedStatements: the alsoAcceptFullKeys flag is the ONLY difference
-// between the main prover's statement universe and the counter-example filter's.
-// A statement whose single-element key exists only as a FULL key is growable by
-// nobody, so a non-empty stump must drop it; an empty stump must keep it, because
-// the statement is already a complete request on its own.
-TEST(memory, filter_int_encoded_statements_also_accept_full_keys) {
-    gl::tests::ProverFixture ea("Peano");
-    gl::Memory m;
-    gl::NameMap& nm = ((m).nameMap);
-
-    const gl::EncodedExpression src("(in[a,b])", "main");
-    ((m).intEncodedStatements).push_back(gl::encodeExpression(src, nm));
-    const gl::IntStmtView stmts(((m).intEncodedStatements));
-    // Hand-built keys stand for rules over these rows: their premise
-    // patterns admit every row, so the key maps decide.
-    gl::tests::admitEveryStatementShape(m);
-
-    // The single-element normalized key the filter builds: name, negation, then
-    // one (varId, changeable) pair per arg with varIds renumbered by first
-    // appearance.
-    const gl::IntEncodedExpr& s = ((m).intEncodedStatements)[0];
-    gl::NameId keyBuf[6] = { s.nameId, s.negation, 1, 0, 2, 0 };
-    const gl::NormKey key{ 1, std::vector<gl::NameId>(keyBuf, keyBuf + 6) };
-
-    gl::NameId out[8];
-
-    // --- key registered nowhere: dropped under both flags.
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            false, out, 8), 0);
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            true, out, 8), 0);
-
-    // --- key registered as a FULL key only: the flag decides.
-    ((((m).overallHashMemory)).normalizedEncodedKeys).assignRun(key, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(1, 1) } });
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            false, out, 8), 0);
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            true, out, 8), 1);
-    ASSERT_EQ(out[0], 0);
-
-    // --- also registered as a SUBKEY: kept under both flags.
-    gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(
-        ((((m).overallHashMemory)).normalizedEncodedSubkeys), 1, keyBuf, 6);
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            false, out, 8), 1);
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            true, out, 8), 1);
-}
-
-// filterIntEncodedStatements: a statement whose scope is a frozen _ordis_
-// branch or any descendant of one leaves the request universe; the main-scope
-// statement and a statement under a sibling branch survive.
-TEST(memory, filter_int_encoded_statements_excludes_frozen_subtree) {
-    gl::tests::ProverFixture ea("Peano");
-    gl::Memory m;
-    gl::NameMap& nm = ((m).nameMap);
-    const gl::NameId mainId = nm.encode("main");
-    ASSERT_EQ(mainId, gl::NameMap::MAIN_ID);
-    const gl::NameId br = nm.encodePush(mainId,
-        gl::StrSpan("ordis_(or90[2,6])_((=[2,6]))", 28));
-    const gl::NameId gc = nm.encodePush(br, gl::StrSpan("hypo_(h[1])", 11));
-    const gl::NameId ggc = nm.encodePush(gc, gl::StrSpan("hypo_(h[2])", 11));
-    const gl::NameId sib = nm.encodePush(mainId,
-        gl::StrSpan("ordis_(or90[2,6])_((in[2,6]))", 29));
-
-    // Four copies of one statement: main, the branch, its grandchild, a
-    // sibling branch.
-    for (const gl::NameId vid : { mainId, br, ggc, sib }) {
-        const gl::EncodedExpression src("(in[a,b])", nm.decode(vid));
-        ((m).intEncodedStatements).push_back(gl::encodeExpression(src, nm));
-    }
-    const gl::IntStmtView stmts(((m).intEncodedStatements));
-    // Hand-built keys stand for rules over these rows: their premise
-    // patterns admit every row, so the key maps decide.
-    gl::tests::admitEveryStatementShape(m);
-    const gl::IntEncodedExpr& s = ((m).intEncodedStatements)[0];
-    gl::NameId keyBuf[6] = { s.nameId, s.negation, 1, 0, 2, 0 };
-    gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(
-        ((((m).overallHashMemory)).normalizedEncodedSubkeys), 1, keyBuf, 6);
-    gl::NameId out[8];
-
-    // Nothing frozen: all four survive.
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            false, out, 8), 4);
-    // Freeze the branch: the branch copy and the grandchild copy drop; main
-    // and the sibling branch survive, in ascending index order.
-    ((m).frozenOrBranches).mint(br);
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            false, out, 8), 2);
-    ASSERT_EQ(out[0], 0);
-    ASSERT_EQ(out[1], 3);
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            true, out, 8), 2);
-    // Discharge-style reset: all four again.
-    ((m).frozenOrBranches).resetToFresh();
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(ea.requestGenerator, stmts, ((m).overallHashMemory), m,
-                                            false, out, 8), 4);
-}
-
-// generateEncodedRequestsStatic: a frozen _ordis_ branch's statements produce
-// no request; the reset restores the whole key's request.
-TEST(memory, generate_encoded_requests_static_skips_frozen_subtree) {
-    gl::tests::ProverFixture ea("Peano");
-    gl::Memory m;
-    gl::NameMap& nm = ((m).nameMap);
-    const gl::NameId mainId = nm.encode("main");
-    ASSERT_EQ(mainId, gl::NameMap::MAIN_ID);
-    const gl::NameId br = nm.encodePush(mainId,
-        gl::StrSpan("ordis_(or90[2,6])_((=[2,6]))", 28));
-    const std::string brName = nm.decode(br);
-
-    const gl::EncodedExpression srcA("(in[a,b])", brName);
-    const gl::EncodedExpression srcB("(in2[a,b,c])", brName);
-    ((m).intEncodedStatements).push_back(gl::encodeExpression(srcA, nm));
-    ((m).intEncodedStatements).push_back(gl::encodeExpression(srcB, nm));
-    const gl::IntEncodedExpr* pA = &((m).intEncodedStatements)[0];
-    const gl::IntEncodedExpr* pB = &((m).intEncodedStatements)[1];
-    // Hand-built keys stand for rules over these rows: their premise
-    // patterns admit every row, so the key maps decide.
-    gl::tests::admitEveryStatementShape(m);
-    ((((m).overallHashMemory)).maxKeyLength) = static_cast<gl::NameId>(2);
-
-    gl::NameId kb[gl::ExecutionParameters::MAX_KEY_SLOTS];
-    const auto normKey = [&](const gl::IntEncodedExpr* const* ptrs, gl::NameId n) {
-        const gl::NameId len = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncoded(
-            ptrs, n, kb, gl::ExecutionParameters::MAX_KEY_SLOTS);
-        return gl::NormKey{ n, std::vector<gl::NameId>(kb, kb + len) };
-    };
-    const gl::IntEncodedExpr* justA[1] = { pA };
-    const gl::IntEncodedExpr* justB[1] = { pB };
-    const gl::IntEncodedExpr* bothAB[2] = { pA, pB };
-    const gl::NormKey k1A = normKey(justA, 1);
-    const gl::NormKey k1B = normKey(justB, 1);
-    const gl::NormKey k2AB = normKey(bothAB, 2);
-    ((((m).overallHashMemory)).normalizedEncodedKeys).assignRun(k2AB, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(1, 1) } });
-    for (const gl::NormKey* k : { &k1A, &k1B }) {
-        gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(
-            ((((m).overallHashMemory)).normalizedEncodedSubkeys), k->numberExpressions,
-            k->data.data(), static_cast<int32_t>(k->data.size()));
-    }
-    ea.ceFilteringActive = false;
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    std::atomic<int64_t> doomLine{ gl::kNoDoomLine };
-    const auto run = [&]() {
-        gl::HashRequestGenerator::resetGrowthMatchCount();
-        gl::BurstSink sink{ &ea.ruleEvaluator, &m, 0u, &pages, &doomLine, 0,
-                            gl::SealedRecordCursor<gl::FiringRecord>(pages) };
-        ea.requestGenerator.generateEncodedRequestsStatic(m, ((m).overallHashMemory), nullptr, 0,
-                                         gl::SplitStumpRef{}, 0u, sink);
-        gl::genScratchArenas().forSlot(0).releaseAll();
-        return sink.producedCount();
-    };
-    ASSERT_EQ(run(), 1);
-    ((m).frozenOrBranches).mint(br);
-    ASSERT_EQ(run(), 0);
-    ((m).frozenOrBranches).resetToFresh();
-    ASSERT_EQ(run(), 1);
-}
-
-// generateEncodedRequestsStatic: the grow search reaches a whole key on its own.
-//
-// The world: two main-scope statements A = (in[a,b]) and B = (in2[a,b,c]), one
-// installed two-element key {A,B} (name order "in" < "in2"), and both of its
-// one-element subkeys registered as growable subkeys.
-//
-// There is no obligatory stump to attach and no seed phase: a candidate IS the
-// request, so the search itself has to reach {A,B}. Three cases — an empty term
-// list, a term every candidate satisfies (which must behave identically), and
-// the whole key un-installed, which must emit nothing.
-//
-// BurstSink is the production consumer. Its dependency skip drops every request
-// before firing, because `intKnownStatements` is empty here — but `produced` is
-// bumped first, so it counts exactly the emitted requests.
-TEST(memory, generate_encoded_requests_static_grow_reaches_the_whole_key) {
-    gl::tests::ProverFixture ea("Peano");
-    gl::Memory m;
-    gl::NameMap& nm = ((m).nameMap);
-
-    const gl::EncodedExpression srcA("(in[a,b])", "main");
-    const gl::EncodedExpression srcB("(in2[a,b,c])", "main");
-    ((m).intEncodedStatements).push_back(gl::encodeExpression(srcA, nm));
-    ((m).intEncodedStatements).push_back(gl::encodeExpression(srcB, nm));
-    const gl::IntStmtView all(((m).intEncodedStatements));
-    const gl::IntEncodedExpr* pA = &((m).intEncodedStatements)[0];
-    const gl::IntEncodedExpr* pB = &((m).intEncodedStatements)[1];
-    // Hand-built keys stand for rules over these rows: their premise
-    // patterns admit every row, so the key maps decide.
-    gl::tests::admitEveryStatementShape(m);
-
-    ((((m).overallHashMemory)).maxKeyLength) = static_cast<gl::NameId>(2);
-
-    // Build the three normalized keys exactly as the generator does.
-    gl::NameId kb[gl::ExecutionParameters::MAX_KEY_SLOTS];
-    const auto normKey = [&](const gl::IntEncodedExpr* const* ptrs, gl::NameId n) {
-        const gl::NameId len = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncoded(
-            ptrs, n, kb, gl::ExecutionParameters::MAX_KEY_SLOTS);
-        return gl::NormKey{ n, std::vector<gl::NameId>(kb, kb + len) };
-    };
-    const gl::IntEncodedExpr* justA[1] = { pA };
-    const gl::IntEncodedExpr* justB[1] = { pB };
-    const gl::IntEncodedExpr* bothAB[2] = { pA, pB };   // "in" sorts before "in2"
-    const gl::NormKey k1A = normKey(justA, 1);
-    const gl::NormKey k1B = normKey(justB, 1);
-    const gl::NormKey k2AB = normKey(bothAB, 2);
-
-    ((((m).overallHashMemory)).normalizedEncodedKeys).assignRun(k2AB, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(1, 1) } });
-    for (const gl::NormKey* k : { &k1A, &k1B }) {
-        gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(
-            ((((m).overallHashMemory)).normalizedEncodedSubkeys), k->numberExpressions,
-            k->data.data(), static_cast<int32_t>(k->data.size()));
-    }
-
-    ea.ceFilteringActive = false;
-
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    std::atomic<int64_t> doomLine{ gl::kNoDoomLine };
-
-    const auto runWith = [&](const gl::MandatoryTerm* terms,
-                             gl::NameId termCount) {
-        gl::HashRequestGenerator::resetGrowthMatchCount();
-        gl::BurstSink sink{ &ea.ruleEvaluator, &m, 0u, &pages, &doomLine, 0,
-                            gl::SealedRecordCursor<gl::FiringRecord>(pages) };
-        ea.requestGenerator.generateEncodedRequestsStatic(m, ((m).overallHashMemory),
-                                         terms, termCount,
-                                         gl::SplitStumpRef{}, 0u, sink);
-        gl::genScratchArenas().forSlot(0).releaseAll();
-        return sink.producedCount();
-    };
-
-    // --- Empty term list: nothing is mandatory, so the whole key is a request.
-    ASSERT_EQ(runWith(nullptr, 0), 1);
-
-    // --- A term naming the whole statement view is satisfied by every candidate,
-    // so it must produce exactly what the empty list produced.
-    gl::MandatoryTerm allTerm[1];
-    allTerm[0].views[0] = all;
-    allTerm[0].viewCount = 1;
-    ASSERT_EQ(runWith(allTerm, 1), 1);
-
-    // --- The whole key un-installed: nothing to find, no request.
-    gl::Memory m2;
-    gl::NameMap& nm2 = ((m2).nameMap);
-    ((m2).intEncodedStatements).push_back(gl::encodeExpression(srcA, nm2));
-    ((((m2).overallHashMemory)).maxKeyLength) = static_cast<gl::NameId>(2);
-    gl::tests::admitEveryStatementShape(m2);
-    const gl::IntEncodedExpr* pA2 = &((m2).intEncodedStatements)[0];
-    const gl::IntEncodedExpr* justA2[1] = { pA2 };
-    const gl::NameId lenA2 = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncoded(
-        justA2, 1, kb, gl::ExecutionParameters::MAX_KEY_SLOTS);
-    const gl::NormKey k1A2{ 1, std::vector<gl::NameId>(kb, kb + lenA2) };
-    gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(
-        ((((m2).overallHashMemory)).normalizedEncodedSubkeys), k1A2.numberExpressions,
-        k1A2.data.data(), static_cast<int32_t>(k1A2.data.size()));
-
-    gl::HashRequestGenerator::resetGrowthMatchCount();
-    gl::BurstSink sink2{ &ea.ruleEvaluator, &m2, 0u, &pages, &doomLine, 0,
-                         gl::SealedRecordCursor<gl::FiringRecord>(pages) };
-    ea.requestGenerator.generateEncodedRequestsStatic(m2, ((m2).overallHashMemory), nullptr, 0,
-                                     gl::SplitStumpRef{}, 0u, sink2);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-    ASSERT_EQ(sink2.producedCount(), 0);
-}
-
-namespace {
-
-/// A three-statement world for the stump producer: "in", "in2", "in3" all sort
-/// distinctly by name. Each caller installs whichever owner-set entries its case
-/// needs; nothing is installed here.
-void putSubkey(gl::tests::ProverFixture& ea, gl::Memory& m,
-               gl::TypedColdBlobMap<gl::NormKey, gl::OwnerSet>& map,
-               const gl::IntEncodedExpr* const* ptrs, gl::NameId n);
-
-struct StumpWorld {
-    gl::Memory m;
-    gl::EncodedExpression srcA{ "(in[a,b])", "main" };
-    gl::EncodedExpression srcB{ "(in2[a,b,c])", "main" };
-    gl::EncodedExpression srcC{ "(in3[a,b,c,d])", "main" };
-
-    StumpWorld() {
-        ((m).intEncodedStatements).push_back(gl::encodeExpression(srcA, ((m).nameMap)));
-        ((m).intEncodedStatements).push_back(gl::encodeExpression(srcB, ((m).nameMap)));
-        ((m).intEncodedStatements).push_back(gl::encodeExpression(srcC, ((m).nameMap)));
-        // The hand-installed keys of each case stand for rules over these
-        // shapes: their premise patterns admit every row, so the key maps decide.
-        gl::tests::admitEveryStatementShape(m);
-    }
-
-    const gl::IntEncodedExpr* at(int i) { return &((m).intEncodedStatements)[i]; }
-
-    /// Install `ptrs[0..n)` as a subkey through the production door by length.
-    void installSubkey(gl::tests::ProverFixture& ea,
-                       const gl::IntEncodedExpr* const* ptrs, gl::NameId n) {
-        putSubkey(ea, m, ((((m).overallHashMemory)).normalizedEncodedSubkeys), ptrs, n);
-    }
-};
-
-/// Drain a producer run into a plain vector of (indices, count) pairs.
-std::vector<std::vector<gl::NameId>> drainStumps(gl::SealedPageSet& pages) {
-    std::vector<std::vector<gl::NameId>> got;
-    pages.forEachRecord<gl::ExpressionStump>([&](const gl::ExpressionStump& s) {
-        got.emplace_back(s.allIdx, s.allIdx + s.count);
-    });
-    return got;
-}
-
-/// Install `ptrs[0..n)` as a whole key (one test owner).
-void putWholeKey(gl::tests::ProverFixture& ea,
-                 gl::TypedColdBlobMap<gl::NormKey, gl::RuleOwnerRec>& map,
-                 const gl::IntEncodedExpr* const* ptrs, gl::NameId n) {
-    gl::NameId kb[gl::ExecutionParameters::MAX_KEY_SLOTS];
-    const gl::NameId len = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncoded(
-        ptrs, n, kb, gl::ExecutionParameters::MAX_KEY_SLOTS);
-    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(
-        gl::genScratchArenas().slotCount() - 1);
-    gl::tests::HashRuleInstallerFixture::addWholeKeyOwner(map, n, kb, len,
-                                             gl::packRuleOwner(1, 1), arena);
-}
-
-/// Install `ptrs[0..n)` as a subkey exactly as the install sites do: the
-/// empty record below kSubkeyUCheckMinElements, the signature record of the
-/// subkey's own premises from there on.
-void putSubkey(gl::tests::ProverFixture& ea, gl::Memory& m,
-               gl::TypedColdBlobMap<gl::NormKey, gl::OwnerSet>& map,
-               const gl::IntEncodedExpr* const* ptrs, gl::NameId n) {
-    (void)m;
-    gl::NameId kb[gl::ExecutionParameters::MAX_KEY_SLOTS];
-    const gl::NameId len = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncoded(
-        ptrs, n, kb, gl::ExecutionParameters::MAX_KEY_SLOTS);
-    if (n < gl::HashRuleIndex::kSubkeyUCheckMinElements) {
-        gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(map, n, kb, len);
-        return;
-    }
-    gl::IntEncodedExpr prem[gl::ExecutionParameters::MAX_EXPRESSIONS];
-    for (gl::NameId k = 0; k < n; ++k) prem[k] = *ptrs[k];
-    gl::tests::HashRuleInstallerFixture::mergeSubkeySignatures(map, n, kb, len, prem, n,
-                                                  gl::packRuleOwner(1, 1));
-}
-
-/// Run one request-generator pass and return the number of requests emitted.
-/// `splitStump` holds the sub-part's stump (statement indices), or is empty.
-/// Build a one-stump bucket from a run of statement indices.
-gl::ExpressionStump makeStump(const std::vector<gl::NameId>& idx,
-                              bool terminalOnly = false) {
-    gl::ExpressionStump s{};
-    s.count = static_cast<gl::NameId>(idx.size());
-    s.terminalOnly = terminalOnly ? 1 : 0;
-    for (std::size_t k = 0; k < idx.size(); ++k) s.allIdx[k] = idx[k];
-    return s;
-}
-
-int splitStumpRun(gl::tests::ProverFixture& ea, gl::Memory& m,
-                   const std::vector<gl::NameId>& splitStump,
-                   gl::NameId ordinal = 0, gl::NameId total = -1,
-                   bool terminalOnly = false,
-                   const gl::MandatoryTerm* terms = nullptr,
-                   gl::NameId termCount = 0) {
-    ea.ceFilteringActive = false;
-    gl::tests::admitEveryStatementShape(m);
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    std::atomic<int64_t> doomLine{ gl::kNoDoomLine };
-    gl::HashRequestGenerator::resetGrowthMatchCount();
-    gl::BurstSink sink{ &ea.ruleEvaluator, &m, 0u, &pages, &doomLine, 0,
-                        gl::SealedRecordCursor<gl::FiringRecord>(pages) };
-    if (total < 0) total = static_cast<gl::NameId>(splitStump.empty() ? 0 : 1);
-    const gl::ExpressionStump one = makeStump(splitStump, terminalOnly);
-    ea.requestGenerator.generateEncodedRequestsStatic(
-        m, ((m).overallHashMemory), terms, termCount,
-        gl::SplitStumpRef{ splitStump.empty() ? nullptr : &one,
-                           static_cast<gl::NameId>(splitStump.empty() ? 0 : 1),
-                           ordinal, total },
-        0u, sink);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-    const int produced = sink.producedCount();
-    pages.seal();
-    pages.freePages();
-    return produced;
-}
-
-/// Run the generator with a whole BUCKET of stumps; returns the requests emitted.
-int splitStumpBucketRun(gl::tests::ProverFixture& ea, gl::Memory& m,
-                        const std::vector<std::vector<gl::NameId>>& bucket,
-                        const gl::MandatoryTerm* terms = nullptr,
-                        gl::NameId termCount = 0) {
-    ea.ceFilteringActive = false;
-    gl::tests::admitEveryStatementShape(m);
-    std::vector<gl::ExpressionStump> run;
-    for (const auto& s : bucket) run.push_back(makeStump(s));
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    std::atomic<int64_t> doomLine{ gl::kNoDoomLine };
-    gl::HashRequestGenerator::resetGrowthMatchCount();
-    gl::BurstSink sink{ &ea.ruleEvaluator, &m, 0u, &pages, &doomLine, 0,
-                        gl::SealedRecordCursor<gl::FiringRecord>(pages) };
-    ea.requestGenerator.generateEncodedRequestsStatic(
-        m, ((m).overallHashMemory), terms, termCount,
-        gl::SplitStumpRef{ run.data(), static_cast<gl::NameId>(run.size()), 0, 1 },
-        0u, sink);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-    const int produced = sink.producedCount();
-    pages.seal();
-    pages.freePages();
-    return produced;
-}
-
-}  // namespace
-
-TEST(memory, split_stump_search_partitions_the_unsplit_request_set) {
-    // One 3-premise rule (in, in2, in3). Obligatory stump = "in3"; unsplit, the
-    // search records the three 2-element base candidates and the merge emits the
-    // one whole key. Split on each of the three expressions in turn: the stumps'
-    // subtrees PARTITION the unsplit enumeration, so the per-stump counts sum to
-    // the unsplit count exactly — every request emitted once, by one sub-part.
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    ((((w.m).overallHashMemory)).maxKeyLength) = 3;
-    const std::vector<gl::EncodedExpression> owner = { w.srcA, w.srcB, w.srcC };
-    auto& hm = ((w.m).overallHashMemory);
-    const gl::IntEncodedExpr* all3[3] = { w.at(0), w.at(1), w.at(2) };
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), all3, 3);
-    putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), all3, 3);
-    for (int i = 0; i < 3; ++i) {
-        const gl::IntEncodedExpr* one[1] = { w.at(i) };
-        putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), one, 1);
-        for (int j = i + 1; j < 3; ++j) {
-            const gl::IntEncodedExpr* two[2] = { w.at(i), w.at(j) };
-            putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), two, 2);
-        }
-    }
-
-    ASSERT_EQ(splitStumpRun(ea, w.m, {}), 1);  // unsplit
-
-    // Stump "in" seeds the search at node {in} and grows it onward to the whole
-    // key {in,in2,in3}. Stump "in2" seeds at node {in2} and grows only PAST it,
-    // reaching {in2,in3} alone — {in,in2,in3} lies in "in"'s subtree and is not
-    // reachable from here, which is exactly the duplicate the partition drops.
-    // Stump "in3" is last in name order and has nothing to grow into.
-    const int s0 = splitStumpRun(ea, w.m, { 0 });
-    const int s1 = splitStumpRun(ea, w.m, { 1 });
-    const int s2 = splitStumpRun(ea, w.m, { 2 });
-    ASSERT_EQ(s0, 1);
-    ASSERT_EQ(s1, 0);
-    ASSERT_EQ(s2, 0);
-    // THE partition property: the split generates the unsplit request set, once.
-    ASSERT_EQ(s0 + s1 + s2, splitStumpRun(ea, w.m, {}));
-
-    // A 2-element stump leaves room for exactly one more element, which is what
-    // the whole key needs.
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 0, 1 }), 1);
-}
-
-TEST(memory, a_stump_bucket_searches_once_per_stump_over_disjoint_subtrees) {
-    // The same 3-premise world. A bucket runs one search per stump over one
-    // filtered list — the filter is the fixed cost a bucket exists to pay once.
-    // The stumps' subtrees are disjoint, so the bucket's yield is their sum with
-    // nothing to collapse: "in" owns the request, "in2" owns none of it.
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    ((((w.m).overallHashMemory)).maxKeyLength) = 3;
-    const std::vector<gl::EncodedExpression> owner = { w.srcA, w.srcB, w.srcC };
-    auto& hm = ((w.m).overallHashMemory);
-    const gl::IntEncodedExpr* all3[3] = { w.at(0), w.at(1), w.at(2) };
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), all3, 3);
-    putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), all3, 3);
-    for (int i = 0; i < 3; ++i) {
-        const gl::IntEncodedExpr* one[1] = { w.at(i) };
-        putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), one, 1);
-        for (int j = i + 1; j < 3; ++j) {
-            const gl::IntEncodedExpr* two[2] = { w.at(i), w.at(j) };
-            putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), two, 2);
-        }
-    }
-
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 0 }), 1);
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 1 }), 0);
-    ASSERT_EQ(splitStumpBucketRun(ea, w.m, { {0}, {1} }), 1);
-
-    // A bucket also covers what its stumps cover separately, no more and no less:
-    // adding the stump that emits nothing changes nothing.
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 2 }), 0);
-    ASSERT_EQ(splitStumpBucketRun(ea, w.m, { {0}, {1}, {2} }), 1);
-
-    // A stump too long for the grow depth is skipped, and the bucket's others still
-    // run: {in,in2,in3} spends all three slots, leaving no room for a base candidate.
-    ASSERT_EQ(splitStumpBucketRun(ea, w.m, { {0,1,2}, {0} }), 1);
-}
-
-TEST(memory, split_stump_alone_is_recorded_as_a_base_candidate) {
-    // The regression this guards: unsplit, the base candidate {in} is recorded
-    // inside the loop of the candidate one level up — the search's root loop. A
-    // sub-part stumped on {in} never runs that loop, so unless the stump is probed
-    // on its own the request {in, in3} disappears.
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    ((((w.m).overallHashMemory)).maxKeyLength) = 2;
-    const std::vector<gl::EncodedExpression> owner = { w.srcA, w.srcC };
-    auto& hm = ((w.m).overallHashMemory);
-    const gl::IntEncodedExpr* pairAC[2] = { w.at(0), w.at(2) };
-    const gl::IntEncodedExpr* justA[1] = { w.at(0) };
-    const gl::IntEncodedExpr* justC[1] = { w.at(2) };
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), pairAC, 2);
-    putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), pairAC, 2);
-    for (const gl::IntEncodedExpr* const* one : { justA, justC }) {
-        putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), one, 1);
-    }
-
-    ASSERT_EQ(splitStumpRun(ea, w.m, {}), 1);     // unsplit
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 0 }), 1);  // grows {in} to {in,in3}
-
-    // "in3" is last in name order, so its subtree holds nothing larger.
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 2 }), 0);
-
-    // A stump the subkey map rejects can neither be recorded nor grow.
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 1 }), 0);
-}
-
-TEST(memory, terminal_pre_stump_is_checked_but_does_not_grow) {
-    // Three whole keys nested along one path: {in}, {in,in3} and {in,in2,in3}. A
-    // regular stump on {in} reaches all three. A terminal pre-stump owns only its
-    // own shallow node, so it emits {in} and leaves the two larger requests to the
-    // producer's children — which is the whole point of retaining it (I-157).
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    ((((w.m).overallHashMemory)).maxKeyLength) = 3;
-    auto& hm = ((w.m).overallHashMemory);
-    const std::vector<gl::EncodedExpression> owner2 = { w.srcA, w.srcC };
-    const std::vector<gl::EncodedExpression> owner3 = { w.srcA, w.srcB, w.srcC };
-    const gl::IntEncodedExpr* oneA[1] = { w.at(0) };
-    const gl::IntEncodedExpr* oneB[1] = { w.at(1) };
-    const gl::IntEncodedExpr* oneC[1] = { w.at(2) };
-    const gl::IntEncodedExpr* pairAB[2] = { w.at(0), w.at(1) };
-    const gl::IntEncodedExpr* pairAC[2] = { w.at(0), w.at(2) };
-    const gl::IntEncodedExpr* pairBC[2] = { w.at(1), w.at(2) };
-    const gl::IntEncodedExpr* all3[3] = { w.at(0), w.at(1), w.at(2) };
-
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), oneA, 1);
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), pairAC, 2);
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), all3, 3);
-    for (const gl::IntEncodedExpr* const* one : { oneA, oneB, oneC })
-        putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), one, 1);
-    for (const gl::IntEncodedExpr* const* pair : { pairAB, pairAC, pairBC })
-        putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), pair, 2);
-    putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), all3, 3);
-
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 0 }), 3);
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 0 }, 0, 1,
-                            /*terminalOnly=*/true), 1);
-}
-
-// The mandatory-containment control, unsplit: no obligatory stump, so the search
-// grows to the whole key and the terms decide whether the finished candidate
-// leaves. A term is satisfied when the candidate holds a statement from EVERY
-// view the term names; terms are OR-ed.
-//
-// World: three statements "in" / "in2" / "in3", the whole key {in, in2}
-// installed with both singletons as subkeys, so the search reaches exactly one
-// two-element request and (in the last case) one one-element request.
-TEST(memory, generate_encoded_requests_static_mandatory_containment) {
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    gl::HashMemory& hm = ((w.m).overallHashMemory);
-    ((hm).maxKeyLength) = static_cast<gl::NameId>(2);
-
-    const gl::IntEncodedExpr* oneA[1] = { w.at(0) };   // "in"
-    const gl::IntEncodedExpr* oneB[1] = { w.at(1) };   // "in2"
-    const gl::IntEncodedExpr* pairAB[2] = { w.at(0), w.at(1) };
-    const std::vector<gl::EncodedExpression> owner = { w.srcA, w.srcB };
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), pairAB, 2);
-    putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), oneA, 1);
-    putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), oneB, 1);
-
-    // The two mandatory views: "delta" holds "in", "mail" holds "in2".
-    ((w.m).intLocalEncodedStatementsDelta).push_back(((w.m).intEncodedStatements)[0]);
-    ((w.m).intExternalStatements).push_back(((w.m).intEncodedStatements)[1]);
-    const gl::IntStmtView deltaView(((w.m).intLocalEncodedStatementsDelta));
-    const gl::IntStmtView mailView(((w.m).intExternalStatements));
-    const gl::IntStmtView emptyView;
-
-
-    const auto run = [&](const gl::MandatoryTerm* terms, gl::NameId termCount) {
-        return splitStumpRun(ea, w.m, {}, 0, -1, false,
-                             terms, termCount);
-    };
-
-    // One view, satisfied: {in, in2} holds "in".
-    gl::MandatoryTerm t1[1];
-    t1[0].views[0] = deltaView;
-    t1[0].viewCount = 1;
-    ASSERT_EQ(run(t1, 1), 1);
-
-    // One view, unsatisfiable: nothing is in an empty view.
-    gl::MandatoryTerm tEmpty[1];
-    tEmpty[0].views[0] = emptyView;
-    tEmpty[0].viewCount = 1;
-    ASSERT_EQ(run(tEmpty, 1), 0);
-
-    // Two views AND-ed, both hit by the one request.
-    gl::MandatoryTerm tPair[1];
-    tPair[0].views[0] = mailView;
-    tPair[0].views[1] = deltaView;
-    tPair[0].viewCount = 2;
-    ASSERT_EQ(run(tPair, 1), 1);
-
-    // Two views AND-ed, one of them unreachable: the whole term fails even
-    // though the other view is hit.
-    gl::MandatoryTerm tHalf[1];
-    tHalf[0].views[0] = deltaView;
-    tHalf[0].views[1] = emptyView;
-    tHalf[0].viewCount = 2;
-    ASSERT_EQ(run(tHalf, 1), 0);
-
-    // Two terms OR-ed: the first cannot be satisfied, the second can.
-    gl::MandatoryTerm tOr[2];
-    tOr[0] = tHalf[0];
-    tOr[1] = t1[0];
-    ASSERT_EQ(run(tOr, 2), 1);
-
-    // A whole key of ONE statement is reached by the search itself — the job the
-    // retired seed phase did for a stump that was already a complete key.
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), oneA, 1);
-    ASSERT_EQ(run(t1, 1), 2);
-}
-
-// The containment control under the expression split: the stumps partition the
-// same enumeration, so the split emits the unsplit request set exactly once.
-TEST(memory, mandatory_containment_survives_the_expression_split) {
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    gl::HashMemory& hm = ((w.m).overallHashMemory);
-    ((hm).maxKeyLength) = static_cast<gl::NameId>(2);
-
-    const gl::IntEncodedExpr* oneA[1] = { w.at(0) };
-    const gl::IntEncodedExpr* oneB[1] = { w.at(1) };
-    const gl::IntEncodedExpr* oneC[1] = { w.at(2) };
-    const gl::IntEncodedExpr* pairAB[2] = { w.at(0), w.at(1) };
-    const gl::IntEncodedExpr* pairAC[2] = { w.at(0), w.at(2) };
-    const std::vector<gl::EncodedExpression> owner = { w.srcA, w.srcB, w.srcC };
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), pairAB, 2);
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), pairAC, 2);
-    putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), oneA, 1);
-    putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), oneB, 1);
-    putSubkey(ea, w.m, ((hm).normalizedEncodedSubkeys), oneC, 1);
-
-    ((w.m).intLocalEncodedStatementsDelta).push_back(((w.m).intEncodedStatements)[0]);
-    gl::MandatoryTerm term[1];
-    term[0].views[0] = gl::IntStmtView(((w.m).intLocalEncodedStatementsDelta));
-    term[0].viewCount = 1;
-
-
-    // Unsplit: both whole keys carry "in", so both are emitted.
-    ASSERT_EQ(splitStumpRun(ea, w.m, {}, 0, -1, false,
-                            term, 1), 2);
-
-    // Split at the "in" node: its subtree owns both requests, and the sibling
-    // stumps own subtrees that contain none.
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 0 }, 0, 3, false,
-                            term, 1), 2);
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 1 }, 1, 3, false,
-                            term, 1), 0);
-    ASSERT_EQ(splitStumpRun(ea, w.m, { 2 }, 2, 3, false,
-                            term, 1), 0);
-}
-
-TEST(memory, produce_expression_stumps_level_one_covers_every_filtered_statement) {
-    // The common case: the filter yields at least `target` expressions, so every
-    // surviving expression is its own 1-stump and no growth runs. The stumps come
-    // out in the search's own candidate order — ascending decoded name — which for
-    // this world is "in" < "in2" < "in3", i.e. statement indices 0, 1, 2.
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    ((((w.m).overallHashMemory)).maxKeyLength) = 3;
-    for (int i = 0; i < 3; ++i) {
-        const gl::IntEncodedExpr* one[1] = { w.at(i) };
-        w.installSubkey(ea, one, 1);
-    }
-
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    const int32_t n = ea.requestGenerator.produceExpressionStumps(w.m, 0u, /*target=*/3, pages);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-
-    ASSERT_EQ(n, 3);
-    const auto got = drainStumps(pages);
-    ASSERT_EQ(got.size(), 3u);
-    for (int i = 0; i < 3; ++i) {
-        ASSERT_EQ(got[i].size(), 1u);
-        ASSERT_EQ(got[i][0], static_cast<gl::NameId>(i));
-    }
-    pages.seal();
-    pages.freePages();
-}
-
-TEST(memory, produce_expression_stumps_grows_a_short_list_one_whole_level) {
-    // Three expressions, target 5: level 1 is short, so ALL surviving 2-stumps
-    // replace it wholesale. maxKeyLength 2 stops the fan there, and 3 < 5 does not
-    // make it try a level it cannot reach. No singleton is recordable (neither
-    // minus map is populated), so no terminal pre-stump is retained.
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    ((((w.m).overallHashMemory)).maxKeyLength) = 2;
-    std::vector<gl::EncodedExpression> owner = { w.srcA, w.srcB, w.srcC };
-    for (int i = 0; i < 3; ++i) {
-        const gl::IntEncodedExpr* one[1] = { w.at(i) };
-        w.installSubkey(ea, one, 1);
-    }
-    for (int i = 0; i < 3; ++i)
-        for (int j = i + 1; j < 3; ++j) {
-            const gl::IntEncodedExpr* two[2] = { w.at(i), w.at(j) };
-            w.installSubkey(ea, two, 2);
-        }
-
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    const int32_t n = ea.requestGenerator.produceExpressionStumps(w.m, 0u, /*target=*/5, pages);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-
-    ASSERT_EQ(n, 3);  // the three pairs, not the three singletons
-    const auto got = drainStumps(pages);
-    ASSERT_EQ(got.size(), 3u);
-    const std::vector<std::vector<gl::NameId>> want = { {0,1}, {0,2}, {1,2} };
-    ASSERT_TRUE(got == want);
-    pages.seal();
-    pages.freePages();
-
-    // Same world, target 3: level 1 already suffices, so no fan runs.
-    gl::SealedPageSet pages2;
-    pages2.bind(&gl::staticMemory());
-    ASSERT_EQ(ea.requestGenerator.produceExpressionStumps(w.m, 0u, /*target=*/3, pages2), 3);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-    const auto flat = drainStumps(pages2);
-    for (const auto& s : flat) ASSERT_EQ(s.size(), 1u);
-    pages2.seal();
-    pages2.freePages();
-}
-
-TEST(memory, produce_expression_stumps_retains_recordable_dropped_nodes) {
-    // Three expressions and target 5 force the producer from level 1 to level 2.
-    // Singleton "in" is a complete base candidate for an obligatory length-1
-    // request, so it survives as terminal-only work. The three pairs remain the
-    // regular frontier and cover every larger candidate.
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    ((((w.m).overallHashMemory)).maxKeyLength) = 2;
-    auto& hm = ((w.m).overallHashMemory);
-    const std::vector<gl::EncodedExpression> owner = { w.srcA, w.srcB, w.srcC };
-    for (int i = 0; i < 3; ++i) {
-        const gl::IntEncodedExpr* one[1] = { w.at(i) };
-        w.installSubkey(ea, one, 1);
-    }
-    for (int i = 0; i < 3; ++i)
-        for (int j = i + 1; j < 3; ++j) {
-            const gl::IntEncodedExpr* two[2] = { w.at(i), w.at(j) };
-            w.installSubkey(ea, two, 2);
-        }
-    const gl::IntEncodedExpr* oneA[1] = { w.at(0) };
-    putWholeKey(ea, ((hm).normalizedEncodedKeys), oneA, 1);
-
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    ASSERT_EQ(ea.requestGenerator.produceExpressionStumps(w.m, 0u, /*target=*/5, pages), 4);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-
-    std::vector<gl::ExpressionStump> got;
-    pages.forEachRecord<gl::ExpressionStump>(
-        [&got](const gl::ExpressionStump& s) { got.push_back(s); });
-    ASSERT_EQ(got.size(), 4u);
-    ASSERT_EQ(got[0].terminalOnly, 1);
-    ASSERT_EQ(got[0].count, 1);
-    ASSERT_EQ(got[0].allIdx[0], 0);
-    const std::vector<std::vector<gl::NameId>> wantPairs = { {0,1}, {0,2}, {1,2} };
-    for (std::size_t i = 0; i < wantPairs.size(); ++i) {
-        ASSERT_EQ(got[i + 1].terminalOnly, 0);
-        ASSERT_EQ(std::vector<gl::NameId>(got[i + 1].allIdx,
-                                      got[i + 1].allIdx + got[i + 1].count),
-                  wantPairs[i]);
-    }
-    pages.seal();
-    pages.freePages();
-}
-
-TEST(memory, produce_expression_stumps_are_deterministic) {
-    // The producer's filter is the subkey growth probe (subkeyUSatisfied): the
-    // same world produces the same two 1-stumps on every call, byte-identical.
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    ((((w.m).overallHashMemory)).maxKeyLength) = 2;
-    const gl::IntEncodedExpr* oneA[1] = { w.at(0) };
-    const gl::IntEncodedExpr* oneB[1] = { w.at(1) };
-    w.installSubkey(ea, oneA, 1);
-    w.installSubkey(ea, oneB, 1);
-
-    const auto run = [&]() {
-        gl::SealedPageSet pages;
-        pages.bind(&gl::staticMemory());
-        ea.requestGenerator.produceExpressionStumps(w.m, 0u, /*target=*/1, pages);
-        gl::genScratchArenas().forSlot(0).releaseAll();
-        const auto got = drainStumps(pages);
-        pages.seal();
-        pages.freePages();
-        return got;
-    };
-
-    const auto p0 = run();
-    ASSERT_EQ(p0.size(), 2u);
-    ASSERT_EQ(p0[0][0], 0);  // "in"
-    ASSERT_EQ(p0[1][0], 1);  // "in2"
-    ASSERT_TRUE(run() == p0);
-    ASSERT_TRUE(run() == p0);
-}
-
-TEST(memory, produce_expression_stumps_empty_when_nothing_survives_the_filter) {
-    // Nothing installed: no statement is a growable subkey, so the filter empties
-    // and the rule-part has no stumps to split on. A defined zero, not a failure —
-    // the caller keeps the part unsplit.
-    gl::tests::ProverFixture ea("Peano");
-    StumpWorld w;
-    ((((w.m).overallHashMemory)).maxKeyLength) = 2;
-
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    ASSERT_EQ(ea.requestGenerator.produceExpressionStumps(w.m, 0u, /*target=*/100, pages), 0);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-    ASSERT_TRUE(drainStumps(pages).empty());
-    pages.seal();
-    pages.freePages();
-}
-
-TEST(memory, owner_set_u_satisfied_any_owner_matches) {
-    // Two distinct tight owners (require "p" vs "r"); a request matching EITHER
-    // is kept; one matching NEITHER is pruned.
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    gl::EncodedExpression rp("(in3[a,b,u_p])", "main");
-    gl::EncodedExpression rr("(in3[a,b,u_r])", "main");
-    gl::encodeExpression(rp, nm);
-    gl::encodeExpression(rr, nm);
-    std::vector<gl::EncodedExpression> lp = { rp };
-    std::vector<gl::EncodedExpression> lr = { rr };
-    gl::recordUSignature(os, lp, nm);
-    gl::recordUSignature(os, lr, nm);
-    ASSERT_EQ((int)os.uSignatures.size(), 2);
-
-    gl::IntEncodedExpr p = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,p])", "main"), nm);
-    gl::IntEncodedExpr s = gl::encodeExpression(gl::EncodedExpression("(in3[1,2,s])", "main"), nm);
-    const gl::IntEncodedExpr* pE[1] = { &p };
-    const gl::IntEncodedExpr* sE[1] = { &s };
-    ASSERT_TRUE(gl::ownerSetUSatisfied(os, pE, 1));     // matches the "p" owner
-    ASSERT_FALSE(gl::ownerSetUSatisfied(os, sE, 1));    // neither owner
-}
-
-TEST(memory, owner_set_u_satisfied_multi_premise_slot_alignment) {
-    // Two premises; the u_ literal sits in the 2nd premise. The linear-arg-slot
-    // must span the flattened request -- pins the cross-premise offset.
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::OwnerSet os;
-    gl::EncodedExpression e0("(in[a,b])", "main");        // slots 0,1 (changeable)
-    gl::EncodedExpression e1("(in3[c,d,u_p])", "main");   // slots 2,3,4 ; u_p at slot 4
-    gl::encodeExpression(e0, nm);
-    gl::encodeExpression(e1, nm);
-    std::vector<gl::EncodedExpression> rule = { e0, e1 };
-    gl::recordUSignature(os, rule, nm);
-    ASSERT_EQ((int)os.uSignatures.size(), 1);
-    const std::vector<std::pair<gl::NameId,gl::NameId>>& sig = *os.uSignatures.begin();
-    ASSERT_EQ((int)sig.size(), 1);
-    ASSERT_EQ((int)sig[0].first, 4);                      // 5th flattened slot
-
-    gl::IntEncodedExpr p0   = gl::encodeExpression(gl::EncodedExpression("(in[1,2])", "main"), nm);
-    gl::IntEncodedExpr okP1 = gl::encodeExpression(gl::EncodedExpression("(in3[3,4,p])", "main"), nm);
-    gl::IntEncodedExpr bdP1 = gl::encodeExpression(gl::EncodedExpression("(in3[3,4,q])", "main"), nm);
-    const gl::IntEncodedExpr* okE[2] = { &p0, &okP1 };
-    const gl::IntEncodedExpr* bdE[2] = { &p0, &bdP1 };
-    ASSERT_TRUE(gl::ownerSetUSatisfied(os, okE, 2));
-    ASSERT_FALSE(gl::ownerSetUSatisfied(os, bdE, 2));
-}
-
-// cloneFactsTemplate — a facts-only template (no hash rules, as produced by the
-// status-4 fact load) deep-clones into a fresh single-use CE LB: the fact
-// containers and nameMap copy across, hash/derived state resets to default, and
-// the clone outlives destruction of the template (a true deep copy — no shared
-// heap buffers, no aliased gen-arena interior pointers).
-TEST(memory, clone_facts_template_deep_copy_outlives_template) {
-    gl::Memory* tmpl = new gl::Memory();
-
-    // Mirror a single status-4 fact load by hand.
-    const gl::EncodedExpression e("(in2[i0,i1,s])", "main");
-    const gl::NameId oid = ((*(tmpl)).nameMap).encode("(in2[i0,i1,s])");
-    const gl::NameId vid = ((*(tmpl)).nameMap).encode("main");
-    ((*(tmpl)).intEncodedStatements).push_back(gl::encodeExpression(e, ((*(tmpl)).nameMap)));
-    ((*(tmpl)).intStatementLevelsMap).insertSorted(gl::packStatementKey(oid, vid), 0);
-    ((*(tmpl)).intKnownStatements).insert(
-        gl::StatementKey{ oid, vid }, gl::StatementFlags{ true, false });
-    ((*(tmpl)).level) = 0;
-
-    gl::LbStore cloneStore{ &gl::lbMemory(), sizeof(gl::Memory), alignof(gl::Memory) };
-    gl::Memory* clone = tmpl->cloneFactsTemplate(cloneStore);
-
-    // Fact state copied across; the registry row decodes back to the fact.
-    ASSERT_EQ(((*(clone)).intEncodedStatements).size(), static_cast<std::size_t>(1));
-    ASSERT_TRUE(gl::decodeExpression(((*(clone)).intEncodedStatements)[0],
-                                     ((*(clone)).nameMap)) == e);
-    ASSERT_EQ(((*(clone)).nameMap).lookup("(in2[i0,i1,s])"), oid);
-    ASSERT_TRUE(((*(clone)).intKnownStatements).find(gl::StatementKey{ oid, vid }) != nullptr);
-    ASSERT_TRUE(((*(clone)).intStatementLevelsMap).lookup(
-        gl::packStatementKey(oid, vid)) != 0);
-    ASSERT_EQ(((*(clone)).level), 0);
-
-    // Hash / derived state reset; fresh empty arena; single-use leaf shape.
-    ASSERT_TRUE(((((*(clone)).overallHashMemory)).encodedMap).empty());
-    ASSERT_TRUE(((*(clone)).isActive));
-    ASSERT_EQ(((*(clone)).contradictionIndex), -1);
-
-    // Destroy the template; the clone must remain fully valid (deep copy).
-    delete tmpl;
-    ASSERT_EQ(((*(clone)).intEncodedStatements).size(), static_cast<std::size_t>(1));
-    ASSERT_TRUE(gl::decodeExpression(((*(clone)).intEncodedStatements)[0],
-                                     ((*(clone)).nameMap)) == e);
-    ASSERT_EQ(((*(clone)).nameMap).lookup("(in2[i0,i1,s])"), oid);
-
-    cloneStore.destroy(clone);
 }
 
 // wipeSubtree — the packed-key statement indexes drop exactly the closed
@@ -15109,174 +14320,6 @@ TEST(memory, collect_closed_subtree_matches_string_predicate) {
         ASSERT_EQ(asc.size(), static_cast<int32_t>(oracleAsc.size()));
         for (int32_t i = 0; i < asc.size(); ++i)
             ASSERT_EQ(asc[i], oracleAsc[static_cast<std::size_t>(i)]);
-    }
-}
-
-namespace {
-    /// Assorted LocalMemoryValue shapes for the codec / peek / splice tests:
-    /// empty and non-empty levels/keyIds/remainingArgIds, negative-ish ids,
-    /// both bool combos, and a caller-chosen validityId.
-    gl::LocalMemoryValue makeLmv(gl::NameId validityId, int shape) {
-        gl::LocalMemoryValue v;
-        v.validityId = validityId;
-        switch (shape % 4) {
-        case 0:   // minimal: everything empty, flags off
-            v.valueId = 1; v.originalImplicationId = 2;
-            v.justification = gl::RuleJustification::none;
-            v.isMarker = false; v.productOfDisintegration = false;
-            break;
-        case 1:   // levels + keyIds, marker on
-            v.valueId = 77; v.originalImplicationId = -3;
-            v.justification = gl::RuleJustification::implication;
-            v.isMarker = true; v.productOfDisintegration = false;
-            v.levels = { 0, 2, 5 };
-            v.keyIds = { 10, -11, 12 };
-            break;
-        case 2:   // remainingArgIds, all flags on (incl. the ordis tag)
-            v.valueId = -9; v.originalImplicationId = 40;
-            v.justification = gl::RuleJustification::integration;
-            v.isMarker = true; v.productOfDisintegration = true;
-            v.ordisOnly = true;
-            v.remainingArgIds = { 100, 200 };
-            break;
-        default:  // everything populated, flags off
-            v.valueId = 5; v.originalImplicationId = 6;
-            v.justification = gl::RuleJustification::implication;
-            v.isMarker = false; v.productOfDisintegration = true;
-            v.levels = { 1 };
-            v.keyIds = { 3 };
-            v.remainingArgIds = { -7, 8, 9 };
-            break;
-        }
-        return v;
-    }
-} // namespace
-
-// lmvBlobValidityId — the fixed-offset validityId peek reads exactly what
-// the codec wrote, for every value shape (empty / non-empty variable
-// sections, negative-ish ids, both bool combos).
-TEST(memory, lmv_blob_validity_id_peek_matches_codec) {
-    const gl::NameId vids[] = { 1, 7, 42, 32000 };
-    for (int shape = 0; shape < 4; ++shape) {
-        for (const gl::NameId vid : vids) {
-            const gl::LocalMemoryValue v = makeLmv(vid, shape);
-            const std::vector<char> blob =
-                gl::Codec<gl::LocalMemoryValue>::serialize(v);
-            ASSERT_GE(static_cast<int32_t>(blob.size()), 16);
-            const gl::NameId peeked = gl::lmvBlobValidityId(
-                blob.data(), static_cast<int32_t>(blob.size()));
-            ASSERT_EQ(peeked, v.validityId);
-            ASSERT_EQ(peeked, gl::Codec<gl::LocalMemoryValue>::deserialize(
-                blob.data(), static_cast<int32_t>(blob.size())).validityId);
-        }
-    }
-}
-
-// Codec<LocalMemoryValue> round trip — serialize -> deserialize ->
-// serialize is byte-identical for every shape. This is byte-contract
-// point 3 of the wipe's verbatim splice: a kept blob copied verbatim
-// equals the old decode-then-re-serialize.
-TEST(memory, codec_lmv_round_trip_byte_identity) {
-    for (int shape = 0; shape < 4; ++shape) {
-        const gl::LocalMemoryValue v = makeLmv(9, shape);
-        const std::vector<char> b1 =
-            gl::Codec<gl::LocalMemoryValue>::serialize(v);
-        const gl::LocalMemoryValue d =
-            gl::Codec<gl::LocalMemoryValue>::deserialize(
-                b1.data(), static_cast<int32_t>(b1.size()));
-        const std::vector<char> b2 =
-            gl::Codec<gl::LocalMemoryValue>::serialize(d);
-        ASSERT_EQ(b1.size(), b2.size());
-        ASSERT_TRUE(b1 == b2);
-    }
-}
-
-// wipeEncodedMapForClosed — the production two-pass verbatim blob splice
-// against a test-local verbatim replica of the former heap rebuild
-// (recordsAt -> vector erase -> resetToFresh -> typed assignRun). Two maps
-// with identical content; oracle sweeps A, production sweeps B; key bytes,
-// run lengths, and record bytes must match position by position. Cases: a
-// key fully dropped, a key untouched, a key partially filtered, an
-// empty-levels LMV.
-TEST(memory, wipe_encoded_map_filtered_splice_matches_heap_oracle) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
-    gl::LbArena lbA(&g);
-    gl::LbArena lbB(&g);
-    gl::LbArena lbScratch(&g);
-    gl::DirtyState dA = gl::DirtyState::Clean;
-    gl::DirtyState dB = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> A(&lbA, &dA);
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> B(&lbB, &dB);
-
-    // Closed scope ids {3, 7}; ceiling 10. Direct NameId indexing,
-    // matching the production bitmap — no uint16 wrap.
-    const int32_t nameHighWater = 10;
-    uint64_t closedBits[512] = {};
-    for (const gl::NameId id : { gl::NameId{ 3 }, gl::NameId{ 7 } })
-        closedBits[id >> 6] |= (1ull << (id & 63));
-    const auto closedOracle = [](gl::NameId vid) {
-        return vid == 3 || vid == 7;
-    };
-
-    // Identical content into both maps via the TYPED assignRun.
-    const auto install = [&](const gl::NormKey& k,
-                             const std::vector<gl::LocalMemoryValue>& run) {
-        A.assignRun(k, run);
-        B.assignRun(k, run);
-    };
-    // Key untouched (no closed records; shape 0 has empty levels).
-    install(gl::NormKey{ 1, { 10, 20 } },
-            { makeLmv(1, 0), makeLmv(2, 1) });
-    // Key fully dropped (all records closed).
-    install(gl::NormKey{ 2, { 30 } },
-            { makeLmv(3, 2), makeLmv(7, 3) });
-    // Key partially filtered (mixed scopes).
-    install(gl::NormKey{ 1, { 40, 50, 60 } },
-            { makeLmv(5, 1), makeLmv(3, 0), makeLmv(9, 2), makeLmv(7, 1) });
-    // Another surviving key after the dropped one (order pin).
-    install(gl::NormKey{ 3, { 70 } },
-            { makeLmv(4, 3) });
-
-    // ORACLE on A — verbatim replica of the former heap rebuild.
-    {
-        const int32_t encN = A.count();
-        std::vector<std::pair<gl::NormKey,
-                              std::vector<gl::LocalMemoryValue>>> survivors;
-        for (int32_t id = 1; id <= encN; ++id) {
-            std::vector<gl::LocalMemoryValue> vec = A.recordsAt(id);
-            for (std::size_t i = vec.size(); i-- > 0; ) {
-                if (closedOracle(vec[i].validityId)) {
-                    vec.erase(vec.begin()
-                        + static_cast<std::ptrdiff_t>(i));
-                }
-            }
-            if (!vec.empty())
-                survivors.emplace_back(A.decodeKey(id), std::move(vec));
-        }
-        A.resetToFresh();
-        for (auto& kv : survivors) A.assignRun(kv.first, kv.second);
-    }
-
-    // Production splice on B.
-    gl::wipeEncodedMapForClosed(B, closedBits, nameHighWater, lbScratch);
-
-    // Facet equality: counts, key bytes, run lengths, record bytes.
-    ASSERT_EQ(A.count(), B.count());
-    for (int32_t id = 1; id <= A.count(); ++id) {
-        const gl::StrSpan ka = A.inner().decode(id);
-        const gl::StrSpan kb = B.inner().decode(id);
-        ASSERT_TRUE(gl::equalSpans(ka, kb));
-        ASSERT_EQ(A.runLen(id), B.runLen(id));
-        for (int32_t j = 0; j < A.runLen(id); ++j) {
-            std::vector<char> bufA, bufB;
-            int32_t la = 0, lb = 0;
-            const char* pa = A.peekRecordBytes(id, j, la, bufA);
-            const char* pb = B.peekRecordBytes(id, j, lb, bufB);
-            ASSERT_EQ(la, lb);
-            ASSERT_TRUE(std::memcmp(pa, pb,
-                                    static_cast<std::size_t>(la)) == 0);
-        }
     }
 }
 
@@ -15919,6 +14962,31 @@ TEST(prover, choose_canonical_id_matches_choose_canonical) {
     const gl::NameId unfiltered = ea.canonicalizer.chooseCanonicalId(cWeak, mWeak, static_cast<gl::NameId>(0));
     ASSERT_EQ(((mWeak).nameMap).decode(unfiltered), std::string("int_0_lev_3_4"));
     ASSERT_EQ(unfiltered, ea.canonicalizer.chooseCanonicalId(cWeak, mWeak, gl::StrSpan("nowhere", 7)));
+}
+
+// chooseCanonicalId with an explicit anchor arity — the scan that
+// liveCanonicalMemberAt runs on a read-only block: at the batch anchor's
+// arity it picks what the canonicalizer picks, and the arity decides which
+// numbers are the anchor's own variables, which represent their class (D-774).
+TEST(prover, choose_canonical_id_with_anchor_arity_matches_the_canonicalizer) {
+    gl::tests::ProverFixture ea("Peano");
+    gl::Memory m;
+    gl::EquivalenceClass numbers;
+    numbers.setMembersFromNames({ "10", "2" }, ((m).nameMap));
+    const gl::NameId ten = ((m).nameMap).lookup(gl::StrSpan("10", 2));
+    const gl::NameId two = ((m).nameMap).lookup(gl::StrSpan("2", 1));
+    // 2 is a variable of an anchor with eight slots and represents the class.
+    ASSERT_EQ(gl::Canonicalizer::chooseCanonicalId(numbers, m, gl::NameMap::MAIN_ID, 8), two);
+    // With one slot neither number is an anchor variable: "10" sorts first.
+    ASSERT_EQ(gl::Canonicalizer::chooseCanonicalId(numbers, m, gl::NameMap::MAIN_ID, 1), ten);
+    // The canonicalizer's scope-id overload is the scan at its anchor's arity.
+    ASSERT_EQ(ea.canonicalizer.chooseCanonicalId(numbers, m, gl::NameMap::MAIN_ID),
+              gl::Canonicalizer::chooseCanonicalId(numbers, m, gl::NameMap::MAIN_ID, ea.anchorInfo.arity));
+    // A weak member is skipped at its scope, as in the scope-id overload.
+    ((m).intWeakVariables).mint(gl::packStatementKey(two, gl::NameMap::MAIN_ID));
+    ASSERT_EQ(gl::Canonicalizer::chooseCanonicalId(numbers, m, gl::NameMap::MAIN_ID, 8), ten);
+    gl::EquivalenceClass empty;
+    ASSERT_EQ(gl::Canonicalizer::chooseCanonicalId(empty, m, gl::NameMap::MAIN_ID, 8), static_cast<gl::NameId>(0));
 }
 
 // EqClassNameCaches::kindOf — lazy fill, memoized, classification follows the
@@ -16725,19 +15793,19 @@ TEST(prover, live_canonical_member_at_reads_recorded_representatives) {
     const int32_t bucket = ((m).canonicalEquivalenceClassesMap).lookup(gl::NameMap::MAIN_ID);
     ASSERT_TRUE(bucket != 0);
 
-    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, it, gl::NameMap::MAIN_ID, bucket, arena), x);
-    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, x, gl::NameMap::MAIN_ID, bucket, arena), x);
-    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, i3, gl::NameMap::MAIN_ID, bucket, arena),
+    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, it, gl::NameMap::MAIN_ID, bucket, arena, ea.anchorInfo.arity), x);
+    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, x, gl::NameMap::MAIN_ID, bucket, arena, ea.anchorInfo.arity), x);
+    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, i3, gl::NameMap::MAIN_ID, bucket, arena, ea.anchorInfo.arity),
         static_cast<gl::NameId>(0));
     const gl::NameId stray = ((m).nameMap).encode("y");
-    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, stray, gl::NameMap::MAIN_ID, bucket, arena),
+    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, stray, gl::NameMap::MAIN_ID, bucket, arena, ea.anchorInfo.arity),
         static_cast<gl::NameId>(0));
 
     // x turns weak after the rebuild: the live chooser falls to the
     // integration member, exactly what chooseCanonicalId gives the class.
     ((m).intWeakVariables).mint(gl::packStatementKey(x, gl::NameMap::MAIN_ID));
-    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, it, gl::NameMap::MAIN_ID, bucket, arena), i1);
-    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, x, gl::NameMap::MAIN_ID, bucket, arena), i1);
+    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, it, gl::NameMap::MAIN_ID, bucket, arena, ea.anchorInfo.arity), i1);
+    ASSERT_EQ(gl::tests::CanonicalizerFixture::liveCanonicalMemberAt(ea.canonicalizer, m, x, gl::NameMap::MAIN_ID, bucket, arena, ea.anchorInfo.arity), i1);
     ASSERT_EQ(ea.canonicalizer.chooseCanonicalId(
         gl::tests::CanonicalizerFixture::canonicalClassContaining(ea.canonicalizer, m, bucket, it, arena), m, gl::NameMap::MAIN_ID), i1);
 }
@@ -17180,6 +16248,39 @@ TEST(prover, door_skips_known_canonical_form) {
     ASSERT_EQ(registered.originalId, 0);
     ASSERT_FALSE(ea.proofHistory.originRowExists(lb, gl::StrSpan("(in2[c,7])", 10),
                                      gl::StrSpan("main", 4)));
+}
+
+// The canonical door in compressor mode — the known-form refusal is off
+// (Site F's exemption): a deposit whose canonical form is already known
+// writes the raw text's producer line and proceeds with the canonical text;
+// the raw text is never registered.
+TEST(prover, door_keeps_known_canonical_form_in_compressor_mode) {
+    gl::tests::ProverFixture ea("Peano");
+    ea.parameters.trackHistory = true;
+    ea.parameters.compressor_mode = true;
+    gl::Memory& lb = ea.body;
+    ((lb).nameMap).encode("main");
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b", "c" }, ((lb).nameMap));
+    lb.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(lb);
+    for (const char* eq : { "(=[b,a])", "(=[c,a])" }) {
+        gl::addOriginEncoded(((lb).exprOriginMap), ((lb).originInterner),
+            gl::ExpressionWithValidity(eq, "main"),
+            std::make_pair(std::string("broadcast"),
+                std::vector<gl::ExpressionWithValidity>{}),
+            4);
+    }
+
+    doorDeposit(ea, "(in2[a,7])", 1);
+    ASSERT_TRUE(doorKnown(lb, "(in2[a,7])"));
+
+    gl::IntEncodedExpr registered{};
+    doorDeposit(ea, "(in2[c,7])", 1, &registered);
+    ASSERT_TRUE(ea.proofHistory.originRowExists(lb, gl::StrSpan("(in2[c,7])", 10),
+                                    gl::StrSpan("main", 4)));
+    ASSERT_FALSE(doorKnown(lb, "(in2[c,7])"));
+    ASSERT_EQ(registered.originalId, ((lb).nameMap).lookup("(in2[a,7])"));
 }
 
 // The canonical door — the exempt routes: a goal (status 2) enters
@@ -18611,6 +17712,30 @@ TEST(memory, merge_accum_serialize_matches_heap) {
     ASSERT_TRUE(got == want);
 }
 
+// originLinesEqual answers true exactly for a view holding the accumulator's
+// lines in its order, and merging such a view (B-base) leaves the accumulator
+// unchanged — the identity rebuildCanonicalScope's prior-origin merge relies on.
+TEST(memory, merge_accum_origin_lines_equal_and_identity_merge) {
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
+    gl::LbArena lb(&g);
+    const std::vector<char> blob = gl::serializeEquivalenceClass(makeSampleClass(false));
+    const gl::EquivalenceClassView view{ blob.data(), static_cast<int32_t>(blob.size()) };
+    gl::MergeClassAccum accum(&lb);
+    ASSERT_FALSE(accum.originLinesEqual(view));
+    accum.mergeOriginsBBase(view, 3);
+    ASSERT_TRUE(accum.originLinesEqual(view));
+    const std::vector<char> before = accum.serialize();
+    for (int cap = 1; cap <= 4; ++cap) {
+        accum.mergeOriginsBBase(view, cap);
+        ASSERT_TRUE(accum.serialize() == before);
+        ASSERT_TRUE(accum.originLinesEqual(view));
+    }
+    const int64_t d[] = { 55 };
+    accum.addOriginLine(1000, static_cast<uint8_t>(gl::OriginTag::broadcast), d, 1);
+    ASSERT_FALSE(accum.originLinesEqual(view));
+}
+
 // addOriginId at the cap: at cap 1 a later non-equality tag is dropped, the
 // existing equality1 line wins — byte-matches the heap addOriginId twin.
 TEST(memory, merge_accum_add_origin_id_cap_existing_wins) {
@@ -19388,47 +18513,6 @@ TEST(memory, codec_idorigin_round_trip_and_byte_identity) {
 // (deserialize(serialize(v)) reproduces every field; re-serializing reproduces
 // the blob), the property the typed cold blob maps rely on.
 
-TEST(memory, codec_local_memory_value_round_trip) {
-    gl::LocalMemoryValue v;
-    v.valueId = 42;
-    v.originalImplicationId = 7;
-    v.justification = gl::RuleJustification::none;
-    v.validityId = 3;
-    v.isMarker = true;
-    v.productOfDisintegration = false;
-    v.levels = { 1, 5, 9 };
-    v.keyIds = { 10, 20, 30 };
-    v.remainingArgIds = { -1, 100 };
-    const std::vector<char> b = gl::Codec<gl::LocalMemoryValue>::serialize(v);
-    const gl::LocalMemoryValue back =
-        gl::Codec<gl::LocalMemoryValue>::deserialize(
-            b.data(), static_cast<int32_t>(b.size()));
-    ASSERT_EQ(back.valueId, 42);
-    ASSERT_EQ(back.validityId, static_cast<gl::NameId>(3));
-    ASSERT_TRUE(back.isMarker);
-    ASSERT_FALSE(back.productOfDisintegration);
-    ASSERT_TRUE(back.levels == v.levels);
-    ASSERT_TRUE(back.keyIds == v.keyIds);
-    ASSERT_TRUE(back.remainingArgIds == v.remainingArgIds);
-    const std::vector<char> b2 = gl::Codec<gl::LocalMemoryValue>::serialize(back);
-    ASSERT_TRUE(b == b2);
-}
-
-TEST(memory, codec_owner_set_round_trip) {
-    gl::OwnerSet v;
-    v.hasLooseOwner = true;
-    v.uSignatures.insert({ { gl::NameId(1), gl::NameId(2) },
-                           { gl::NameId(3), gl::NameId(4) } });
-    v.uSignatures.insert({ { gl::NameId(-5), gl::NameId(9) } });
-    const std::vector<char> b = gl::Codec<gl::OwnerSet>::serialize(v);
-    const gl::OwnerSet back = gl::Codec<gl::OwnerSet>::deserialize(
-        b.data(), static_cast<int32_t>(b.size()));
-    ASSERT_TRUE(back.hasLooseOwner);
-    ASSERT_TRUE(back.uSignatures == v.uSignatures);
-    const std::vector<char> b2 = gl::Codec<gl::OwnerSet>::serialize(back);
-    ASSERT_TRUE(b == b2);
-}
-
 TEST(memory, codec_admission_map_value_round_trip) {
     const gl::AdmissionMapValue v({ 11, 22, 33 }, { 4, 5 }, 7, 9, true);
     const std::vector<char> b = gl::Codec<gl::AdmissionMapValue>::serialize(v);
@@ -19480,6 +18564,7 @@ TEST(memory, codec_rejected_map_integration_value_round_trip) {
 TEST(memory, codec_integration_entry_round_trip) {
     gl::IntegrationEntry v;
     v.instruction.markedGoal = 5;
+    v.instruction.goal = 6;
     gl::IntLogicalEntity e1;
     e1.category = 1; e1.signature = 2; e1.arity = 3; e1.definedSet = 4;
     e1.elements = { 10, 11, 12 };
@@ -19493,12 +18578,88 @@ TEST(memory, codec_integration_entry_round_trip) {
         gl::Codec<gl::IntegrationEntry>::deserialize(
             b.data(), static_cast<int32_t>(b.size()));
     ASSERT_EQ(back.instruction.markedGoal, 5);
+    ASSERT_EQ(back.instruction.goal, 6);
     ASSERT_EQ(back.instruction.data.size(), static_cast<std::size_t>(2));
     ASSERT_TRUE(back.instruction.data[0].elements == e1.elements);
     ASSERT_EQ(back.instruction.data[1].arity, 1);
     ASSERT_TRUE(back.valueIds == v.valueIds);
     const std::vector<char> b2 = gl::Codec<gl::IntegrationEntry>::serialize(back);
     ASSERT_TRUE(b == b2);
+}
+
+// The original integration goal is part of an instruction's identity: two
+// instructions that differ only in it are two entries, ordered after the
+// marked goal, and both survive the cold round trip, the flattened filing
+// door and the working-instruction copies with their goals
+// (D-777).
+TEST(memory, instruction_goal_is_identity_and_survives_copies) {
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
+    gl::LbArena lb(&g);
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::ColdStringTable valTable(&lb, &d);
+    gl::ValueInterner vi;
+    vi.bind(&valTable);
+
+    const std::string marked = "(fold[F,i0,n,marker])";
+    const std::string original = "(power[c,n,marker])";
+    gl::Instruction nested;
+    nested.data.push_back(gl::LogicalEntity("atomic", {}, "(fold[u_F,u_i0,u_n,marker])", 4, "N"));
+    nested.markedGoal = marked;
+    nested.goal = original;
+    gl::Instruction root = nested;
+    root.goal = marked;
+    const gl::IntInstruction in = gl::encodeInstruction(nested, vi);
+    const gl::IntInstruction ir = gl::encodeInstruction(root, vi);
+    ASSERT_TRUE(in.goal != ir.goal);
+    ASSERT_EQ(in.markedGoal, ir.markedGoal);
+
+    // Identity: two entries, each found again; the order follows the goal text.
+    gl::ArenaIntegrationMap m(&lb, &vi);
+    const int32_t en = m.findOrEmplace(in);
+    const int32_t er = m.findOrEmplace(ir);
+    ASSERT_TRUE(en != er);
+    ASSERT_EQ(m.findOrEmplace(in), en);
+    ASSERT_EQ(m.size(), 2);
+    ASSERT_EQ(m.compareEntries(en, er) < 0, original < marked);
+    const gl::DecodedInstructionLess less{ &vi };
+    ASSERT_EQ(less(in, ir), original < marked);
+
+    // Cold round trip: both records keep their goals.
+    gl::TypedColdBlobMap<int64_t, gl::IntegrationEntry> cold(&lb, &d);
+    m.writeToCold(cold, 7);
+    gl::ArenaIntegrationMap back(&lb, &vi);
+    back.buildFromCold(cold, 7);
+    ASSERT_EQ(back.size(), 2);
+    int32_t goals[2] = { back.entries[0].goalId, back.entries[1].goalId };
+    ASSERT_TRUE((goals[0] == in.goal && goals[1] == ir.goal) || (goals[0] == ir.goal && goals[1] == in.goal));
+
+    // Load, copy by the cascade erase, re-file through the flattened door: the
+    // nested instruction's goal is kept and the filing finds its entry.
+    gl::WorkInstruction wi(&lb);
+    m.loadInstructionInto(en, wi, vi);
+    ASSERT_TRUE(gl::equalSpans(wi.goal(), gl::StrSpan(original)));
+    ASSERT_TRUE(gl::equalSpans(wi.markedGoal(), gl::StrSpan(marked)));
+    gl::WorkInstruction cleaned(&lb);
+    gl::cleanInstructionWork(wi, cleaned, gl::StrSpan("(missing)", 9));
+    ASSERT_TRUE(gl::equalSpans(cleaned.goal(), gl::StrSpan(original)));
+    ASSERT_EQ(m.findOrEmplaceWork(cleaned, vi), en);
+    gl::DisintInstructionView view(wi);
+    const gl::StrReplacement swap{ gl::StrSpan("u_F", 3), gl::StrSpan("u_G", 3) };
+    gl::DisintInstructionView child(view, swap);
+    ASSERT_TRUE(gl::equalSpans(child.goal(), gl::StrSpan(original)));
+    gl::ScratchArena& strings = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchScope frame(strings);
+    ASSERT_TRUE(gl::equalSpans(child.materialize(strings).goal(), gl::StrSpan(original)));
+
+    // An unset goal is 0, which the flatten doors refuse; a goal set to the
+    // empty text is set (only a park may carry it), and the admission doors
+    // refuse that one.
+    gl::WorkInstruction unset(&lb);
+    ASSERT_EQ(unset.goalId, 0);
+    unset.setGoal(gl::StrSpan());
+    ASSERT_TRUE(unset.goalId != 0);
+    ASSERT_TRUE(unset.goal().empty());
 }
 
 // ChangedClassesBuffer — the per-step delta on the LB's cold deloadable arena:
@@ -19660,46 +18821,59 @@ TEST(memory, special_token_scan_codec_round_trip) {
     ASSERT_TRUE(eb.itTokens.empty());
 }
 
-// ~Memory empties the arena-backed encodedMaps before the LB's arena
-// destructs. All four HashMemory instances are declared before lbMemory and all
-// ride lbMemory.manager, so without the destructor body their encodedMap's
-// ~PagedVector would freePage on an already-destroyed arena. Populate all four
-// encodedMaps, then let the Memory leave scope: a clean exit proves ~Memory
-// emptied them in time — a regression would fire the freePage out-of-range
-// assert during destruction.
-TEST(memory, dtor_empties_arena_backed_encodedmap_before_arena) {
-    gl::NameId buf[2] = { 7, 9 };
-    const gl::NormKey nk{ 1, std::vector<gl::NameId>(buf, buf + 2) };
+// The block's teardown empties the arena-backed rule containers before the
+// LB's arena destructs. The overall HashMemory, the local and new local
+// premise patterns and the join rule store live in lbMemory and ride
+// lbMemory.manager, so a container left holding pages would freePage on an
+// already-destroyed arena. Populate the overall memory's originals chain map,
+// the two premise-pattern indexes and the join rule store, then let the
+// Memory leave scope: a clean exit proves the teardown emptied them in time —
+// a regression would fire the freePage out-of-range assert during destruction.
+TEST(memory, dtor_empties_arena_backed_rule_containers_before_arena) {
+    const gl::IdVecKey chain{ { 7, 9 } };
     {
         gl::Memory m;
-        ((((m).overallHashMemory)).encodedMap).assignRun(
-            nk, std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
-        ((((m).localHashMemory)).encodedMap).assignRun(
-            nk, std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
-        ((((m).localHashMemoryDelta)).encodedMap).assignRun(
-            nk, std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
-        ((((m).workingMemory)).encodedMap).assignRun(
-            nk, std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
-        ASSERT_EQ(((((m).overallHashMemory)).encodedMap).count(), 1);
-        ASSERT_EQ(((((m).localHashMemory)).encodedMap).count(), 1);
-        ASSERT_EQ(((((m).localHashMemoryDelta)).encodedMap).count(), 1);
-        ASSERT_EQ(((((m).workingMemory)).encodedMap).count(), 1);
-    }  // ~Memory here must empty all four cold encodedMaps before lbMemory destructs.
+        for (gl::PremisePatternMap* map : { &((m).overallHashMemory).originals,
+                                            &((m).lbMemory).localPremisePatterns,
+                                            &((m).lbMemory).localDeltaPremisePatterns }) {
+            (*(map)).assignRun(
+                chain, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(1, 1) } });
+            ASSERT_EQ((*(map)).count(), 1);
+        }
+        gl::JoinAtom premise{};
+        premise.nameId = 1;
+        premise.arity = 2;
+        premise.variable[0] = 0;
+        premise.variable[1] = 1;
+        const char ruleData[1] = { 'r' };
+        ((m).joinRules).append(&premise, 1, 2, ruleData, 1, gl::packRuleOwner(1, 1),
+            gl::NameMap::MAIN_ID, gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
+                | gl::JoinRuleStore::kPoolNewLocal, gl::packRuleOwner(1, 1));
+        ASSERT_EQ(((m).joinRules).rules.size(), 1);
+    }  // The teardown here must empty every populated container before lbMemory destructs.
     ASSERT_TRUE(true);  // reached => no freePage-on-dead-arena assert.
 }
 
-// destroyGrid deletes every child Memory (each child's ~Memory empties its
-// arena-backed encodedMaps first) and clears the grid links — no freePage on a
-// dead arena even when a child's encodedMap is populated (the CE-clone shape).
+// destroyGrid deletes every child Memory (each child's teardown empties its
+// arena-backed rule containers first) and clears the grid links — no freePage
+// on a dead arena even when a child's rule containers are populated (the
+// CE-clone shape).
 TEST(prover, destroygrid_deletes_children_and_clears_grid) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory* child = ea.lbStore.create<gl::Memory>();
-    gl::NameId buf[2] = { 3, 5 };
-    const gl::NormKey nk{ 1, std::vector<gl::NameId>(buf, buf + 2) };
-    ((((*(child)).overallHashMemory)).encodedMap).assignRun(
-        nk, std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
+    const gl::IdVecKey chain{ { 3, 5 } };
+    ((((*(child)).overallHashMemory)).originals).assignRun(
+        chain, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(1, 1) } });
+    gl::JoinAtom premise{};
+    premise.nameId = 1;
+    premise.arity = 2;
+    premise.variable[0] = 0;
+    premise.variable[1] = 1;
+    const char ruleData[1] = { 'r' };
+    ((*(child)).joinRules).append(&premise, 1, 2, ruleData, 1, gl::packRuleOwner(1, 1),
+        gl::NameMap::MAIN_ID, gl::JoinRuleStore::kPoolAll, gl::packRuleOwner(1, 1));
     ea.simpleMapStore.linkChild(&ea.body, "destroygrid-test-child", child);
-    ea.proofGridBuilder.destroyGrid();   // deletes child (~Memory empties it) + clears the grid
+    ea.proofGridBuilder.destroyGrid();   // deletes child (its teardown empties it) + clears the grid
     ASSERT_TRUE(ea.simpleMapStore.empty());
 }
 
@@ -20322,6 +19496,106 @@ TEST(memory, insert_admission_blob_sorted_widens_past_one_block) {
     }
 }
 
+// The batch door: several blobs spliced into one key's run with one run write
+// leave the bytes that one single insert per blob, in the same order, leaves.
+// Covers a new key, a stored run, unsorted new blobs, a duplicate of a stored
+// record, a duplicate inside the batch and a batch of duplicates only.
+TEST(memory, insert_admission_blobs_sorted_matches_single_inserts) {
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 64 << 20, 1 << 18 });
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::LbArena lb{ &g };
+    gl::ColdStringTable valTable{ &lb, &d };
+    gl::ValueInterner vi;
+    vi.bind(&valTable);
+    gl::DirtyState dA = gl::DirtyState::Clean;
+    gl::DirtyState dB = gl::DirtyState::Clean;
+    gl::TypedColdBlobMap<int64_t, gl::AdmissionMapValue> singles(&lb, &dA);
+    gl::TypedColdBlobMap<int64_t, gl::AdmissionMapValue> batched(&lb, &dB);
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
+        gl::genScratchArenas().slotCount() - 1);
+
+    const auto makeValue = [&](int i) {
+        std::vector<int32_t> keyIds{ vi.encode("v_" + std::to_string(i)),
+                                     vi.encode("shared") };
+        std::vector<int32_t> remIds{ vi.encode("r_" + std::to_string(i % 3)) };
+        return gl::AdmissionMapValue(keyIds, remIds, i, i, (i & 1) != 0);
+    };
+    const auto batch = [&](int64_t key, const std::vector<int>& values) {
+        const gl::ArenaOffset mark = tArena.cursor();
+        std::vector<gl::StrSpan> blobs;
+        for (int i : values) {
+            const gl::StrSpan blob = gl::serializeAdmissionValueToArena(tArena, makeValue(i));
+            gl::insertAdmissionBlobSorted(singles, key, blob.ptr, blob.len, vi, tArena);
+            blobs.push_back(blob);
+        }
+        gl::insertAdmissionBlobsSorted(batched, key, blobs.data(),
+            static_cast<int32_t>(blobs.size()), vi, tArena);
+        tArena.popTo(mark);
+    };
+    batch(7, { 5, 1 });              // new key, unsorted
+    batch(7, { 9, 3, 1, 9, 0 });     // stored run, stored duplicate, duplicate inside the batch
+    batch(7, { 5, 9 });              // duplicates only
+    batch(8, { 4 });                 // one blob, another key
+    batch(7, { 2, 8, 6, 7 });        // the first key again, after another key's run
+
+    ASSERT_EQ(singles.count(), batched.count());
+    ASSERT_EQ(batched.runLen(batched.lookup(7)), 9);   // 0 1 2 3 5 6 7 8 9
+    ASSERT_EQ(batched.runLen(batched.lookup(8)), 1);
+    std::vector<char> scrA, scrB;
+    for (int32_t id = 1; id <= singles.count(); ++id) {
+        ASSERT_EQ(singles.decodeKey(id), batched.decodeKey(id));
+        ASSERT_EQ(singles.runLen(id), batched.runLen(id));
+        for (int32_t j = 0; j < singles.runLen(id); ++j) {
+            int32_t lenA = 0, lenB = 0;
+            const char* pa = singles.peekRecordBytes(id, j, lenA, scrA);
+            const char* pb = batched.peekRecordBytes(id, j, lenB, scrB);
+            ASSERT_EQ(lenA, lenB);
+            ASSERT_EQ(std::memcmp(pa, pb, static_cast<std::size_t>(lenA)), 0);
+        }
+    }
+}
+
+// The id-run serializer writes the value codec's bytes: its blob equals the
+// value-form serializer's blob for the same value, and the ordis byte follows
+// its parameter.
+TEST(memory, serialize_admission_ids_matches_the_value_serializer) {
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::LbArena lb{ &g };
+    gl::ColdStringTable valTable{ &lb, &d };
+    gl::ValueInterner vi;
+    vi.bind(&valTable);
+    gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
+        gl::genScratchArenas().slotCount() - 1);
+    const gl::ArenaOffset mark = tArena.cursor();
+    const std::vector<int32_t> keyIds{ vi.encode("(in[a])"), vi.encode("(in2[a,b])") };
+    const std::vector<int32_t> remIds{ vi.encode("b") };
+    gl::AdmissionMapValue value(keyIds, remIds, 3, 3, true);
+    for (const bool ordis : { false, true }) {
+        value.ordisOnly = ordis;
+        const gl::StrSpan expected = gl::serializeAdmissionValueToArena(tArena, value);
+        const gl::AdmissionValueBlobView view(expected.ptr, expected.len);
+        const gl::StrSpan blob = gl::serializeAdmissionIdsToArena(view.depth(), view.sec(),
+            view.flagByte(), ordis, keyIds.data(), 2, remIds.data(), 1, tArena);
+        ASSERT_EQ(blob.len, 18 + 4 * 3);
+        ASSERT_EQ(blob.len, expected.len);
+        ASSERT_EQ(std::memcmp(blob.ptr, expected.ptr, static_cast<std::size_t>(blob.len)), 0);
+        ASSERT_EQ(gl::AdmissionValueBlobView(blob.ptr, blob.len).ordisByte() != 0, ordis);
+    }
+    // No key element and no remaining argument: the closed form's 18 bytes.
+    const gl::StrSpan empty = gl::serializeAdmissionIdsToArena(1, 2, 0, false,
+        nullptr, 0, nullptr, 0, tArena);
+    ASSERT_EQ(empty.len, 18);
+    const gl::AdmissionValueBlobView emptyView(empty.ptr, empty.len);
+    ASSERT_EQ(emptyView.depth(), 1);
+    ASSERT_EQ(emptyView.sec(), 2);
+    ASSERT_EQ(emptyView.keyCount(), 0);
+    ASSERT_EQ(emptyView.remCount(), 0);
+    tArena.popTo(mark);
+}
+
 // Mirror pin for the rejected splice — multi-sibling, multi-level values.
 TEST(memory, insert_rejected_blob_sorted_matches_set_rmw_oracle) {
     ValueMapRig rig;
@@ -20564,6 +19838,48 @@ TEST(prover, contradiction_scope_priming_and_discharge) {
               static_cast<int>(before.statements.size()));
 }
 
+// A contradiction scope counts the `_if_` scopes of itself and its ancestors
+// as seen, in both arrival orders (experiment D-732). (A) The
+// seed at the scope meets its negation known in an `_if_` scope of main.
+// (B) A new statement in an `_if_` scope of main meets its negation, the seed,
+// known at the scope. (C) An `_if_` scope below a sibling of the scope is not
+// seen.
+TEST(prover, contradiction_scope_discharge_sees_ancestor_if_scopes) {
+    const std::string negated = "!(in2[7,8,3])";
+    const std::string scopeName = "main_boundary_contradiction_" + negated;
+    for (const char variant : { 'A', 'B', 'C' }) {
+        gl::tests::ProverFixture analyzer("Peano");
+        gl::Memory memory;
+        ((memory).level) = 0;
+        analyzer.implicationSubproofs.prepareNegatedCompoundContradiction(
+            gl::StrSpan(negated), memory, gl::StrSpan("main", 4));
+        const gl::NameId parent = variant == 'C'
+            ? ((memory).nameMap).encodePush(gl::NameMap::MAIN_ID, std::string("sibling"))
+            : gl::NameMap::MAIN_ID;
+        const gl::NameId ifId = ((memory).nameMap).encodePush(parent, std::string("if_(in[7,1])"));
+        const std::string ifName = ((memory).nameMap).decode(ifId);
+        if (variant == 'B') ((memory).intLocalEncodedStatementsDelta).clear();
+        gl::DirtyState outDirty = gl::DirtyState::Clean;
+        gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &outDirty);
+        const int lv[1] = { 0 };
+        analyzer.statementMemory.addStatement(gl::StrSpan(negated), memory, true, lv, 1,
+            gl::TransientOrigin{}, gl::StrSpan(ifName), out);
+
+        analyzer.goalProcessor.dischargeContradictionScopes(memory,
+            ((memory).nextIterationInternalMail));
+
+        const gl::Mail h = gl::makeHeapMail(((memory).nextIterationInternalMail),
+                                            ((memory).nameMap), ((memory).originInterner));
+        bool sawProduct = false;
+        for (const auto& st : h.statements)
+            if (st.first.original == negated && st.first.validityName == "main") sawProduct = true;
+        ASSERT_TRUE(sawProduct == (variant != 'C'));
+        const gl::NameId scopeId = ((memory).nameMap).lookup(gl::StrSpan(scopeName));
+        ASSERT_TRUE(scopeId != 0);
+        ASSERT_TRUE(((memory).pendingWipeScopes).contains(scopeId) == (variant != 'C'));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Statement-levels contract — the {-1} non-derived tier (commit: one-door
 // levels design). A levels row is never empty; {-1} is the non-derived
@@ -20771,6 +20087,58 @@ TEST(prover, level_complete_goal_seals_registration_verdict) {
     ea.updateGlobalSingleChapterPages->seal();
     ea.updateGlobalSingleChapterPages->freePages();
     ea.updateGlobalSingleChapterPages.reset();
+}
+
+// A conjecture the conjecture filter retired is never proved
+// (D-767): retirement marks the head on the goal
+// block, and dischargeToBeProved leaves the marked goal open even when its
+// head arrives level-complete at MAIN — no record is sealed, the goal row
+// stays and no goal scope is queued for the wipe — until the block's drain
+// closes it through the settled-goal inbox, publishing nothing. The control:
+// the same arrival without retirement closes the goal and seals a record.
+TEST(prover, retired_goal_is_not_closed_by_its_block) {
+    for (const bool retired : { true, false }) {
+        gl::tests::ProverFixture ea(std::string("Peano"));
+        lgRegisterChain(ea);
+        gl::Memory* innerLB = lgInnerOf(ea);
+        const int64_t pk = gl::packStatementKey(
+            ((*(innerLB)).nameMap).encode("(=[7,8])"), gl::NameMap::MAIN_ID);
+        ASSERT_TRUE(((*(innerLB)).intToBeProved).lookup(pk) != 0);
+        if (retired) {
+            ea.theoremPublisher.retireUselessConjecture(std::string(kLgConj));
+            ASSERT_TRUE(((*(innerLB)).retiredGoalHeads).lookup(gl::StrSpan("(=[7,8])", 8)) != 0);
+            ASSERT_EQ(((*(innerLB)).pendingDisprovedGoals).count(), 1);
+        }
+        ASSERT_TRUE(((*(innerLB)).isActive));
+
+        ea.updateGlobalSingleChapterPages.emplace();
+        ea.updateGlobalSingleChapterPages->bind(&gl::staticMemory());
+        const int lvRun[2] = { 0, 1 };
+        lgProveHeadAndDischarge(ea, *innerLB, lvRun, 2);
+
+        int records = 0;
+        ea.updateGlobalSingleChapterPages->forEachRecord<gl::UpdateGlobalSingleChapterRec>(
+            [&](const gl::UpdateGlobalSingleChapterRec&) { ++records; });
+        const gl::NameId goalScope = ((*(innerLB)).nameMap).encodePush(
+            gl::NameMap::MAIN_ID, gl::StrSpan("(=[7,8])", 8));
+        if (retired) {
+            ASSERT_EQ(records, 0);
+            ASSERT_TRUE(((*(innerLB)).intToBeProved).lookup(pk) != 0);
+            ASSERT_TRUE(((*(innerLB)).pendingWipeScopes).lookup(goalScope) == 0);
+
+            ea.goalProcessor.drainDisprovedGoals(*innerLB);
+            ASSERT_TRUE(((*(innerLB)).intToBeProved).lookup(pk) == 0);
+            ASSERT_EQ(static_cast<int>(ea.globalTheoremList.size()), 0);
+        } else {
+            ASSERT_EQ(records, 1);
+            ASSERT_TRUE(((*(innerLB)).intToBeProved).lookup(pk) == 0);
+            ASSERT_TRUE(((*(innerLB)).pendingWipeScopes).lookup(goalScope) != 0);
+        }
+
+        ea.updateGlobalSingleChapterPages->seal();
+        ea.updateGlobalSingleChapterPages->freePages();
+        ea.updateGlobalSingleChapterPages.reset();
+    }
 }
 
 // The twin seal site: dischargeContradiction unions the colliding pair's
@@ -21065,6 +20433,40 @@ TEST(prover, flat_integration_variants_adhoc_always_dissolved) {
     ASSERT_EQ(variants.size(), 1u);
     ASSERT_TRUE(flatHasList(variants, { "(in[pi_lev_0_1,u_1])",
         "(in3[pi_lev_0_1,pi_lev_0_1,u_2,u_2])", "(in2[pi_lev_0_1,u_2,u_2])" }));
+}
+
+// No flat variant holds more premises than a rule that fires
+// (D-805): five config compounds under one root,
+// each one premise intact or two extended, would give lists of 6 to 10
+// premises; only those of at most MAX_EXPRESSIONS come out, every one of them.
+// HWD rung 1.6's adderSpec stopped the compile without the cap: its fully
+// extended list (53 premises) overflowed the walk's 2 KiB dedup key page.
+TEST(prover, flat_integration_variants_capped_at_rule_size) {
+    gl::tests::ProverFixture analyzer("FTA");
+    FlatVariantFixture f;
+    const char* compounds[5] = { "(preorder[u_1,u_2,u_3,u_4])", "(preorder[u_1,u_2,u_4,u_5])",
+        "(preorder[u_1,u_2,u_5,u_6])", "(preorder[u_1,u_2,u_6,u_7])", "(preorder[u_1,u_2,u_7,u_8])" };
+    const char* typings[5] = { "(in[pi_lev_0_1,u_1])", "(in[pi_lev_0_2,u_1])", "(in[pi_lev_0_3,u_1])",
+        "(in[pi_lev_0_4,u_1])", "(in[pi_lev_0_5,u_1])" };
+    const char* sums[5] = { "(in3[u_3,pi_lev_0_1,u_4,u_2])", "(in3[u_4,pi_lev_0_2,u_5,u_2])",
+        "(in3[u_5,pi_lev_0_3,u_6,u_2])", "(in3[u_6,pi_lev_0_4,u_7,u_2])", "(in3[u_7,pi_lev_0_5,u_8,u_2])" };
+    f.addEntity("and", "(and9[u_1,u_2,u_3,u_4,u_5,u_6,u_7,u_8])",
+        { compounds[0], compounds[1], compounds[2], compounds[3], compounds[4] });
+    for (int i = 0; i < 5; ++i) f.addEntity("existence", compounds[i], { typings[i], sums[i] });
+    const auto variants = flatVariants(analyzer, f.wi, 0);
+    // k extended compounds give 5 + k premises; k = 0 is the one-level rule.
+    int64_t expected = 0;
+    for (int k = 1; k <= 5 && 5 + k <= gl::ExecutionParameters::MAX_EXPRESSIONS; ++k) {
+        int64_t choose = 1;
+        for (int j = 0; j < k; ++j) choose = choose * (5 - j) / (j + 1);
+        expected += choose;
+    }
+    ASSERT_EQ(static_cast<int64_t>(variants.size()), expected);
+    for (const auto& list : variants)
+        ASSERT_TRUE(static_cast<int64_t>(list.size()) <= gl::ExecutionParameters::MAX_EXPRESSIONS);
+    // The longest allowed list is there: the first three compounds extended.
+    ASSERT_TRUE(gl::ExecutionParameters::MAX_EXPRESSIONS != 8 || flatHasList(variants,
+        { typings[0], sums[0], typings[1], sums[1], typings[2], sums[2], compounds[3], compounds[4] }));
 }
 
 // ---------------------------------------------------------------------------
@@ -21392,7 +20794,7 @@ TEST(prover, apply_equi_rejected_walks_only_class_validity_and_returns_drops) {
     ASSERT_EQ(rm.count(), 4);
 }
 
-// ---------- rule owners on the request-generation indexes ----------
+// ---------- rule owners on the chains and the join rule records ----------
 
 namespace {
 
@@ -21409,12 +20811,10 @@ std::vector<std::pair<int32_t, gl::RuleOwner>> allOwners(const OwnerMap& map) {
 } // namespace
 
 // addToHashMemory records the installing rule as an owner on EVERY entry it
-// mints — whole keys, subkeys (short and signature records), remaining-args
-// edges, the originals chain — exactly once per entry (a symmetric rule reaches
-// the same entry through several permutations). A second rule sharing the
-// premise shape joins the shared entries as a second owner and creates none
-// twice; no entry ever carries an owner that did not install it.
-TEST(memory, add_to_hash_memory_keeps_short_keys_empty_and_tracks_other_owners) {
+// mints: the originals chain and the join rule records. A second rule over the
+// same premise shape adds its own chain and its own join records; no entry
+// ever carries an owner that did not install it.
+TEST(memory, add_to_hash_memory_tracks_owners_on_chains_and_join_records) {
     gl::tests::ProverFixture ea("Peano");
     gl::HashMemory& hm = ((ea.body).overallHashMemory);
     const int lv[1] = { 0 };
@@ -21425,7 +20825,7 @@ TEST(memory, add_to_hash_memory_keeps_short_keys_empty_and_tracks_other_owners) 
     const std::string impl1 = "(>[1,3](in[1,u_2])(>[](in[u_2,3])(in[1,3])))";
     const gl::StrSpan chain[2] = { gl::StrSpan(p0), gl::StrSpan(p1) };
     ea.hashRuleInstaller.addToHashMemory(chain, 2, gl::StrSpan(head1), nullptr, 0,
-        ea.body, hm, lv, 1, gl::StrSpan(impl1),
+        ea.body, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl1),
         ea.parameters.maxIterationNumberVariable,
         ea.parameters.standardMaxSecondaryNumber, false,
         ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -21436,40 +20836,18 @@ TEST(memory, add_to_hash_memory_keeps_short_keys_empty_and_tracks_other_owners) 
         ((ea.body).nameMap).lookup(gl::StrSpan("main", 4)));
     ASSERT_TRUE(((ea.body).ruleInterner).lookup(gl::StrSpan(impl1)) != 0);
 
-    ASSERT_TRUE(((hm).normalizedEncodedKeys).count() >= 1);
-    ASSERT_TRUE(((hm).normalizedEncodedSubkeys).count() >= 1);
     ASSERT_TRUE(((hm).originals).count() >= 1);
-    ASSERT_TRUE(((hm).remainingArgsOwners).count() >= 1);
-    for (const auto& ko : allOwners(((hm).normalizedEncodedKeys))) ASSERT_EQ(ko.second, o1);
+    const gl::JoinRuleStore& rules = (ea.body).joinRules;
+    ASSERT_TRUE(rules.rules.size() >= 1);
     for (const auto& ko : allOwners(((hm).originals))) ASSERT_EQ(ko.second, o1);
-    for (const auto& ko : allOwners(((hm).remainingArgsOwners))) ASSERT_EQ(ko.second, o1);
-    for (int32_t id = 1; id <= ((hm).normalizedEncodedKeys).count(); ++id)
-        ASSERT_EQ(((hm).normalizedEncodedKeys).runLen(id), 1);
-    for (int32_t id = 1; id <= ((hm).normalizedEncodedSubkeys).count(); ++id) {
-        const gl::OwnerSet os = ((hm).normalizedEncodedSubkeys).recordAt(id, 0);
-        if (((hm).normalizedEncodedSubkeys).decodeKey(id).numberExpressions < 3) {
-            ASSERT_FALSE(os.hasLooseOwner);
-            ASSERT_TRUE(os.uSignatures.empty());
-            ASSERT_TRUE(os.owners.empty());
-            continue;
-        }
-        // One rule may hold several (owner, signature) pairs on one subkey;
-        // every pair is this rule's and points at a real signature.
-        ASSERT_TRUE(!os.owners.empty());
-        for (const auto& pr : os.owners) {
-            ASSERT_EQ(pr.first, o1);
-            ASSERT_TRUE(pr.second == -1
-                     || pr.second < static_cast<int32_t>(os.uSignatures.size()));
-        }
-    }
-    const int32_t wholeBefore = ((hm).normalizedEncodedKeys).count();
-    const int32_t subBefore = ((hm).normalizedEncodedSubkeys).count();
+    for (int32_t i = 0; i < rules.rules.size(); ++i) ASSERT_EQ(rules.rules[i].owner, o1);
+    const int32_t recordsBefore = rules.rules.size();
 
     // A second rule over the same premise shape, another head.
     const std::string head2 = "(in[3,1])";
     const std::string impl2 = "(>[1,3](in[1,u_2])(>[](in[u_2,3])(in[3,1])))";
     ea.hashRuleInstaller.addToHashMemory(chain, 2, gl::StrSpan(head2), nullptr, 0,
-        ea.body, hm, lv, 1, gl::StrSpan(impl2),
+        ea.body, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl2),
         ea.parameters.maxIterationNumberVariable,
         ea.parameters.standardMaxSecondaryNumber, false,
         ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -21479,172 +20857,18 @@ TEST(memory, add_to_hash_memory_keeps_short_keys_empty_and_tracks_other_owners) 
         ((ea.body).nameMap).lookup(gl::StrSpan("main", 4)));
     ASSERT_TRUE(o2 != o1);
 
-    // The whole keys and subkeys are the premise shape's — shared, so no new
-    // key appears and every run now holds exactly the two owners ascending.
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), wholeBefore);
-    ASSERT_EQ(((hm).normalizedEncodedSubkeys).count(), subBefore);
-    for (int32_t id = 1; id <= ((hm).normalizedEncodedKeys).count(); ++id) {
-        ASSERT_EQ(((hm).normalizedEncodedKeys).runLen(id), 2);
-        ASSERT_EQ(((hm).normalizedEncodedKeys).recordAt(id, 0).owner, std::min(o1, o2));
-        ASSERT_EQ(((hm).normalizedEncodedKeys).recordAt(id, 1).owner, std::max(o1, o2));
-    }
-    for (int32_t id = 1; id <= ((hm).normalizedEncodedSubkeys).count(); ++id) {
-        const gl::OwnerSet os = ((hm).normalizedEncodedSubkeys).recordAt(id, 0);
-        if (((hm).normalizedEncodedSubkeys).decodeKey(id).numberExpressions < 3) {
-            ASSERT_FALSE(os.hasLooseOwner);
-            ASSERT_TRUE(os.uSignatures.empty());
-            ASSERT_TRUE(os.owners.empty());
-            continue;
-        }
-        // Both rules share every subkey with the same signatures: the pairs
-        // come in equal halves, sorted by owner.
-        ASSERT_TRUE(os.owners.size() >= 2 && os.owners.size() % 2 == 0);
-        const std::size_t half = os.owners.size() / 2;
-        for (std::size_t i = 0; i < os.owners.size(); ++i) {
-            ASSERT_EQ(os.owners[i].first, i < half ? std::min(o1, o2) : std::max(o1, o2));
-            ASSERT_EQ(os.owners[i].second, os.owners[(i + half) % os.owners.size()].second);
-        }
-    }
     // Distinct chains (the head differs): each with its own single owner.
     ASSERT_EQ(((hm).originals).count(), 2);
     for (int32_t id = 1; id <= ((hm).originals).count(); ++id)
         ASSERT_EQ(((hm).originals).runLen(id), 1);
-    // Every remaining-args edge owner is one of the two rules.
-    for (const auto& ko : allOwners(((hm).remainingArgsOwners)))
-        ASSERT_TRUE(ko.second == o1 || ko.second == o2);
+    // The second rule appends its own join records; the first rule's records
+    // keep their owner.
+    ASSERT_TRUE(rules.rules.size() > recordsBefore);
+    for (int32_t i = 0; i < rules.rules.size(); ++i)
+        ASSERT_EQ(rules.rules[i].owner, i < recordsBefore ? o1 : o2);
 }
 
 // ---------- rule removal (the remove policy on the shared enumeration) ----------
-
-namespace {
-
-/// Heap oracle of one owner's removal from a subkey record: every pair of the
-/// owner leaves, a signature no surviving pair references leaves (survivors
-/// keep their order and are renumbered), the loose byte is recomputed.
-void oracleRemoveSubkeyOwner(gl::OwnerSet& os, gl::RuleOwner owner) {
-    using Sig = std::vector<std::pair<int32_t, gl::NameId>>;
-    const std::vector<Sig> sigs(os.uSignatures.begin(), os.uSignatures.end());
-    std::vector<int> keep(sigs.size(), 0);
-    bool loose = false;
-    std::vector<std::pair<gl::RuleOwner, int32_t>> pairs;
-    for (const auto& p : os.owners) {
-        if (p.first == owner) continue;
-        pairs.push_back(p);
-        if (p.second < 0) loose = true;
-        else keep[static_cast<std::size_t>(p.second)] = 1;
-    }
-    std::vector<int32_t> newIdx(sigs.size(), -1);
-    int32_t c = 0;
-    os.uSignatures.clear();
-    for (std::size_t i = 0; i < sigs.size(); ++i) {
-        if (!keep[i]) continue;
-        newIdx[i] = c++;
-        os.uSignatures.insert(sigs[i]);
-    }
-    for (auto& p : pairs)
-        if (p.second >= 0) p.second = newIdx[static_cast<std::size_t>(p.second)];
-    os.owners = pairs;
-    os.hasLooseOwner = loose;
-}
-
-} // namespace
-
-namespace {
-void assertOnlyEmptyShortSubkeys(const gl::HashMemory& hm) {
-    const auto& map = ((hm).normalizedEncodedSubkeys);
-    ASSERT_TRUE(map.count() > 0);
-    for (int32_t id = 1; id <= map.count(); ++id) {
-        const gl::NormKey key = map.decodeKey(id);
-        ASSERT_TRUE(key.numberExpressions > 0 && key.numberExpressions < 3);
-        ASSERT_EQ(map.runLen(id), 1);
-        const gl::OwnerSet value = map.recordAt(id, 0);
-        ASSERT_FALSE(value.hasLooseOwner);
-        ASSERT_TRUE(value.uSignatures.empty());
-        ASSERT_TRUE(value.owners.empty());
-        ASSERT_EQ(gl::Codec<gl::OwnerSet>::serialize(value).size(), 9u);
-    }
-}
-} // namespace
-
-// removeSubkeyOwner == the heap oracle across a sequence of removals on one
-// 3-premise record: a shared holder of a signature (nothing but its pair
-// leaves), an owner holding two signatures (the one it held alone leaves and
-// the other renumbers), a loose holder (the loose byte clears), and finally
-// the last holder (the nine-byte tombstone, which eraseOwnerlessEntries erases).
-TEST(memory, remove_subkey_owner_matches_oracle) {
-    NameMapRig nmRig;
-    gl::NameMap& nm = nmRig.nm;
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::DirtyState d = gl::DirtyState::Clean;
-    gl::HashMemory hm(&lb, &d);
-    auto& map = ((hm).normalizedEncodedSubkeys);
-
-    gl::EncodedExpression eA("(in3[a,b,u_p])", "main");
-    gl::EncodedExpression eB("(in3[c,u_q,f])", "main");
-    gl::EncodedExpression eC("(in2[a,b])", "main");
-    const gl::IntEncodedExpr r1 =
-        gl::encodeExpression(gl::EncodedExpression("(in[a,b])", "main"), nm);
-    const gl::IntEncodedExpr r2 =
-        gl::encodeExpression(gl::EncodedExpression("(in[b,c])", "main"), nm);
-    const gl::IntEncodedExpr iA = gl::encodeExpression(eA, nm);
-    const gl::IntEncodedExpr iB = gl::encodeExpression(eB, nm);
-    const gl::IntEncodedExpr iC = gl::encodeExpression(eC, nm);
-    const gl::NameId ne = 3;
-    const std::vector<gl::NameId> data = { 1, 2 };
-    const gl::NormKey nk{ ne, data };
-    const std::vector<std::pair<std::vector<gl::IntEncodedExpr>, gl::RuleOwner>> installs = {
-        { { r1, r2, iA }, gl::packRuleOwner(9, 1) },
-        { { r1, r2, iA }, gl::packRuleOwner(3, 1) },
-        { { r1, r2, iB }, gl::packRuleOwner(5, 2) },
-        { { r1, r2, iB }, gl::packRuleOwner(9, 1) },   // owner 9 holds eA AND eB
-        { { r1, r2, iC }, gl::packRuleOwner(7, 1) },   // loose
-    };
-    gl::OwnerSet oracle;
-    for (const auto& step : installs) {
-        gl::recordSubkeyOwner(oracle, step.first.data(),
-                              static_cast<gl::NameId>(step.first.size()), step.second);
-        gl::tests::HashRuleInstallerFixture::mergeSubkeySignatures(map, ne, data.data(), 2,
-            step.first.data(), static_cast<gl::NameId>(step.first.size()), step.second);
-    }
-    const auto same = [&]() {
-        const int32_t id = map.lookup(nk);
-        ASSERT_TRUE(id != 0);
-        ASSERT_TRUE(gl::Codec<gl::OwnerSet>::serialize(oracle)
-                 == gl::Codec<gl::OwnerSet>::serialize(map.recordAt(id, 0)));
-    };
-    same();
-    ASSERT_EQ(static_cast<int>(oracle.owners.size()), 5);
-
-    // Owner 5 leaves: eB is still held by owner 9 -> two signatures stay.
-    ASSERT_EQ(gl::HashRuleIndex::removeSubkeyOwner(map, ne, data.data(), 2, gl::packRuleOwner(5, 2)), 4);
-    oracleRemoveSubkeyOwner(oracle, gl::packRuleOwner(5, 2));
-    same();
-    ASSERT_EQ(static_cast<int>(oracle.uSignatures.size()), 2);
-    // Owner 9 leaves (both its pairs): eB has no holder -> it leaves.
-    ASSERT_EQ(gl::HashRuleIndex::removeSubkeyOwner(map, ne, data.data(), 2, gl::packRuleOwner(9, 1)), 2);
-    oracleRemoveSubkeyOwner(oracle, gl::packRuleOwner(9, 1));
-    same();
-    ASSERT_EQ(static_cast<int>(oracle.uSignatures.size()), 1);
-    ASSERT_EQ(oracle.owners[0].first, gl::packRuleOwner(3, 1));
-    ASSERT_EQ(oracle.owners[0].second, 0);
-    ASSERT_TRUE(oracle.hasLooseOwner);
-    // The loose owner leaves: the loose byte clears.
-    ASSERT_EQ(gl::HashRuleIndex::removeSubkeyOwner(map, ne, data.data(), 2, gl::packRuleOwner(7, 1)), 1);
-    oracleRemoveSubkeyOwner(oracle, gl::packRuleOwner(7, 1));
-    same();
-    ASSERT_FALSE(oracle.hasLooseOwner);
-    // The last owner leaves: the tombstone, then the erasure pass drops the key.
-    ASSERT_EQ(gl::HashRuleIndex::removeSubkeyOwner(map, ne, data.data(), 2, gl::packRuleOwner(3, 1)), 0);
-    oracleRemoveSubkeyOwner(oracle, gl::packRuleOwner(3, 1));
-    same();
-    ASSERT_EQ(map.count(), 1);
-    ((hm).ownerlessPending) = true;
-    gl::HashRuleIndex::eraseOwnerlessEntries(hm, lb);
-    ASSERT_EQ(map.count(), 0);
-    ASSERT_FALSE(((hm).ownerlessPending));
-}
 
 // RuleIndexOp::firstVisit: the first visit of a (tag, key) records it and
 // returns true, a repeat returns false, the same key under another tag is a
@@ -21663,24 +20887,23 @@ TEST(memory, rule_index_op_first_visit_dedups) {
     const std::string k1 = "key-one", k2 = "key-two";
     const gl::RuleOwner oA = gl::packRuleOwner(7, 1), oB = gl::packRuleOwner(8, 1);
     const gl::ArenaOffset before = scratch.cursor();
-    ASSERT_TRUE(op.firstVisit(gl::RuleIndexOp::WholeKey, gl::StrSpan(k1), oA, scratch));
-    ASSERT_FALSE(op.firstVisit(gl::RuleIndexOp::WholeKey, gl::StrSpan(k1), oA, scratch));
-    ASSERT_TRUE(op.firstVisit(gl::RuleIndexOp::Subkey, gl::StrSpan(k1), oA, scratch));
-    ASSERT_TRUE(op.firstVisit(gl::RuleIndexOp::WholeKey, gl::StrSpan(k2), oA, scratch));
-    ASSERT_FALSE(op.firstVisit(gl::RuleIndexOp::Subkey, gl::StrSpan(k1), oA, scratch));
+    ASSERT_TRUE(op.firstVisit(gl::RuleIndexOp::Chain, gl::StrSpan(k1), oA, scratch));
+    ASSERT_FALSE(op.firstVisit(gl::RuleIndexOp::Chain, gl::StrSpan(k1), oA, scratch));
+    ASSERT_TRUE(op.firstVisit(gl::RuleIndexOp::PremisePattern, gl::StrSpan(k1), oA, scratch));
+    ASSERT_TRUE(op.firstVisit(gl::RuleIndexOp::Chain, gl::StrSpan(k2), oA, scratch));
+    ASSERT_FALSE(op.firstVisit(gl::RuleIndexOp::PremisePattern, gl::StrSpan(k1), oA, scratch));
     // Another owner (a second multiplication copy) on the same entry is a
     // first visit of its own.
-    ASSERT_TRUE(op.firstVisit(gl::RuleIndexOp::WholeKey, gl::StrSpan(k1), oB, scratch));
-    ASSERT_FALSE(op.firstVisit(gl::RuleIndexOp::WholeKey, gl::StrSpan(k1), oB, scratch));
+    ASSERT_TRUE(op.firstVisit(gl::RuleIndexOp::Chain, gl::StrSpan(k1), oB, scratch));
+    ASSERT_FALSE(op.firstVisit(gl::RuleIndexOp::Chain, gl::StrSpan(k1), oB, scratch));
     ASSERT_EQ(visited.count(), 4);
     ASSERT_TRUE(scratch.cursor() == before);   // every visit key popped
 }
 
 // removeRuleFromHashMemory + finishRuleRemovals: two rules over one premise
-// shape are installed; removing the first deletes exactly its owner from every
-// shared entry (whole keys, subkeys, edges) and its own chain, drops exactly
-// its LMVs in the batched compaction and leaves nothing else; removing the
-// second empties every index, the forward map and the reverse index.
+// shape are installed; removing the first deletes exactly its owner from its
+// own chain, takes exactly its join rule records out of the memory's pool and
+// leaves nothing else; removing the second empties the chains and the pool.
 TEST(memory, remove_rule_from_hash_memory_deletes_exactly_its_owners) {
     gl::tests::ProverFixture ea("Peano");
     gl::HashMemory& hm = ((ea.body).overallHashMemory);
@@ -21689,8 +20912,6 @@ TEST(memory, remove_rule_from_hash_memory_deletes_exactly_its_owners) {
     gl::LbArena sets(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
-    dropSet.resetToFresh();
     gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(
         gl::genScratchArenas().slotCount() - 1);
     const int lv[1] = { 0 };
@@ -21712,7 +20933,7 @@ TEST(memory, remove_rule_from_hash_memory_deletes_exactly_its_owners) {
             chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
         ASSERT_EQ(chainRunN, 2);
         ea.hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-            ea.body, hm, lv, 1, gl::StrSpan(impl),
+            ea.body, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl),
             ea.parameters.maxIterationNumberVariable,
             ea.parameters.standardMaxSecondaryNumber, false,
             ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -21725,46 +20946,19 @@ TEST(memory, remove_rule_from_hash_memory_deletes_exactly_its_owners) {
     const int32_t id2 = ((ea.body).ruleInterner).lookup(gl::StrSpan(impl2));
     ASSERT_TRUE(id1 != 0 && id2 != 0 && mainId != 0);
     const gl::RuleOwner o2 = gl::packRuleOwner(id2, mainId);
-    const int32_t wholeN = ((hm).normalizedEncodedKeys).count();
-    const int32_t subN = ((hm).normalizedEncodedSubkeys).count();
-    const int32_t edgeN = ((hm).remainingArgsOwners).count();
-    const int32_t fwdN = ((hm).remainingArgsNormalizedEncodedMap).count();
-    int32_t lmvN = 0;
-    for (int32_t id = 1; id <= ((hm).encodedMap).count(); ++id) lmvN += ((hm).encodedMap).runLen(id);
+    const gl::JoinRuleStore& rules = (ea.body).joinRules;
+    const int32_t ruleN = static_cast<int32_t>(joinPoolOriginals(rules, hm.joinPool).size());
+    ASSERT_TRUE(ruleN > 0);
     ASSERT_EQ(((hm).originals).count(), 2);
-    // Every forward NormKey, for the reverse-index check at the end.
-    std::vector<gl::NormKey> forwardKeys;
-    for (int32_t id = 1; id <= fwdN; ++id) {
-        const std::vector<gl::NormKey> run = ((hm).remainingArgsNormalizedEncodedMap).recordsAt(id);
-        forwardKeys.insert(forwardKeys.end(), run.begin(), run.end());
-    }
-    ASSERT_TRUE(!forwardKeys.empty());
+    const std::vector<int64_t> copies1 = joinOwnedCopies(rules, hm.joinPool, id1);
+    ASSERT_FALSE(copies1.empty());
 
     // Remove rule 1.
-    ea.hashRuleInstaller.removeRuleFromHashMemory(ea.body, hm, gl::StrSpan(impl1), gl::StrSpan("main", 4),
-                                visited, dropSet);
+    ea.hashRuleInstaller.removeRuleFromHashMemory(ea.body, gl::JoinRuleStore::kPoolAll, gl::StrSpan(impl1), gl::StrSpan("main", 4),
+                                visited);
     ASSERT_TRUE(((hm).ownerlessPending));
-    ASSERT_EQ(dropSet.count(), 1);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), wholeN);   // shared keys stay
-    for (int32_t id = 1; id <= wholeN; ++id) {
-        ASSERT_EQ(((hm).normalizedEncodedKeys).runLen(id), 1);
-        ASSERT_EQ(((hm).normalizedEncodedKeys).recordAt(id, 0).owner, o2);
-    }
-    for (int32_t id = 1; id <= subN; ++id) {
-        const gl::OwnerSet os = ((hm).normalizedEncodedSubkeys).recordAt(id, 0);
-        if (((hm).normalizedEncodedSubkeys).decodeKey(id).numberExpressions < 3) {
-            ASSERT_FALSE(os.hasLooseOwner);
-            ASSERT_TRUE(os.uSignatures.empty());
-            ASSERT_TRUE(os.owners.empty());
-            continue;
-        }
-        ASSERT_TRUE(!os.owners.empty());
-        for (const auto& pr : os.owners) ASSERT_EQ(pr.first, o2);
-    }
-    for (int32_t id = 1; id <= edgeN; ++id) {
-        ASSERT_EQ(((hm).remainingArgsOwners).runLen(id), 1);
-        ASSERT_EQ(((hm).remainingArgsOwners).recordAt(id, 0).owner, o2);
-    }
+    // Rule 1's copy was left rule-less.
+    ASSERT_EQ(joinRuleLessCopies(rules, hm.joinPool, copies1), 1);
     {
         int32_t emptyChains = 0, keptChains = 0;
         for (int32_t id = 1; id <= ((hm).originals).count(); ++id) {
@@ -21775,85 +20969,23 @@ TEST(memory, remove_rule_from_hash_memory_deletes_exactly_its_owners) {
         ASSERT_EQ(emptyChains, 1);
         ASSERT_EQ(keptChains, 1);
     }
-    // The LMVs are still there until the batched compaction.
-    {
-        int32_t n = 0;
-        for (int32_t id = 1; id <= ((hm).encodedMap).count(); ++id) n += ((hm).encodedMap).runLen(id);
-        ASSERT_EQ(n, lmvN);
-    }
-    gl::HashRuleInstaller::finishRuleRemovals(hm, dropSet, gArena);
+    gl::HashRuleInstaller::finishRuleRemovals(ea.body, gArena);
     ASSERT_FALSE(((hm).ownerlessPending));
     ASSERT_EQ(((hm).originals).count(), 1);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), wholeN);
-    ASSERT_EQ(((hm).normalizedEncodedSubkeys).count(), subN);
-    ASSERT_EQ(((hm).remainingArgsOwners).count(), edgeN);
-    ASSERT_EQ(((hm).remainingArgsNormalizedEncodedMap).count(), fwdN);
     {
-        int32_t n = 0;
-        for (int32_t id = 1; id <= ((hm).encodedMap).count(); ++id) {
-            for (int32_t j = 0; j < ((hm).encodedMap).runLen(id); ++j) {
-                const gl::LocalMemoryValue rec = ((hm).encodedMap).recordAt(id, j);
-                ASSERT_EQ(rec.originalImplicationId, id2);
-                ++n;
-            }
-        }
-        ASSERT_TRUE(n > 0 && n < lmvN);
+        // Exactly the second rule's join records stay in the pool.
+        const std::vector<int32_t> left = joinPoolOriginals(rules, hm.joinPool);
+        for (const int32_t original : left) ASSERT_EQ(original, id2);
+        const int32_t n = static_cast<int32_t>(left.size());
+        ASSERT_TRUE(n > 0 && n < ruleN);
     }
 
-    // The reverse index agrees with the forward map after the finish (the
-    // forward compaction renumbers key ids; the index is rebuilt).
-    const auto reverseMatchesForward = [&]() {
-        for (const gl::NormKey& k : forwardKeys) {
-            const std::vector<char> b = gl::Codec<gl::NormKey>::serialize(k);
-            std::vector<int32_t> rev;
-            ((hm).remainingArgsReverseIndex).reverseIndexRunOf(
-                gl::StrSpan(b.data(), static_cast<int32_t>(b.size())),
-                [&](int32_t id) { rev.push_back(id); });
-            std::sort(rev.begin(), rev.end());
-            std::vector<int32_t> fwd;
-            for (int32_t id = 1; id <= ((hm).remainingArgsNormalizedEncodedMap).count(); ++id) {
-                const std::vector<gl::NormKey> run = ((hm).remainingArgsNormalizedEncodedMap).recordsAt(id);
-                if (std::find(run.begin(), run.end(), k) != run.end()) fwd.push_back(id);
-            }
-            ASSERT_TRUE(rev == fwd);
-        }
-    };
-    reverseMatchesForward();
-
-    // Remove rule 2: only empty short prefixes remain; no rule can fire.
-    dropSet.resetToFresh();
-    ea.hashRuleInstaller.removeRuleFromHashMemory(ea.body, hm, gl::StrSpan(impl2), gl::StrSpan("main", 4),
-                                visited, dropSet);
-    gl::HashRuleInstaller::finishRuleRemovals(hm, dropSet, gArena);
-    reverseMatchesForward();
-    ASSERT_EQ(((hm).encodedMap).count(), 0);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), 0);
-    assertOnlyEmptyShortSubkeys(hm);
-    ((ea.body).intEncodedStatements).push_back(gl::encodeExpression(
-        gl::EncodedExpression("(in[1,2])", "main"), ((ea.body).nameMap)));
-    ((ea.body).intEncodedStatements).push_back(gl::encodeExpression(
-        gl::EncodedExpression("(in[2,3])", "main"), ((ea.body).nameMap)));
-    gl::SealedPageSet pages;
-    pages.bind(&gl::staticMemory());
-    std::atomic<int64_t> doomLine{gl::kNoDoomLine};
-    gl::BurstSink sink{&ea.ruleEvaluator, &ea.body, 0u, &pages, &doomLine, 0,
-        gl::SealedRecordCursor<gl::FiringRecord>(pages)};
-    ea.requestGenerator.generateEncodedRequestsStatic(ea.body, hm, nullptr, 0,
-        gl::SplitStumpRef{}, 0u, sink);
-    gl::genScratchArenas().forSlot(0).releaseAll();
-    ASSERT_EQ(sink.producedCount(), 0);
-
+    // Remove rule 2: no chain and no join record remains; no rule can fire.
+    ea.hashRuleInstaller.removeRuleFromHashMemory(ea.body, gl::JoinRuleStore::kPoolAll, gl::StrSpan(impl2), gl::StrSpan("main", 4),
+                                visited);
+    gl::HashRuleInstaller::finishRuleRemovals(ea.body, gArena);
+    ASSERT_TRUE(joinPoolOriginals(rules, hm.joinPool).empty());
     ASSERT_EQ(((hm).originals).count(), 0);
-    ASSERT_EQ(((hm).remainingArgsOwners).count(), 0);
-    ASSERT_EQ(((hm).remainingArgsNormalizedEncodedMap).count(), 0);
-    for (const gl::NormKey& k : forwardKeys) {
-        const std::vector<char> b = gl::Codec<gl::NormKey>::serialize(k);
-        int hits = 0;
-        ((hm).remainingArgsReverseIndex).reverseIndexRunOf(
-            gl::StrSpan(b.data(), static_cast<int32_t>(b.size())),
-            [&](int32_t) { ++hits; });
-        ASSERT_EQ(hits, 0);
-    }
 }
 
 // ---------- the carrier index (compactExpansions) ----------
@@ -21877,7 +21009,6 @@ TEST(memory, carrier_index_records_and_removes_a_compacts_rules) {
 
     gl::Memory& mb = ea.body;
     const int32_t overallBefore = ((((mb).overallHashMemory)).originals).count();
-    const int32_t localBefore = ((((mb).localHashMemory)).originals).count();
     const int32_t expandedBefore = ((mb).expandedImplications).count();
     const int32_t carriersBefore = ((mb).compactExpansions).count();
 
@@ -21894,7 +21025,6 @@ TEST(memory, carrier_index_records_and_removes_a_compacts_rules) {
             -1, -1, gl::StrSpan("main", 4), false);
     }
     ASSERT_EQ(((((mb).overallHashMemory)).originals).count(), overallBefore + 2);
-    ASSERT_EQ(((((mb).localHashMemory)).originals).count(), localBefore + 2);
     ASSERT_EQ(((mb).expandedImplications).count(), expandedBefore + 2);
     ASSERT_EQ(((mb).compactExpansions).count(), carriersBefore + 2);
 
@@ -21930,53 +21060,49 @@ TEST(memory, carrier_index_records_and_removes_a_compacts_rules) {
     gl::LbArena sets(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
     gl::ColdHashSet<gl::PodKeyStore<int64_t>> removedCarriers(&sets, &d);
-    dropSet.resetToFresh();
     removedCarriers.resetToFresh();
     gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(
         gl::genScratchArenas().slotCount() - 1);
-    const auto lmvCountOf = [&](const gl::HashMemory& hm, int32_t ruleId) {
-        int32_t n = 0;
-        for (int32_t id = 1; id <= ((hm).encodedMap).count(); ++id)
-            for (int32_t j = 0; j < ((hm).encodedMap).runLen(id); ++j)
-                if (((hm).encodedMap).recordAt(id, j).originalImplicationId == ruleId) ++n;
-        return n;
+    // The join rule records of a rule that one pool of the block's store holds.
+    const auto ruleCountOf = [&](int32_t pool, int32_t ruleId) {
+        const std::vector<int32_t> originals = joinPoolOriginals((mb).joinRules, pool);
+        return static_cast<int32_t>(std::count(originals.begin(), originals.end(), ruleId));
     };
-    ASSERT_TRUE(lmvCountOf(((mb).overallHashMemory), ruleIds[0]) > 0);
-    ASSERT_TRUE(lmvCountOf(((mb).localHashMemory), ruleIds[0]) > 0);
+    ASSERT_TRUE(ruleCountOf(gl::JoinRuleStore::kPoolAll, ruleIds[0]) > 0);
+    ASSERT_TRUE(ruleCountOf(gl::JoinRuleStore::kPoolLocal, ruleIds[0]) > 0);
+    const std::vector<int64_t> copies0 = joinOwnedCopies((mb).joinRules, gl::JoinRuleStore::kPoolAll, ruleIds[0]);
+    ASSERT_FALSE(copies0.empty());
 
     // Remove the first carrier's expansion.
-    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, keys[0], visited, dropSet, removedCarriers);
-    ASSERT_EQ(dropSet.count(), 1);
+    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, keys[0], visited, removedCarriers);
+    // The rule's copy was left rule-less.
+    ASSERT_EQ(joinRuleLessCopies((mb).joinRules, gl::JoinRuleStore::kPoolAll, copies0), 1);
     ASSERT_EQ(removedCarriers.count(), 1);
     ASSERT_EQ(((mb).expandedImplications).count(), expandedBefore + 1);
-    gl::CompactRuleProcessor::finishCompactRemovals(mb, dropSet, removedCarriers, gArena);
+    gl::CompactRuleProcessor::finishCompactRemovals(mb, removedCarriers, gArena);
     ASSERT_EQ(((mb).compactExpansions).count(), carriersBefore + 1);
     ASSERT_TRUE(((mb).compactExpansions).lookup(keys[0]) == 0);
     ASSERT_TRUE(((mb).compactExpansions).lookup(keys[1]) != 0);
     ASSERT_EQ(((((mb).overallHashMemory)).originals).count(), overallBefore + 1);
-    ASSERT_EQ(((((mb).localHashMemory)).originals).count(), localBefore + 1);
     ASSERT_EQ(((mb).expandedImplications).count(), expandedBefore + 1);
-    ASSERT_EQ(lmvCountOf(((mb).overallHashMemory), ruleIds[0]), 0);
-    ASSERT_EQ(lmvCountOf(((mb).localHashMemory), ruleIds[0]), 0);
-    ASSERT_TRUE(lmvCountOf(((mb).overallHashMemory), ruleIds[1]) > 0);
-    ASSERT_TRUE(lmvCountOf(((mb).localHashMemory), ruleIds[1]) > 0);
+    ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolAll, ruleIds[0]), 0);
+    ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolLocal, ruleIds[0]), 0);
+    ASSERT_TRUE(ruleCountOf(gl::JoinRuleStore::kPoolAll, ruleIds[1]) > 0);
+    ASSERT_TRUE(ruleCountOf(gl::JoinRuleStore::kPoolLocal, ruleIds[1]) > 0);
 
     // Remove the second: the cohort's rules are gone from every instance.
-    dropSet.resetToFresh();
     removedCarriers.resetToFresh();
-    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, keys[1], visited, dropSet, removedCarriers);
-    gl::CompactRuleProcessor::finishCompactRemovals(mb, dropSet, removedCarriers, gArena);
+    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, keys[1], visited, removedCarriers);
+    gl::CompactRuleProcessor::finishCompactRemovals(mb, removedCarriers, gArena);
     ASSERT_EQ(((mb).compactExpansions).count(), carriersBefore);
     ASSERT_EQ(((mb).expandedImplications).count(), expandedBefore);
     ASSERT_EQ(((((mb).overallHashMemory)).originals).count(), overallBefore);
-    ASSERT_EQ(((((mb).localHashMemory)).originals).count(), localBefore);
-    ASSERT_EQ(lmvCountOf(((mb).overallHashMemory), ruleIds[0]), 0);
-    ASSERT_EQ(lmvCountOf(((mb).localHashMemory), ruleIds[0]), 0);
-    ASSERT_EQ(lmvCountOf(((mb).localHashMemoryDelta), ruleIds[0]), 0);
-    ASSERT_EQ(lmvCountOf(((mb).overallHashMemory), ruleIds[1]), 0);
-    ASSERT_EQ(lmvCountOf(((mb).localHashMemory), ruleIds[1]), 0);
+    ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolAll, ruleIds[0]), 0);
+    ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolLocal, ruleIds[0]), 0);
+    ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolNewLocal, ruleIds[0]), 0);
+    ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolAll, ruleIds[1]), 0);
+    ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolLocal, ruleIds[1]), 0);
 }
 
 // The subtree wipe drops a carrier registered at a closed scope from the
@@ -22176,7 +21302,7 @@ TEST(memory, canonical_gate_expands_only_the_canonical_compact) {
 // removes K's rules from every instance and the carrier index, expands the
 // canonical forms K* = (implN[11,10,11]) (the 11-form rules, K* registered with
 // its equality1 row), and the apply's finish leaves no owner-less entry and no
-// LMV of the removed rules.
+// join rule record of the removed rules in any pool.
 TEST(memory, compact_hook_removes_stale_rules_and_expands_the_canonical_form) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     const std::vector<std::string> leaves = { "(in[u_1,u_2])", "(in2[u_1,u_3,u_2])" };
@@ -22189,7 +21315,6 @@ TEST(memory, compact_hook_removes_stale_rules_and_expands_the_canonical_form) {
     gl::NameMap& nm = ((mb).nameMap);
     const gl::NameId mainId = nm.encode(gl::StrSpan("main", 4));
     const int32_t overallBefore = ((((mb).overallHashMemory)).originals).count();
-    const int32_t localBefore = ((((mb).localHashMemory)).originals).count();
 
     const std::string inst = "(" + name + "[9,10,9])";
     const int lv[1] = { 0 };
@@ -22231,12 +21356,10 @@ TEST(memory, compact_hook_removes_stale_rules_and_expands_the_canonical_form) {
     }
     ea.equivalenceProcessor.applyEquiClasses(mb);
 
-    const auto lmvCountOf = [&](const gl::HashMemory& hm, int32_t ruleId) {
-        int32_t n = 0;
-        for (int32_t id = 1; id <= ((hm).encodedMap).count(); ++id)
-            for (int32_t j = 0; j < ((hm).encodedMap).runLen(id); ++j)
-                if (((hm).encodedMap).recordAt(id, j).originalImplicationId == ruleId) ++n;
-        return n;
+    // The join rule records of a rule that one pool of the block's store holds.
+    const auto ruleCountOf = [&](int32_t pool, int32_t ruleId) {
+        const std::vector<int32_t> originals = joinPoolOriginals((mb).joinRules, pool);
+        return static_cast<int32_t>(std::count(originals.begin(), originals.end(), ruleId));
     };
     for (const std::string& tmpl : le->implications) {
         const std::string k = ce::replaceKeysInString(tmpl, subst9);
@@ -22247,15 +21370,14 @@ TEST(memory, compact_hook_removes_stale_rules_and_expands_the_canonical_form) {
         ASSERT_TRUE(gl::lookupStatementFlags(((mb).intKnownStatements), nm, gl::StrSpan(ks), gl::StrSpan("main", 4)) != nullptr);
     }
     for (const int32_t stale : staleRuleIds) {
-        ASSERT_EQ(lmvCountOf(((mb).overallHashMemory), stale), 0);
-        ASSERT_EQ(lmvCountOf(((mb).localHashMemory), stale), 0);
-        ASSERT_EQ(lmvCountOf(((mb).localHashMemoryDelta), stale), 0);
+        ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolAll, stale), 0);
+        ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolLocal, stale), 0);
+        ASSERT_EQ(ruleCountOf(gl::JoinRuleStore::kPoolNewLocal, stale), 0);
     }
     ASSERT_FALSE(((((mb).overallHashMemory)).ownerlessPending));
-    ASSERT_FALSE(((((mb).localHashMemory)).ownerlessPending));
+    ASSERT_FALSE(((mb).lbMemory).localPremisePatternsOwnerlessPending);
     // Exactly the canonical rules remain from the cohort: the 11-forms.
     ASSERT_EQ(((((mb).overallHashMemory)).originals).count(), overallBefore + 2);
-    ASSERT_EQ(((((mb).localHashMemory)).originals).count(), localBefore + 2);
     const auto stripU = [](std::string s) {
         for (std::size_t i = s.find("u_"); i != std::string::npos; i = s.find("u_", i))
             s.erase(i, 2);
@@ -22275,19 +21397,9 @@ TEST(memory, compact_hook_removes_stale_rules_and_expands_the_canonical_form) {
     }
     ASSERT_TRUE(k1 && k2);
     ASSERT_FALSE(any9);
-    // Every whole key / subkey still present has an owner (the erasure ran).
-    for (int32_t id = 1; id <= ((((mb).overallHashMemory)).normalizedEncodedKeys).count(); ++id)
-        ASSERT_TRUE(((((mb).overallHashMemory)).normalizedEncodedKeys).runLen(id) > 0);
-    for (int32_t id = 1; id <= ((((mb).overallHashMemory)).normalizedEncodedSubkeys).count(); ++id) {
-        const gl::OwnerSet os = ((((mb).overallHashMemory)).normalizedEncodedSubkeys).recordAt(id, 0);
-        if (((((mb).overallHashMemory)).normalizedEncodedSubkeys).decodeKey(id).numberExpressions < 3) {
-            ASSERT_FALSE(os.hasLooseOwner);
-            ASSERT_TRUE(os.uSignatures.empty());
-            ASSERT_TRUE(os.owners.empty());
-            continue;
-        }
-        ASSERT_TRUE(!os.owners.empty());
-    }
+    // Every chain still present has an owner (the erasure ran).
+    for (int32_t id = 1; id <= ((((mb).overallHashMemory)).originals).count(); ++id)
+        ASSERT_TRUE(((((mb).overallHashMemory)).originals).runLen(id) > 0);
 }
 
 // Two carriers expanding into ONE rule text: the rule leaves hash memory only
@@ -22312,7 +21424,7 @@ TEST(memory, shared_rule_leaves_only_with_its_last_carrier) {
         ea.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(impl), kvArena,
             chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
         ea.hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-            mb, hm, lv, 1, gl::StrSpan(impl),
+            mb, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl),
             ea.parameters.maxIterationNumberVariable,
             ea.parameters.standardMaxSecondaryNumber, false,
             ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -22336,47 +21448,49 @@ TEST(memory, shared_rule_leaves_only_with_its_last_carrier) {
     gl::LbArena sets(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
     gl::ColdHashSet<gl::PodKeyStore<int64_t>> removedCarriers(&sets, &d);
-    dropSet.resetToFresh();
     removedCarriers.resetToFresh();
     gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
     const int32_t chainsBefore = ((hm).originals).count();
+    const int32_t ruleId = ((mb).ruleInterner).lookup(gl::StrSpan(impl));
+    const std::vector<int64_t> ruleCopies = joinOwnedCopies((mb).joinRules, hm.joinPool, ruleId);
+    ASSERT_FALSE(ruleCopies.empty());
 
-    // The first carrier leaves: the rule stays (count 1), nothing staged for the drop.
-    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, k1, visited, dropSet, removedCarriers);
+    // The first carrier leaves: the rule stays (count 1) and still owns its
+    // copies.
+    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, k1, visited, removedCarriers);
     ASSERT_EQ(*((mb).expansionCarrierCount).find(ruleKey), 1);
-    ASSERT_EQ(dropSet.count(), 0);
+    ASSERT_EQ(joinRuleLessCopies((mb).joinRules, hm.joinPool, ruleCopies), 0);
+    ASSERT_TRUE(joinOwnedCopies((mb).joinRules, hm.joinPool, ruleId) == ruleCopies);
     ASSERT_EQ(removedCarriers.count(), 1);
-    gl::CompactRuleProcessor::finishCompactRemovals(mb, dropSet, removedCarriers, gArena);
+    gl::CompactRuleProcessor::finishCompactRemovals(mb, removedCarriers, gArena);
     ASSERT_EQ(((hm).originals).count(), chainsBefore);
     ASSERT_TRUE(((mb).compactExpansions).lookup(k1) == 0);
     ASSERT_TRUE(((mb).compactExpansions).lookup(k2) != 0);
-    int32_t lmvs = 0;
-    for (int32_t id = 1; id <= ((hm).encodedMap).count(); ++id) lmvs += ((hm).encodedMap).runLen(id);
-    ASSERT_TRUE(lmvs > 0);
+    ASSERT_FALSE(joinPoolOriginals((mb).joinRules, hm.joinPool).empty());
 
     // The last carrier leaves: the rule goes.
     removedCarriers.resetToFresh();
-    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, k2, visited, dropSet, removedCarriers);
+    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, k2, visited, removedCarriers);
     ASSERT_EQ(*((mb).expansionCarrierCount).find(ruleKey), 0);
-    ASSERT_EQ(dropSet.count(), 1);
-    gl::CompactRuleProcessor::finishCompactRemovals(mb, dropSet, removedCarriers, gArena);
+    ASSERT_EQ(joinRuleLessCopies((mb).joinRules, hm.joinPool, ruleCopies), 1);
+    gl::CompactRuleProcessor::finishCompactRemovals(mb, removedCarriers, gArena);
     ASSERT_EQ(((hm).originals).count(), chainsBefore - 1);
-    ASSERT_EQ(((hm).encodedMap).count(), 0);
+    ASSERT_TRUE(joinPoolOriginals((mb).joinRules, hm.joinPool).empty());
     ASSERT_EQ(((mb).compactExpansions).count(), 0);
 }
 
 // A rule that multiplies (allow_multiplication) installs one text per
 // surviving partition, each under its own ruleInterner id: the removal's
-// enumeration stages every copy's LMVs and the instance ends empty.
+// enumeration releases every copy, takes every copy's join rule records out
+// of the memory's pool, and the instance ends empty.
 TEST(memory, remove_rule_with_multiplied_copies_drops_every_copy) {
     gl::tests::ProverFixture ea("Peano");
     ea.parameters.allow_multiplication = true;
     gl::Memory& mb = ea.body;
     gl::HashMemory& hm = ((mb).overallHashMemory);
     const int lv[1] = { 0 };
-    const std::string impl = "(>[1,3](=[1,u_2])(>[](=[u_2,3])(in[1,3])))";
+    const std::string impl = "(>[1,3,5](=[1,u_2])(>[](=[u_2,3])(in2[1,3,5])))";
     {
         gl::ScratchArena& kvArena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
         gl::ScratchScope kvScope(kvArena);
@@ -22388,7 +21502,7 @@ TEST(memory, remove_rule_with_multiplied_copies_drops_every_copy) {
         ea.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(impl), kvArena,
             chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
         ea.hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-            mb, hm, lv, 1, gl::StrSpan(impl),
+            mb, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl),
             ea.parameters.maxIterationNumberVariable,
             ea.parameters.standardMaxSecondaryNumber, false,
             ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -22411,34 +21525,32 @@ TEST(memory, remove_rule_with_multiplied_copies_drops_every_copy) {
     }
     ASSERT_TRUE(copies >= 2);
     ASSERT_TRUE(((hm).originals).count() >= 2);
-    int32_t lmvN = 0;
-    for (int32_t id = 1; id <= ((hm).encodedMap).count(); ++id) lmvN += ((hm).encodedMap).runLen(id);
-    ASSERT_TRUE(lmvN >= copies);
+    const int32_t ruleN = static_cast<int32_t>(joinPoolOriginals((mb).joinRules, hm.joinPool).size());
+    ASSERT_TRUE(ruleN >= copies);
 
     gl::GlobalMemoryManager g;
     g.init(gl::StaticMemoryConfig{ 4 << 20, 1 << 18 });
     gl::LbArena sets(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
-    dropSet.resetToFresh();
     gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, hm, gl::StrSpan(impl), gl::StrSpan("main", 4),
-                                            visited, dropSet));
-    ASSERT_EQ(dropSet.count(), copies);
-    gl::HashRuleInstaller::finishRuleRemovals(hm, dropSet, gArena);
-    ASSERT_EQ(((hm).encodedMap).count(), 0);
+    const std::vector<int64_t> ruleCopies = joinOwnedCopies((mb).joinRules, hm.joinPool,
+        ((mb).ruleInterner).lookup(gl::StrSpan(impl)));
+    ASSERT_EQ(static_cast<int32_t>(ruleCopies.size()), copies);
+    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, gl::JoinRuleStore::kPoolAll, gl::StrSpan(impl), gl::StrSpan("main", 4),
+                                            visited));
+    // Every copy was left rule-less.
+    ASSERT_EQ(joinRuleLessCopies((mb).joinRules, hm.joinPool, ruleCopies), copies);
+    gl::HashRuleInstaller::finishRuleRemovals(mb, gArena);
+    ASSERT_TRUE(joinPoolOriginals((mb).joinRules, hm.joinPool).empty());
     ASSERT_EQ(((hm).originals).count(), 0);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), 0);
-    assertOnlyEmptyShortSubkeys(hm);
-    ASSERT_EQ(((hm).remainingArgsOwners).count(), 0);
-    ASSERT_EQ(((hm).remainingArgsNormalizedEncodedMap).count(), 0);
 }
 
 // A rule whose multiplication emits no copy (its own head is a trivial
 // equality; every other partition would equate two u_ variables) installs
-// nothing — its carrier's removal removes nothing and stages nothing, on the
-// persistent instance (asserted) and on the transient one (probed) alike.
+// nothing — its carrier's removal removes nothing and releases no ownership,
+// on the persistent instance (asserted) and on the transient one (probed)
+// alike.
 TEST(memory, zero_copy_rule_removal_is_a_no_op) {
     gl::tests::ProverFixture ea("Peano");
     ea.parameters.allow_multiplication = true;
@@ -22459,14 +21571,14 @@ TEST(memory, zero_copy_rule_removal_is_a_no_op) {
             chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
         ASSERT_EQ(chainRunN, 1);
         ea.hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-            mb, hm, lv, 1, gl::StrSpan(impl),
+            mb, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl),
             ea.parameters.maxIterationNumberVariable,
             ea.parameters.standardMaxSecondaryNumber, false,
             ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
             false, gl::StrSpan(impl));
     }
     ASSERT_EQ(((hm).originals).count(), 0);
-    ASSERT_EQ(((hm).encodedMap).count(), 0);
+    ASSERT_TRUE(joinPoolOriginals((mb).joinRules, hm.joinPool).empty());
     ASSERT_EQ(((mb).ruleInterner).lookup(gl::StrSpan(impl)), 0);
     // The door's two index writes happen regardless of the copy count.
     ((mb).expandedImplications).mint(gl::LbStatePairKey{
@@ -22483,33 +21595,32 @@ TEST(memory, zero_copy_rule_removal_is_a_no_op) {
     gl::LbArena sets(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
     gl::ColdHashSet<gl::PodKeyStore<int64_t>> removedCarriers(&sets, &d);
-    dropSet.resetToFresh();
     removedCarriers.resetToFresh();
     gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, k, visited, dropSet, removedCarriers);
-    ASSERT_EQ(dropSet.count(), 0);
+    gl::tests::CompactRuleProcessorFixture::removeCompactExpansion(ea.compactRuleProcessor, mb, k, visited, removedCarriers);
+    // No copy was installed, so no rule owns one.
+    ASSERT_TRUE(joinOwnedCopies((mb).joinRules, hm.joinPool, 0).empty());
     ASSERT_EQ(removedCarriers.count(), 1);
-    gl::CompactRuleProcessor::finishCompactRemovals(mb, dropSet, removedCarriers, gArena);
+    gl::CompactRuleProcessor::finishCompactRemovals(mb, removedCarriers, gArena);
     ASSERT_EQ(((mb).compactExpansions).count(), 0);
     ASSERT_EQ(((mb).expandedImplications).count(), 0);
     ASSERT_EQ(((hm).originals).count(), 0);
-    ASSERT_EQ(((hm).encodedMap).count(), 0);
+    ASSERT_TRUE(joinPoolOriginals((mb).joinRules, hm.joinPool).empty());
 }
 
 // Two rules that multiply into ONE shared copy text (their heads differ only
 // in the order of the two variables the partition equates): the copy's index
-// entries and LMVs leave with the LAST rule, not the first.
+// entries and join rule records leave with the LAST rule, not the first.
 TEST(memory, shared_multiplication_copy_leaves_with_its_last_rule) {
     gl::tests::ProverFixture ea("Peano");
     ea.parameters.allow_multiplication = true;
     gl::Memory& mb = ea.body;
     gl::HashMemory& hm = ((mb).overallHashMemory);
     const int lv[1] = { 0 };
-    const std::string r1 = "(>[1,3](=[1,u_2])(>[](=[u_2,3])(in[1,3])))";
-    const std::string r2 = "(>[1,3](=[1,u_2])(>[](=[u_2,3])(in[3,1])))";
-    const std::string shared = "(>[1](=[1,u_2])(>[](=[u_2,1])(in[1,1])))";
+    const std::string r1 = "(>[1,3,5](=[1,u_2])(>[](=[u_2,3])(in2[1,3,5])))";
+    const std::string r2 = "(>[1,3,5](=[1,u_2])(>[](=[u_2,3])(in2[3,1,5])))";
+    const std::string shared = "(>[1,5](=[1,u_2])(>[](=[u_2,1])(in2[1,1,5])))";
     const auto install = [&](const std::string& impl) {
         gl::ScratchArena& kvArena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
         gl::ScratchScope kvScope(kvArena);
@@ -22521,7 +21632,7 @@ TEST(memory, shared_multiplication_copy_leaves_with_its_last_rule) {
         ea.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(impl), kvArena,
             chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
         ea.hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-            mb, hm, lv, 1, gl::StrSpan(impl),
+            mb, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl),
             ea.parameters.maxIterationNumberVariable,
             ea.parameters.standardMaxSecondaryNumber, false,
             ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -22557,70 +21668,62 @@ TEST(memory, shared_multiplication_copy_leaves_with_its_last_rule) {
     install(r2);
     const gl::NameId mainId = ((mb).nameMap).lookup(gl::StrSpan("main", 4));
     ASSERT_TRUE(mainId != 0);
-    const auto copyKeyOf = [&](const std::string& copy, char* keyOut) {
+    const auto copyOwnerOf = [&](const std::string& copy) {
         const int32_t id = ((mb).ruleInterner).lookup(gl::StrSpan(copy));
         ASSERT_TRUE(id != 0);
-        const gl::RuleOwner o = gl::packRuleOwner(id, mainId);
-        std::memcpy(keyOut, &o, sizeof(gl::RuleOwner));
-        return o;
+        return gl::packRuleOwner(id, mainId);
     };
+    // The rules that own a copy in the memory's pool of the join records.
     const auto ruleCountOf = [&](const std::string& copy) {
-        char key[sizeof(gl::RuleOwner)];
-        copyKeyOf(copy, key);
-        const int32_t cid = ((hm).copyOwners).inner().lookup(gl::StrSpan(key, 8));
-        return cid == 0 ? 0 : ((hm).copyOwners).runLen(cid);
+        int64_t owners[gl::JoinRuleStore::kMaxCopyRuleOwners];
+        return ((mb).joinRules).copyRuleOwners(copyOwnerOf(copy), hm.joinPool, owners,
+            gl::JoinRuleStore::kMaxCopyRuleOwners);
     };
     for (const std::string& c : common) ASSERT_EQ(ruleCountOf(c), 2);
     for (const std::string& c : c1)
         if (std::find(common.begin(), common.end(), c) == common.end()) ASSERT_EQ(ruleCountOf(c), 1);
-    const auto lmvsOf = [&](const std::string& copy) {
+    // The join rule records of a copy that the memory's pool holds.
+    const auto recordsOf = [&](const std::string& copy) {
         const int32_t id = ((mb).ruleInterner).lookup(gl::StrSpan(copy));
-        int32_t n = 0;
-        for (int32_t k = 1; k <= ((hm).encodedMap).count(); ++k)
-            for (int32_t j = 0; j < ((hm).encodedMap).runLen(k); ++j)
-                if (((hm).encodedMap).recordAt(k, j).originalImplicationId == id) ++n;
-        return n;
+        const std::vector<int32_t> originals = joinPoolOriginals((mb).joinRules, hm.joinPool);
+        return static_cast<int32_t>(std::count(originals.begin(), originals.end(), id));
     };
-    const int32_t sharedLmvsBefore = lmvsOf(shared);
-    ASSERT_TRUE(sharedLmvsBefore > 0);
+    const int32_t sharedRecordsBefore = recordsOf(shared);
+    ASSERT_TRUE(sharedRecordsBefore > 0);
 
     gl::GlobalMemoryManager g;
     g.init(gl::StaticMemoryConfig{ 4 << 20, 1 << 18 });
     gl::LbArena sets(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
-    dropSet.resetToFresh();
     gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
 
     // Rule 1 leaves: its own copies go, every shared copy stays with rule 2.
-    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, hm, gl::StrSpan(r1), gl::StrSpan("main", 4),
-                                            visited, dropSet));
-    ASSERT_EQ(dropSet.count(), static_cast<int32_t>(c1.size() - common.size()));
-    for (const std::string& c : common) {
-        char key[sizeof(gl::RuleOwner)];
-        ASSERT_EQ(dropSet.lookup(copyKeyOf(c, key)), 0);
+    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, gl::JoinRuleStore::kPoolAll, gl::StrSpan(r1), gl::StrSpan("main", 4),
+                                            visited));
+    // Exactly rule 1's own copies were left rule-less; no shared copy was.
+    {
+        int32_t ruleLess = 0;
+        for (const std::string& c : c1)
+            if (ruleCountOf(c) == 0) ++ruleLess;
+        ASSERT_EQ(ruleLess, static_cast<int32_t>(c1.size() - common.size()));
+        for (const std::string& c : common) ASSERT_TRUE(ruleCountOf(c) != 0);
     }
-    gl::HashRuleInstaller::finishRuleRemovals(hm, dropSet, gArena);
+    gl::HashRuleInstaller::finishRuleRemovals(mb, gArena);
     for (const std::string& c : common) ASSERT_EQ(ruleCountOf(c), 1);
     for (const std::string& c : c1)
         if (std::find(common.begin(), common.end(), c) == common.end()) ASSERT_EQ(ruleCountOf(c), 0);
-    ASSERT_EQ(lmvsOf(shared), sharedLmvsBefore);
+    ASSERT_EQ(recordsOf(shared), sharedRecordsBefore);
     ASSERT_TRUE(((hm).originals).count() >= 1);
 
     // Rule 2 leaves: everything goes, the shared copies included.
-    dropSet.resetToFresh();
-    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, hm, gl::StrSpan(r2), gl::StrSpan("main", 4),
-                                            visited, dropSet));
-    ASSERT_EQ(dropSet.count(), static_cast<int32_t>(c2.size()));
-    gl::HashRuleInstaller::finishRuleRemovals(hm, dropSet, gArena);
-    ASSERT_EQ(((hm).copyOwners).count(), 0);
-    ASSERT_EQ(((hm).encodedMap).count(), 0);
+    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, gl::JoinRuleStore::kPoolAll, gl::StrSpan(r2), gl::StrSpan("main", 4),
+                                            visited));
+    for (const std::string& c : c2) ASSERT_EQ(ruleCountOf(c), 0);
+    gl::HashRuleInstaller::finishRuleRemovals(mb, gArena);
+    ASSERT_TRUE(joinOwnedCopies((mb).joinRules, hm.joinPool, 0).empty());
+    ASSERT_TRUE(joinPoolOriginals((mb).joinRules, hm.joinPool).empty());
     ASSERT_EQ(((hm).originals).count(), 0);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), 0);
-    assertOnlyEmptyShortSubkeys(hm);
-    ASSERT_EQ(((hm).remainingArgsOwners).count(), 0);
-    ASSERT_EQ(((hm).remainingArgsNormalizedEncodedMap).count(), 0);
 }
 
 
@@ -22634,6 +21737,7 @@ TEST(prover, integration_typing_keys_are_excluded_in_both_polarities_and_scopes)
             const std::string signature = std::string(negated ? "!" : "")
                 + "(in[pi_lev_1_0,u_typing_set])";
             instruction.setMarkedGoal(gl::StrSpan("(existence90[u_1])", 18));
+            instruction.setGoal(gl::StrSpan("(existence90[u_1])", 18));
             instruction.commitEntity(gl::StrSpan("atomic", 6), gl::StrSpan(signature),
                 gl::StrSpan(), 2, instruction.elemMark());
             const gl::NameId mainId = ((memory).nameMap).encode("main");
@@ -22673,6 +21777,7 @@ TEST(prover, integration_non_typing_keys_rekey_and_preserve_typing_instructions)
     gl::WorkInstruction instruction(&instructionArena);
     const std::string goal = "(existence90[u_q])";
     instruction.setMarkedGoal(gl::StrSpan(goal));
+    instruction.setGoal(gl::StrSpan(goal));
     const std::vector<std::string> signatures{
         "(in[pi_lev_1_0,u_typing_set])",
         "!(in[pi_lev_1_0,u_other_set])",
@@ -22703,8 +21808,11 @@ TEST(prover, integration_non_typing_keys_rekey_and_preserve_typing_instructions)
 
     gl::EquivalenceClass equality;
     equality.setMembersFromNames({"p", "q"}, ((memory).nameMap));
+    // The rewrite runs inside a canonical maintenance pass, whose wakes queue.
+    memory.lbMemory.canonicalUses.deferWakes = true;
     analyzer.equivalenceAdmissionRewriter.applyEquivalenceClassToAdmissionMapIntegration(
         equality, memory, gl::StrSpan("main", 4));
+    analyzer.rejectedSourceReplay.drainCanonicalWakes(memory);
     ASSERT_EQ(map.count(), 2);
     ASSERT_FALSE(containsKey("(in2[u_q,marker,u_3])"));
     ASSERT_FALSE(containsKey("(in3[u_q,marker,u_4,u_5])"));
@@ -22719,8 +21827,8 @@ TEST(prover, integration_non_typing_keys_rekey_and_preserve_typing_instructions)
         ASSERT_FALSE(gl::equalSpans(gl::extractExpressionUniversalSpan(gl::StrSpan(key.first)), gl::StrSpan("in", 2)));
         gl::ArenaIntegrationMap entries(&arena, &((memory).valueInterner));
         entries.buildFromCold(map, packed);
-        int32_t order[gl::ExecutionParameters::MAX_INTEGRATION_ENTRIES];
-        ASSERT_EQ(entries.sortedIndices(order, gl::ExecutionParameters::MAX_INTEGRATION_ENTRIES), 1);
+        int32_t order[1];
+        ASSERT_EQ(entries.sortedIndices(order, 1), 1);
         gl::WorkInstruction retained(&instructionArena);
         entries.loadInstructionInto(order[0], retained, ((memory).valueInterner));
         bool positive = false, negative = false;
@@ -22903,6 +22011,21 @@ namespace {
             }
             return false;
         }
+
+        // Plant one join rule of the pool of all rules whose only premise has
+        // the signed core, and refresh the block's premise cores from it.
+        void usePremiseCore(gl::NameId core, int32_t polarity, int32_t arity) {
+            gl::JoinAtom premise{};
+            premise.nameId = core;
+            premise.negation = polarity;
+            premise.arity = arity;
+            for (int32_t a = 0; a < arity; ++a) premise.variable[a] = a;
+            const char ruleData[1] = { 'r' };
+            ((memory).joinRules).append(&premise, 1, arity, ruleData, 1,
+                gl::packRuleOwner(1, gl::NameMap::MAIN_ID), gl::NameMap::MAIN_ID,
+                gl::JoinRuleStore::kPoolAll, gl::packRuleOwner(1, gl::NameMap::MAIN_ID));
+            gl::refreshUsedAsPremise(memory);
+        }
     };
 }
 
@@ -23008,6 +22131,28 @@ TEST(prover, phase3_ordinary_and_direct_statement_doors_refuse_excluded_scopes) 
     ASSERT_TRUE(f.has("(in[1,2])", f.branch));
 }
 
+TEST(prover, door_builds_no_canonical_classes_for_a_filtered_scope) {
+    // D-882: a deposit refused because its scope
+    // lies at or below a filtered scope leaves no canonical class view behind;
+    // a live scope's deposit builds one as before.
+    Phase3OrExclusionFixture f;
+    ((f.memory).intValidityNamesToFilter).mint(f.branch);
+    const std::string childName = ((f.memory).nameMap).decode(f.child);
+    const std::string siblingName = ((f.memory).nameMap).decode(f.sibling);
+    const int levels[] = {0};
+    const gl::TransientOrigin origin{true, gl::OriginTag::taskFormulation, nullptr, 0};
+    ASSERT_EQ(((f.memory).canonicalEquivalenceClassesMap).lookup(f.child), 0);
+    f.analyzer.statementMemory.addExprToMemoryBlock(gl::StrSpan("(in[1,2])", 9), f.memory,
+        0, 0, levels, 1, origin, -1, -1, gl::StrSpan(childName), false);
+    ASSERT_FALSE(f.has("(in[1,2])", f.child));
+    ASSERT_EQ(((f.memory).canonicalEquivalenceClassesMap).lookup(f.child), 0);
+    ASSERT_EQ(((f.memory).canonicalEquivalenceClassesMap).lookup(f.branch), 0);
+    f.analyzer.statementMemory.addExprToMemoryBlock(gl::StrSpan("(in[1,2])", 9), f.memory,
+        0, 0, levels, 1, origin, -1, -1, gl::StrSpan(siblingName), false);
+    ASSERT_TRUE(f.has("(in[1,2])", f.sibling));
+    ASSERT_NE(((f.memory).canonicalEquivalenceClassesMap).lookup(f.sibling), 0);
+}
+
 TEST(prover, phase3_mail_absorption_keeps_excluded_history_and_processes_live_sibling) {
     Phase3OrExclusionFixture f;
     f.goal("(in[8,9])", f.mainId);
@@ -23089,10 +22234,8 @@ TEST(prover, phase3_main_class_skips_excluded_rows_and_rewrites_live_sibling) {
     const auto row = f.known("(in[1,3])", f.child);
     f.known("(in[1,4])", f.sibling);
     {   // make `(in, positive)` a premise core: the only way a row is multiplied
-        const gl::NameId key[] = { row.nameId, 0 };
-        gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(
-            ((((f.memory).overallHashMemory)).normalizedEncodedSubkeys), 1, key, 2);
-        gl::refreshUsedAsPremise(f.memory);
+        f.usePremiseCore(row.nameId, 0, row.arity);
+        gl::tests::admitEverySpellingOfCore(f.memory, "in", 0);
     }
     f.known("(=[1,2])", f.mainId);
     f.known("(=[2,1])", f.mainId);
@@ -23138,10 +22281,8 @@ TEST(prover, phase3_dormant_rows_and_usage_activation_leave_excluded_rows_alone)
     ASSERT_TRUE(f.listed(live,f.sibling));
     ASSERT_FALSE(f.listed("(in["+name+",4])",f.sibling));
     {   // make `(in, positive)` a premise core: the only way a row is multiplied
-        const gl::NameId key[] = { row.nameId, 0 };
-        gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(
-            ((((f.memory).overallHashMemory)).normalizedEncodedSubkeys), 1, key, 2);
-        gl::refreshUsedAsPremise(f.memory);
+        f.usePremiseCore(row.nameId, 0, row.arity);
+        gl::tests::admitEverySpellingOfCore(f.memory, "in", 0);
     }
     f.analyzer.equivalenceProcessor.applyEquiClasses(f.memory);
     ASSERT_TRUE(f.listed(excluded,f.child));
@@ -23342,15 +22483,22 @@ namespace {
             ((memory).intWeakVariables).mint(gl::packStatementKey(scopes.goal, validity));
             ((memory).integrationPrepared).mint(gl::packStatementKey(scopes.goal, validity));
             ((memory).integrationPreparedMarker).mint(gl::packStatementKey(scopes.goal, validity));
-            ((memory).lbMemory).forcedProducts.mint(gl::packStatementKey(scopes.goal, validity));
             const int64_t key = gl::packStatementKey(templateId, validity);
-            for (gl::HashMemory* hash : {&((memory).overallHashMemory),
-                                        &((memory).localHashMemory), &((memory).localHashMemoryDelta)}) {
-                ((*(hash)).admissionMap).assignRun(key, {admission});
-                ((*(hash)).rejectedMap).assignRun(key, {rejection});
-                const gl::NormKey normalized{2, {1, 2, 3}};
-                ((*(hash)).encodedMap).appendRecord(normalized, makeLmv(validity, validity % 4));
-            }
+            ((memory).overallHashMemory.admissionMap).assignRun(key, {admission});
+            ((memory).overallHashMemory.rejectedMap).assignRun(key, {rejection});
+            // One join rule record per scope in the pool of all rules, the
+            // local and the new local pool: the scope wipe takes a closed
+            // scope's rules out of every pool.
+            gl::JoinAtom premise{};
+            premise.nameId = 1;
+            premise.arity = 2;
+            premise.variable[0] = 0;
+            premise.variable[1] = 1;
+            const char ruleData[4] = { 'r', 'u', 'l', static_cast<char>('0' + validity % 4) };
+            ((memory).joinRules).append(&premise, 1, 2, ruleData, 4,
+                gl::packRuleOwner(implication, validity), validity,
+                gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
+                    | gl::JoinRuleStore::kPoolNewLocal, gl::packRuleOwner(implication, validity));
         }
         const int32_t prefix = ((memory).lbStateInterner).encode(((memory).nameMap).decode(scopes.outer) + "x");
         ((memory).expandedImplications).mint(gl::LbStatePairKey{implication, prefix});
@@ -23463,26 +22611,6 @@ TEST(memory, bulk_wipe_retains_goal_levels_until_the_cohort_parent_closes) {
     memory.wipeSubtrees(&scopes.outer, 1);
     ASSERT_EQ(((memory).lbMemory).closedOrGoalLevels.lookup(nested), 0);
     ASSERT_TRUE(((memory).lbMemory).closedOrGoalLevels.lookup(other) != 0);
-}
-
-// A forced product leaves with its scope and the scopes below it
-// (D-522).
-TEST(memory, bulk_wipe_drops_forced_products_of_closed_scopes) {
-    gl::Memory memory;
-    const auto scopes = populateBulkWipeMemory(memory, false);
-    const auto listed = [&](gl::NameId scope) {
-        return ((memory).lbMemory).forcedProducts.lookup(gl::packStatementKey(scopes.goal, scope)) != 0;
-    };
-    ASSERT_TRUE(listed(scopes.nested));
-    ASSERT_TRUE(listed(scopes.grandchild));
-    memory.wipeSubtrees(&scopes.nested, 1);
-    ASSERT_FALSE(listed(scopes.nested));
-    ASSERT_FALSE(listed(scopes.grandchild));
-    ASSERT_TRUE(listed(gl::NameMap::MAIN_ID));
-    ASSERT_TRUE(listed(scopes.outer));
-    ASSERT_TRUE(listed(scopes.other));
-    ASSERT_TRUE(listed(scopes.sibling));
-    ASSERT_EQ(((memory).lbMemory).forcedProducts.count(), 5);
 }
 
 TEST(memory, bulk_wipe_empty_run_preserves_all_state) {
@@ -23814,6 +22942,109 @@ TEST(prover, contradiction_cases_retire_release_and_discharge_at_main) {
     f.analyzer.updateGlobalSingleChapterPages.reset();
 }
 
+// Memory::contradictionRegistered — only a primed contradiction block that is
+// not active counts as registered (D-816).
+TEST(memory, contradiction_registered_needs_a_primed_inactive_block) {
+    for (const bool primed : {false, true}) {
+        for (const bool active : {false, true}) {
+            gl::Memory m;
+            ((m).primedForContradiction) = primed;
+            ((m).isActive) = active;
+            ASSERT_EQ(m.contradictionRegistered(), primed && !active);
+        }
+    }
+}
+
+// A standard-processing call that registers a primed block's contradiction
+// returns right after the contradiction sweep: the theorem record is sealed,
+// the phase-3 exclusion context is released, and the scope cleanup that wipes
+// a queued root does not run. Without the contradiction the call runs to its
+// end and wipes the root (D-816).
+TEST(prover, registered_contradiction_ends_its_standard_processing_call) {
+    for (const bool contradiction : {true, false}) {
+        Phase3OrExclusionFixture f;
+        ((f.memory).primedForContradiction) = true;
+        f.memory.setExprKey("__contradiction__!(in[9,1])");
+        ((f.memory).parentMemory) = &f.analyzer.body;
+        ((f.memory).level) = 1;
+        ((f.memory).contradictionTheoremId) = ((f.memory).nameMap).encode(
+            "(>[1,9](in[9,1]))");
+        f.analyzer.updateGlobalSingleChapterPages.emplace();
+        f.analyzer.updateGlobalSingleChapterPages->bind(&gl::staticMemory());
+        f.known("!(in[9,1])", f.mainId);
+        ((f.memory).pendingWipeScopes).mint(f.child);
+        f.roots.mint(f.sibling);
+        ((f.memory).phase3IgnoredOrRoots) = &f.roots;
+        if (contradiction) f.mail("(in[9,1])", f.mainId);
+        f.analyzer.logicBlockOperations.standardProcessing(f.memory, nullptr,
+            ((f.memory).sameIterationInternalMail), ((f.memory).nextIterationInternalMail), -1);
+        ASSERT_EQ(((f.memory).isActive), !contradiction);
+        ASSERT_EQ(f.memory.contradictionRegistered(), contradiction);
+        ASSERT_EQ(((f.memory).pendingWipeScopes).contains(f.child), contradiction);
+        ASSERT_TRUE(((f.memory).phase3IgnoredOrRoots) == nullptr);
+        if (contradiction) {
+            ASSERT_TRUE(lgSealedVerdict(f.analyzer));
+            ASSERT_EQ(((f.memory).contradictionTheoremId), 0);
+        }
+        f.analyzer.updateGlobalSingleChapterPages->seal();
+        f.analyzer.updateGlobalSingleChapterPages->freePages();
+        f.analyzer.updateGlobalSingleChapterPages.reset();
+    }
+}
+
+// Phase 3 of a contradiction block that registered its contradiction in
+// phase 1 runs no standard processing: its internal mail stays unabsorbed and
+// no exclusion context is bound. An active contradiction block absorbs the
+// same mail (D-816).
+TEST(prover, phase3_skips_the_proof_work_of_a_registered_contradiction_block) {
+    for (const bool registered : {true, false}) {
+        Phase3OrExclusionFixture f;
+        ((f.memory).primedForContradiction) = true;
+        ((f.memory).isActive) = !registered;
+        f.mail("(in[2,3])", f.mainId);
+        f.analyzer.performElemPhase3(f.memory, 0);
+        ASSERT_EQ(f.has("(in[2,3])", f.mainId), !registered);
+        if (registered) ASSERT_FALSE(((f.memory).sameIterationInternalMail).empty());
+        ASSERT_TRUE(((f.memory).phase3IgnoredOrRoots) == nullptr);
+        ASSERT_EQ(((f.memory).isActive), !registered);
+    }
+}
+
+// A contradiction block that registers its contradiction in phase 3's own
+// standard processing skips the joint-park revival and the wipe check of the
+// excluded live branches: the goal-resolved live branch selected at entry
+// stays unwiped without an assert, the exclusion context is released and the
+// block is inactive. Without the contradiction phase 3 runs to its end and
+// wipes the branch (D-816, I-232).
+TEST(prover, phase3_registration_skips_the_excluded_branch_wipe_check) {
+    for (const bool contradiction : {true, false}) {
+        Phase3OrExclusionFixture f;
+        ((f.memory).primedForContradiction) = true;
+        f.memory.setExprKey("__contradiction__!(in[9,1])");
+        ((f.memory).parentMemory) = &f.analyzer.body;
+        ((f.memory).level) = 1;
+        ((f.memory).contradictionTheoremId) = ((f.memory).nameMap).encode(
+            "(>[1,9](in[9,1]))");
+        f.analyzer.updateGlobalSingleChapterPages.emplace();
+        f.analyzer.updateGlobalSingleChapterPages->bind(&gl::staticMemory());
+        f.known("!(in[9,1])", f.mainId);
+        f.goal("(in[8,9])", f.branch);
+        ((f.memory).orLiveBranches).mint(f.branch);
+        f.known("(in[8,9])", f.branch);
+        ASSERT_TRUE(gl::tests::CaseProcessorFixture::orBranchGoalsResolved(
+            f.analyzer.caseProcessor, f.memory, f.branch));
+        if (contradiction) f.mail("(in[9,1])", f.mainId);
+        f.analyzer.performElemPhase3(f.memory, 0);
+        ASSERT_EQ(((f.memory).isActive), !contradiction);
+        ASSERT_EQ(((f.memory).intValidityNamesToFilter).contains(f.branch), !contradiction);
+        ASSERT_TRUE(((f.memory).phase3IgnoredOrRoots) == nullptr);
+        if (contradiction) ASSERT_TRUE(lgSealedVerdict(f.analyzer));
+        f.analyzer.updateGlobalSingleChapterPages->seal();
+        f.analyzer.updateGlobalSingleChapterPages->freePages();
+        f.analyzer.updateGlobalSingleChapterPages.reset();
+    }
+}
+
 
 TEST(memory, owner_removal_paged_snapshot_matches_contiguous_oracle) {
     for (int32_t count : {1, 17, 50000}) {
@@ -23823,16 +23054,16 @@ TEST(memory, owner_removal_paged_snapshot_matches_contiguous_oracle) {
             gl::LbArena storage(&pool), scratch(&pool);
             gl::DirtyState actualDirty = gl::DirtyState::Clean;
             gl::DirtyState expectedDirty = gl::DirtyState::Clean;
-            gl::TypedColdBlobMap<gl::NormKey, gl::RuleOwnerRec>
+            gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec>
                 actual(&storage, &actualDirty), expected(&storage, &expectedDirty);
             std::vector<gl::RuleOwner> owners;
             for (int32_t i = 0; i < count; ++i)
                 owners.push_back(static_cast<gl::RuleOwner>(i + 1));
             std::vector<int32_t> lengths(count, sizeof(gl::RuleOwner));
-            std::vector<std::vector<char>> keys;
+            std::vector<std::string> keys;
             for (int32_t key = 0; key < 3; ++key) {
-                keys.push_back(gl::Codec<gl::NormKey>::serialize(
-                    gl::NormKey{1, {key + 1, key + 2}}));
+                keys.push_back(gl::Codec<gl::IdVecKey>::encode(
+                    gl::IdVecKey{ { key + 1, key + 2 } }));
                 const int32_t records = key == 1 ? count : 1;
                 for (auto* map : {&actual, &expected})
                     map->inner().assignRun(
@@ -23877,17 +23108,17 @@ TEST(memory, owner_removal_in_place_keeps_shared_identifiers) {
     gl::LbArena storage(&global), oracleArena(&global), scratch(&global);
     gl::DirtyState dirty = gl::DirtyState::Clean;
     gl::SharedBytePool pool(&storage, &dirty);
-    gl::TypedColdBlobMap<gl::NormKey, gl::RuleOwnerRec>
+    gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec>
         actual(&storage, &dirty), expected(&oracleArena, &dirty);
     actual.inner().bindSharedBlobBytes(pool, true);
     std::vector<gl::RuleOwner> owners = { -(int64_t{1} << 40), -7, -1, 0, 2, 9,
                                           int64_t{1} << 41 };
     const std::vector<gl::RuleOwner> tailOwners = { -1, 9 };
     std::vector<int32_t> lengths(owners.size(), sizeof(gl::RuleOwner));
-    std::vector<std::vector<char>> keys;
+    std::vector<std::string> keys;
     for (int32_t key = 0; key < 2; ++key) {
-        keys.push_back(gl::Codec<gl::NormKey>::serialize(
-            gl::NormKey{1, {key + 1, key + 2}}));
+        keys.push_back(gl::Codec<gl::IdVecKey>::encode(
+            gl::IdVecKey{ { key + 1, key + 2 } }));
         const std::vector<gl::RuleOwner>& run = key == 0 ? owners : tailOwners;
         for (auto* map : {&actual, &expected})
             map->inner().assignRun(
@@ -23941,11 +23172,11 @@ TEST(memory, owner_removal_assertion_probe) {
     global.init(gl::StaticMemoryConfig{8 << 20, 1 << 18});
     gl::LbArena storage(&global), scratch(&global);
     gl::DirtyState dirty = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::RuleOwnerRec> map(&storage, &dirty);
+    gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec> map(&storage, &dirty);
     const std::vector<gl::RuleOwner> owners = { 1, 3 };
     const std::vector<int32_t> lengths(owners.size(), sizeof(gl::RuleOwner));
-    const std::vector<char> keyBytes =
-        gl::Codec<gl::NormKey>::serialize(gl::NormKey{1, {1, 2}});
+    const std::string keyBytes =
+        gl::Codec<gl::IdVecKey>::encode(gl::IdVecKey{ { 1, 2 } });
     const gl::StrSpan key(keyBytes.data(), static_cast<int32_t>(keyBytes.size()));
     map.inner().assignRun(key, reinterpret_cast<const char*>(owners.data()),
                           lengths.data(), 2);
@@ -24423,39 +23654,6 @@ TEST(prover, source_rekey_merges_existing_target_and_removes_only_empty_old_keys
     }
 }
 
-TEST(memory, source_context_clones_with_its_interners_and_scope_receipts) {
-    SourceReplayFixture f;
-    const std::string child = f.child();
-    const gl::NameId childId = ((f.memory).nameMap).lookup(gl::StrSpan(child));
-    const int64_t rootPark = f.park();
-    const int64_t childPark = f.park(true, child, 0, 1);
-    const gl::NameId sourceId = ((f.memory).nameMap).encode(f.source);
-    const int64_t rootReceipt = gl::packOriginKey(sourceId, gl::NameMap::MAIN_ID);
-    const int64_t childReceipt = gl::packOriginKey(sourceId, childId);
-    ((f.memory).existenceReplays).upsert(rootReceipt, 1);
-    ((f.memory).existenceReplays).upsert(childReceipt, 8 | 16);
-    gl::LbStore store{&gl::lbMemory(), sizeof(gl::Memory), alignof(gl::Memory)};
-    gl::Memory* clone = f.memory.cloneFactsTemplate(store);
-    ASSERT_EQ(*((*(clone)).existenceReplays).find(rootReceipt), 1);
-    ASSERT_TRUE(((*(clone)).existenceReplays).find(childReceipt) == nullptr);
-    ASSERT_TRUE(((*(clone)).sameIterationInternalMail).statements_.empty());
-    ASSERT_TRUE(((((*(clone)).overallHashMemory)).rejectedMap).lookup(rootPark) != 0);
-    ASSERT_TRUE(((((*(clone)).overallHashMemory)).rejectedMapIntegration).lookup(childPark) != 0);
-    const auto source = ((((*(clone)).overallHashMemory)).rejectedMap).recordAt(
-        ((((*(clone)).overallHashMemory)).rejectedMap).lookup(rootPark), 0);
-    ASSERT_EQ(((*(clone)).valueInterner).decode(source.sourceExpression), f.source);
-    ASSERT_EQ(((((*(clone)).overallHashMemory)).rejectedMapIntegration).recordAt(
-        ((((*(clone)).overallHashMemory)).rejectedMapIntegration).lookup(childPark), 0).integrationDepth, 1);
-    ((*(clone)).existenceReplays).upsert(childReceipt, 2);
-    clone->wipeSubtree(childId);
-    ASSERT_TRUE(((*(clone)).existenceReplays).find(childReceipt) == nullptr);
-    ASSERT_EQ(*((*(clone)).existenceReplays).find(rootReceipt), 1);
-    ASSERT_TRUE(((((*(clone)).overallHashMemory)).rejectedMap).lookup(rootPark) != 0);
-    ASSERT_TRUE(((((*(clone)).overallHashMemory)).rejectedMapIntegration).lookup(childPark) == 0);
-    ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMapIntegration).lookup(childPark) != 0);
-    store.destroy(clone);
-}
-
 TEST(memory, parked_source_storage_sample_tracks_growth_without_controlling_lifecycle) {
     SourceReplayFixture f;
     const int64_t empty = f.memory.sampleParkedSourceStorage();
@@ -24471,7 +23669,6 @@ TEST(memory, parked_source_storage_sample_tracks_growth_without_controlling_life
     ((f.memory).existenceReplays).resetToFresh();
     ((((f.memory).overallHashMemory)).rejectedMap).resetToFresh();
     ((((f.memory).overallHashMemory)).rejectedMapIntegration).resetToFresh();
-    ((((f.memory).overallHashMemory)).varsInRejectedMapIntegrationKeys).resetToFresh();
     ASSERT_TRUE(f.memory.sampleParkedSourceStorage() < receipted);
     ASSERT_EQ(((f.memory).parkedSourcePeakBytes), receipted);
 }
@@ -24528,6 +23725,7 @@ TEST(prover, prepare_integration_negative_equality_retains_sign_without_demand) 
     gl::WorkInstruction instruction(&arena);
     const std::string goal = "(negativeEqualityHolder[pi_lev_3_10,u_9])";
     analyzer.integrationBuilder.prepareIntegrationCore(gl::StrSpan(goal), instruction, memory, gl::StrSpan(goal));
+    instruction.setGoal(gl::StrSpan(goal));
     ASSERT_EQ(instruction.entityCount(), 2);
     ASSERT_EQ(instruction.elemAt(0, 0).toStdString(), "!(=[pi_lev_3_10,u_9])");
     ASSERT_EQ(instruction.signature(1).toStdString(), "!(=[pi_lev_3_10,u_9])");
@@ -24557,6 +23755,7 @@ TEST(prover, integration_positive_equality_and_negative_operator_remain_eligible
         gl::WorkInstruction instruction(&arena);
         const std::string goal = "(signedGoal[u_9])";
         instruction.setMarkedGoal(gl::StrSpan(goal));
+        instruction.setGoal(gl::StrSpan(goal));
         for (const std::string& signature : {
                 std::string("(=[pi_lev_3_10,u_9])"),
                 std::string("!(=[pi_lev_3_10,u_9])"),
@@ -24596,8 +23795,8 @@ TEST(prover, integration_positive_equality_and_negative_operator_remain_eligible
             gl::StrSpan(positiveTemplate), gl::StrSpan(scope), positiveKey));
         gl::ArenaIntegrationMap entries(&arena, &((memory).valueInterner));
         entries.buildFromCold(((((memory).overallHashMemory)).admissionMapIntegration), positiveKey);
-        int32_t order[gl::ExecutionParameters::MAX_INTEGRATION_ENTRIES];
-        ASSERT_EQ(entries.sortedIndices(order, gl::ExecutionParameters::MAX_INTEGRATION_ENTRIES), 1);
+        int32_t order[1];
+        ASSERT_EQ(entries.sortedIndices(order, 1), 1);
         gl::WorkInstruction retained(&arena);
         entries.loadInstructionInto(order[0], retained, ((memory).valueInterner));
         ASSERT_EQ(retained.entityCount(), 3);
@@ -24659,6 +23858,7 @@ TEST(prover, integration_relation_keys_are_excluded_without_pruning_constituents
         gl::WorkInstruction instruction(&arena);
         const std::string goal = "(existenceRelationTest[u_n])";
         instruction.setMarkedGoal(gl::StrSpan(goal));
+        instruction.setGoal(gl::StrSpan(goal));
         const std::vector<std::pair<std::string, int>> constituents{
             {"(preorder[u_N,u_plus,pi_lev_1_0,u_n])", 4},
             {"!(preorder[u_N,u_plus,pi_lev_1_0,u_n])", 4},
@@ -24748,6 +23948,7 @@ TEST(prover, integration_replays_preserve_same_key_additions) {
         gl::WorkInstruction instruction(&arena);
         const std::string goal = "(existenceReplayTest[u_n])";
         instruction.setMarkedGoal(gl::StrSpan(goal));
+        instruction.setGoal(gl::StrSpan(goal));
         const std::string left = "(=[pi_lev_1_0,u_n])";
         const std::string right = "(=[pi_lev_1_1,u_n])";
         const int32_t mark = instruction.elemMark();
@@ -25016,21 +24217,23 @@ TEST(prover, strict_multiplication_installs_no_algebraic_output_marker) {
     gl::tests::ProverFixture analyzer("Peano");
     analyzer.parameters.minLenLongKey = 5;
     gl::AdmissionMarkerBuilder markerBuilder(analyzer.definitions, analyzer.admissionPolicy,
-        analyzer.parameters, analyzer.allPermutationsAna);
+        analyzer.parameters);
     gl::Memory memory;
     ASSERT_EQ(((memory).nameMap).encode("main"), gl::NameMap::MAIN_ID);
     const std::vector<std::string> key = {
         "(AnchorFTA[1,2,3,4,5,6,7,8])", "(strictOrder[1,4,9,10])",
         "(preorder[1,4,6,11])", "(in3[9,11,12,5])", "(in3[10,11,13,5])" };
     const std::string theorem = "(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](strictOrder[1,4,9,10])(>[11](preorder[1,4,6,11])(>[12](in3[9,11,12,5])(>[13](in3[10,11,13,5])(strictOrder[1,4,12,13]))))))";
-    markerBuilder.makeNormalizedKeysForAdmission(key, ((memory).overallHashMemory),
+    markerBuilder.makeNormalizedKeysForAdmission(key, memory.joinRules, gl::JoinRuleStore::kPoolAll,
         ((memory).nameMap), ((memory).ruleInterner), "(strictOrder[1,4,12,13])", 2,
         theorem, "main", nullptr);
-    const auto& encoded = ((((memory).overallHashMemory)).encodedMap);
-    for (int32_t id = 1; id <= encoded.count(); ++id) {
-        for (const auto& record : encoded.recordsAt(id)) {
-            ASSERT_FALSE(record.isMarker && !record.ordisOnly);
-        }
+    const gl::JoinRuleStore& store = (memory).joinRules;
+    for (int32_t i = 0; i < store.rules.size(); ++i) {
+        const gl::JoinRuleRecord record = store.rules[i];
+        if (!store.inPool(record, gl::JoinRuleStore::kPoolAll)) continue;
+        const std::vector<char> bytes = joinRecordData(store, record);
+        const gl::LmvBlobView view(bytes.data(), record.dataLength);
+        ASSERT_FALSE(view.isMarker() && !view.ordisOnly());
     }
 }
 
@@ -25038,22 +24241,24 @@ TEST(prover, unanchored_long_disintegration_installs_algebraic_output_marker) {
     gl::tests::ProverFixture analyzer("Peano");
     analyzer.parameters.minLenLongKey = 5;
     gl::AdmissionMarkerBuilder markerBuilder(analyzer.definitions, analyzer.admissionPolicy,
-        analyzer.parameters, analyzer.allPermutationsAna);
+        analyzer.parameters);
     gl::Memory memory;
     ASSERT_EQ(((memory).nameMap).encode("main"), gl::NameMap::MAIN_ID);
     const std::vector<std::string> key = {
         "(in[u_a,u_N])", "(in[u_b,u_N])", "(in[u_c,u_N])",
         "(in3[u_a,u_b,1,u_mul])", "(in3[u_b,u_c,2,u_mul])" };
-    markerBuilder.makeNormalizedKeysForAdmission(key, ((memory).overallHashMemory),
+    markerBuilder.makeNormalizedKeysForAdmission(key, memory.joinRules, gl::JoinRuleStore::kPoolAll,
         ((memory).nameMap), ((memory).ruleInterner), "(=[1,2])", 2,
         "(>[1,2](in3[u_a,u_b,1,u_mul])(>[](in3[u_b,u_c,2,u_mul])(=[1,2])))",
         "main", nullptr);
     int markers = 0;
-    const auto& encoded = ((((memory).overallHashMemory)).encodedMap);
-    for (int32_t id = 1; id <= encoded.count(); ++id) {
-        for (const auto& record : encoded.recordsAt(id)) {
-            if (record.isMarker && !record.ordisOnly) ++markers;
-        }
+    const gl::JoinRuleStore& store = (memory).joinRules;
+    for (int32_t i = 0; i < store.rules.size(); ++i) {
+        const gl::JoinRuleRecord record = store.rules[i];
+        if (!store.inPool(record, gl::JoinRuleStore::kPoolAll)) continue;
+        const std::vector<char> bytes = joinRecordData(store, record);
+        const gl::LmvBlobView view(bytes.data(), record.dataLength);
+        if (view.isMarker() && !view.ordisOnly()) ++markers;
     }
     ASSERT_TRUE(markers > 0);
 }
@@ -25196,6 +24401,30 @@ TEST(prover, integration_depth_limit_gates_minting_and_parking) {
             });
             ASSERT_TRUE(found);
         }
+    }
+}
+
+// The witnesses of one compound operator's integration share one depth: a
+// source holding an inner witness of depth 1 names its witness at depth 1, so
+// the limit 1 admits it; without the record the depth is 2 and the limit
+// refuses the slot (D-886).
+TEST(prover, compound_inner_witness_counts_one_level_lower) {
+    for (const bool inner : { false, true }) {
+        SourceReplayFixture f;
+        f.analyzer.parameters.maxIntegrationDepth = 1;
+        f.source = "(existence96[1,int_1_lev_1_9,3,4])";
+        f.marker = "(in3[int_1_lev_1_9,3,marker,4])";
+        f.demand("main", true);
+        if (inner) f.analyzer.admissionMemory.recordCompoundInternalWitness(f.memory, gl::StrSpan("int_1_lev_1_9", 13));
+        gl::DisintProducts out(&f.arena);
+        f.analyzer.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(f.source), f.memory, 0, false,
+            gl::StrSpan("main", 4), out, true, false, f.levels, 2, false);
+        ASSERT_EQ(f.memory.startInt, inner ? 1 : 0);
+        bool found = false;
+        out.statements.forEachSorted([&](gl::StrSpan text, gl::StrSpan) {
+            if (text.toStdString() == "(in3[int_1_lev_1_9,3,int_1_lev_2_0,4])") found = true;
+        });
+        ASSERT_EQ(found, inner);
     }
 }
 
@@ -25376,6 +24605,161 @@ TEST(prover, pending_depth_minimum_includes_other_undemanded_keys_for_same_const
     ASSERT_EQ(((f.memory).startInt), 1);
     ASSERT_TRUE(gl::lookupStatementFlags(((f.memory).intKnownStatements), ((f.memory).nameMap),
         gl::StrSpan("(in3[2,3,int_0_lev_2_0,4])"), gl::StrSpan(child)) != nullptr);
+}
+
+// One parked-source visit reuses the algebra admission answer only for the
+// same generation, secondary count and recursion-value gate, and the
+// parked-record depth minimum only for the same canonical source, park scope
+// and construction mask (`RejectedSourceReplay::ReplayVisit`): the
+// generation-2 source stays refused beside admitted generation-1 sources, and
+// the second source keeps its own minimum beside the first source's.
+TEST(prover, parked_visit_preserves_generation_and_each_sources_minimum) {
+    SourceReplayFixture f;
+    const std::string first = f.source;
+    const std::string second = "(existence96[8,2,3,4])";
+    const std::string deep = "(existence96[9,2,3,4])";
+    const std::string child = f.child();
+    f.analyzer.parameters.maxIterationNumberVariable = 1;
+    f.demand(child);
+    f.analyzer.parameters.maxIterationNumberVariable = 3;
+    f.park(false, "main", 1, 4);
+    f.park(false, "main", 0, 1);
+    f.source = second;
+    f.park(false, "main", 1, 5);
+    f.source = deep;
+    f.park(false, "main", 2, 2);
+    f.wake(child);
+    const auto receiptKey = [&](const std::string& source) {
+        return gl::packOriginKey(((f.memory).nameMap).lookup(source), ((f.memory).nameMap).lookup(child));
+    };
+    ASSERT_TRUE(((f.memory).existenceReplays).find(receiptKey(first)) != nullptr);
+    ASSERT_TRUE(((f.memory).existenceReplays).find(receiptKey(second)) != nullptr);
+    ASSERT_EQ(f.memory.pendingIntegrationDepth(receiptKey(first)), 1);
+    ASSERT_EQ(f.memory.pendingIntegrationDepth(receiptKey(second)), 5);
+    ASSERT_TRUE(((f.memory).nameMap).lookup(deep) == 0
+        || ((f.memory).existenceReplays).find(receiptKey(deep)) == nullptr);
+}
+
+// The depth-0 variant of
+// pending_depth_minimum_includes_other_undemanded_keys_for_same_construction:
+// the undemanded key's park at depth 0 brings the parked-record minimum to 0,
+// which ends the record scan and the carrier minimum; the lowering pass still
+// brings every delivery of the pending carrier, in both internal channels, to 0.
+TEST(prover, pending_depth_minimum_at_zero_lowers_every_carrier_delivery) {
+    SourceReplayFixture f;
+    gl::CompiledDefinitionFixture::compiledExpressions(f.analyzer.definitions)["existence96"] = gl::LogicalEntity("existence",
+        {"(in[w,u_1])", "(in3[u_2,u_3,w,u_4])", "(in3[w,u_3,u_2,u_4])"},
+        "(existence96[u_1,u_2,u_3,u_4])", 4);
+    f.analyzer.supportingRuleCompiler.compileDisintegrationPackages();
+    const std::string child = f.child(), originalMarker = f.marker;
+    f.park(true, "main", 0, 1);
+    f.demand(child, true); f.wake(child, true);
+    const int64_t key = gl::packOriginKey(((f.memory).nameMap).lookup(f.source), ((f.memory).nameMap).lookup(child));
+    ASSERT_EQ(f.memory.pendingIntegrationDepth(key), 1);
+    ((f.memory).nextIterationInternalMail).setDisintegrationSignal(key, false, false, 0, false, false, 1);
+    f.marker = "(in3[marker,3,2,4])"; f.park(true, "main", 0, 0);
+    f.marker = originalMarker; f.wake(child, true);
+    for (const gl::ColdMail* channel : {&((f.memory).sameIterationInternalMail), &((f.memory).nextIterationInternalMail)}) {
+        bool dnd, aod; int32_t generation, depth;
+        channel->getDisintegrationSignal(key, dnd, aod, generation, nullptr, nullptr, &depth);
+        ASSERT_EQ(depth, 0);
+    }
+    ASSERT_EQ(f.memory.pendingIntegrationDepth(key), 0);
+}
+
+// One visit keeps an algebra admission answer per recursion-value gate
+// (`OriginalInductionGates::recursionValues`): of two sources of the same
+// generation under one recursion-owned demand, the numbers-only source is
+// queued and the one with a hidden argument is refused, in either order
+// (`RejectedSourceReplay::queueParkedExistence` called directly).
+TEST(prover, parked_visit_keeps_the_admission_answer_per_recursion_value_gate) {
+    using Fixture = gl::tests::RejectedSourceReplayFixture;
+    for (const bool hiddenFirst : {true, false}) {
+        SourceReplayFixture f;
+        // A replay into the park scope copies the source's history, which a
+        // bare park does not have.
+        f.analyzer.parameters.trackHistory = false;
+        const std::string hidden = "(existence96[force_lev_1_5,2,3,4])";
+        const int64_t park = f.park();
+        f.source = hidden;
+        f.park();
+        f.inductionDemand("main", {"(in3[2,3,9,4])"}, {"2", "3", "4"});
+        gl::ScratchScope frame(f.arena);
+        const gl::RejectedRunSnapshot records = gl::snapshotRejectedRun(((((f.memory).overallHashMemory)).rejectedMap), park, f.arena);
+        ASSERT_EQ(records.count, 2);
+        const bool firstHidden = gl::equalSpans(((f.memory).valueInterner).decodeView(records.views[0].sourceExpressionId()),
+            gl::StrSpan(hidden));
+        const gl::RejectedValueBlobView& hiddenRecord = records.views[firstHidden ? 0 : 1];
+        const gl::RejectedValueBlobView& numbersRecord = records.views[firstHidden ? 1 : 0];
+        const gl::StrSpan main("main", 4);
+        Fixture::ReplayVisit visit{gl::StrSpan(f.marker), main, false};
+        const auto queue = [&](const gl::RejectedValueBlobView& record) {
+            return Fixture::queueParkedExistence(f.analyzer.rejectedSourceReplay, f.memory, gl::StrSpan(f.marker),
+                record, main, main, false, visit);
+        };
+        if (hiddenFirst) {
+            ASSERT_FALSE(queue(hiddenRecord));
+            ASSERT_TRUE(queue(numbersRecord));
+        } else {
+            ASSERT_TRUE(queue(numbersRecord));
+            ASSERT_FALSE(queue(hiddenRecord));
+        }
+        ASSERT_TRUE(visit.generation[0] == 0 && visit.generation[1] == 0);
+        ASSERT_FALSE(visit.admitted[0]);
+        ASSERT_TRUE(visit.admitted[1]);
+    }
+}
+
+// The visit keeps the parked-record minimum per canonical source and park
+// scope: parks of one source at two ancestors of the target are two groups.
+// The record at `child` queues the replay with its group's minimum 5; the
+// first record at `main` scans its own group, whose minimum reaches the 0 of
+// an undemanded key's park, and lowers the pending carrier to 0; the second
+// record at `main` reuses that minimum (`queueParkedExistence` called directly).
+TEST(prover, parked_depth_minimum_is_kept_per_park_scope) {
+    using Fixture = gl::tests::RejectedSourceReplayFixture;
+    SourceReplayFixture f;
+    const std::string child = f.child();
+    const auto childId = ((f.memory).nameMap).lookup(child);
+    const auto grandchildId = ((f.memory).nameMap).encodePush(childId, "grandchild");
+    f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, grandchildId);
+    const std::string grandchild = ((f.memory).nameMap).decode(grandchildId);
+    f.demand(grandchild);
+    const int64_t mainPark = f.park(false, "main", 0, 3);
+    f.park(false, "main", 0, 6);
+    const std::string demanded = f.marker;
+    f.marker = "(in3[marker,3,2,4])";
+    f.park(false, "main", 0, 0);
+    f.marker = demanded;
+    const int64_t childPark = f.park(false, child, 0, 5);
+    gl::ScratchScope frame(f.arena);
+    const auto& parks = ((((f.memory).overallHashMemory)).rejectedMap);
+    const gl::RejectedRunSnapshot atChild = gl::snapshotRejectedRun(parks, childPark, f.arena);
+    const gl::RejectedRunSnapshot atMain = gl::snapshotRejectedRun(parks, mainPark, f.arena);
+    ASSERT_EQ(atChild.count, 1);
+    ASSERT_EQ(atMain.count, 2);
+    Fixture::ReplayVisit visit{gl::StrSpan(f.marker), gl::StrSpan(grandchild), false};
+    const auto queue = [&](const gl::RejectedValueBlobView& record, const std::string& parkScope) {
+        return Fixture::queueParkedExistence(f.analyzer.rejectedSourceReplay, f.memory, gl::StrSpan(f.marker),
+            record, gl::StrSpan(parkScope), gl::StrSpan(grandchild), false, visit);
+    };
+    const auto mainId = ((f.memory).nameMap).lookup("main");
+    ASSERT_TRUE(queue(atChild.views[0], child));
+    const int64_t receipt = gl::packOriginKey(((f.memory).nameMap).lookup(f.source), grandchildId);
+    ASSERT_TRUE(((f.memory).existenceReplays).find(receipt) != nullptr);
+    const auto atChildSource = f.analyzer.rejectedSources.canonicalExistenceId(f.memory, gl::StrSpan(f.source), childId);
+    ASSERT_EQ(visit.minimum[0].sourceScope, gl::packInt32Pair(atChildSource, childId));
+    ASSERT_EQ(visit.minimum[0].value, 5);
+    ASSERT_EQ(f.memory.pendingIntegrationDepth(receipt), 5);
+    ASSERT_FALSE(queue(atMain.views[0], "main"));
+    const auto atMainSource = f.analyzer.rejectedSources.canonicalExistenceId(f.memory, gl::StrSpan(f.source), mainId);
+    ASSERT_EQ(visit.minimum[0].sourceScope, gl::packInt32Pair(atMainSource, mainId));
+    ASSERT_EQ(visit.minimum[0].value, 0);
+    ASSERT_EQ(f.memory.pendingIntegrationDepth(receipt), 0);
+    ASSERT_FALSE(queue(atMain.views[1], "main"));
+    ASSERT_EQ(visit.minimum[0].sourceScope, gl::packInt32Pair(atMainSource, mainId));
+    ASSERT_EQ(visit.minimum[0].value, 0);
+    ASSERT_EQ(f.memory.pendingIntegrationDepth(receipt), 0);
 }
 
 TEST(memory, pending_depth_reads_and_lowers_both_internal_channels) {
@@ -25616,19 +25000,25 @@ TEST(memory, origin_prefix_copy_and_segment_comparators_match_decoded_text) {
 namespace {
 
 // Test scaffolding: the run of a premise-pattern key (empty when absent).
-std::vector<int64_t> premisePatternRun(const gl::HashMemory& hm, const char* key, int32_t len) {
+std::vector<int64_t> premisePatternRun(const gl::PremisePatternMap& patterns, const char* key,
+                                       int32_t len) {
     std::vector<int64_t> out;
-    const int32_t id = hm.premisePatterns.inner().lookup(gl::StrSpan(key, len));
+    const int32_t id = patterns.inner().lookup(gl::StrSpan(key, len));
     if (id == 0) return out;
-    for (int32_t j = 0; j < hm.premisePatterns.runLen(id); ++j)
-        out.push_back(gl::premisePatternRunValueAt(hm.premisePatterns, id, j));
+    for (int32_t j = 0; j < patterns.runLen(id); ++j)
+        out.push_back(gl::premisePatternRunValueAt(patterns, id, j));
     return out;
 }
 
-// Test scaffolding: install an implication text through the production door.
+// The same in a hash memory's premise patterns.
+std::vector<int64_t> premisePatternRun(const gl::HashMemory& hm, const char* key, int32_t len) {
+    return premisePatternRun(hm.premisePatterns, key, len);
+}
+
+// Test scaffolding: install an implication text through the production door
+// into the pool of all rules.
 void installImplicationForPatternTest(gl::tests::ProverFixture& ea, gl::Memory& mb,
-                                      gl::HashMemory& hm, const std::string& impl,
-                                      const std::string& scope) {
+                                      const std::string& impl, const std::string& scope) {
     const int lv[1] = { 0 };
     gl::ScratchArena& kvArena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
     gl::ScratchScope kvScope(kvArena);
@@ -25640,7 +25030,7 @@ void installImplicationForPatternTest(gl::tests::ProverFixture& ea, gl::Memory& 
     ea.hashRuleInstaller.decomposeImplicationForInstall(gl::StrSpan(impl), kvArena,
         chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
     ea.hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-        mb, hm, lv, 1, gl::StrSpan(impl),
+        mb, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl),
         ea.parameters.maxIterationNumberVariable,
         ea.parameters.standardMaxSecondaryNumber, false,
         ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -25687,7 +25077,7 @@ TEST(memory, premise_pattern_key_matches_literals_and_repetitions) {
     ASSERT_EQ(mask, int64_t{1});
     const auto key = [&](const gl::IntEncodedExpr& e, int64_t m2) {
         char buf[gl::kMaxPremisePatternKeyBytes];
-        const int32_t len = gl::premisePatternKeyInto(e, m2, buf, gl::kMaxPremisePatternKeyBytes);
+        const int32_t len = gl::premisePatternKeyInto(e, m2, 0, nullptr, buf, gl::kMaxPremisePatternKeyBytes);
         return std::string(buf, static_cast<std::size_t>(len));
     };
     const std::string own = key(premise, mask);
@@ -25727,44 +25117,49 @@ TEST(memory, premise_pattern_admits_in_checks_literal_shape_and_scope) {
     const auto rowAt = [&](const char* text, gl::NameId scope) {
         return gl::tests::premiseRowAt(nm, text, scope);
     };
-    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(p[k,b])", s)));
+    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(p[k,b])", s), gl::BlockAnchorNames{}));
     gl::tests::registerPremisePattern(hm, premise, s, 3);
-    ASSERT_TRUE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(p[k,b])", mainId)));
-    ASSERT_TRUE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(p[k,b])", s)));
-    ASSERT_TRUE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(p[k,b])", c)));
-    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(p[k,b])", t)));
-    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(p[j,b])", s)));
-    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(p[k,k])", s)));
-    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(q[k,b])", s)));
-    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm, nm, rowAt("!(p[k,b])", s)));
+    ASSERT_TRUE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(p[k,b])", mainId), gl::BlockAnchorNames{}));
+    ASSERT_TRUE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(p[k,b])", s), gl::BlockAnchorNames{}));
+    ASSERT_TRUE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(p[k,b])", c), gl::BlockAnchorNames{}));
+    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(p[k,b])", t), gl::BlockAnchorNames{}));
+    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(p[j,b])", s), gl::BlockAnchorNames{}));
+    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(p[k,k])", s), gl::BlockAnchorNames{}));
+    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(q[k,b])", s), gl::BlockAnchorNames{}));
+    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("!(p[k,b])", s), gl::BlockAnchorNames{}));
 
     gl::ScratchArena& g = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-    gl::HashRuleIndex::recordClosedPremiseScope(hm, s, g);
+    gl::HashRuleIndex::recordClosedPremiseScope(hm.premisePatterns, s, g);
     ASSERT_TRUE(gl::premisePatternScopeClosed(hm.premisePatterns, s));
     ASSERT_FALSE(gl::premisePatternScopeClosed(hm.premisePatterns, c));
-    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(p[k,b])", mainId)));
+    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(p[k,b])", mainId), gl::BlockAnchorNames{}));
     gl::tests::registerPremisePattern(hm, premise, mainId, 4);
-    ASSERT_TRUE(gl::premisePatternAdmitsIn(hm, nm, rowAt("(p[k,b])", t)));
-    gl::HashRuleIndex::reopenPremisePatternScope(hm, s);
+    ASSERT_TRUE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(p[k,b])", t), gl::BlockAnchorNames{}));
+    gl::HashRuleIndex::reopenPremisePatternScope(hm.premisePatterns, s);
     ASSERT_FALSE(gl::premisePatternScopeClosed(hm.premisePatterns, s));
 }
 
-// premisePatternAdmits is the union of the four hash memories.
-TEST(memory, premise_pattern_admits_takes_the_union_of_the_four_memories) {
+// premisePatternAdmits is the union of the overall memory's premise patterns
+// and the local and new local ones; the mailed pool keeps none
+// (I-367).
+TEST(memory, premise_pattern_admits_takes_the_union_of_three_indexes) {
     gl::Memory m;
     gl::NameMap& nm = m.nameMap;
     const gl::NameId mainId = nm.encode("main");
     const auto premise = gl::tests::premiseRowAt(nm, "(p[u_k,x])", mainId);
     const auto row = gl::tests::premiseRowAt(nm, "(p[k,b])", mainId);
-    ASSERT_FALSE(gl::premisePatternAdmits(m, row));
-    gl::tests::registerPremisePattern(m.workingMemory, premise, mainId, 3);
-    ASSERT_TRUE(gl::premisePatternAdmits(m, row));
-    ASSERT_FALSE(gl::premisePatternAdmitsIn(m.overallHashMemory, nm, row));
-    ASSERT_FALSE(gl::premisePatternAdmits(m, gl::tests::premiseRowAt(nm, "(p[j,b])", mainId)));
-    m.workingMemory.resetToFresh();
-    ASSERT_FALSE(gl::premisePatternAdmits(m, row));
-    gl::tests::registerPremisePattern(m.localHashMemoryDelta, premise, mainId, 3);
-    ASSERT_TRUE(gl::premisePatternAdmits(m, row));
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(m, row));
+    gl::tests::registerPremisePattern(m.lbMemory.localPremisePatterns, premise, mainId, 3);
+    ASSERT_TRUE(gl::tests::premisePatternAdmitsRow(m, row));
+    ASSERT_FALSE(gl::premisePatternAdmitsIn(m.overallHashMemory.premisePatterns, nm, row,
+                                            gl::BlockAnchorNames{}));
+    ASSERT_TRUE(gl::premisePatternAdmitsIn(m.lbMemory.localPremisePatterns, nm, row,
+                                           gl::BlockAnchorNames{}));
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(m, gl::tests::premiseRowAt(nm, "(p[j,b])", mainId)));
+    m.lbMemory.localPremisePatterns.resetToFresh();
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(m, row));
+    gl::tests::registerPremisePattern(m.lbMemory.localDeltaPremisePatterns, premise, mainId, 3);
+    ASSERT_TRUE(gl::tests::premisePatternAdmitsRow(m, row));
 }
 
 // stagePremisePattern + the flush: the shape run holds the mask, the pattern
@@ -25779,22 +25174,422 @@ TEST(memory, stage_premise_pattern_flush_merges_sorted_unique) {
     gl::LbArena arena(&gl::staticMemory());
     gl::RuleIndexStaging st(&arena);
     st.boundTo = &hm;
-    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, s, 5);
-    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, s, 5);
-    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, mainId, 9);
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, 0, nullptr, s, 5);
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, 0, nullptr, s, 5);
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, 0, nullptr, mainId, 9);
     gl::HashRuleIndex::flushRuleIndexStaging(hm, st);
     ASSERT_TRUE(st.empty());
     char key[gl::kMaxPremisePatternKeyBytes];
     const int32_t shapeLen = gl::premiseShapeKeyInto(premise, key, gl::kMaxPremisePatternKeyBytes);
     ASSERT_TRUE(premisePatternRun(hm, key, shapeLen) == std::vector<int64_t>{ 1 });
-    const int32_t patternLen = gl::premisePatternKeyInto(premise, 1, key, gl::kMaxPremisePatternKeyBytes);
+    const int32_t patternLen = gl::premisePatternKeyInto(premise, 1, 0, nullptr, key, gl::kMaxPremisePatternKeyBytes);
     const std::vector<int64_t> owners = premisePatternRun(hm, key, patternLen);
     ASSERT_EQ(owners.size(), 2u);
     ASSERT_EQ(owners[0], gl::packPremisePatternOwner(mainId, 9));
     ASSERT_EQ(owners[1], gl::packPremisePatternOwner(s, 5));
-    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, s, 5);
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, 0, nullptr, s, 5);
     gl::HashRuleIndex::flushRuleIndexStaging(hm, st);
     ASSERT_EQ(premisePatternRun(hm, key, patternLen).size(), 2u);
+}
+
+// premiseAnchorTies marks the slots whose variable the anchor premise holds,
+// with the first anchor slot of that variable; a u_ slot is never tied.
+TEST(memory, premise_anchor_ties_mark_the_slots_shared_with_the_anchor_premise) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    const auto anchor = gl::tests::premiseRowAt(nm, "(AnchorT[i,j,i])", mainId);
+    ASSERT_TRUE(anchor.isAnchor != 0);
+    const auto premise = gl::tests::premiseRowAt(nm, "(g[j,x,i,u_j,x])", mainId);
+    int32_t slot[gl::ExecutionParameters::MAX_ARITY];
+    const int64_t tie = gl::premiseAnchorTies(premise, anchor, slot);
+    ASSERT_EQ(tie, int64_t{0b00101});
+    ASSERT_EQ(slot[0], 1);
+    ASSERT_EQ(slot[1], -1);
+    ASSERT_EQ(slot[2], 0);
+    ASSERT_EQ(slot[3], -1);
+    ASSERT_EQ(slot[4], -1);
+    ASSERT_EQ(tie & gl::premiseUnchangeableMask(premise), int64_t{0});
+    const auto free = gl::tests::premiseRowAt(nm, "(g[x,y])", mainId);
+    ASSERT_EQ(gl::premiseAnchorTies(free, anchor, slot), int64_t{0});
+}
+
+// The mask record keeps both masks apart.
+TEST(memory, premise_mask_record_packs_both_masks) {
+    const int64_t record = gl::packPremiseMaskRecord(0b1001, 0b0110);
+    ASSERT_EQ(gl::premiseRecordUMask(record), int64_t{0b1001});
+    ASSERT_EQ(gl::premiseRecordTieMask(record), int64_t{0b0110});
+    ASSERT_EQ(gl::packPremiseMaskRecord(0b11, 0), int64_t{0b11});
+    ASSERT_EQ(gl::premiseRecordTieMask(0b11), int64_t{0});
+}
+
+// colourCopyPremises: variables of one premise get different colours, a
+// variable keeps its colour across the premises, a literal slot and an
+// anchor-tied slot get none, every word carries the colour count, and a
+// premise lists the literal names of the other premises.
+TEST(memory, colour_copy_premises_gives_one_premise_distinct_colours) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    const gl::NameId equalityName = nm.encode("=");
+    const gl::IntEncodedExpr premises[4] = {
+        gl::tests::premiseRowAt(nm, "(AnchorT[i,j])", mainId),
+        gl::tests::premiseRowAt(nm, "(g[i,x,y])", mainId),
+        gl::tests::premiseRowAt(nm, "(h[y,z,u_k])", mainId),
+        gl::tests::premiseRowAt(nm, "(g[z,x,w])", mainId),
+    };
+    int64_t words[4];
+    int64_t foreign[4];
+    gl::colourCopyPremises(premises, 4, 0, equalityName, nullptr, 0, words, foreign);
+    // x 1, y 2 (shares g with x), z 3 (shares h with y and g with x), w 2.
+    ASSERT_EQ(words[0], gl::kUnrankedPremiseColours);
+    ASSERT_EQ(words[1], int64_t{0x3210});
+    ASSERT_EQ(words[2], int64_t{0x3032});
+    ASSERT_EQ(words[3], int64_t{0x3213});
+    ASSERT_EQ(gl::premiseColourOfSlot(words[3], 0), 3);
+    ASSERT_EQ(gl::premiseColourOfSlot(words[3], 1), 1);
+    ASSERT_EQ(gl::premiseColourOfSlot(words[3], 2), 2);
+    ASSERT_EQ(gl::premiseColourOfSlot(words[3], 3), 3);
+    ASSERT_EQ(gl::premisePinCode(words[3], 3), 0);
+    // The literal k of h is foreign to the two g premises.
+    const int64_t onlyK = gl::packPremiseForeignNames(nm.lookup(gl::StrSpan("k", 1)), 0);
+    ASSERT_EQ(foreign[0], int64_t{0});
+    ASSERT_EQ(foreign[1], onlyK);
+    ASSERT_EQ(foreign[2], int64_t{0});
+    ASSERT_EQ(foreign[3], onlyK);
+    // Without an anchor premise the first slot of g is free too.
+    gl::colourCopyPremises(premises + 1, 1, -1, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[0], int64_t{0x3321});
+    ASSERT_EQ(foreign[0], int64_t{0});
+    // Variables of more premises are coloured first: the shared y takes 1.
+    const gl::IntEncodedExpr shared[2] = {
+        gl::tests::premiseRowAt(nm, "(g[x,y,z])", mainId),
+        gl::tests::premiseRowAt(nm, "(g[w,y,v])", mainId),
+    };
+    gl::colourCopyPremises(shared, 2, -1, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[0], int64_t{0x3312});
+    ASSERT_EQ(words[1], int64_t{0x3312});
+}
+
+// A copy that needs more colours than a word holds is not coloured; a
+// premise with the largest arity has no room for the colour count; nor is a
+// copy with a second anchor premise or with three foreign names coloured.
+TEST(memory, colour_copy_premises_leaves_what_it_cannot_colour_unranked) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    const gl::NameId equalityName = nm.encode("=");
+    const auto row = [&](const char* text) { return gl::tests::premiseRowAt(nm, text, mainId); };
+    std::string many = "(wide[";
+    for (int32_t v = 0; v < gl::kMaxPremiseColour + 1; ++v)
+        many += (v > 0 ? ",v" : "v") + std::to_string(v);
+    many += "])";
+    const gl::IntEncodedExpr tooMany[2] = { row(many.c_str()), row("(p[x,y])") };
+    int64_t words[4] = { 0, 0, 0, 0 };
+    int64_t foreign[4] = { 7, 7, 7, 7 };
+    gl::colourCopyPremises(tooMany, 2, -1, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[0], gl::kUnrankedPremiseColours);
+    ASSERT_EQ(words[1], gl::kUnrankedPremiseColours);
+    ASSERT_EQ(foreign[0], int64_t{0});
+
+    std::string full = "(full[";
+    for (int32_t v = 0; v < gl::ExecutionParameters::MAX_ARITY; ++v) full += v > 0 ? ",x" : "x";
+    full += "])";
+    const gl::IntEncodedExpr largest[2] = { row(full.c_str()), row("(p[x,y])") };
+    gl::colourCopyPremises(largest, 2, -1, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[0], gl::kUnrankedPremiseColours);
+    ASSERT_EQ(words[1], int64_t{0x221});
+
+    // A premise of kPremiseColourSlots (16) arguments leaves the 64-bit word no
+    // field for its colour count, whatever MAX_ARITY is: it stays uncoloured.
+    std::string sixteen = "(sixteen[";
+    for (int32_t v = 0; v < gl::kPremiseColourSlots; ++v) sixteen += v > 0 ? ",x" : "x";
+    sixteen += "])";
+    const gl::IntEncodedExpr colourFieldsFull[2] = { row(sixteen.c_str()), row("(p[x,y])") };
+    gl::colourCopyPremises(colourFieldsFull, 2, -1, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[0], gl::kUnrankedPremiseColours);
+    ASSERT_EQ(words[1], int64_t{0x221});
+
+    const gl::IntEncodedExpr twoAnchors[3] = { row("(AnchorT[i,j])"), row("(AnchorU[x,y])"), row("(p[x,y])") };
+    gl::colourCopyPremises(twoAnchors, 3, 0, equalityName, nullptr, 0, words, foreign);
+    for (int32_t i = 0; i < 3; ++i) ASSERT_EQ(words[i], gl::kUnrankedPremiseColours);
+
+    const gl::IntEncodedExpr fourLiterals[4] = { row("(p[u_a,x])"), row("(q[u_b,x])"),
+                                                 row("(r[u_c,x])"), row("(s[u_d,x])") };
+    gl::colourCopyPremises(fourLiterals, 4, -1, equalityName, nullptr, 0, words, foreign);
+    for (int32_t i = 0; i < 4; ++i) {
+        ASSERT_EQ(words[i], gl::kUnrankedPremiseColours);
+        ASSERT_EQ(foreign[i], int64_t{0});
+    }
+    // A literal that is a name of the block's anchor element is not listed.
+    const gl::NameId anchorNames[2] = { nm.lookup(gl::StrSpan("d", 1)), nm.lookup(gl::StrSpan("c", 1)) };
+    gl::colourCopyPremises(fourLiterals, 4, -1, equalityName, anchorNames, 2, words, foreign);
+    ASSERT_EQ(words[0], int64_t{0x110});
+    ASSERT_EQ(foreign[0], gl::packPremiseForeignNames(nm.lookup(gl::StrSpan("b", 1)), 0));
+    ASSERT_EQ(foreign[1], gl::packPremiseForeignNames(nm.lookup(gl::StrSpan("a", 1)), 0));
+    ASSERT_EQ(foreign[2], gl::packPremiseForeignNames(nm.lookup(gl::StrSpan("a", 1)),
+                                                      nm.lookup(gl::StrSpan("b", 1))));
+    // Two foreign names are held.
+    gl::colourCopyPremises(fourLiterals, 3, -1, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[0], int64_t{0x110});
+    ASSERT_EQ(foreign[0], gl::packPremiseForeignNames(nm.lookup(gl::StrSpan("b", 1)),
+                                                      nm.lookup(gl::StrSpan("c", 1))));
+}
+
+// A positive equality premise pins its variables: they get no rank, the pin
+// code names the anchor slot of the other side or any equality, and a copy
+// whose pinned variable has a premise-mate in a premise without it is not
+// coloured.
+TEST(memory, colour_copy_premises_pins_the_variables_of_an_equality_premise) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    const gl::NameId equalityName = nm.encode("=");
+    const auto row = [&](const char* text) { return gl::tests::premiseRowAt(nm, text, mainId); };
+    int64_t words[3];
+    int64_t foreign[3];
+    // The other side is the variable at anchor slot 1: pin code 2.
+    const gl::IntEncodedExpr tied[3] = { row("(AnchorT[i,j])"), row("(=[j,x])"), row("(g[x,y,z])") };
+    gl::colourCopyPremises(tied, 3, 0, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[0], gl::kUnrankedPremiseColours);
+    ASSERT_EQ(words[1], gl::kUnrankedPremiseColours);
+    ASSERT_EQ(words[2], int64_t{0x2221F});
+    ASSERT_EQ(gl::premiseColourOfSlot(words[2], 0), gl::kPinnedPremiseColour);
+    ASSERT_EQ(gl::premiseColourOfSlot(words[2], 3), 2);
+    ASSERT_EQ(gl::premisePinCode(words[2], 3), 2);
+    // Two variables: both pinned to any equality; y stands in no other premise.
+    const gl::IntEncodedExpr freeSides[2] = { row("(=[x,y])"), row("(g[x,z,w])") };
+    gl::colourCopyPremises(freeSides, 2, -1, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[0], gl::kUnrankedPremiseColours);
+    ASSERT_EQ(words[1], int64_t{0xF221F});
+    ASSERT_EQ(gl::premisePinCode(words[1], 3), gl::kPinnedToAnyEquality);
+    // Both sides stand in the premise: the second side is marked.
+    const gl::IntEncodedExpr bothSides[2] = { row("(=[x,y])"), row("(g[x,y,w])") };
+    gl::colourCopyPremises(bothSides, 2, -1, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[1], int64_t{0xF11EF});
+    ASSERT_EQ(gl::premiseColourOfSlot(words[1], 1), gl::kPinnedSecondSide);
+    // Two equality premises pin variables of one premise: no colours.
+    const gl::IntEncodedExpr twoEqualities[3] = { row("(=[x,y])"), row("(=[z,w])"), row("(g[x,z,v])") };
+    gl::colourCopyPremises(twoEqualities, 3, -1, equalityName, nullptr, 0, words, foreign);
+    for (int32_t i = 0; i < 3; ++i) ASSERT_EQ(words[i], gl::kUnrankedPremiseColours);
+    // A negated equality premise is rewritten like any other premise.
+    const gl::IntEncodedExpr negated[2] = { row("!(=[x,y])"), row("(g[x,z,w])") };
+    gl::colourCopyPremises(negated, 2, -1, equalityName, nullptr, 0, words, foreign);
+    ASSERT_EQ(words[0], int64_t{0x321});
+    ASSERT_EQ(words[1], int64_t{0x3321});
+    // z stands beside the pinned x in p and without it in q: no colours.
+    const gl::IntEncodedExpr apart[3] = { row("(=[x,y])"), row("(p[x,z])"), row("(q[z,w])") };
+    gl::colourCopyPremises(apart, 3, -1, equalityName, nullptr, 0, words, foreign);
+    for (int32_t i = 0; i < 3; ++i) ASSERT_EQ(words[i], gl::kUnrankedPremiseColours);
+}
+
+// The colour keys of a premise and of a row of its shape are the same under
+// the same masks, and differ for another shape, sign, mask or foreign pair;
+// the index key is not a word key.
+TEST(memory, premise_colour_key_is_the_shape_under_its_masks) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    const auto keyOf = [&](const char* text, int64_t mask, int64_t tieMask, const int64_t* foreign) {
+        char key[gl::kMaxPremisePatternKeyBytes];
+        const int32_t length = gl::premiseColourKeyInto(gl::tests::premiseRowAt(nm, text, mainId),
+            mask, tieMask, foreign, key, gl::kMaxPremisePatternKeyBytes);
+        return std::string(key, static_cast<std::size_t>(length));
+    };
+    const std::string index = keyOf("(g[i,x,y])", 0, 0b001, nullptr);
+    ASSERT_TRUE(index == keyOf("(g[a,b,c])", 0, 0b001, nullptr));
+    ASSERT_TRUE(index != keyOf("(g[a,a,c])", 0, 0b001, nullptr));
+    ASSERT_TRUE(index != keyOf("!(g[a,b,c])", 0, 0b001, nullptr));
+    ASSERT_TRUE(index != keyOf("(g[a,b,c])", 0, 0, nullptr));
+    ASSERT_TRUE(index != keyOf("(g[a,b,c])", 0b001, 0b001, nullptr));
+    ASSERT_TRUE(index != keyOf("(h[a,b,c])", 0, 0b001, nullptr));
+    const int64_t none = 0;
+    const int64_t pair = gl::packPremiseForeignNames(5, 9);
+    const std::string word = keyOf("(g[i,x,y])", 0, 0b001, &none);
+    ASSERT_TRUE(word == keyOf("(g[a,b,c])", 0, 0b001, &none));
+    ASSERT_TRUE(word != index);
+    ASSERT_TRUE(word != keyOf("(g[a,b,c])", 0, 0b001, &pair));
+    // Not the shape key of the same premise.
+    char other[gl::kMaxPremisePatternKeyBytes];
+    const gl::IntEncodedExpr row = gl::tests::premiseRowAt(nm, "(g[a,b,c])", mainId);
+    const int32_t shapeLength = gl::premiseShapeKeyInto(row, other, gl::kMaxPremisePatternKeyBytes);
+    ASSERT_TRUE(index != std::string(other, static_cast<std::size_t>(shapeLength)));
+}
+
+// blockChainAnchorNames: the arguments of the first anchor key on the chain,
+// in the block's own names; a block without one asks its anchor context.
+TEST(memory, block_chain_anchor_names_are_the_arguments_of_the_chain_anchor_key) {
+    gl::Memory root;
+    gl::Memory anchor;
+    gl::Memory leaf;
+    root.parentMemory = nullptr;
+    anchor.parentMemory = &root;
+    anchor.setExprKey("(AnchorT[n,z,s])");
+    leaf.parentMemory = &anchor;
+    leaf.setExprKey("(g[a,b])");
+    gl::NameId names[gl::ExecutionParameters::MAX_ARITY];
+    // No argument is interned in the leaf yet.
+    ASSERT_EQ(gl::blockChainAnchorNames(leaf, names, gl::ExecutionParameters::MAX_ARITY), 0);
+    const gl::NameId z = leaf.nameMap.encode("z");
+    const gl::NameId n = leaf.nameMap.encode("n");
+    ASSERT_EQ(gl::blockChainAnchorNames(leaf, names, gl::ExecutionParameters::MAX_ARITY), 2);
+    ASSERT_EQ(names[0], n);
+    ASSERT_EQ(names[1], z);
+    ASSERT_EQ(gl::blockChainAnchorNames(root, names, gl::ExecutionParameters::MAX_ARITY), 0);
+    // A block without an anchor key on its chain takes its anchor context's.
+    gl::Memory store;
+    store.parentMemory = nullptr;
+    store.anchorContext = &leaf;
+    const gl::NameId s = store.nameMap.encode("s");
+    ASSERT_EQ(gl::blockChainAnchorNames(store, names, gl::ExecutionParameters::MAX_ARITY), 1);
+    ASSERT_EQ(names[0], s);
+    leaf.parentMemory = nullptr;
+    anchor.parentMemory = nullptr;
+    store.anchorContext = nullptr;
+}
+
+// fillBlockAnchorSlotMasks records, per name, the slots at which a positive
+// anchor statement carries it, at any scope; the view reads them, and a name
+// minted after the fill has no slot.
+TEST(memory, block_anchor_slot_masks_hold_the_slots_of_every_anchor_name) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    const gl::NameId s = nm.encodePush(mainId, gl::StrSpan("hypo_(h[1])", 11));
+    m.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(g[a0,a1,q])", mainId));
+    m.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(AnchorT[a0,a1])", mainId));
+    m.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(AnchorT[a1,a1])", s));
+    m.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "!(AnchorT[c0,c1])", mainId));
+    m.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(AnchorU[b0,b1,b2])", s));
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<uint32_t> masks(&arena, &dirty);
+    masks.push_back(7);
+    gl::fillBlockAnchorSlotMasks(m, masks);
+    ASSERT_EQ(masks.size(), nm.nameCount() + 1);
+    const gl::BlockAnchorNames anchors = gl::blockAnchorNamesOf(masks);
+    const auto slots = [&](const char* text) {
+        return anchors.slotsOf(nm.lookup(gl::StrSpan(text, static_cast<int32_t>(std::strlen(text)))));
+    };
+    ASSERT_EQ(slots("a0"), uint32_t{0b01});
+    ASSERT_EQ(slots("a1"), uint32_t{0b11});
+    ASSERT_EQ(slots("b0"), uint32_t{0b001});
+    ASSERT_EQ(slots("b2"), uint32_t{0b100});
+    ASSERT_EQ(slots("c0"), uint32_t{0});
+    ASSERT_EQ(slots("q"), uint32_t{0});
+    const gl::NameId late = nm.encode("minted_after_the_fill");
+    ASSERT_EQ(anchors.slotsOf(late), uint32_t{0});
+    ASSERT_EQ(gl::BlockAnchorNames{}.slotsOf(nm.lookup(gl::StrSpan("a0", 2))), uint32_t{0});
+
+    // The stamp follows the masks.
+    const int64_t stamp = gl::blockAnchorNamesStamp(masks);
+    gl::PagedVector<uint32_t> none(&arena, &dirty);
+    ASSERT_EQ(gl::blockAnchorNamesStamp(none), int64_t{0});
+    ASSERT_TRUE(stamp != 0);
+    m.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(AnchorT[a1,a0])", mainId));
+    gl::fillBlockAnchorSlotMasks(m, masks);
+    ASSERT_TRUE(gl::blockAnchorNamesStamp(masks) != stamp);
+    int32_t visited = 0;
+    gl::forEachBlockAnchorArgument(m, [&](int32_t slot, gl::NameId name) {
+        ASSERT_TRUE(slot >= 0 && slot < 3 && name != 0);
+        ++visited;
+    });
+    ASSERT_EQ(visited, 2 + 2 + 3 + 2);
+    masks.release();
+    none.release();
+}
+
+// A premise tied to its rule's anchor premise accepts a row only with names
+// that anchor statements of the block carry at the tied anchor slots.
+TEST(memory, tied_premise_pattern_admits_only_rows_with_anchor_names_at_the_tied_slots) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    gl::HashMemory& hm = m.overallHashMemory;
+    const auto anchor = gl::tests::premiseRowAt(nm, "(AnchorT[i,j])", mainId);
+    const auto premise = gl::tests::premiseRowAt(nm, "(g[i,j,x])", mainId);
+    int32_t slot[gl::ExecutionParameters::MAX_ARITY];
+    const int64_t tie = gl::premiseAnchorTies(premise, anchor, slot);
+    ASSERT_EQ(tie, int64_t{0b011});
+    gl::LbArena arena(&gl::staticMemory());
+    gl::RuleIndexStaging st(&arena);
+    st.boundTo = &hm;
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, tie, slot, mainId, 4);
+    gl::HashRuleIndex::flushRuleIndexStaging(hm, st);
+    char key[gl::kMaxPremisePatternKeyBytes];
+    const int32_t shapeLen = gl::premiseShapeKeyInto(premise, key, gl::kMaxPremisePatternKeyBytes);
+    ASSERT_TRUE(premisePatternRun(hm, key, shapeLen)
+        == std::vector<int64_t>{ gl::packPremiseMaskRecord(0, tie) });
+
+    const auto rowAt = [&](const char* text) { return gl::tests::premiseRowAt(nm, text, mainId); };
+    // No anchor statement: a tied premise reads nothing.
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(m, rowAt("(g[a0,a1,q])")));
+    ASSERT_FALSE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, rowAt("(g[a0,a1,q])"), gl::BlockAnchorNames{}));
+    m.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(AnchorT[a0,a1])", mainId));
+    m.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(AnchorT[b0,b1])", mainId));
+    ASSERT_TRUE(gl::tests::premisePatternAdmitsRow(m, rowAt("(g[a0,a1,q])")));
+    ASSERT_TRUE(gl::tests::premisePatternAdmitsRow(m, rowAt("(g[b0,b1,q])")));
+    // Names of two anchor statements at their own slots are accepted together
+    // (the statements are not kept apart).
+    ASSERT_TRUE(gl::tests::premisePatternAdmitsRow(m, rowAt("(g[a0,b1,q])")));
+    // An anchor name at another slot than its own.
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(m, rowAt("(g[a1,a0,q])")));
+    // A tied slot without an anchor name.
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(m, rowAt("(g[q,a1,z])")));
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(m, rowAt("(g[a0,q,z])")));
+
+    // The removal finds the same key.
+    gl::LbArena sets(&gl::staticMemory());
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
+    visited.resetToFresh();
+    gl::RuleIndexOp op;
+    op.kind = gl::RuleIndexOp::Kind::Remove;
+    op.visited = &visited;
+    gl::ScratchArena& g = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::HashRuleIndex::removePremisePattern(hm.premisePatterns, op, premise, tie, slot, mainId, 4, g);
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(m, rowAt("(g[a0,a1,q])")));
+}
+
+// A name that anchor statements carry at several slots offers each of them: a
+// premise tied to the second still reads the row.
+TEST(memory, tied_premise_pattern_tries_every_anchor_slot_with_the_rows_name) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    gl::HashMemory& hm = m.overallHashMemory;
+    const auto anchor = gl::tests::premiseRowAt(nm, "(AnchorT[i,j])", mainId);
+    const auto premise = gl::tests::premiseRowAt(nm, "(g[j,x])", mainId);
+    int32_t slot[gl::ExecutionParameters::MAX_ARITY];
+    const int64_t tie = gl::premiseAnchorTies(premise, anchor, slot);
+    ASSERT_EQ(tie, int64_t{0b01});
+    ASSERT_EQ(slot[0], 1);
+    gl::LbArena arena(&gl::staticMemory());
+    gl::RuleIndexStaging st(&arena);
+    st.boundTo = &hm;
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, tie, slot, mainId, 4);
+    gl::HashRuleIndex::flushRuleIndexStaging(hm, st);
+    m.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(AnchorT[a0,a0])", mainId));
+    gl::ScratchArena& scratch = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<uint32_t> masks(&scratch, &dirty);
+    gl::fillBlockAnchorSlotMasks(m, masks);
+    const gl::BlockAnchorNames anchors = gl::blockAnchorNamesOf(masks);
+    const auto row = gl::tests::premiseRowAt(nm, "(g[a0,q])", mainId);
+    ASSERT_TRUE(gl::premisePatternAdmitsIn(hm.premisePatterns, nm, row, anchors));
+    int32_t keys = 0;
+    ASSERT_FALSE(gl::forEachRowPatternKey(row, gl::packPremiseMaskRecord(0, tie), anchors,
+        [&](gl::StrSpan) { ++keys; return false; }));
+    ASSERT_EQ(keys, 2);
+    keys = 0;
+    ASSERT_TRUE(gl::forEachRowPatternKey(row, 0, anchors,
+        [&](gl::StrSpan) { ++keys; return true; }));
+    ASSERT_EQ(keys, 1);
+    keys = 0;
+    ASSERT_FALSE(gl::forEachRowPatternKey(gl::tests::premiseRowAt(nm, "(g[q,a0])", mainId),
+        gl::packPremiseMaskRecord(0, tie), anchors, [&](gl::StrSpan) { ++keys; return false; }));
+    ASSERT_EQ(keys, 0);
+    masks.release();
 }
 
 // removePremisePattern deletes an owner on its first visit only; the
@@ -25811,86 +25606,77 @@ TEST(memory, remove_premise_pattern_deletes_the_owner_on_first_visit) {
     gl::LbArena sets(&gl::staticMemory());
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
     visited.resetToFresh();
-    dropSet.resetToFresh();
     gl::RuleIndexOp op;
     op.kind = gl::RuleIndexOp::Kind::Remove;
     op.visited = &visited;
-    op.dropSet = &dropSet;
     gl::ScratchArena& g = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
     char key[gl::kMaxPremisePatternKeyBytes];
-    const int32_t patternLen = gl::premisePatternKeyInto(premise, 1, key, gl::kMaxPremisePatternKeyBytes);
-    gl::HashRuleIndex::removePremisePattern(hm, op, premise, s, 3, g);
+    const int32_t patternLen = gl::premisePatternKeyInto(premise, 1, 0, nullptr, key, gl::kMaxPremisePatternKeyBytes);
+    gl::HashRuleIndex::removePremisePattern(hm.premisePatterns, op, premise, 0, nullptr, s, 3, g);
     ASSERT_EQ(premisePatternRun(hm, key, patternLen).size(), 1u);
-    gl::HashRuleIndex::removePremisePattern(hm, op, premise, s, 3, g);
+    gl::HashRuleIndex::removePremisePattern(hm.premisePatterns, op, premise, 0, nullptr, s, 3, g);
     ASSERT_EQ(premisePatternRun(hm, key, patternLen).size(), 1u);
-    gl::HashRuleIndex::removePremisePattern(hm, op, premise, s, 5, g);
+    gl::HashRuleIndex::removePremisePattern(hm.premisePatterns, op, premise, 0, nullptr, s, 5, g);
     ASSERT_EQ(premisePatternRun(hm, key, patternLen).size(), 0u);
     ASSERT_TRUE(hm.premisePatterns.inner().lookup(gl::StrSpan(key, patternLen)) != 0);
     hm.ownerlessPending = true;
     gl::HashRuleIndex::eraseOwnerlessEntries(hm, g);
     ASSERT_EQ(hm.premisePatterns.inner().lookup(gl::StrSpan(key, patternLen)), 0);
     const int32_t shapeLen = gl::premiseShapeKeyInto(premise, key, gl::kMaxPremisePatternKeyBytes);
-    ASSERT_TRUE(premisePatternRun(hm, key, shapeLen) == std::vector<int64_t>{ 1 });
+    ASSERT_TRUE(premisePatternRun(hm, key, shapeLen)
+        == std::vector<int64_t>{ gl::packPremiseMaskRecord(1, 0) });
 }
 
 // recordClosedPremiseScope is idempotent; reopenPremisePatternScope empties
-// the record (a missing record is a no-op); a second close refills it.
+// the record (a missing record is a no-op); a second close refills it. The
+// local premise patterns, an index beside the overall memory.
 TEST(memory, record_closed_premise_scope_and_reopen) {
     gl::Memory m;
     gl::NameMap& nm = m.nameMap;
     const gl::NameId mainId = nm.encode("main");
     const gl::NameId s = nm.encodePush(mainId, gl::StrSpan("hypo_(h[1])", 11));
-    gl::HashMemory& hm = m.localHashMemory;
+    gl::PremisePatternMap& patterns = m.lbMemory.localPremisePatterns;
     gl::ScratchArena& g = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-    gl::HashRuleIndex::reopenPremisePatternScope(hm, s);
-    ASSERT_EQ(hm.premisePatterns.count(), 0);
-    ASSERT_FALSE(gl::premisePatternScopeClosed(hm.premisePatterns, s));
-    gl::HashRuleIndex::recordClosedPremiseScope(hm, s, g);
-    gl::HashRuleIndex::recordClosedPremiseScope(hm, s, g);
-    ASSERT_TRUE(gl::premisePatternScopeClosed(hm.premisePatterns, s));
+    gl::HashRuleIndex::reopenPremisePatternScope(patterns, s);
+    ASSERT_EQ(patterns.count(), 0);
+    ASSERT_FALSE(gl::premisePatternScopeClosed(patterns, s));
+    gl::HashRuleIndex::recordClosedPremiseScope(patterns, s, g);
+    gl::HashRuleIndex::recordClosedPremiseScope(patterns, s, g);
+    ASSERT_TRUE(gl::premisePatternScopeClosed(patterns, s));
     char key[gl::kMaxPremisePatternKeyBytes];
     const int32_t len = gl::premiseClosedScopeKeyInto(s, key, gl::kMaxPremisePatternKeyBytes);
-    ASSERT_EQ(premisePatternRun(hm, key, len).size(), 1u);
-    gl::HashRuleIndex::reopenPremisePatternScope(hm, s);
-    ASSERT_FALSE(gl::premisePatternScopeClosed(hm.premisePatterns, s));
-    ASSERT_TRUE(hm.premisePatterns.inner().lookup(gl::StrSpan(key, len)) != 0);
-    gl::HashRuleIndex::recordClosedPremiseScope(hm, s, g);
-    ASSERT_TRUE(gl::premisePatternScopeClosed(hm.premisePatterns, s));
+    ASSERT_EQ(premisePatternRun(patterns, key, len).size(), 1u);
+    gl::HashRuleIndex::reopenPremisePatternScope(patterns, s);
+    ASSERT_FALSE(gl::premisePatternScopeClosed(patterns, s));
+    ASSERT_TRUE(patterns.inner().lookup(gl::StrSpan(key, len)) != 0);
+    gl::HashRuleIndex::recordClosedPremiseScope(patterns, s, g);
+    ASSERT_TRUE(gl::premisePatternScopeClosed(patterns, s));
 }
 
 // addToHashMemory registers the premises of every copy at the install scope;
-// the request statement filter admits only a row a live premise accepts; the
-// rule's removal takes its patterns away although the short subkeys stay.
-TEST(memory, add_to_hash_memory_premise_patterns_drive_the_statement_filter) {
+// the premise-pattern condition admits only a row a live premise accepts; the
+// rule's removal takes its patterns away.
+TEST(memory, add_to_hash_memory_premise_patterns_drive_the_premise_condition) {
     gl::tests::ProverFixture ea("Peano");
     gl::Memory& mb = ea.body;
     gl::HashMemory& hm = mb.overallHashMemory;
     gl::NameMap& nm = mb.nameMap;
     const std::string impl = "(>[1](in[1,u_1])!(in2[1,u_2,u_3]))";
-    installImplicationForPatternTest(ea, mb, hm, impl, "main");
-    mb.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(in[a,1])", gl::NameMap::MAIN_ID));
-    mb.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(in[a,2])", gl::NameMap::MAIN_ID));
-    const gl::IntStmtView stmts(mb.intEncodedStatements);
-    gl::NameId out[8];
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(
-        ea.requestGenerator, stmts, hm, mb, true, out, 8), 1);
-    ASSERT_EQ(out[0], 0);
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(
-        ea.requestGenerator, stmts, hm, mb, false, out, 8), 1);
+    installImplicationForPatternTest(ea, mb, impl, "main");
+    const gl::IntEncodedExpr literalRow = gl::tests::premiseRowAt(nm, "(in[a,1])", gl::NameMap::MAIN_ID);
+    const gl::IntEncodedExpr otherRow = gl::tests::premiseRowAt(nm, "(in[a,2])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(gl::tests::premisePatternAdmitsRow(mb, literalRow));
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(mb, otherRow));
 
     gl::LbArena sets(&gl::staticMemory());
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
-    dropSet.resetToFresh();
     gl::ScratchArena& g = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, hm, gl::StrSpan(impl),
-        gl::StrSpan("main", 4), visited, dropSet));
-    gl::HashRuleInstaller::finishRuleRemovals(hm, dropSet, g);
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(
-        ea.requestGenerator, stmts, hm, mb, true, out, 8), 0);
+    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, gl::JoinRuleStore::kPoolAll, gl::StrSpan(impl),
+        gl::StrSpan("main", 4), visited));
+    gl::HashRuleInstaller::finishRuleRemovals(mb, g);
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(mb, literalRow));
 }
 
 // A subtree wipe records the scopes it closed: a row at main is no longer
@@ -25905,27 +25691,27 @@ TEST(memory, wipe_subtree_closes_premise_pattern_scopes) {
     const gl::NameId s = nm.encodePush(mainId, gl::StrSpan("hypo_(h[1])", 11));
     const std::string scopeName = nm.decode(s);
     const std::string impl = "(>[1](in[1,u_1])!(in2[1,u_2,u_3]))";
-    installImplicationForPatternTest(ea, mb, hm, impl, scopeName);
-    mb.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm, "(in[a,1])", mainId));
-    const gl::IntStmtView stmts(mb.intEncodedStatements);
-    gl::NameId out[8];
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(
-        ea.requestGenerator, stmts, hm, mb, true, out, 8), 1);
+    installImplicationForPatternTest(ea, mb, impl, scopeName);
+    const gl::IntEncodedExpr row = gl::tests::premiseRowAt(nm, "(in[a,1])", mainId);
+    mb.intEncodedStatements.push_back(row);
+    ASSERT_TRUE(gl::tests::premisePatternAdmitsRow(mb, row));
     mb.wipeSubtree(s);
     ASSERT_TRUE(gl::premisePatternScopeClosed(hm.premisePatterns, s));
     ASSERT_EQ(mb.intEncodedStatements.size(), 1);
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(
-        ea.requestGenerator, stmts, hm, mb, true, out, 8), 0);
-    installImplicationForPatternTest(ea, mb, hm, impl, scopeName);
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(mb, row));
+    installImplicationForPatternTest(ea, mb, impl, scopeName);
     ASSERT_FALSE(gl::premisePatternScopeClosed(hm.premisePatterns, s));
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(
-        ea.requestGenerator, stmts, hm, mb, true, out, 8), 1);
+    ASSERT_TRUE(gl::tests::premisePatternAdmitsRow(mb, row));
 }
 
-// A copy with more premises than the permutation table gets no head or subkey
-// record, but its admission-marker variants are in encodedMap: the copy still
-// registers the premises those variants read, so the statement filter keeps a
-// row they need, and the rule's removal deletes the patterns again.
+// A copy with more premises than an install key holds
+// (sizeAllPermutationsAna) gets no head record, but its
+// admission-marker variants are installed as marker join records: the copy still
+// registers the premises those variants read, so the premise-pattern condition
+// admits a row they need, and the rule's removal deletes the patterns again. The
+// premises share their operation with the copy's anchor premise, so the row
+// is read only beside an anchor statement that carries its operation name at
+// that anchor slot.
 TEST(memory, skipped_copy_marker_variants_register_their_premise_patterns) {
     gl::tests::ProverFixture ea(std::string("FTA"));
     gl::Memory& mb = ea.body;
@@ -25940,45 +25726,51 @@ TEST(memory, skipped_copy_marker_variants_register_their_premise_patterns) {
         "(>[12,13](in3[11,12,13,4])"
         "(>[14](in3[9,14,13,5])"
         "(>[15](in3[10,15,14,4])(in3[9,15,12,5]))))))";
-    // The copy has five premises: drop the table's five-premise entry and keep
-    // the four-premise one the marker variants enumerate.
-    ASSERT_EQ(ea.allPermutationsAna.count(4), 1u);
-    ASSERT_EQ(ea.allPermutationsAna.erase(5), 1u);
+    // The copy has five premises: lower the install key bound below five and
+    // keep the four premises the marker variants enumerate.
+    ASSERT_TRUE(ea.parameters.sizeAllPermutationsAna >= 5);
+    ea.parameters.sizeAllPermutationsAna = 4;
+    // The join rule records the memory's pool holds, marker or head records.
     const auto countRecords = [&](bool markers) {
         int32_t hits = 0;
-        for (int32_t id = 1; id <= hm.encodedMap.count(); ++id)
-            for (int32_t j = 0; j < hm.encodedMap.runLen(id); ++j)
-                if (hm.encodedMap.recordAt(id, j).isMarker == markers) ++hits;
+        const gl::JoinRuleStore& store = mb.joinRules;
+        for (int32_t i = 0; i < store.rules.size(); ++i) {
+            const gl::JoinRuleRecord record = store.rules[i];
+            if (!store.inPool(record, hm.joinPool)) continue;
+            const std::vector<char> bytes = joinRecordData(store, record);
+            if (gl::LmvBlobView(bytes.data(), record.dataLength).isMarker() == markers) ++hits;
+        }
         return hits;
     };
     const int32_t markersBefore = countRecords(true);
     const int32_t headsBefore = countRecords(false);
     const auto row = gl::tests::premiseRowAt(nm, "(in3[a,b,c,d])", gl::NameMap::MAIN_ID);
-    ASSERT_FALSE(gl::premisePatternAdmits(mb, row));
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(mb, row));
 
-    installImplicationForPatternTest(ea, mb, hm, impl, "main");
+    installImplicationForPatternTest(ea, mb, impl, "main");
     ASSERT_TRUE(countRecords(true) > markersBefore);
     ASSERT_EQ(countRecords(false), headsBefore);
-    ASSERT_TRUE(gl::premisePatternAdmits(mb, row));
-    mb.intEncodedStatements.push_back(row);
-    const gl::IntStmtView stmts(mb.intEncodedStatements);
-    gl::NameId out[8];
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(
-        ea.requestGenerator, stmts, hm, mb, true, out, 8), 1);
+    // No anchor statement yet: the tied premises read nothing.
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(mb, row));
+    // An anchor statement with another name at the sum slot does not help.
+    mb.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm,
+        "(AnchorFTA[f1,f2,f3,f4,f5,f6,f7,f8])", gl::NameMap::MAIN_ID));
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(mb, row));
+    // The premise (in3[11,12,13,4]) ties its last slot to the anchor's
+    // fourth: an anchor statement with the row's `d` there makes it readable.
+    mb.intEncodedStatements.push_back(gl::tests::premiseRowAt(nm,
+        "(AnchorFTA[e1,e2,e3,d,e5,e6,e7,e8])", gl::NameMap::MAIN_ID));
+    ASSERT_TRUE(gl::tests::premisePatternAdmitsRow(mb, row));
 
     gl::LbArena sets(&gl::staticMemory());
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
-    dropSet.resetToFresh();
     gl::ScratchArena& g = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
-    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, hm, gl::StrSpan(impl),
-        gl::StrSpan("main", 4), visited, dropSet));
-    gl::HashRuleInstaller::finishRuleRemovals(hm, dropSet, g);
+    ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(mb, gl::JoinRuleStore::kPoolAll, gl::StrSpan(impl),
+        gl::StrSpan("main", 4), visited));
+    gl::HashRuleInstaller::finishRuleRemovals(mb, g);
     ASSERT_EQ(countRecords(true), markersBefore);
-    ASSERT_FALSE(gl::premisePatternAdmits(mb, row));
-    ASSERT_EQ(gl::tests::HashRequestGeneratorFixture::filterIntEncodedStatements(
-        ea.requestGenerator, stmts, hm, mb, true, out, 8), 0);
+    ASSERT_FALSE(gl::tests::premisePatternAdmitsRow(mb, row));
 }
 
 namespace {
@@ -26204,8 +25996,8 @@ TEST(prover, shared_ordis_exports_destination_cohort_seed_and_remapped_dependenc
             gl::ExpressionWithValidity(text, scope), std::make_pair(tag, deps), 8);
     };
     history("(p[1])", a, "or disintegration", {{"(or901[1,2])", "main"}});
-    history("(shared_goal[9])", a, "implication", {{"(rule[1])", "main"}, {"(p[1])", a}});
     const std::string nested = a + "_boundary_hypo_(h[2])";
+    history("(shared_goal[9])", a, "implication", {{"(rule[1])", "main"}, {"(p[1])", a}, {"(q[2])", nested}});
     history("(q[2])", nested, "implication", {{"(rule[2])", "main"}, {"(p[1])", a}});
     f.analyzer.caseProcessor.copySharedOrCaseHistory(f.memory, source, target);
     const auto rows = gl::decodeOriginMapSorted(f.memory.exprOriginMap, f.memory.originInterner);
@@ -26224,6 +26016,43 @@ TEST(prover, shared_ordis_exports_destination_cohort_seed_and_remapped_dependenc
     }
     ASSERT_TRUE(seed && goal && child);
     ASSERT_TRUE(f.memory.intEncodedStatements.empty());
+}
+
+TEST(prover, shared_ordis_copies_only_the_history_the_reused_goal_depends_on) {
+    // D-883: rows under the source case that no
+    // reused result depends on (a sibling fact of the case, a nested fact the
+    // goal does not cite) are not copied; the goal's own derivation is,
+    // through a nested scope, and parent evidence stays at the parent.
+    SharedOrCaseFixture f;
+    f.analyzer.parameters.trackHistory = true;
+    const gl::NameId source = f.branch("(or901[1,2])", "(p[1])");
+    const gl::NameId target = f.branch("(or902[1,2])", "(p[1])");
+    const std::string a = f.memory.nameMap.decode(source), b = f.memory.nameMap.decode(target);
+    const auto history = [&](const std::string& text, const std::string& scope,
+        const std::string& tag, const std::vector<gl::ExpressionWithValidity>& deps) {
+        gl::addOriginEncoded(f.memory.exprOriginMap, f.memory.originInterner,
+            gl::ExpressionWithValidity(text, scope), std::make_pair(tag, deps), 8);
+    };
+    const std::string nested = a + "_boundary_hypo_(h[2])";
+    history("(p[1])", a, "or disintegration", {{"(or901[1,2])", "main"}});
+    history("(rule[1])", "main", "task formulation", {});
+    history("(q[2])", nested, "implication", {{"(rule[2])", "main"}, {"(p[1])", a}});
+    history("(r[3])", nested, "implication", {{"(rule[3])", "main"}, {"(p[1])", a}});
+    history("(s[4])", a, "implication", {{"(rule[4])", "main"}, {"(p[1])", a}});
+    history("(shared_goal[9])", a, "implication", {{"(rule[1])", "main"}, {"(q[2])", nested}});
+    f.analyzer.caseProcessor.copySharedOrCaseHistory(f.memory, source, target);
+    std::set<std::pair<std::string, std::string>> keys;
+    for (const auto& row : gl::decodeOriginMapSorted(f.memory.exprOriginMap, f.memory.originInterner))
+        keys.insert(row.first);
+    const std::string targetNested = b + "_boundary_hypo_(h[2])";
+    ASSERT_TRUE(keys.count({"(shared_goal[9])", b}) == 1);
+    ASSERT_TRUE(keys.count({"(q[2])", targetNested}) == 1);
+    ASSERT_TRUE(keys.count({"(p[1])", b}) == 1);
+    ASSERT_TRUE(keys.count({"(r[3])", targetNested}) == 0);
+    ASSERT_TRUE(keys.count({"(s[4])", b}) == 0);
+    ASSERT_TRUE(keys.count({"(rule[1])", b}) == 0);
+    ASSERT_TRUE(keys.count({"(r[3])", nested}) == 1);
+    ASSERT_TRUE(keys.count({"(s[4])", a}) == 1);
 }
 
 TEST(prover, refuted_queued_ordis_case_reuses_parent_refutation_without_execution) {
@@ -26284,6 +26113,9 @@ TEST(prover, shared_ordis_differently_spelled_assumptions_have_parent_equality_p
 
 TEST(prover, shared_ordis_preserves_equality_supported_goal_evidence_after_wipe) {
     SharedOrCaseFixture f;
+    // The bridging equalities are history (they cite the OR-convergence
+    // row); a block proving with history copies them with the fact.
+    f.analyzer.parameters.trackHistory = true;
     f.queue("(or902[1,2])", {"(p[1])", "(=[8,9])"});
     const gl::NameId source = f.branch("(or901[1,2])", "(p[1])");
     const gl::NameId target = f.branch("(or902[1,2])", "(p[1])");
@@ -26307,6 +26139,28 @@ TEST(prover, shared_ordis_preserves_equality_supported_goal_evidence_after_wipe)
     ASSERT_EQ(proof.validity, target);
     ASSERT_TRUE(f.memory.intKnownStatements.lookup(to) == 0);
     ASSERT_TRUE(f.memory.frozenOrBranches.lookup(target) != 0);
+}
+
+TEST(prover, shared_ordis_reuse_without_history_copies_the_fact_and_books_no_equality) {
+    // Without history the bridging equalities are never booked; the reused
+    // case still carries the supporting fact and its levels.
+    SharedOrCaseFixture f;
+    f.queue("(or902[1,2])", {"(p[1])", "(=[8,9])"});
+    const gl::NameId source = f.branch("(or901[1,2])", "(p[1])");
+    const gl::NameId target = f.branch("(or902[1,2])", "(p[1])");
+    const gl::NameId fact = f.memory.nameMap.encode("(shared_goal[8])");
+    const gl::StatementKey from{f.goal, source}, to{f.goal, target};
+    const int levels[] = {2, 4};
+    f.memory.frozenOrBranches.mint(source);
+    f.memory.intValidityNamesToFilter.mint(source);
+    f.memory.lbMemory.closedOrGoalLevels.assignSet(from, levels, 2);
+    f.memory.lbMemory.orSupportFacts.upsert(from, gl::packStatementKey(fact, source));
+    f.analyzer.caseProcessor.reuseOrCase(f.memory, source, target);
+    const auto support = gl::Codec<gl::StatementKey>::decode(*f.memory.lbMemory.orSupportFacts.find(to));
+    ASSERT_EQ(support.orig, fact);
+    ASSERT_EQ(support.validity, target);
+    ASSERT_TRUE(f.memory.lbMemory.orSupportEqualities.lookup(to) == 0);
+    ASSERT_TRUE(f.memory.lbMemory.orSupportEqualities.lookup(from) == 0);
 }
 
 TEST(prover, shared_ordis_bridge_uses_only_changed_pairs_and_their_levels) {
@@ -26345,4 +26199,378 @@ TEST(prover, shared_ordis_bridge_uses_only_changed_pairs_and_their_levels) {
     const int32_t saved = f.memory.lbMemory.closedOrGoalLevels.lookup(gl::StatementKey{f.goal, same});
     ASSERT_EQ(f.memory.lbMemory.closedOrGoalLevels.runLen(saved), 1);
     ASSERT_EQ(f.memory.lbMemory.closedOrGoalLevels.valueAt(saved, 0), 4);
+}
+
+// ---------------------------------------------------------------------------
+// assignSplicedBlobRun — the one generated whole-run write of the blob-sorted
+// splices. Each splice is pinned against a test-local replica of the per-size
+// write it replaced (one concatenated assignRun up to kMaxAdmissionRunBytes,
+// above it an emptied run refilled blob by blob through appendBlobToRun): the
+// same keys, blob count, runs, record bytes and DirtyState, with a long run
+// that passes kMaxAdmissionRunBytes while another key's run lies behind it.
+// ---------------------------------------------------------------------------
+
+namespace {
+    /// Test-local replica of the replaced write: a run of at most
+    /// kMaxAdmissionRunBytes is concatenated and written with one assignRun; a
+    /// larger run is emptied by assignRun and refilled blob by blob through
+    /// appendBlobToRun. Returns the key id.
+    template <class Inner, class KeyView>
+    int32_t legacySpliceWrite(Inner& inner, const KeyView& key,
+        const std::vector<std::string>& stored, const std::string& newBlob,
+        int32_t pos, bool dup)
+    {
+        const int32_t storedCount = static_cast<int32_t>(stored.size());
+        int64_t total = dup ? 0 : static_cast<int64_t>(newBlob.size());
+        for (const std::string& record : stored)
+            total += static_cast<int64_t>(record.size());
+        if (total > gl::ExecutionParameters::kMaxAdmissionRunBytes) {
+            const int32_t id = inner.assignRun(key, nullptr, nullptr, 0);
+            for (int32_t j = 0; j <= storedCount; ++j) {
+                if (!dup && j == pos)
+                    inner.appendBlobToRun(id, newBlob.data(),
+                                          static_cast<int32_t>(newBlob.size()));
+                if (j == storedCount) break;
+                inner.appendBlobToRun(id, stored[j].data(),
+                                      static_cast<int32_t>(stored[j].size()));
+            }
+            return id;
+        }
+        std::string concat;
+        std::vector<int32_t> lens;
+        for (int32_t j = 0; j <= storedCount; ++j) {
+            if (!dup && j == pos) {
+                concat += newBlob;
+                lens.push_back(static_cast<int32_t>(newBlob.size()));
+            }
+            if (j == storedCount) break;
+            concat += stored[j];
+            lens.push_back(static_cast<int32_t>(stored[j].size()));
+        }
+        return inner.assignRun(key, concat.data(), lens.data(),
+                               static_cast<int32_t>(lens.size()));
+    }
+
+    /// The stored records of key id `id` (none for id 0), as byte strings.
+    template <class Map>
+    std::vector<std::string> storedBlobRun(Map& map, int32_t id)
+    {
+        std::vector<std::string> run;
+        if (id == 0) return run;
+        std::vector<char> scratch;
+        for (int32_t j = 0; j < map.runLen(id); ++j) {
+            int32_t len = 0;
+            const char* bytes = map.peekRecordBytes(id, j, len, scratch);
+            run.emplace_back(bytes, static_cast<std::size_t>(len));
+        }
+        return run;
+    }
+
+    /// The byte length of key id `id`'s run.
+    template <class Map>
+    int64_t storedBlobRunBytes(Map& map, int32_t id)
+    {
+        int64_t bytes = 0;
+        for (const std::string& record : storedBlobRun(map, id))
+            bytes += static_cast<int64_t>(record.size());
+        return bytes;
+    }
+
+    /// The sorted position of `blob` in `stored` under `less` and whether it
+    /// equals the stored record there — the position search of the splices.
+    template <class Less>
+    void legacySplicePosition(const std::vector<std::string>& stored,
+        const std::string& blob, const Less& less, int32_t& pos, bool& dup)
+    {
+        pos = 0;
+        dup = false;
+        for (; pos < static_cast<int32_t>(stored.size()); ++pos) {
+            if (less(stored[pos], blob)) continue;
+            if (!less(blob, stored[pos])) {
+                ASSERT_TRUE(stored[pos] == blob);
+                dup = true;
+            }
+            break;
+        }
+    }
+
+    /// The same key population, blob count, runs and record bytes.
+    template <class Map>
+    void expectSameBlobMaps(Map& a, Map& b)
+    {
+        ASSERT_EQ(a.count(), b.count());
+        ASSERT_EQ(a.inner().blobCount(), b.inner().blobCount());
+        for (int32_t id = 1; id <= a.count(); ++id) {
+            ASSERT_TRUE(a.decodeKey(id) == b.decodeKey(id));
+            ASSERT_TRUE(storedBlobRun(a, id) == storedBlobRun(b, id));
+        }
+    }
+
+    /// The insert sequence of the splice pins: key 7 receives 20 records, key
+    /// 9 three, then key 7 the rest in a scattered order (stride 37), so key
+    /// 7's run passes kMaxAdmissionRunBytes with key 9's run behind it; a
+    /// duplicate on each run, an insert behind the long run and a new key 11
+    /// close the sequence. Pairs are (key, record index).
+    std::vector<std::pair<int64_t, int32_t>> spliceSteps(int32_t recordCount)
+    {
+        std::vector<std::pair<int64_t, int32_t>> steps;
+        for (int32_t i = 0; i < 20; ++i) steps.push_back({ 7, (i * 37) % recordCount });
+        for (int32_t i = 0; i < 3; ++i) steps.push_back({ 9, recordCount + i });
+        for (int32_t i = 20; i < recordCount; ++i)
+            steps.push_back({ 7, (i * 37) % recordCount });
+        steps.push_back({ 7, 0 });
+        steps.push_back({ 9, recordCount + 1 });
+        steps.push_back({ 9, recordCount + 3 });
+        steps.push_back({ 11, recordCount + 4 });
+        return steps;
+    }
+
+    /// Drives a blob-sorted splice (map A) and the replaced write (map B)
+    /// through `spliceSteps` and compares the two maps.
+    template <class V, class Splice, class Less, class BlobOf>
+    void expectSpliceMatchesReplacedWrite(gl::LbArena& lb,
+        const gl::ValueInterner& vi, int32_t recordCount, const Splice& splice,
+        const Less& less, const BlobOf& blobOf)
+    {
+        ASSERT_TRUE(recordCount % 37 != 0);
+        gl::DirtyState dirtyA = gl::DirtyState::Clean;
+        gl::DirtyState dirtyB = gl::DirtyState::Clean;
+        gl::TypedColdBlobMap<int64_t, V> mapA(&lb, &dirtyA);
+        gl::TypedColdBlobMap<int64_t, V> mapB(&lb, &dirtyB);
+        gl::ScratchArena& tArena = gl::genScratchArenas().forSlot(
+            gl::genScratchArenas().slotCount() - 1);
+        for (const auto& step : spliceSteps(recordCount)) {
+            const std::string blob = blobOf(step.second);
+            const gl::ArenaOffset mark = tArena.cursor();
+            splice(mapA, step.first, blob.data(), static_cast<int32_t>(blob.size()),
+                   vi, tArena);
+            tArena.popTo(mark);
+            const std::vector<std::string> stored =
+                storedBlobRun(mapB, mapB.lookup(step.first));
+            int32_t pos = 0;
+            bool dup = false;
+            legacySplicePosition(stored, blob, less, pos, dup);
+            legacySpliceWrite(mapB.inner(), step.first, stored, blob, pos, dup);
+        }
+        ASSERT_TRUE(mapA.lookup(7) < mapA.lookup(9));
+        ASSERT_TRUE(storedBlobRunBytes(mapA, mapA.lookup(7))
+            > gl::ExecutionParameters::kMaxAdmissionRunBytes);
+        expectSameBlobMaps(mapA, mapB);
+        ASSERT_TRUE(dirtyA == dirtyB);
+    }
+
+    /// A pool large enough for two maps that each hold a run past one arena
+    /// block, a value interner, and 200 interned padding values.
+    struct SpliceRig {
+        gl::GlobalMemoryManager g;
+        // Declaration-order init shim: g.init must run before lb binds to it.
+        struct Init {
+            Init(gl::GlobalMemoryManager& m) {
+                m.init(gl::StaticMemoryConfig{ 64 << 20, 1 << 18 });
+            }
+        } init{ g };
+        gl::DirtyState d = gl::DirtyState::Clean;
+        gl::LbArena lb{ &g };
+        gl::ColdStringTable valTable{ &lb, &d };
+        gl::ValueInterner vi;
+        std::vector<int32_t> pad;
+        SpliceRig() {
+            vi.bind(&valTable);
+            for (int i = 0; i < 200; ++i)
+                pad.push_back(vi.encode("pad_" + std::to_string(i)));
+        }
+    };
+
+    /// A source record with 150 rewrite ids and 50 levels (about 0.8 KB).
+    gl::RejectedMapValue paddedSourceRecord(SpliceRig& rig, int32_t i)
+    {
+        gl::RejectedMapValue v;
+        v.sourceExpression = rig.vi.encode("s_" + std::to_string(i));
+        v.iteration = i % 7;
+        v.flags = 1;
+        v.rewrites.assign(rig.pad.begin(), rig.pad.begin() + 150);
+        for (int level = 0; level < 50; ++level) v.levels.insert(level + i % 3);
+        v.integrationDepth = i % 2;
+        return v;
+    }
+
+    /// 200 ascending levels (about 0.8 KB per ordis record).
+    std::set<int> spliceLevels()
+    {
+        std::set<int> levels;
+        for (int level = 0; level < 200; ++level) levels.insert(level);
+        return levels;
+    }
+
+    template <class V>
+    std::string codecBytes(const V& v)
+    {
+        const std::vector<char> blob = gl::Codec<V>::serialize(v);
+        return std::string(blob.begin(), blob.end());
+    }
+} // namespace
+
+// The direct pin of assignSplicedBlobRun: after every write the map equals a
+// map written with contiguous assignRun calls of the expected run — a new key,
+// inserts at the front, end and middle, a duplicate rewrite, a second key, a
+// run past one arena block with the second key's run behind it, an insert into
+// and a duplicate on that long run — and the returned id is the key's id.
+TEST(memory, assign_spliced_blob_run_matches_contiguous_assign) {
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
+    gl::LbArena lb(&g);
+    gl::DirtyState dirtyA = gl::DirtyState::Clean;
+    gl::DirtyState dirtyB = gl::DirtyState::Clean;
+    gl::TypedColdBlobMap<int64_t, gl::AdmissionMapValue> spliced(&lb, &dirtyA);
+    gl::TypedColdBlobMap<int64_t, gl::AdmissionMapValue> reference(&lb, &dirtyB);
+    std::map<int64_t, std::vector<std::string>> expected;
+    const auto write = [&](int64_t key, const std::string& blob, int32_t pos,
+                           bool dup) {
+        std::vector<std::string>& run = expected[key];
+        const std::vector<std::string> stored =
+            storedBlobRun(spliced, spliced.lookup(key));
+        ASSERT_TRUE(stored == run);
+        const int32_t id = gl::assignSplicedBlobRun(spliced.inner(), key,
+            static_cast<int32_t>(stored.size()),
+            [&stored](int32_t j) {
+                return gl::StrSpan(stored[j].data(),
+                                   static_cast<int32_t>(stored[j].size()));
+            },
+            blob.data(), static_cast<int32_t>(blob.size()), pos, dup);
+        ASSERT_EQ(id, spliced.lookup(key));
+        if (!dup) run.insert(run.begin() + pos, blob);
+        std::string concat;
+        std::vector<int32_t> lens;
+        for (const std::string& record : run) {
+            concat += record;
+            lens.push_back(static_cast<int32_t>(record.size()));
+        }
+        reference.inner().assignRun(key, concat.data(), lens.data(),
+                                    static_cast<int32_t>(lens.size()));
+        expectSameBlobMaps(spliced, reference);
+    };
+    write(5, "m", 0, false);     // new key
+    write(5, "a", 0, false);     // front
+    write(5, "z", 2, false);     // end
+    write(5, "f", 1, false);     // middle
+    write(5, "f", 1, true);      // duplicate: the identical run again
+    write(8, "tail", 0, false);  // a second key, behind key 5
+    for (int i = 0; i < 70; ++i) {
+        std::string blob(4096, static_cast<char>('a' + i % 26));
+        blob += std::to_string(i);
+        write(5, blob, static_cast<int32_t>(expected[5].size()), false);
+    }
+    ASSERT_TRUE(storedBlobRunBytes(spliced, spliced.lookup(5))
+        > gl::ExecutionParameters::kMaxAdmissionRunBytes);
+    write(5, "q", 3, false);                 // insert into the long run
+    const std::string again = expected[5][3];
+    write(5, again, 3, true);                // duplicate on the long run
+    ASSERT_TRUE(dirtyA == dirtyB);
+}
+
+// insertAdmissionBlobSorted writes the bytes of the replaced write, also for a
+// run past one arena block.
+TEST(memory, insert_admission_blob_sorted_matches_replaced_write) {
+    SpliceRig rig;
+    expectSpliceMatchesReplacedWrite<gl::AdmissionMapValue>(rig.lb, rig.vi, 400,
+        [](auto& m, int64_t pk, const char* b, int32_t n,
+           const gl::ValueInterner& vi, gl::ScratchArena& a) {
+            gl::insertAdmissionBlobSorted(m, pk, b, n, vi, a);
+        },
+        [&rig](const std::string& x, const std::string& y) {
+            return gl::admissionBlobLess(
+                gl::AdmissionValueBlobView(x.data(), static_cast<int32_t>(x.size())),
+                gl::AdmissionValueBlobView(y.data(), static_cast<int32_t>(y.size())),
+                rig.vi);
+        },
+        [&rig](int32_t i) {
+            std::vector<int32_t> keyIds{ rig.vi.encode("v_" + std::to_string(i)) };
+            keyIds.insert(keyIds.end(), rig.pad.begin(), rig.pad.end());
+            return codecBytes(gl::AdmissionMapValue(keyIds, {}, i % 5, i % 3,
+                                                    (i & 1) != 0));
+        });
+}
+
+// insertRejectedBlobSorted writes the bytes of the replaced write, also for a
+// run past one arena block.
+TEST(memory, insert_rejected_blob_sorted_matches_replaced_write) {
+    SpliceRig rig;
+    expectSpliceMatchesReplacedWrite<gl::RejectedMapValue>(rig.lb, rig.vi, 400,
+        [](auto& m, int64_t pk, const char* b, int32_t n,
+           const gl::ValueInterner& vi, gl::ScratchArena& a) {
+            gl::insertRejectedBlobSorted(m, pk, b, n, vi, a);
+        },
+        [&rig](const std::string& x, const std::string& y) {
+            return gl::rejectedBlobLess(
+                gl::RejectedValueBlobView(x.data(), static_cast<int32_t>(x.size())),
+                gl::RejectedValueBlobView(y.data(), static_cast<int32_t>(y.size())),
+                rig.vi);
+        },
+        [&rig](int32_t i) { return codecBytes(paddedSourceRecord(rig, i)); });
+}
+
+// insertRejectedOrdisBlobSorted writes the bytes of the replaced write, also
+// for a run past one arena block.
+TEST(memory, insert_rejected_ordis_blob_sorted_matches_replaced_write) {
+    SpliceRig rig;
+    const std::set<int> levels = spliceLevels();
+    expectSpliceMatchesReplacedWrite<gl::RejectedMapOrdisValue>(rig.lb, rig.vi, 400,
+        [](auto& m, int64_t pk, const char* b, int32_t n,
+           const gl::ValueInterner& vi, gl::ScratchArena& a) {
+            gl::insertRejectedOrdisBlobSorted(m, pk, b, n, vi, a);
+        },
+        [&rig](const std::string& x, const std::string& y) {
+            return gl::rejectedOrdisBlobLess(
+                gl::RejectedOrdisValueBlobView(x.data(), static_cast<int32_t>(x.size())),
+                gl::RejectedOrdisValueBlobView(y.data(), static_cast<int32_t>(y.size())),
+                rig.vi);
+        },
+        [&rig, &levels](int32_t i) {
+            return codecBytes(gl::RejectedMapOrdisValue(
+                rig.vi.encode("or_" + std::to_string(i)), levels));
+        });
+}
+
+// insertAdmissionOrdis2BlobSorted writes the bytes of the replaced write, also
+// for a run past one arena block.
+TEST(memory, insert_admission_ordis2_blob_sorted_matches_replaced_write) {
+    SpliceRig rig;
+    const std::set<int> levels = spliceLevels();
+    expectSpliceMatchesReplacedWrite<gl::AdmissionMapOrdis2Value>(rig.lb, rig.vi, 400,
+        [](auto& m, int64_t pk, const char* b, int32_t n,
+           const gl::ValueInterner& vi, gl::ScratchArena& a) {
+            gl::insertAdmissionOrdis2BlobSorted(m, pk, b, n, vi, a);
+        },
+        [&rig](const std::string& x, const std::string& y) {
+            return gl::admissionOrdis2BlobLess(
+                gl::AdmissionOrdis2ValueBlobView(x.data(), static_cast<int32_t>(x.size())),
+                gl::AdmissionOrdis2ValueBlobView(y.data(), static_cast<int32_t>(y.size())),
+                rig.vi);
+        },
+        [&rig, &levels](int32_t i) {
+            return codecBytes(gl::AdmissionMapOrdis2Value(
+                rig.vi.encode("rule_" + std::to_string(i)), levels));
+        });
+}
+
+// insertRejectedIntegrationBlobSorted writes the bytes of the replaced write,
+// also for a run past one arena block.
+TEST(memory, insert_rejected_integration_blob_sorted_matches_replaced_write) {
+    SpliceRig rig;
+    expectSpliceMatchesReplacedWrite<gl::RejectedMapIntegrationValue>(rig.lb, rig.vi, 400,
+        [](auto& m, int64_t pk, const char* b, int32_t n,
+           const gl::ValueInterner& vi, gl::ScratchArena& a) {
+            gl::insertRejectedIntegrationBlobSorted(m, pk, b, n, vi, a);
+        },
+        [&rig](const std::string& x, const std::string& y) {
+            return gl::rejectedIntegrationBlobLess(
+                gl::RejectedIntegrationValueBlobView(x.data(), static_cast<int32_t>(x.size())),
+                gl::RejectedIntegrationValueBlobView(y.data(), static_cast<int32_t>(y.size())),
+                rig.vi);
+        },
+        [&rig](int32_t i) {
+            gl::RejectedMapIntegrationValue v;
+            static_cast<gl::RejectedMapValue&>(v) = paddedSourceRecord(rig, i);
+            return codecBytes(v);
+        });
 }

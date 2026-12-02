@@ -1,29 +1,13 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "global_memory_manager.hpp"
 #include "address_space.hpp"
+#include "deload_disk_budget.hpp"
 #include "../infra/diagnostics_log.hpp"
 
 #include "../parameters.hpp"
@@ -58,7 +42,10 @@ namespace gl {
     /// fit after the block header; larger allocations use ordinary arena blocks.
     /// @return Positive contiguous capacity of each slice.
     int32_t GlobalMemoryManager::sealedSliceCapacity() const {
-        assert(initialized());
+        // Every sealed allocation asks for the capacity, from every worker at
+        // once: the initialized state is read as `blockBytes` reads it,
+        // without the pool mutex that `initialized()` takes.
+        assert(pool_ != nullptr && "sealedSliceCapacity: the pool is not initialized");
         const int32_t header = (sizeof(SharedSealedBlock) + 15) & ~15;
         const int32_t stride = ((blockBytes() - header) / 16) & ~15;
         const int32_t payload = stride - static_cast<int32_t>(sizeof(SealedSlice));
@@ -149,9 +136,8 @@ namespace gl {
     ///
     /// @details
     /// Asserts `isValidStaticMemoryConfig` and `isValidStaticPageConfig` on
-    /// the sizing triple. The reservation is aligned to 4096 bytes so full
-    /// operating-system-page-sized blocks can be registered for CUDA transfers.
-    /// It is address space only: `grantLocked` commits each block when it is
+    /// the sizing triple. The reservation is aligned to 4096 bytes. It is
+    /// address space only: `grantLocked` commits each block when it is
     /// first carved (D-418), so the pool's commit charge
     /// tracks currently backed blocks, not `poolBytes`. Idempotent when
     /// called again with a byte-identical config (run modes may construct
@@ -166,12 +152,22 @@ namespace gl {
     void GlobalMemoryManager::init(const StaticMemoryConfig& cfg) {
         assert(isValidStaticMemoryConfig(cfg.poolBytes, cfg.blockBytes)
             && isValidStaticPageConfig(cfg.blockBytes, cfg.pageBytes));
+        // A run directory charges its blocks at once: make room first, before
+        // this pool's mutex is taken (the relief trims the other pools).
+        if (usesRunDirectory(cfg.kind) && cfg.budget != nullptr) {
+            const int64_t entries = cfg.poolBytes / cfg.blockBytes;
+            const int64_t directoryBytes =
+                (entries * static_cast<int64_t>(sizeof(RunDirectoryBlock)) + cfg.blockBytes - 1)
+                / cfg.blockBytes * cfg.blockBytes;
+            cfg.budget->relieveBeforeReserve(directoryBytes, nullptr);
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         if (pool_ != nullptr) {
             assert(cfg.poolBytes == cfg_.poolBytes
                 && cfg.blockBytes == cfg_.blockBytes
                 && cfg.pageBytes == cfg_.pageBytes
                 && cfg.kind == cfg_.kind
+                && cfg.budget == cfg_.budget
                 && "GlobalMemoryManager re-init with a different sizing "
                    "triple — one process, one static-memory shape");
             return;
@@ -179,30 +175,49 @@ namespace gl {
         cfg_ = cfg;
         totalBlocks_ = cfg.poolBytes / cfg.blockBytes;
         pool_ = reserveAddressSpace(cfg.poolBytes);
-        if (cfg.kind == PoolKind::GpuHost) {
+        if (usesRunDirectory(cfg.kind)) {
             assert(totalBlocks_ <= INT32_MAX && cfg.blockBytes >= 4096);
-            const int64_t directoryBytes = totalBlocks_ * sizeof(GpuHostBlock);
-            gpuHostDirectoryBlocks_ = (directoryBytes + cfg.blockBytes - 1) / cfg.blockBytes;
-            assert(gpuHostDirectoryBlocks_ < totalBlocks_);
-            commitAddressSpace(pool_, gpuHostDirectoryBlocks_ * cfg.blockBytes);
-            gpuHostDirectory_ = reinterpret_cast<GpuHostBlock*>(pool_);
+            const int64_t directoryBytes = totalBlocks_ * sizeof(RunDirectoryBlock);
+            runDirectoryBlocks_ = (directoryBytes + cfg.blockBytes - 1) / cfg.blockBytes;
+            assert(runDirectoryBlocks_ < totalBlocks_);
+            commitAddressSpace(pool_, runDirectoryBlocks_ * cfg.blockBytes);
+            runDirectory_ = reinterpret_cast<RunDirectoryBlock*>(pool_);
             for (int64_t i = 0; i < totalBlocks_; ++i)
-                ::new (static_cast<void*>(gpuHostDirectory_ + i)) GpuHostBlock{};
-            for (int64_t i = 0; i < gpuHostDirectoryBlocks_; ++i) {
-                gpuHostDirectory_[i].run = -2;
-                gpuHostDirectory_[i].committed = 1;
+                ::new (static_cast<void*>(runDirectory_ + i)) RunDirectoryBlock{};
+            for (int64_t i = 0; i < runDirectoryBlocks_; ++i) {
+                runDirectory_[i].run = -2;
+                runDirectory_[i].committed = 1;
             }
-            gpuHostCommittedBlocks_ = gpuHostDirectoryBlocks_;
-            blocksInUse_ = peakBlocksInUse_ = gpuHostDirectoryBlocks_;
-            blocksInUseHint_.store(blocksInUse_, std::memory_order_relaxed);
-            noteGrantLocked(PoolPurpose::GpuHost, gpuHostDirectoryBlocks_);
+            // The directory is granted storage: it holds RAM for the pool's
+            // whole life, so it charges the budget like any other grant.
+            if (cfg_.budget != nullptr) {
+                const bool charged = cfg_.budget->tryReserve(
+                    runDirectoryBlocks_ * cfg.blockBytes,
+                    static_cast<RamBudgetPool>(cfg.kind));
+                assert(charged && "RAM exhausted: a run directory does not fit "
+                                  "the RAM limit (run setting 'RAM limit')");
+                (void)charged;
+            }
+            runCommittedBlocks_ = runDirectoryBlocks_;
+            commitment_.currentBytes = commitment_.peakBytes =
+                runDirectoryBlocks_ * cfg.blockBytes;
+            blocksInUse_ = peakBlocksInUse_ = runDirectoryBlocks_;
+            publishInUseLocked();
+            noteGrantLocked(PoolPurpose::Unattributed, runDirectoryBlocks_);
         } else {
             recycled_.emplace();
+            decommitted_.emplace();
             deloadRegistry_.emplace();
             extentSlabRegistry_.emplace();
             granted_.assign(static_cast<std::size_t>(totalBlocks_), false);
             committed_.assign(static_cast<std::size_t>(totalBlocks_), false);
         }
+        publishInUseLocked();
+        // The budget's relief trims this pool's idle committed blocks; its
+        // probe reports them to the other pools' free-memory answers.
+        if (cfg_.budget != nullptr)
+            cfg_.budget->attachIdleTrimmer(this, [this] { return trimIdleBlocks(); },
+                [this] { return idleBlocksHint_.load(std::memory_order_relaxed) * cfg_.blockBytes; });
     }
 
     /// @brief Return one synchronized commitment-counter snapshot.
@@ -210,30 +225,26 @@ namespace gl {
     /// @details Current commitment includes both granted and retained free
     /// blocks. The lifetime peak and cumulative release/recommit totals have
     /// separate denominators and are never read to select inference work.
-    /// GPU-host commitment only grows, so current equals peak and its
-    /// decommit, recommit and trim totals remain zero.
+    /// A run-directory pool counts its directory and every committed block; an
+    /// idle trim lowers it, and it never records a recommit.
     ///
     /// @return Current and lifetime commitment counters; all zero before init.
     /// @see trimRecycledBlocks
     PoolCommitment GlobalMemoryManager::commitment() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (cfg_.kind == PoolKind::GpuHost) {
-            const int64_t bytes = gpuHostCommittedBlocks_ * cfg_.blockBytes;
-            return { bytes, bytes, 0, 0, 0 };
-        }
         return commitment_;
     }
 
     /// @brief Release excess returned blocks while preserving recycle order.
     ///
     /// @details
-    /// The first warmBytes/blockBytes entries of the existing recycle queue
-    /// are retained for reuse. Later committed entries are decommitted under
-    /// the pool mutex, coalescing adjacent addresses in queue order. Granted
-    /// blocks, virtual addresses, carve limits and grant accounting stay fixed.
-    /// Already decommitted entries remain reserved until their next grant.
-    /// This operation is restricted to the four original pools; GPU-host
-    /// backing stays committed for reuse.
+    /// The first warmBytes/blockBytes entries of the committed recycle queue
+    /// are retained for reuse. The later entries are decommitted under the
+    /// pool mutex, coalescing adjacent addresses in queue order, move to the
+    /// decommitted queue in order and are refunded to the RAM budget. Granted
+    /// blocks, virtual addresses, carve limits and grant accounting stay
+    /// fixed. Restricted to the four original pools (`trimIdleBlocks` covers
+    /// the run-directory pools).
     ///
     /// @param warmBytes Nonnegative whole-block reuse reserve in bytes.
     /// @return Number of backing bytes decommitted by this call.
@@ -242,10 +253,10 @@ namespace gl {
     int64_t GlobalMemoryManager::trimRecycledBlocks(int64_t warmBytes) {
         std::lock_guard<std::mutex> lock(mutex_);
         assert(pool_ != nullptr && warmBytes >= 0 && warmBytes % cfg_.blockBytes == 0);
-        assert(cfg_.kind != PoolKind::GpuHost
-            && "GPU-host commitment is retained for reuse");
+        assert(!usesRunDirectory(cfg_.kind)
+            && "a run-directory pool trims through trimIdleBlocks");
         ++commitment_.trimCalls;
-        const int64_t retained = warmBytes / cfg_.blockBytes;
+        const std::size_t retained = static_cast<std::size_t>(warmBytes / cfg_.blockBytes);
         int64_t released = 0;
         char* run = nullptr;
         int64_t runBytes = 0;
@@ -258,21 +269,72 @@ namespace gl {
             run = nullptr;
             runBytes = 0;
         };
-        for (int64_t i = retained; i < static_cast<int64_t>(recycled_->size()); ++i) {
-            char* const block = (*recycled_)[static_cast<std::size_t>(i)];
+        for (std::size_t i = retained; i < recycled_->size(); ++i) {
+            char* const block = (*recycled_)[i];
             const auto index = static_cast<std::size_t>((block - pool_) / cfg_.blockBytes);
-            assert(!granted_[index]);
-            if (!committed_[index]) {
-                flush();
-                continue;
-            }
+            assert(!granted_[index] && committed_[index]
+                && "the committed recycle queue holds only idle committed blocks");
             if (run != nullptr && block != run + runBytes) flush();
             if (run == nullptr) run = block;
             runBytes += cfg_.blockBytes;
             committed_[index] = false;
+            decommitted_->push_back(block);
         }
         flush();
+        if (recycled_->size() > retained) recycled_->resize(retained);
         assert(commitment_.currentBytes >= blocksInUse_ * cfg_.blockBytes);
+        publishInUseLocked();
+        if (released > 0 && cfg_.budget != nullptr)
+            cfg_.budget->release(released, static_cast<RamBudgetPool>(cfg_.kind));
+        return released;
+    }
+
+    /// @brief Decommit every idle committed block and refund it (see the
+    ///        header).
+    ///
+    /// @return Bytes decommitted.
+    int64_t GlobalMemoryManager::trimIdleBlocks() {
+        assert(pool_ != nullptr);
+        if (usesRunDirectory(cfg_.kind)) return trimIdleRunBlocks();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (recycled_->empty()) return 0;
+        }
+        return trimRecycledBlocks(0);
+    }
+
+    /// @brief The run-directory part of `trimIdleBlocks`: decommit free committed
+    ///        blocks outside the directory, coalescing adjacent ones.
+    ///
+    /// @return Bytes decommitted.
+    int64_t GlobalMemoryManager::trimIdleRunBlocks() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        assert(usesRunDirectory(cfg_.kind) && runDirectory_ != nullptr);
+        if (runCommittedBlocks_ == blocksInUse_) return 0;  // nothing idle
+        ++commitment_.trimCalls;
+        int64_t released = 0;
+        int64_t runStart = -1;
+        for (int64_t i = runDirectoryBlocks_; i <= totalBlocks_; ++i) {
+            const bool idle = i < totalBlocks_ && runDirectory_[i].run == 0
+                && runDirectory_[i].committed != 0;
+            if (idle) {
+                if (runStart < 0) runStart = i;
+                continue;
+            }
+            if (runStart < 0) continue;
+            const int64_t count = i - runStart;
+            decommitAddressSpace(pool_ + runStart * cfg_.blockBytes, count * cfg_.blockBytes);
+            for (int64_t j = runStart; j < i; ++j) runDirectory_[j].committed = 0;
+            runCommittedBlocks_ -= count;
+            released += count * cfg_.blockBytes;
+            runStart = -1;
+        }
+        commitment_.currentBytes -= released;
+        commitment_.decommittedBytes += released;
+        assert(runCommittedBlocks_ == blocksInUse_);
+        publishInUseLocked();
+        if (released > 0 && cfg_.budget != nullptr)
+            cfg_.budget->release(released, static_cast<RamBudgetPool>(cfg_.kind));
         return released;
     }
 
@@ -289,8 +351,9 @@ namespace gl {
     /// @details
     /// Thread-safe (mutex). Recycled blocks are re-granted before fresh
     /// ones so the carve cursor is a high-water mark of simultaneous
-    /// demand. Exhaustion — every block carved and none recycled — is an
-    /// assert naming `static_pool_bytes`; there is no fallback path.
+    /// demand. The blocks the grant commits are charged to the RAM budget
+    /// first; a charge that does not fit is the "RAM exhausted" assert of
+    /// `chargeCommits`; there is no fallback path. One `acquireBlocks` grant.
     ///
     /// @param purpose The consumer class the block serves (attribution
     ///                only; the return must pass the same purpose).
@@ -298,30 +361,8 @@ namespace gl {
     ///         Physical identity must not influence any observable
     ///         (I-107).
     char* GlobalMemoryManager::acquireBlock(PoolPurpose purpose) {
-        relievePressureBeforeGrant(1);
         char* block = nullptr;
-        std::function<void()> fire;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            assert(pool_ != nullptr);
-            block = grantLocked(purpose);
-            ++blocksInUse_;
-            blocksInUseHint_.store(blocksInUse_, std::memory_order_relaxed);
-            if (blocksInUse_ > peakBlocksInUse_)
-                peakBlocksInUse_ = blocksInUse_;
-            noteGrantLocked(purpose, 1);
-            ++grantsSinceBarrier_;
-            if (grantTriggerThreshold_ >= 0
-                && grantsSinceBarrier_ >= grantTriggerThreshold_) {
-                // Self-disarm BEFORE the call: exactly-once, and the
-                // callback runs outside the mutex (it notifies the
-                // steward and must never re-enter this manager).
-                fire = std::move(grantTriggerFire_);
-                grantTriggerFire_ = nullptr;
-                grantTriggerThreshold_ = -1;
-            }
-        }
-        if (fire) fire();
+        acquireBlocks(1, &block, purpose);
         return block;
     }
 
@@ -558,10 +599,11 @@ namespace gl {
     /// @param block   A pointer previously returned by `acquireBlock`.
     /// @param purpose The purpose the block was granted under.
     void GlobalMemoryManager::releaseBlock(char* block, PoolPurpose purpose) {
+        // The block keeps its backing, so it stays charged until a trim.
         std::lock_guard<std::mutex> lock(mutex_);
         returnLocked(block, purpose);
         --blocksInUse_;
-        blocksInUseHint_.store(blocksInUse_, std::memory_order_relaxed);
+        publishInUseLocked();
         const int p = static_cast<int>(purpose);
         assert(p >= 0 && p < kPoolPurposeCount);
         --attribution_.inUse[p];
@@ -585,26 +627,58 @@ namespace gl {
     void GlobalMemoryManager::acquireBlocks(int32_t count, char** out,
                                             PoolPurpose purpose) {
         assert(count >= 1);
-        relievePressureBeforeGrant(count);
+        // Charge the blocks the grant will commit, outside the mutex; the
+        // count is re-measured under the mutex, since other grants may have
+        // taken idle blocks meanwhile, until the charge covers it.
+        const void* requester = usesRunDirectory(cfg_.kind) ? nullptr : this;
+        int64_t charged = 0;
+        int64_t needed = 0;
         std::function<void()> fire;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
+        for (;;) {
+            std::unique_lock<std::mutex> lock(mutex_);
             assert(pool_ != nullptr);
+            needed = cfg_.budget == nullptr ? 0 : commitsForGrantLocked(count);
+            if (needed > charged) {
+                lock.unlock();
+                if (!tryChargeCommits(needed - charged, requester)) {
+                    // The relief may have evicted logic blocks into this pool,
+                    // idle and charged: measure the grant again; only an
+                    // unchanged need is RAM exhaustion.
+                    bool lower = false;
+                    {
+                        std::lock_guard<std::mutex> again(mutex_);
+                        lower = commitsForGrantLocked(count) < needed;
+                    }
+                    if (lower) continue;
+                    reportRamExhausted((needed - charged) * cfg_.blockBytes);
+                }
+                charged = needed;
+                continue;
+            }
+            const int64_t committedBefore = committedBlocksLocked();
             for (int32_t i = 0; i < count; ++i)
                 out[i] = grantLocked(purpose);
+            assert((cfg_.budget == nullptr || committedBlocksLocked() - committedBefore == needed)
+                && "a grant commits exactly the blocks it was charged for");
+            (void)committedBefore;
             blocksInUse_ += count;
-            blocksInUseHint_.store(blocksInUse_, std::memory_order_relaxed);
+            publishInUseLocked();
             if (blocksInUse_ > peakBlocksInUse_)
                 peakBlocksInUse_ = blocksInUse_;
             noteGrantLocked(purpose, count);
             grantsSinceBarrier_ += count;
             if (grantTriggerThreshold_ >= 0
                 && grantsSinceBarrier_ >= grantTriggerThreshold_) {
+                // Self-disarm BEFORE the call: exactly-once, and the
+                // callback runs outside the mutex (it notifies the
+                // steward and must never re-enter this manager).
                 fire = std::move(grantTriggerFire_);
                 grantTriggerFire_ = nullptr;
                 grantTriggerThreshold_ = -1;
             }
+            break;
         }
+        if (charged > needed) refundCommits(charged - needed);
         if (fire) fire();
     }
 
@@ -623,11 +697,12 @@ namespace gl {
                                             int32_t count,
                                             PoolPurpose purpose) {
         assert(count >= 1);
+        // The blocks keep their backing, so they stay charged until a trim.
         std::lock_guard<std::mutex> lock(mutex_);
         for (int32_t i = 0; i < count; ++i)
             returnLocked(blocks[i], purpose);
         blocksInUse_ -= count;
-        blocksInUseHint_.store(blocksInUse_, std::memory_order_relaxed);
+        publishInUseLocked();
         const int p = static_cast<int>(purpose);
         assert(p >= 0 && p < kPoolPurposeCount);
         attribution_.inUse[p] -= count;
@@ -710,8 +785,8 @@ namespace gl {
         case PoolPurpose::ScratchString: return "scratch_string";
         case PoolPurpose::ScratchGen:    return "scratch_gen";
         case PoolPurpose::Sealed:        return "sealed";
-        case PoolPurpose::GpuHost:       return "gpu_host";
         case PoolPurpose::LbShell:       return "lb_shell";
+        case PoolPurpose::Registry:      return "registry";
         case PoolPurpose::Count:         break;
         }
         assert(false && "poolPurposeName: not a real purpose");
@@ -727,8 +802,6 @@ namespace gl {
         case PoolPhase::Outside:          return "outside";
         case PoolPhase::Phase1:           return "phase1";
         case PoolPhase::Phase2Execute:    return "phase2_execute";
-        case PoolPhase::Phase2Projection: return "phase2_projection";
-        case PoolPhase::Phase2Device:     return "phase2_device";
         case PoolPhase::Phase2Finalize:   return "phase2_finalize";
         case PoolPhase::Phase3:           return "phase3";
         case PoolPhase::Barrier:          return "barrier";
@@ -738,48 +811,107 @@ namespace gl {
         return nullptr;
     }
 
-    /// @brief Install the grant-time pressure valve (see the header).
+    /// @brief Charge `count` blocks a grant is about to commit, making room
+    ///        first (see the header).
     ///
-    /// @param valve Pressure relief to run before a grant below the floor;
-    ///              empty clears.
-    /// @param floorBlocks Free blocks a grant must leave; ignored when
-    ///                    `valve` is empty.
+    /// @param count     Blocks about to be committed; >= 1.
+    /// @param requester The pool whose own trimmer the relief skips, or null.
     /// @return Nothing.
-    void GlobalMemoryManager::setPressureValve(std::function<void()> valve,
-                                               int64_t floorBlocks) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        assert(!valve || floorBlocks >= 1);
-        pressureFloorBlocks_.store(valve ? floorBlocks : -1, std::memory_order_relaxed);
-        pressureValve_ = std::move(valve);
+    void GlobalMemoryManager::chargeCommits(int64_t count, const void* requester) {
+        if (!tryChargeCommits(count, requester)) reportRamExhausted(count * cfg_.blockBytes);
     }
 
-    /// @brief Run the pressure valve when a grant of `count` blocks would
-    ///        leave fewer free blocks than the valve's floor.
+    /// @brief Charge `count` blocks after the budget's relief, reporting
+    ///        whether they fit (see the header).
     ///
-    /// @details
-    /// Lock-free check on `blocksInUseHint_`; below the floor, copies the
-    /// valve under `mutex_` and calls it outside the mutex, unless this thread
-    /// is already inside a valve call (the re-entry is the outer call's own
-    /// relief). No valve installed is a defined no-op.
+    /// @param count     Blocks about to be committed; >= 1.
+    /// @param requester The pool whose own trimmer the relief skips, or null.
+    /// @return `true` when charged, `false` when the limit leaves no room.
+    bool GlobalMemoryManager::tryChargeCommits(int64_t count, const void* requester) {
+        assert(count >= 1);
+        RamBudget* const budget = cfg_.budget;
+        assert(budget != nullptr);
+        const int64_t bytes = count * cfg_.blockBytes;
+        budget->relieveBeforeReserve(bytes, requester);
+        return budget->tryReserve(bytes, static_cast<RamBudgetPool>(cfg_.kind));
+    }
+
+    /// @brief Report RAM exhaustion and stop (see the header).
     ///
-    /// @param count Blocks the caller is about to grant.
+    /// @param bytes The charge that found no room.
+    /// @return Never.
+    void GlobalMemoryManager::reportRamExhausted(int64_t bytes) {
+        RamBudget* const budget = cfg_.budget;
+        assert(budget != nullptr);
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::cerr << "[RAM-EXHAUSTED] limit_bytes=" << budget->limitBytes()
+                  << " used_bytes=" << budget->usedBytes()
+                  << " requested_bytes=" << bytes
+                  << " pool_kind=" << static_cast<int>(cfg_.kind)
+                  << " main=" << budget->usedBytes(RamBudgetPool::Main)
+                  << " persistent=" << budget->usedBytes(RamBudgetPool::Persistent)
+                  << " mail=" << budget->usedBytes(RamBudgetPool::Mail)
+                  << " lb=" << budget->usedBytes(RamBudgetPool::Lb)
+                  << " run=" << budget->usedBytes(RamBudgetPool::Run)
+                  << std::endl;
+        if (exhaustionReporter_)
+            exhaustionReporter_(blocksInUse_, totalBlocks_);
+        assert(false && "RAM exhausted: GL's memory pools reached the RAM limit "
+                        "(run setting 'RAM limit') and no more logic-block memory "
+                        "could move to SSD");
+        std::abort();
+    }
+
+    /// @brief Refund a charge a grant did not use.
+    /// @details Returns the bytes to the budget under this pool's kind.
+    /// @param count Blocks charged but not committed; >= 1.
     /// @return Nothing.
-    void GlobalMemoryManager::relievePressureBeforeGrant(int64_t count) {
-        thread_local bool inValve = false;
-        const int64_t floor = pressureFloorBlocks_.load(std::memory_order_relaxed);
-        if (floor < 0 || inValve) return;
-        const int64_t freeAfter = totalBlocks_
-            - blocksInUseHint_.load(std::memory_order_relaxed) - count;
-        if (freeAfter >= floor) return;
-        std::function<void()> valve;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            valve = pressureValve_;
+    void GlobalMemoryManager::refundCommits(int64_t count) {
+        assert(count >= 1 && cfg_.budget != nullptr);
+        cfg_.budget->release(count * cfg_.blockBytes,
+                             static_cast<RamBudgetPool>(cfg_.kind));
+    }
+
+    /// @brief Publish the relaxed copies of the in-use and idle block counts
+    ///        (see the header).
+    /// @details Caller holds `mutex_`.
+    /// @return Nothing.
+    void GlobalMemoryManager::publishInUseLocked() {
+        blocksInUseHint_.store(blocksInUse_, std::memory_order_relaxed);
+        const int64_t idle = committedBlocksLocked() - blocksInUse_;
+        assert(idle >= 0);
+        idleBlocksHint_.store(idle, std::memory_order_relaxed);
+    }
+
+    /// @brief Committed blocks of this pool, granted or idle. Caller holds
+    ///        `mutex_`.
+    /// @details A run-directory pool counts its directory entries with
+    ///          backing; an original pool counts its `committed_` flags.
+    /// @return Block count.
+    int64_t GlobalMemoryManager::committedBlocksLocked() const {
+        if (usesRunDirectory(cfg_.kind)) return runCommittedBlocks_;
+        return commitment_.currentBytes / cfg_.blockBytes;
+    }
+
+    /// @brief How many blocks a grant of `count` single blocks will commit
+    ///        (see the header). Caller holds `mutex_`.
+    ///
+    /// @param count Blocks to grant; >= 1.
+    /// @return Blocks the grant will commit.
+    int64_t GlobalMemoryManager::commitsForGrantLocked(int64_t count) const {
+        assert(count >= 1);
+        if (usesRunDirectory(cfg_.kind)) {
+            int64_t needed = 0;
+            int64_t found = 0;
+            for (int64_t i = runDirectoryBlocks_; i < totalBlocks_ && found < count; ++i) {
+                if (runDirectory_[i].run != 0) continue;
+                ++found;
+                needed += runDirectory_[i].committed == 0 ? 1 : 0;
+            }
+            return needed;
         }
-        if (!valve) return;
-        inValve = true;
-        valve();
-        inValve = false;
+        const int64_t idle = static_cast<int64_t>(recycled_->size());
+        return count > idle ? count - idle : 0;
     }
 
     /// @brief Dequeue-or-carve one block and flag it granted; the
@@ -790,21 +922,28 @@ namespace gl {
     /// Recycled blocks are re-granted before fresh ones so the carve cursor
     /// is a high-water mark of simultaneous demand across BOTH grant paths.
     /// A fresh carve or a decommitted recycled block commits before use.
-    /// Committed recycled blocks retain their existing backing. Exhaustion — every block carved and none
-    /// recycled — is an assert
-    /// naming the instance's pool sizing constant (`static_pool_bytes`,
-    /// `static_persistent_pool_bytes`, or `static_mail_pool_bytes`, per
-    /// `cfg_.kind`); there is no fallback path.
+    /// Committed recycled blocks retain their existing backing. The
+    /// reservation runs out (every block carved, none recycled) only for a
+    /// pool without a RAM budget; a production pool's budget stops the grant
+    /// first. Either is an assert; there is no fallback path.
     ///
     /// @param purpose Owning accounting category.
     /// @return The granted block.
     char* GlobalMemoryManager::grantLocked(PoolPurpose purpose) {
-        if (cfg_.kind == PoolKind::GpuHost) return grantGpuHostLocked(1, purpose);
+        if (usesRunDirectory(cfg_.kind)) return grantRunLocked(1, purpose);
         char* block = nullptr;
-        const bool recycled = !recycled_->empty();
-        if (recycled) {
+        bool recycled = false;
+        if (!recycled_->empty()) {
             block = recycled_->front();
             recycled_->pop_front();
+            recycled = true;
+            assert(committed_[static_cast<std::size_t>((block - pool_) / cfg_.blockBytes)]
+                && "the committed recycle queue holds only committed blocks");
+        }
+        else if (!decommitted_->empty()) {
+            block = decommitted_->front();
+            decommitted_->pop_front();
+            recycled = true;
         }
         else {
             if (carveCursor_ >= totalBlocks_) {
@@ -821,43 +960,22 @@ namespace gl {
                           << " totalBlocks=" << totalBlocks_
                           << " blocksInUse=" << blocksInUse_
                           << " carveCursor=" << carveCursor_
-                          << " recycled=" << recycled_->size()
+                          << " recycled=" << recycled_->size() + decommitted_->size()
                           << " peak=" << peakBlocksInUse_
                           << " blockBytes=" << cfg_.blockBytes << std::endl;
                 if (exhaustionReporter_)
                     exhaustionReporter_(blocksInUse_, totalBlocks_);
             }
-            // Exhaustion asserts naming the instance's pool sizing constant
-            // (Rule 19 — never a fallback). Each pool names its own constants
-            // so a sizing problem points at the right parameters.hpp field.
-            switch (cfg_.kind) {
-            case PoolKind::Persistent:
-                assert(carveCursor_ < totalBlocks_
-                    && "static-memory persistent pool exhausted — raise "
-                       "static_persistent_pool_bytes (or lower "
-                       "static_persistent_block_bytes) in parameters.hpp");
-                break;
-            case PoolKind::Mail:
-                assert(carveCursor_ < totalBlocks_
-                    && "static-memory mail pool exhausted — raise "
-                       "static_mail_pool_bytes (or lower "
-                       "static_mail_block_bytes) in parameters.hpp");
-                break;
-            case PoolKind::Lb:
-                assert(carveCursor_ < totalBlocks_
-                    && "static-memory LB-body pool exhausted — raise "
-                       "static_lb_pool_bytes (or lower "
-                       "static_lb_block_bytes) in parameters.hpp");
-                break;
-            case PoolKind::GpuHost:
-                assert(false && "GPU-host grants use their own directory");
-                break;
-            case PoolKind::Main:
-                assert(carveCursor_ < totalBlocks_
-                    && "static-memory pool exhausted — raise static_pool_bytes "
-                       "(or lower static_block_bytes) in parameters.hpp");
-                break;
-            }
+            // The reservation fills only when the pool carries no RAM budget
+            // (a private test manager): a production pool's reservation is at
+            // least the RAM limit, so `chargeCommits` stops a grant
+            // first. Rule 19 — never a fallback.
+            assert(!usesRunDirectory(cfg_.kind)
+                && "run-directory grants use their own directory");
+            assert(carveCursor_ < totalBlocks_
+                && "static-memory pool reservation exhausted — a production pool "
+                   "reserves at least the RAM limit, so only a test pool without "
+                   "a RAM budget can reach this");
             block = pool_ + carveCursor_ * cfg_.blockBytes;
             ++carveCursor_;
         }
@@ -883,8 +1001,8 @@ namespace gl {
     /// @param purpose Original accounting category.
     /// @return Nothing.
     void GlobalMemoryManager::returnLocked(char* block, PoolPurpose purpose) {
-        if (cfg_.kind == PoolKind::GpuHost) {
-            returnGpuHostLocked(block, 1, purpose);
+        if (usesRunDirectory(cfg_.kind)) {
+            returnRunLocked(block, 1, purpose);
             return;
         }
         assert(pool_ != nullptr);
@@ -934,6 +1052,33 @@ namespace gl {
     int64_t GlobalMemoryManager::blocksInUse() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return blocksInUse_;
+    }
+
+    /// @brief Blocks this pool can still grant: its reservation's free blocks,
+    ///        capped by the free bytes of its RAM budget (see the header).
+    ///
+    /// @return Free blocks, never negative. Thread-safe.
+    int64_t GlobalMemoryManager::freeBlocks() const {
+        assert(pool_ != nullptr);
+        int64_t inUse = 0;
+        int64_t idle = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            inUse = blocksInUse_;
+            idle = committedBlocksLocked() - blocksInUse_;
+        }
+        assert(idle >= 0);
+        const int64_t own = totalBlocks_ - inUse;
+        if (cfg_.budget == nullptr) return own;
+        const int64_t room = cfg_.budget->freeBytes() + cfg_.budget->idleBytesExcept(this);
+        return idle + std::min(own - idle, room / cfg_.blockBytes);
+    }
+
+    /// @brief The RAM budget this pool charges, or null for a standalone test
+    ///        manager.
+    /// @return The budget pointer from the consumed config.
+    RamBudget* GlobalMemoryManager::budget() const {
+        return cfg_.budget;
     }
 
     /// @brief High-water mark of simultaneously granted blocks (telemetry
@@ -1113,172 +1258,241 @@ namespace gl {
     /// @param count Positive block count.
     /// @param purpose Owning accounting category.
     /// @return Stable committed run; exhaustion asserts before any write.
-    char* GlobalMemoryManager::grantGpuHostLocked(int32_t count, PoolPurpose purpose) {
-        assert(cfg_.kind == PoolKind::GpuHost && gpuHostDirectory_ != nullptr);
+    char* GlobalMemoryManager::grantRunLocked(int32_t count, PoolPurpose purpose) {
+        assert(usesRunDirectory(cfg_.kind) && runDirectory_ != nullptr);
         assert(count > 0 && count <= totalBlocks_);
         assert(static_cast<int>(purpose) >= 0 && static_cast<int>(purpose) < kPoolPurposeCount);
-        int64_t start = gpuHostDirectoryBlocks_, free = 0;
-        for (int64_t i = start; i < totalBlocks_; ++i) {
-            if (gpuHostDirectory_[i].run != 0) {
-                if (gpuHostDirectory_[i].run > 0) i += gpuHostDirectory_[i].run - 1;
-                start = i + 1;
-                free = 0;
-            } else if (++free == count) {
-                char* address = pool_ + start * cfg_.blockBytes;
-                bool needsCommit = false;
-                for (int32_t j = 0; j < count; ++j) needsCommit |= !gpuHostDirectory_[start + j].committed;
-                if (needsCommit) commitAddressSpace(address, static_cast<int64_t>(count) * cfg_.blockBytes);
-                for (int32_t j = 0; j < count; ++j) {
-                    auto& entry = gpuHostDirectory_[start + j];
-                    gpuHostCommittedBlocks_ += !entry.committed;
-                    entry.committed = 1;
-                    entry.run = j == 0 ? count : -1;
-                    entry.purpose = static_cast<uint8_t>(purpose);
-                    assert(!entry.pinned);
+        const int64_t start = findRunLocked(count);
+        if (start >= 0) {
+            char* address = pool_ + start * cfg_.blockBytes;
+            bool needsCommit = false;
+            for (int32_t j = 0; j < count; ++j) needsCommit |= !runDirectory_[start + j].committed;
+            if (needsCommit) commitAddressSpace(address, static_cast<int64_t>(count) * cfg_.blockBytes);
+            for (int32_t j = 0; j < count; ++j) {
+                auto& entry = runDirectory_[start + j];
+                if (!entry.committed) {
+                    ++runCommittedBlocks_;
+                    commitment_.currentBytes += cfg_.blockBytes;
                 }
-                return address;
+                entry.committed = 1;
+                entry.run = j == 0 ? count : -1;
+                entry.purpose = static_cast<uint8_t>(purpose);
             }
+            commitment_.peakBytes = std::max(commitment_.peakBytes, commitment_.currentBytes);
+            return address;
         }
-        std::cerr << "[GPU-HOST-EXHAUSTION] budget_bytes=" << cfg_.poolBytes
+        std::cerr << "[RUN-POOL-EXHAUSTION]"
+            << " reservation_bytes=" << cfg_.poolBytes
             << " requested_bytes=" << static_cast<int64_t>(count) * cfg_.blockBytes
             << " live_bytes=" << blocksInUse_ * cfg_.blockBytes
-            << " committed_bytes=" << gpuHostCommittedBlocks_ * cfg_.blockBytes
-            << " pinned_bytes=" << gpuHostPinnedBlocks_ * cfg_.blockBytes << std::endl;
-        assert(false && "GPU-host pool exhausted: raise GL_GPU_HOST_BUDGET_MIB or static_gpu_host_pool_bytes");
+            << " committed_bytes=" << runCommittedBlocks_ * cfg_.blockBytes << std::endl;
+        assert(false && "contiguous-run reservation has no contiguous run for a lease "
+                        "that fits the RAM budget: the reservation is twice the RAM limit");
         std::abort();
     }
 
-    /// @brief Validate and free one exact GPU-host lease under the mutex.
-    /// @details A partial release or a registered transfer is an ownership bug.
+    /// @brief The first free run of `count` run-directory blocks (see the header).
+    /// @param count Positive block count.
+    /// @return First block index, or -1 when no free run of that length exists.
+    int64_t GlobalMemoryManager::findRunLocked(int32_t count) const {
+        assert(usesRunDirectory(cfg_.kind) && runDirectory_ != nullptr && count > 0);
+        int64_t start = runDirectoryBlocks_, free = 0;
+        for (int64_t i = start; i < totalBlocks_; ++i) {
+            if (runDirectory_[i].run != 0) {
+                if (runDirectory_[i].run > 0) i += runDirectory_[i].run - 1;
+                start = i + 1;
+                free = 0;
+            } else if (++free == count) {
+                return start;
+            }
+        }
+        return -1;
+    }
+
+    /// @brief Uncommitted blocks of the first fitting directory run (see the
+    ///        header).
+    /// @param count Positive block count.
+    /// @return Blocks the lease will commit; 0 when no run fits.
+    int64_t GlobalMemoryManager::commitsForRunLocked(int32_t count) const {
+        const int64_t start = findRunLocked(count);
+        if (start < 0) return 0;
+        int64_t needed = 0;
+        for (int32_t j = 0; j < count; ++j)
+            needed += runDirectory_[start + j].committed == 0 ? 1 : 0;
+        return needed;
+    }
+
+    /// @brief Validate and free one exact run lease under the mutex.
+    /// @details A partial release is an ownership bug.
     /// @param address Original lease head.
     /// @param count Original length.
     /// @param purpose Original accounting category.
     /// @return Nothing.
-    void GlobalMemoryManager::returnGpuHostLocked(char* address, int32_t count, PoolPurpose purpose) {
-        assert(cfg_.kind == PoolKind::GpuHost && count > 0);
+    void GlobalMemoryManager::returnRunLocked(char* address, int32_t count, PoolPurpose purpose) {
+        assert(usesRunDirectory(cfg_.kind) && count > 0);
         const uintptr_t offset = reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(pool_);
         assert(offset < static_cast<uint64_t>(cfg_.poolBytes) && offset % cfg_.blockBytes == 0);
         const int64_t index = static_cast<int64_t>(offset / cfg_.blockBytes);
-        assert(index >= gpuHostDirectoryBlocks_ && count <= totalBlocks_ - index);
-        assert(gpuHostDirectory_[index].run == count);
+        assert(index >= runDirectoryBlocks_ && count <= totalBlocks_ - index);
+        assert(runDirectory_[index].run == count);
         for (int32_t i = 0; i < count; ++i) {
-            auto& entry = gpuHostDirectory_[index + i];
+            auto& entry = runDirectory_[index + i];
             assert(entry.run == (i == 0 ? count : -1));
-            assert(entry.purpose == static_cast<uint8_t>(purpose) && !entry.pinned);
+            assert(entry.purpose == static_cast<uint8_t>(purpose));
         }
-        for (int32_t i = 0; i < count; ++i) gpuHostDirectory_[index + i].run = 0;
+        for (int32_t i = 0; i < count; ++i) runDirectory_[index + i].run = 0;
     }
 
-    /// @brief Lease a contiguous GPU-host range of whole pool blocks.
-    /// @details Directory storage and all consumers share one hard budget.
-    /// @param count Positive contiguous block count.
-    /// @return Stable address; exhaustion asserts.
-    char* GlobalMemoryManager::acquireGpuHostRange(int32_t count) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        char* address = grantGpuHostLocked(count, PoolPurpose::GpuHost);
-        blocksInUse_ += count;
-        blocksInUseHint_.store(blocksInUse_, std::memory_order_relaxed);
-        peakBlocksInUse_ = std::max(peakBlocksInUse_, blocksInUse_);
-        grantsSinceBarrier_ += count;
-        noteGrantLocked(PoolPurpose::GpuHost, count);
-        return address;
+    /// @brief Lease `count` contiguous blocks from a run-directory pool under
+    ///        an attribution purpose (see the header).
+    ///
+    /// @details As `acquireBlocks`: charge the blocks the lease will commit,
+    /// re-measured under the mutex until the charge covers it. Every trimmer
+    /// runs, this pool's included: a free committed block outside the chosen
+    /// run is worth returning.
+    ///
+    /// @param count   Positive number of contiguous blocks.
+    /// @param purpose The consumer class.
+    /// @return Stable block-aligned address.
+    char* GlobalMemoryManager::acquireRun(int32_t count, PoolPurpose purpose) {
+        assert(usesRunDirectory(cfg_.kind) && count > 0);
+        int64_t charged = 0;
+        for (;;) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            const int64_t needed = cfg_.budget == nullptr ? 0 : commitsForRunLocked(count);
+            if (needed > charged) {
+                lock.unlock();
+                chargeCommits(needed - charged, nullptr);
+                charged = needed;
+                continue;
+            }
+            const int64_t committedBefore = runCommittedBlocks_;
+            char* address = grantRunLocked(count, purpose);
+            assert((cfg_.budget == nullptr || runCommittedBlocks_ - committedBefore == needed)
+                && "a lease commits exactly the blocks it was charged for");
+            (void)committedBefore;
+            blocksInUse_ += count;
+            publishInUseLocked();
+            peakBlocksInUse_ = std::max(peakBlocksInUse_, blocksInUse_);
+            grantsSinceBarrier_ += count;
+            noteGrantLocked(purpose, count);
+            lock.unlock();
+            if (charged > needed) refundCommits(charged - needed);
+            return address;
+        }
     }
 
-    /// @brief Return an exact unregistered GPU-host range.
-    /// @details Returns capacity without decommitting or moving other consumers.
-    /// @param address Original range head.
-    /// @param count Original block count.
+    /// @brief Return a run leased by `acquireRun` (see the header).
+    ///
+    /// @details The run keeps its backing, so it stays committed and charged
+    /// until `trimIdleBlocks`.
+    ///
+    /// @param address The run head.
+    /// @param count   The run's block count.
+    /// @param purpose The purpose it was leased under.
     /// @return Nothing.
-    void GlobalMemoryManager::releaseGpuHostRange(char* address, int32_t count) {
+    void GlobalMemoryManager::releaseRun(char* address, int32_t count, PoolPurpose purpose) {
         std::lock_guard<std::mutex> lock(mutex_);
-        returnGpuHostLocked(address, count, PoolPurpose::GpuHost);
+        returnRunLocked(address, count, purpose);
         blocksInUse_ -= count;
-        blocksInUseHint_.store(blocksInUse_, std::memory_order_relaxed);
-        attribution_.inUse[static_cast<int>(PoolPurpose::GpuHost)] -= count;
-        assert(blocksInUse_ >= gpuHostDirectoryBlocks_);
+        publishInUseLocked();
+        attribution_.inUse[static_cast<int>(purpose)] -= count;
+        assert(attribution_.inUse[static_cast<int>(purpose)] >= 0);
+        assert(blocksInUse_ >= runDirectoryBlocks_);
     }
 
-    /// @brief Account registration of an exclusive GPU-host range.
-    /// @details The exact live lease remains pinned through its transfer event.
-    /// @param address Lease head.
-    /// @param count Exact lease length.
-    /// @param pinned Registration state being entered.
-    /// @return Nothing.
-    void GlobalMemoryManager::setGpuHostPinned(char* address, int32_t count, bool pinned) {
+    /// @brief Whether an address lies inside this pool's reservation.
+    /// @details A pure address-range test, no mutex: the reservation never
+    ///          moves after `init`.
+    /// @param address Any address.
+    /// @return `true` iff it is in `[base, base + poolBytes)`.
+    bool GlobalMemoryManager::contains(const char* address) const {
+        return pool_ != nullptr && address >= pool_ && address < pool_ + cfg_.poolBytes;
+    }
+
+    /// @brief The block count of the live run whose head is `address`, or zero
+    ///        for a continuation block (see the header).
+    ///
+    /// @param address A block address inside a live run.
+    /// @return The run length at its head, 0 for a continuation block.
+    int32_t GlobalMemoryManager::runLengthAt(const char* address) const {
         std::lock_guard<std::mutex> lock(mutex_);
-        assert(cfg_.kind == PoolKind::GpuHost && count > 0);
-        const uintptr_t offset = reinterpret_cast<uintptr_t>(address) - reinterpret_cast<uintptr_t>(pool_);
-        assert(offset < static_cast<uint64_t>(cfg_.poolBytes) && offset % cfg_.blockBytes == 0);
-        const int64_t index = static_cast<int64_t>(offset / cfg_.blockBytes);
-        assert(index >= gpuHostDirectoryBlocks_ && count <= totalBlocks_ - index);
-        assert(gpuHostDirectory_[index].run == count);
-        for (int32_t i = 0; i < count; ++i) {
-            auto& entry = gpuHostDirectory_[index + i];
-            assert(entry.pinned != pinned);
-            entry.pinned = pinned;
-        }
-        gpuHostPinnedBlocks_ += pinned ? count : -count;
-        assert(gpuHostPinnedBlocks_ >= 0);
-        gpuHostPeakPinnedBlocks_ = std::max(gpuHostPeakPinnedBlocks_, gpuHostPinnedBlocks_);
+        assert(usesRunDirectory(cfg_.kind) && contains(address));
+        const int64_t offset = address - pool_;
+        assert(offset % cfg_.blockBytes == 0);
+        const int64_t index = offset / cfg_.blockBytes;
+        assert(index >= runDirectoryBlocks_);
+        const int32_t run = runDirectory_[index].run;
+        assert((run > 0 || run == -1) && "runLengthAt on a block that is not in a live run");
+        return run > 0 ? run : 0;
     }
 
-    /// @brief Measure the largest free GPU-host run without changing state.
+    /// @brief Measure the largest free run without changing state.
     /// @details The mutex makes the sizing snapshot internally consistent.
     /// @return Largest contiguous free block count.
-    int64_t GlobalMemoryManager::largestGpuHostRun() const {
+    int64_t GlobalMemoryManager::largestFreeRun() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        assert(cfg_.kind == PoolKind::GpuHost && gpuHostDirectory_ != nullptr);
+        assert(usesRunDirectory(cfg_.kind) && runDirectory_ != nullptr);
         int64_t largest = 0, current = 0;
-        for (int64_t i = gpuHostDirectoryBlocks_; i < totalBlocks_; ++i) {
-            current = gpuHostDirectory_[i].run == 0 ? current + 1 : 0;
+        for (int64_t i = runDirectoryBlocks_; i < totalBlocks_; ++i) {
+            current = runDirectory_[i].run == 0 ? current + 1 : 0;
             largest = std::max(largest, current);
         }
         return largest;
     }
 
-    /// @brief Measure committed GPU-host bytes, including recycled blocks.
+    /// @brief Measure committed run-directory bytes, including recycled blocks.
     /// @details The ownership directory is committed and counted at initialization.
     /// @return Committed bytes under the mutex.
-    int64_t GlobalMemoryManager::gpuHostCommittedBytes() const {
+    int64_t GlobalMemoryManager::runCommittedBytes() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        assert(cfg_.kind == PoolKind::GpuHost);
-        return gpuHostCommittedBlocks_ * cfg_.blockBytes;
+        assert(usesRunDirectory(cfg_.kind));
+        return runCommittedBlocks_ * cfg_.blockBytes;
     }
 
-    /// @brief Measure live GPU-host registration bytes.
-    /// @details Only explicitly registered whole leases contribute.
-    /// @return Pinned bytes under the mutex.
-    int64_t GlobalMemoryManager::gpuHostPinnedBytes() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        assert(cfg_.kind == PoolKind::GpuHost);
-        return gpuHostPinnedBlocks_ * cfg_.blockBytes;
+    /// @brief Configure the run's RAM and SSD deload limits and initialize the
+    ///        four original production pools on the shared RAM budget.
+    ///
+    /// @details
+    /// See the declaration. Every reservation equals the RAM limit; the
+    /// budget, not the reservation, is each pool's RAM capacity.
+    ///
+    /// @param parameters The prover parameters (block and page sizes).
+    /// @return Nothing.
+    void initBudgetedPools(const ProverParameters& parameters) {
+        const int64_t ramLimit = configuredRamLimitBytes();
+        ramBudget().configure(ramLimit);
+        deloadDiskBudget().configure(configuredSsdDeloadLimitBytes());
+        const int32_t page = parameters.static_page_bytes;
+        const int32_t blocks[4] = { parameters.static_block_bytes,
+                                    parameters.static_persistent_block_bytes,
+                                    parameters.static_mail_block_bytes,
+                                    parameters.static_lb_block_bytes };
+        for (const int32_t block : blocks)
+            assert(isValidStaticMemoryConfig(ramLimit, block)
+                && isValidStaticPageConfig(block, page)
+                && "pool geometry: the RAM limit must be a whole number of "
+                   "blocks and each block a whole number of pages");
+        initStaticMemory({ ramLimit, blocks[0], page, PoolKind::Main, &ramBudget() });
+        initPersistentMemory({ ramLimit, blocks[1], page, PoolKind::Persistent, &ramBudget() });
+        initMailMemory({ ramLimit, blocks[2], page, PoolKind::Mail, &ramBudget() });
+        initLbMemory({ ramLimit, blocks[3], page, PoolKind::Lb, &ramBudget() });
+        initRunMemory({ 2 * ramLimit, blocks[0], page, PoolKind::Run, &ramBudget() });
     }
 
-    /// @brief Return the peak registered GPU-host storage.
-    /// @details Reads the block high-water under the ownership mutex.
-    /// @return Lifetime maximum pinned bytes.
-    int64_t GlobalMemoryManager::gpuHostPeakPinnedBytes() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        assert(pool_ != nullptr && cfg_.kind == PoolKind::GpuHost);
-        return gpuHostPeakPinnedBlocks_ * cfg_.blockBytes;
-    }
-
-
-    /// @brief Access the separately initialized GPU-host pool.
-    /// @details Access alone allocates no backing reservation.
-    /// @return Fifth process-wide memory manager.
-    GlobalMemoryManager& gpuHostMemory() {
+    /// @brief The process-wide contiguous-run pool.
+    /// @return The singleton.
+    GlobalMemoryManager& runMemory() {
         static GlobalMemoryManager manager;
         return manager;
     }
 
-    /// @brief Initialize the GPU-host manager with immutable geometry.
-    /// @details Reinitialization must name the same pool and geometry.
-    /// @param cfg Valid positive GPU-host configuration.
+    /// @brief Initialize the contiguous-run pool.
+    /// @param cfg Valid geometry with kind `Run`.
     /// @return Nothing.
-    void initGpuHostMemory(const StaticMemoryConfig& cfg) {
-        assert(cfg.kind == PoolKind::GpuHost);
-        gpuHostMemory().init(cfg);
+    void initRunMemory(const StaticMemoryConfig& cfg) {
+        assert(cfg.kind == PoolKind::Run);
+        runMemory().init(cfg);
     }
 
 }

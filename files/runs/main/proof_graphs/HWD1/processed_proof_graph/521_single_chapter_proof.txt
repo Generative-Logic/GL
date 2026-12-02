@@ -1,0 +1,26 @@
+(=[g,h])	main	implication	(>[](implication75[g,h])(>[](implication75[h,g])(=[g,h])))	main	(implication75[g,h])	main	(implication75[h,g])	main
+(implication75[h,g])	main	validity name	(in2[x,y,g])	main_boundary_(=[g,h])_subproof_(implication75[h,g])
+(implication75[g,h])	main	validity name	(in2[z,t,h])	main_boundary_(=[g,h])_subproof_(implication75[g,h])
+(>[](implication75[g,h])(>[](implication75[h,g])(=[g,h])))	main	expansion	(implication7769[g,h])	main
+(implication7769[g,h])	main	reformulation for integration and	(&(implication75[g,h])(implication75[h,g]))_integration_goal	main
+(&(implication75[g,h])(implication75[h,g]))_integration_goal	main	expansion for integration	(=[g,h])_integration_goal	main
+(in2[z,t,h])	main_boundary_(=[g,h])_subproof_(implication75[g,h])	implication	(>[x̃,ỹ](or12[x̃,ỹ,f,n,a])(in2[x̃,ỹ,h]))	main	(or12[z,t,f,n,a])	main_boundary_(=[g,h])_subproof_(implication75[g,h])
+(or12[z,t,f,n,a])	main_boundary_(=[g,h])_subproof_(implication75[g,h])	implication	(>[x̃,ỹ](in2[x̃,ỹ,g])(or12[x̃,ỹ,f,n,a]))	main	(in2[z,t,g])	main_boundary_(=[g,h])_subproof_(implication75[g,h])
+(in2[z,t,g])	main_boundary_(=[g,h])_subproof_(implication75[g,h])	premise element	(>[z,t](in2[z,t,g])(in2[z,t,h]))_integration_goal	main
+(>[z,t](in2[z,t,g])(in2[z,t,h]))_integration_goal	main	expansion for integration	(implication75[g,h])_integration_goal	main
+(in2[x,y,g])	main_boundary_(=[g,h])_subproof_(implication75[h,g])	implication	(>[x̃,ỹ](or12[x̃,ỹ,f,n,a])(in2[x̃,ỹ,g]))	main	(or12[x,y,f,n,a])	main_boundary_(=[g,h])_subproof_(implication75[h,g])
+(or12[x,y,f,n,a])	main_boundary_(=[g,h])_subproof_(implication75[h,g])	implication	(>[x̃,ỹ](in2[x̃,ỹ,h])(or12[x̃,ỹ,f,n,a]))	main	(in2[x,y,h])	main_boundary_(=[g,h])_subproof_(implication75[h,g])
+(in2[x,y,h])	main_boundary_(=[g,h])_subproof_(implication75[h,g])	premise element	(>[x,y](in2[x,y,h])(in2[x,y,g]))_integration_goal	main
+(>[x,y](in2[x,y,h])(in2[x,y,g]))_integration_goal	main	expansion for integration	(implication75[h,g])_integration_goal	main
+(>[x̃,ỹ](or12[x̃,ỹ,f,n,a])(in2[x̃,ỹ,h]))	main	expansion	(implication6900[f,n,a,h])	main
+(implication6900[f,n,a,h])	main	disintegration	(&(implication6899[h,f,n,a])(implication6900[f,n,a,h]))	main
+(>[x̃,ỹ](in2[x̃,ỹ,h])(or12[x̃,ỹ,f,n,a]))	main	expansion	(implication6899[h,f,n,a])	main
+(implication6899[h,f,n,a])	main	disintegration	(&(implication6899[h,f,n,a])(implication6900[f,n,a,h]))	main
+(&(implication6899[h,f,n,a])(implication6900[f,n,a,h]))	main	expansion	(appendToSequence[n,a,f,h])	main
+(>[x̃,ỹ](in2[x̃,ỹ,g])(or12[x̃,ỹ,f,n,a]))	main	expansion	(implication6899[g,f,n,a])	main
+(implication6899[g,f,n,a])	main	disintegration	(&(implication6899[g,f,n,a])(implication6900[f,n,a,g]))	main
+(>[x̃,ỹ](or12[x̃,ỹ,f,n,a])(in2[x̃,ỹ,g]))	main	expansion	(implication6900[f,n,a,g])	main
+(implication6900[f,n,a,g])	main	disintegration	(&(implication6899[g,f,n,a])(implication6900[f,n,a,g]))	main
+(&(implication6899[g,f,n,a])(implication6900[f,n,a,g]))	main	expansion	(appendToSequence[n,a,f,g])	main
+(appendToSequence[n,a,f,h])	main	task formulation
+(appendToSequence[n,a,f,g])	main	task formulation

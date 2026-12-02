@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -52,9 +53,9 @@ and a commercial license — see https://generative-logic.com/license.
 
 **Prior behaviour.** `main` set `base_dir = files/processed_proof_graph` unconditionally. There was no path to verify the incubator without editing the source.
 
-**New behaviour.** `argparse`-driven CLI: positional `base_dir` (default = the historical hardcoded path), repeatable `--include-globals PATH` (V-7). Same default invocation `python verifier.py` yields the same output as before; new invocation `python verifier.py files/incubator/processed_proof_graph --include-globals files/processed_proof_graph/global_theorem_list.txt` verifies the incubator with main-batch theorems unioned in.
+**New behaviour.** `argparse`-driven CLI: positional `base_dir` (default = the historical hardcoded path), repeatable `--include-globals PATH` (V-7). Same default invocation `python python/verifier.py` yields the same output as before; new invocation `python python/verifier.py files/incubator/processed_proof_graph --include-globals files/processed_proof_graph/global_theorem_list.txt` verifies the incubator with main-batch theorems unioned in.
 
-**Test evidence.** `python verifier.py` → `2750 checks, 0 failures` (matches pre-extension main run). `python verifier.py files/incubator/processed_proof_graph` (without --include-globals) → `32780 checks, 11 FAILED` (matches the user's original report).
+**Test evidence.** `python python/verifier.py` → `2750 checks, 0 failures` (matches pre-extension main run). `python python/verifier.py files/incubator/processed_proof_graph` (without --include-globals) → `32780 checks, 11 FAILED` (matches the user's original report).
 
 ---
 
@@ -226,9 +227,9 @@ Every source namespace must be `"main"`, equal to the result's namespace, or a s
 ```
 Run                                                                                         | Pre        | Post
 --------------------------------------------------------------------------------------------+------------+-----
-python verifier.py                                                                          | 0/2750     | 0/2750
-python verifier.py files/incubator/processed_proof_graph                                    | 11/32780   | 4/32779 (origin still fails without --include-globals + 3 deliberate or-tag fails)
-python verifier.py files/incubator/processed_proof_graph --include-globals files/processed_proof_graph/global_theorem_list.txt | 11/32780 | 3/32779 (the 3 deliberate or-tag fails)
+python python/verifier.py                                                                          | 0/2750     | 0/2750
+python python/verifier.py files/incubator/processed_proof_graph                                    | 11/32780   | 4/32779 (origin still fails without --include-globals + 3 deliberate or-tag fails)
+python python/verifier.py files/incubator/processed_proof_graph --include-globals files/processed_proof_graph/global_theorem_list.txt | 11/32780 | 3/32779 (the 3 deliberate or-tag fails)
 ```
 
 The 3 remaining incubator failures are intentional. They are the verifier's honest report that chapter 1209 carries three real verification gaps:
@@ -271,4 +272,4 @@ Each commit is a complete snapshot per the project conventions,immediately on la
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

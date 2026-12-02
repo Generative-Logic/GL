@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "hashburst_dump_reader.hpp"
 #include <algorithm>
 #include <unordered_map>
@@ -204,58 +187,6 @@ void HashburstDumpReader::writeAdmissionMap(std::ofstream& f, const Memory& body
                       << " maxSec=" << v.standardMaxSecondaryNumber
                       << " flag=" << v.flag << "\n";
                 }
-            }
-        }
-
-/// @brief Write the encoded map markers trace section.
-///
-/// @details Preserves the diagnostic field spelling, iteration order and output bytes.
-/// @param f Trace output stream.
-/// @param body Read-only logical-block state.
-/// @return None.
-void HashburstDumpReader::writeEncodedMapMarkers(std::ofstream& f, const Memory& body) {
-            std::vector<const LocalMemoryValue*> markerLmvs;
-            // Decode every key's run first (kept alive in allRuns), then collect
-            // marker pointers into them -- the blob map hands back decoded
-            // copies, so the runs must outlive the pointers. The subsequent
-            // decoded-string sort is unchanged (Rule 14: same derived view).
-            const int32_t encN = body.overallHashMemory.encodedMap.count();
-            std::vector<std::vector<LocalMemoryValue>> allRuns;
-            allRuns.reserve(static_cast<std::size_t>(encN));
-            for (int32_t id = 1; id <= encN; ++id)
-                allRuns.push_back(
-                    body.overallHashMemory.encodedMap.recordsAt(id));
-            for (const auto& lmvList : allRuns) {
-                for (const auto& lmv : lmvList) {
-                    if (lmv.isMarker) {
-                        markerLmvs.push_back(&lmv);
-                    }
-                }
-            }
-            // Derived view (Rule 14): decoded-string sort — identical bytes
-            // to the former (value, key, remainingArgs) string compares.
-            // remainingArgIds is decoded-lex sorted storage, so the vector
-            // compare reproduces the former set<string> compare exactly.
-            const ValueInterner& ruleIn = body.ruleInterner;
-            std::sort(markerLmvs.begin(), markerLmvs.end(),
-                [&ruleIn](const LocalMemoryValue* a, const LocalMemoryValue* b) {
-                    if (a->valueId != b->valueId) {
-                        return valueIdLess(a->valueId, b->valueId, ruleIn);
-                    }
-                    if (valueIdVectorLess(a->keyIds, b->keyIds, ruleIn)) return true;
-                    if (valueIdVectorLess(b->keyIds, a->keyIds, ruleIn)) return false;
-                    return valueIdVectorLess(a->remainingArgIds, b->remainingArgIds, ruleIn);
-                });
-            f << "-- overallHashMemory.encodedMap marker entries ("
-              << markerLmvs.size() << "):\n";
-            for (const auto* lmv : markerLmvs) {
-                f << "  markerExpr=" << ruleIn.decode(lmv->valueId) << "\n";
-                f << "    key={";
-                for (const int32_t sId : lmv->keyIds) f << ruleIn.decode(sId) << " ";
-                f << "}\n";
-                f << "    remainingArgs={";
-                for (const int32_t rId : lmv->remainingArgIds) f << ruleIn.decode(rId) << " ";
-                f << "}\n";
             }
         }
 
@@ -996,138 +927,8 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
                                  const TemplateInterner& ti,
                                  const ValueInterner& valIn,
                                  const ValueInterner& ruleIn) {
-            f << "-- " << tag << ".encodedMap (" << hm.encodedMap.count()
-              << " keys):\n";
-            const int32_t encCount = hm.encodedMap.count();
-            for (int32_t encId = 1; encId <= encCount; ++encId) {
-                const std::vector<LocalMemoryValue> lmvList =
-                    hm.encodedMap.recordsAt(encId);
-                f << "  key (n=" << lmvList.size() << " LMV):\n";
-                for (std::size_t i = 0; i < lmvList.size(); ++i) {
-                    const auto& lmv = lmvList[i];
-                    // Derived view (Rule 14): decode in place — the map and
-                    // its per-key vectors are untouched, so iteration order
-                    // and bytes match the former string fields exactly.
-                    f << "    [" << i << "] value=" << ruleIn.decode(lmv.valueId)
-                      << " | origImpl=" << ruleIn.decode(lmv.originalImplicationId)
-                      << " | v=" << nm.decode(lmv.validityId)
-                      << " | levels={";
-                    bool first = true;
-                    for (int lv : lmv.levels) { if (!first) f << ","; f << lv; first = false; }
-                    f << "} | just=" << ruleJustificationName(lmv.justification)
-                      << " | productOfDis=" << (lmv.productOfDisintegration ? 1 : 0)
-                      << "\n      key={";
-                    for (const int32_t sId : lmv.keyIds) f << ruleIn.decode(sId) << " ";
-                    f << "} remainingArgs={";
-                    for (const int32_t rId : lmv.remainingArgIds) f << ruleIn.decode(rId) << " ";
-                    f << "}\n";
-                }
-            }
-
-            auto writeIntKey = [&](const IntNormalizedKey& k) {
-                f << "{nExpr=" << k.numberExpressions << " len=" << k.length
-                  << " data=[";
-                for (NameId i = 0; i < k.length; ++i) {
-                    if (i) f << ",";
-                    f << k.data[i];
-                }
-                f << "]}";
-            };
-            // Derived view (Rule 14; decoder retyped with the containers,
-            // D-303): both normalized-key indexes are dumped as lex-sorted
-            // key rows — the whole-key set has no record, the subkey record
-            // shows its loose byte and signature count.
-            auto sortedNormKeys = [&](auto&& decodeKeyAt, int32_t n) {
-                std::vector<std::pair<NormKey, int32_t>> rows;
-                rows.reserve(static_cast<std::size_t>(n));
-                for (int32_t id = 1; id <= n; ++id)
-                    rows.emplace_back(decodeKeyAt(id), id);
-                std::sort(rows.begin(), rows.end(),
-                    [](const std::pair<NormKey, int32_t>& a,
-                       const std::pair<NormKey, int32_t>& b) {
-                        if (a.first.numberExpressions != b.first.numberExpressions)
-                            return a.first.numberExpressions
-                                 < b.first.numberExpressions;
-                        return a.first.data < b.first.data;
-                    });
-                return rows;
-            };
-            auto writeNormKeyRow = [&](const NormKey& k) {
-                f << "  key=";
-                const IntNormalizedKey ik(k.numberExpressions, k.data.data(),
-                    static_cast<NameId>(k.data.size()));
-                writeIntKey(ik);
-            };
-            {
-                const TypedColdBlobMap<NormKey, RuleOwnerRec>& s = hm.normalizedEncodedKeys;
-                const int32_t n = s.count();
-                f << "-- " << tag << ".normalizedEncodedKeys (" << n
-                  << " keys, set):\n";
-                for (const auto& [k, id] : sortedNormKeys(
-                         [&](int32_t i) { return s.decodeKey(i); }, n)) {
-                    (void)id;
-                    writeNormKeyRow(k);
-                    f << "\n";
-                }
-            }
-            {
-                const TypedColdBlobMap<NormKey, OwnerSet>& m = hm.normalizedEncodedSubkeys;
-                const int32_t n = m.count();
-                f << "-- " << tag << ".normalizedEncodedSubkeys (" << n
-                  << " keys, u_-signature record):\n";
-                for (const auto& [k, id] : sortedNormKeys(
-                         [&](int32_t i) { return m.decodeKey(i); }, n)) {
-                    const OwnerSet rec = m.recordAt(id, 0);
-                    writeNormKeyRow(k);
-                    f << " | loose=" << (rec.hasLooseOwner ? 1 : 0)
-                      << " | sigs=" << rec.uSignatures.size() << "\n";
-                }
-            }
-
-            f << "-- " << tag << ".remainingArgsNormalizedEncodedMap ("
-              << hm.remainingArgsNormalizedEncodedMap.count() << " key-sets):\n";
-            // Derived view (Rule 14): the outer arg-sets are lex-sorted (the former
-            // unordered_map hash order is gone; sorted is the deterministic
-            // canonical form), the inner NormKeys lex-sorted by (numberExpressions,
-            // data). Per-key format (writeIntKey) unchanged.
-            {
-                std::vector<std::pair<std::vector<NameId>, std::vector<NormKey>>> raRows;
-                raRows.reserve(static_cast<std::size_t>(
-                    hm.remainingArgsNormalizedEncodedMap.count()));
-                for (int32_t id = 1;
-                     id <= hm.remainingArgsNormalizedEncodedMap.count(); ++id) {
-                    raRows.emplace_back(
-                        hm.remainingArgsNormalizedEncodedMap.decodeKey(id).ids,
-                        hm.remainingArgsNormalizedEncodedMap.recordsAt(id));
-                }
-                std::sort(raRows.begin(), raRows.end(),
-                    [](const std::pair<std::vector<NameId>, std::vector<NormKey>>& a,
-                       const std::pair<std::vector<NameId>, std::vector<NormKey>>& b) {
-                        return a.first < b.first;
-                    });
-                for (auto& [argSet, keys] : raRows) {
-                    f << "  remainingArgs={";
-                    bool first = true;
-                    for (NameId a : argSet) { if (!first) f << ","; f << a; first = false; }
-                    f << "} | keys=" << keys.size() << "\n";
-                    std::sort(keys.begin(), keys.end(),
-                        [](const NormKey& a, const NormKey& b) {
-                            if (a.numberExpressions != b.numberExpressions)
-                                return a.numberExpressions < b.numberExpressions;
-                            return a.data < b.data;
-                        });
-                    for (const NormKey& k : keys) {
-                        f << "    ";
-                        const IntNormalizedKey ik(k.numberExpressions,
-                            k.data.data(), static_cast<NameId>(k.data.size()));
-                        writeIntKey(ik);
-                        f << "\n";
-                    }
-                }
-            }
-
             f << "-- " << tag << ".admissionMap (" << hm.admissionMap.count() << "):\n";
-            // Derived view (Rule 14): decoded lex-sorted, as above. The cold run
+            // Derived view (Rule 14): decoded lex-sorted. The cold run
             // is decoded into the historical sorted set form.
             std::vector<std::pair<std::pair<std::string, std::string>,
                                   AdmissionValueSet>> amRows;
@@ -1219,6 +1020,10 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
                     };
                     writeForbiddenSet("forbiddenVariables", instr.forbidden.variables);
                     writeForbiddenSet("forbiddenLevels", instr.forbidden.levels);
+                    // The original integration goal the instruction serves, last
+                    // on the line (maintainer consent 2026-11-24, Rule 14;
+                    // D-777).
+                    f << " | goal=" << valIn.decode(instr.goal);
                     f << "\n";
                     for (std::size_t di = 0; di < instr.data.size(); ++di) {
                         f << "      data[" << di << "]\n";
@@ -1477,8 +1282,12 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
                 int ii = 0;
                 for (const auto& entry : instrMap) {
                     const IntInstruction& instr = entry.first;
+                    // The record's original goal, last on the line (maintainer
+                    // consent 2026-11-24, Rule 14;
+                    // D-777).
                     f << "    [" << ii++ << "] rootGoal=" << valIn.decode(instr.markedGoal)
-                      << " | data.size=" << instr.data.size() << "\n";
+                      << " | data.size=" << instr.data.size()
+                      << " | goal=" << valIn.decode(instr.goal) << "\n";
                     for (std::size_t di = 0; di < instr.data.size(); ++di) {
                         f << "      data[" << di << "]\n";
                         writeLogicalEntity(decodeLogicalEntity(instr.data[di], valIn), "        ");
@@ -1503,7 +1312,6 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
                 std::sort(names.begin(), names.end());
                 for (const auto& n : names) f << "  " << n << "\n";
             };
-            writeColdTemplateIdSet("varsInRejectedMapIntegrationKeys", hm.varsInRejectedMapIntegrationKeys);
             writeColdTemplateIdSet("varsInAdmissionMapKeys", hm.varsInAdmissionMapKeys);
             writeColdTemplateIdSet("varsInAdmissionMapIntegrationKeys", hm.varsInAdmissionMapIntegrationKeys);
 
@@ -1554,23 +1362,6 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
                 std::sort(prodRecIdsSorted.begin(), prodRecIdsSorted.end());
                 for (NameId id : prodRecIdsSorted) f << "  " << id << "\n";
             }
-            // Cold-set variant (D-172): the derived
-            // view (decoded (template, validity), lex-sorted) off the cold keys.
-            auto writeColdPackedTemplateSet = [&](const char* name,
-                                                  const TypedColdSet<int64_t>& c) {
-                f << "-- " << tag << "." << name << " (" << c.count() << "):\n";
-                std::vector<std::pair<std::string, std::string>> setRows;
-                setRows.reserve(c.count());
-                for (int32_t i = 1; i <= c.count(); ++i) {
-                    setRows.push_back(decodeTemplateKey(c.keyAt(i), ti, nm));
-                }
-                std::sort(setRows.begin(), setRows.end());
-                for (const auto& [orig, val] : setRows) {
-                    f << "  " << orig << " | v=" << val << "\n";
-                }
-            };
-            writeColdPackedTemplateSet("revisitInProgress", hm.revisitInProgress);
-            f << "-- " << tag << ".maxKeyLength=" << hm.maxKeyLength << "\n";
         }
 
 /// @brief Write the all hash memories trace section.
@@ -1581,8 +1372,6 @@ void HashburstDumpReader::writeHashMemoryFull(std::ofstream& f, const HashMemory
 /// @return None.
 void HashburstDumpReader::writeAllHashMemories(std::ofstream& f, const Memory& body) {
             writeHashMemoryFull(f, body.overallHashMemory,     "overallHashMemory",    body.nameMap, body.templateInterner, body.valueInterner, body.ruleInterner);
-            writeHashMemoryFull(f, body.localHashMemory,       "localHashMemory",      body.nameMap, body.templateInterner, body.valueInterner, body.ruleInterner);
-            writeHashMemoryFull(f, body.localHashMemoryDelta,  "localHashMemoryDelta", body.nameMap, body.templateInterner, body.valueInterner, body.ruleInterner);
         }
 
 /// @brief Write the reshuffle containers trace section.
@@ -1595,7 +1384,6 @@ void HashburstDumpReader::writeReshuffleContainers(std::ofstream& f, const Memor
             // Rows decoded from the int registry; both count lines source the
             // same vector (they were lockstep-equal by construction), so the
             // emitted bytes are unchanged. Titles + format: Rule-14 contract.
-            writeHashMemoryFull(f, body.workingMemory, "workingMemory", body.nameMap, body.templateInterner, body.valueInterner, body.ruleInterner);
             f << "-- externalStatements (" << body.intExternalStatements.size() << "):\n";
             for (std::size_t i = 0; i < body.intExternalStatements.size(); ++i) {
                 const IntEncodedExpr& ie = body.intExternalStatements[i];

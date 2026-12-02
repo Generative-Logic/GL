@@ -1,0 +1,11 @@
+$ C:\Users\nikol\.elan\bin\lake.EXE build
+⚠ [6/10] Replayed GLExport.Generated.FTA
+warning: GLExport/Generated/FTA.lean:44698:44: This simp argument is unused:
+  notNotIff
+
+Hint: Omit it from the simp argument list.
+  simp only [gl_and23, notAndIffNotOrNot,̵ ̵n̵o̵t̵N̵o̵t̵I̵f̵f̵] at or_cases
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+Build completed successfully (10 jobs).
+exit 0

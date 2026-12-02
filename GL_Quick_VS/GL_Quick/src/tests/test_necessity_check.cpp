@@ -1,25 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 // Unit tests for checkNecessityForEquality (CNFE) and its goal-rescan floor:
 // the sign of a rule head must equal the goal's sign, a call visits only the
 // chains from its first chain id on, the door's goal rescan raises the floor
@@ -60,7 +44,7 @@ namespace {
             chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN);
         const int lv[1] = { 0 };
         ea.hashRuleInstaller.addToHashMemory(chainRun, chainRunN, headSpan, remKeyRun, remKeyRunN,
-            ea.body, ((ea.body).overallHashMemory), lv, 1, gl::StrSpan(impl),
+            ea.body, gl::JoinRuleStore::kPoolAll, lv, 1, gl::StrSpan(impl),
             ea.parameters.maxIterationNumberVariable,
             ea.parameters.standardMaxSecondaryNumber, false,
             ea.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -113,11 +97,11 @@ TEST(necessity_check, goal_prepares_only_heads_of_its_own_sign) {
     install(ea, "(>[1](in2[1,u_7,u_6])!(in[1,u_5]))");
     ASSERT_EQ(((((ea.body).overallHashMemory)).originals).count(), 2);
 
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 1, 1);
     ASSERT_TRUE(prepared(ea, "(in3[x,7,8,4])"));
     ASSERT_FALSE(prepared(ea, "(in2[x,7,6])"));
 
-    ea.integrationProcessor.checkNecessityForEquality(sp("!(in[y,5])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("!(in[y,5])"), ea.body, sp("main"), 1, 1);
     ASSERT_TRUE(prepared(ea, "(in2[y,7,6])"));
     ASSERT_FALSE(prepared(ea, "(in3[y,7,8,4])"));
 }
@@ -130,10 +114,25 @@ TEST(necessity_check, goal_matches_a_head_with_two_constants_and_copies_both) {
     install(ea, kTwoConstantRule);
     ASSERT_EQ(((((ea.body).overallHashMemory)).originals).count(), 1);
 
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in2[9,10,6])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in2[9,10,6])"), ea.body, sp("main"), 1, 1);
     ASSERT_TRUE(prepared(ea, "(in3[9,10,8,4])"));
     ASSERT_TRUE(known(ea, "(=[9,9_copy])"));
     ASSERT_TRUE(known(ea, "(=[10,10_copy])"));
+}
+
+// In a join batch the same goal prepares the same premises and writes
+// no copy: the join binds two variables to one name
+// (D-863).
+TEST(necessity_check, in_a_join_batch_a_repeated_goal_argument_gets_no_copy) {
+    gl::tests::ProverFixture ea("Peano");
+    ea.parameters.inference_engine = gl::InferenceEngine::join;
+    install(ea, kTwoConstantRule);
+
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in2[9,10,6])"), ea.body, sp("main"), 1, 1);
+    ASSERT_TRUE(prepared(ea, "(in3[9,10,8,4])"));
+    ASSERT_FALSE(known(ea, "(=[9,9_copy])"));
+    ASSERT_FALSE(known(ea, "(=[10,10_copy])"));
+    ASSERT_EQ(((ea.body).nameMap).lookup(std::string("(=[9,9_copy])")), 0);
 }
 
 // Only a constant whose goal argument repeats in a premise demands a copy: with
@@ -142,7 +141,7 @@ TEST(necessity_check, only_the_constant_whose_argument_repeats_gets_a_copy) {
     gl::tests::ProverFixture ea("Peano");
     install(ea, "(>[1,2](in3[1,2,u_8,u_4])(>[](=[1,u_9])(in2[1,2,u_6])))");
 
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in2[9,10,6])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in2[9,10,6])"), ea.body, sp("main"), 1, 1);
     ASSERT_TRUE(prepared(ea, "(in3[9,10,8,4])"));
     ASSERT_TRUE(known(ea, "(=[9,9_copy])"));
     ASSERT_FALSE(known(ea, "(=[10,10_copy])"));
@@ -154,7 +153,7 @@ TEST(necessity_check, two_constant_head_needs_its_fixed_argument_to_match) {
     gl::tests::ProverFixture ea("Peano");
     install(ea, kTwoConstantRule);
 
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in2[9,10,7])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in2[9,10,7])"), ea.body, sp("main"), 1, 1);
     ASSERT_FALSE(prepared(ea, "(in3[9,10,7,4])"));
     ASSERT_FALSE(prepared(ea, "(in3[9,10,8,4])"));
     ASSERT_FALSE(known(ea, "(=[9,9_copy])"));
@@ -167,7 +166,7 @@ TEST(necessity_check, head_of_only_two_constants_is_no_candidate) {
     gl::tests::ProverFixture ea("Peano");
     install(ea, "(>[1,2](in3[1,2,u_8,u_4])(=[1,2]))");
 
-    ea.integrationProcessor.checkNecessityForEquality(sp("(=[9,10])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(=[9,10])"), ea.body, sp("main"), 1, 1);
     ASSERT_FALSE(prepared(ea, "(in3[9,10,8,4])"));
 }
 
@@ -179,11 +178,11 @@ TEST(necessity_check, first_chain_id_skips_the_earlier_chains) {
     install(ea, "(>[1](in2[1,u_7,u_6])(in[1,u_5]))");
     ASSERT_EQ(((((ea.body).overallHashMemory)).originals).count(), 2);
 
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 2);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 2, 1);
     ASSERT_TRUE(prepared(ea, "(in2[x,7,6])"));
     ASSERT_FALSE(prepared(ea, "(in3[x,7,8,4])"));
 
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 1, 1);
     ASSERT_TRUE(prepared(ea, "(in3[x,7,8,4])"));
 }
 
@@ -195,8 +194,8 @@ TEST(necessity_check, repeated_preparation_opens_a_new_sentinel_scope) {
     gl::tests::ProverFixture ea("Peano");
     install(ea, "(>[1](in3[1,u_7,u_8,u_4])(in[1,u_5]))");
     install(ea, "(>[1](in2[1,u_7,u_6])(in[1,u_5]))");
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 2);
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 2, 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 1, 1);
 
     gl::Memory& m = ea.body;
     const int32_t prefixLen = static_cast<int32_t>(sizeof(gl::ScopeSyntax::kHypotheticalSentinelPrefix) - 1);
@@ -221,6 +220,31 @@ TEST(necessity_check, repeated_preparation_opens_a_new_sentinel_scope) {
     bool repeated = false;
     for (const auto& entry : dryRunsPerGoal) repeated = repeated || entry.second >= 2;
     ASSERT_TRUE(repeated);
+}
+
+// In a join batch the hypothesis-scope dry run, whose only export is a
+// copy, does not run: the same preparations open no sentinel scope and no
+// hypothesis scope (D-863).
+TEST(necessity_check, in_a_join_batch_preparation_opens_no_sentinel_scope) {
+    gl::tests::ProverFixture ea("Peano");
+    ea.parameters.inference_engine = gl::InferenceEngine::join;
+    install(ea, "(>[1](in3[1,u_7,u_8,u_4])(in[1,u_5]))");
+    install(ea, "(>[1](in2[1,u_7,u_6])(in[1,u_5]))");
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 2, 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,5])"), ea.body, sp("main"), 1, 1);
+    ASSERT_TRUE(prepared(ea, "(in2[x,7,6])"));
+    ASSERT_TRUE(prepared(ea, "(in3[x,7,8,4])"));
+
+    gl::Memory& m = ea.body;
+    const int32_t prefixLen = static_cast<int32_t>(sizeof(gl::ScopeSyntax::kHypotheticalSentinelPrefix) - 1);
+    for (gl::NameId id = 2; id <= m.nameMap.nameCount(); ++id) {
+        if (m.nameMap.stackEmpty(id)) continue;
+        const gl::StrSpan payload = m.nameMap.decodeSubView(m.nameMap.stackBack(id));
+        ASSERT_FALSE(payload.len > prefixLen && std::memcmp(payload.ptr,
+            gl::ScopeSyntax::kHypotheticalSentinelPrefix, static_cast<std::size_t>(prefixLen)) == 0);
+        const std::string text(payload.ptr, static_cast<std::size_t>(payload.len));
+        ASSERT_TRUE(text.find("_hypo_") == std::string::npos);
+    }
 }
 
 // The door: a goal registered before a matching rule gets the rule's premise
@@ -296,15 +320,13 @@ TEST(necessity_check, owner_less_sweep_remaps_the_floor) {
     gl::LbArena sets(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
     gl::ColdHashSet<gl::BytesKeyStore> visited(&sets, &d);
-    gl::ColdHashSet<gl::PodKeyStore<int64_t>> dropSet(&sets, &d);
     gl::ScratchArena& gArena = gl::genScratchArenas().forSlot(
         gl::genScratchArenas().slotCount() - 1);
     const auto removeRule = [&](const std::string& impl) {
         visited.resetToFresh();
-        dropSet.resetToFresh();
-        ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(ea.body, hm, gl::StrSpan(impl),
-            sp("main"), visited, dropSet));
-        gl::HashRuleInstaller::finishRuleRemovals(hm, dropSet, gArena);
+        ASSERT_TRUE(ea.hashRuleInstaller.removeRuleFromHashMemory(ea.body, gl::JoinRuleStore::kPoolAll,
+            gl::StrSpan(impl), sp("main"), visited));
+        gl::HashRuleInstaller::finishRuleRemovals(ea.body, gArena);
     };
 
     // Chains 1 and 2 were visited by every goal; chain 1 leaves: the old
@@ -357,7 +379,7 @@ TEST(necessity_check, projection_witness_preserves_equal_spelled_fixed_argument)
 TEST(necessity_check, projection_witness_requires_a_registered_goal) {
     gl::tests::ProverFixture ea("Peano");
     install(ea, "(>[1,2](in2[1,2,u_9])(in[1,u_11]))");
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,11])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,11])"), ea.body, sp("main"), 1, 1);
     ASSERT_FALSE(prepared(ea, "(in2[x,marker,9])"));
     ASSERT_FALSE(prepared(ea, "(in2[x,2,9])"));
 }
@@ -379,7 +401,7 @@ TEST(necessity_check, projection_witness_does_not_expand_multiple_missing_argume
 TEST(necessity_check, premise_with_an_unfixed_bound_variable_is_neither_prepared_nor_copied) {
     gl::tests::ProverFixture ea("Peano");
     install(ea, "(>[1,2](in3[1,u_7,u_8,u_4])(>[](in2[2,1,u_9])(in[1,u_5])))");
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1, 1);
     ASSERT_TRUE(prepared(ea, "(in3[9,7,8,4])"));
     ASSERT_FALSE(prepared(ea, "(in2[2,9,9])"));
     ASSERT_FALSE(known(ea, "(=[9,9_copy])"));
@@ -390,7 +412,7 @@ TEST(necessity_check, premise_with_an_unfixed_bound_variable_is_neither_prepared
 TEST(necessity_check, premise_determined_by_the_head_is_prepared_and_copied) {
     gl::tests::ProverFixture ea("Peano");
     install(ea, "(>[1](in3[1,u_7,u_8,u_4])(>[](in2[u_2,1,u_9])(in[1,u_5])))");
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1, 1);
     ASSERT_TRUE(prepared(ea, "(in3[9,7,8,4])"));
     ASSERT_TRUE(prepared(ea, "(in2[2,9,9])"));
     ASSERT_TRUE(known(ea, "(=[9,9_copy])"));
@@ -402,7 +424,7 @@ TEST(necessity_check, premise_determined_by_the_head_is_prepared_and_copied) {
 TEST(necessity_check, negated_reflexive_equality_premise_demands_no_copy) {
     gl::tests::ProverFixture ea("Peano");
     install(ea, "(>[1](in3[1,u_7,u_8,u_4])(>[]!(=[1,u_9])(in[1,u_5])))");
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1, 1);
     ASSERT_TRUE(prepared(ea, "(in3[9,7,8,4])"));
     ASSERT_FALSE(known(ea, "(=[9,9_copy])"));
     ASSERT_FALSE(known(ea, "(=[9_copy,9])"));
@@ -413,7 +435,7 @@ TEST(necessity_check, negated_reflexive_equality_premise_demands_no_copy) {
 TEST(necessity_check, positive_reflexive_equality_premise_still_demands_its_copy) {
     gl::tests::ProverFixture ea("Peano");
     install(ea, "(>[1](in3[1,u_7,u_8,u_4])(>[](=[1,u_9])(in[1,u_5])))");
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1, 1);
     ASSERT_TRUE(prepared(ea, "(in3[9,7,8,4])"));
     ASSERT_TRUE(known(ea, "(=[9,9_copy])"));
 }
@@ -425,7 +447,7 @@ TEST(necessity_check, copy_is_written_at_the_goal_scope) {
     const std::string scopeName = ea.body.nameMap.decode(scope);
     install(ea, "(>[1](in3[1,u_7,u_8,u_4])(>[](in2[u_2,1,u_9])(in[1,u_5])))");
     ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body,
-        gl::StrSpan(scopeName), 1);
+        gl::StrSpan(scopeName), 1, 1);
     ASSERT_TRUE(knownAt(ea, "(=[9,9_copy])", scopeName));
     ASSERT_FALSE(known(ea, "(=[9,9_copy])"));
 }
@@ -437,7 +459,7 @@ TEST(necessity_check, goal_argument_with_a_visible_alias_gets_no_copy) {
     gl::tests::ProverFixture ea("Peano");
     deposit(ea, "(=[9,15])", 0);
     install(ea, "(>[1](in3[1,u_7,u_8,u_4])(>[](in2[u_2,1,u_9])(in[1,u_5])))");
-    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1);
+    ea.integrationProcessor.checkNecessityForEquality(sp("(in[9,5])"), ea.body, sp("main"), 1, 1);
     ASSERT_FALSE(known(ea, "(=[9,9_copy])"));
     ASSERT_FALSE(known(ea, "(=[9_copy,9])"));
 }
@@ -460,7 +482,7 @@ TEST(necessity_check, projection_witness_requires_an_owner_visible_at_the_goal_s
         install(ea, "(>[1,2](in2[1,2,u_9])(in[1,u_11]))", ownerName.c_str());
         const auto goal = gl::encodeExpression(sp("(in[x,11])"), gl::StrSpan(goalName), ea.body.nameMap);
         ea.body.intToBeProved.assignSet(gl::packStatementKey(goal.originalId, goalScope), nullptr, 0);
-        ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,11])"), ea.body, gl::StrSpan(goalName), 1);
+        ea.integrationProcessor.checkNecessityForEquality(sp("(in[x,11])"), ea.body, gl::StrSpan(goalName), 1, 1);
         const auto key = gl::mintTemplateKey(ea.body.templateInterner, ea.body.nameMap,
             "(in2[x,marker,9])", goalName);
         ASSERT_EQ(ea.body.integrationPreparedMarker.contains(key), !sibling);

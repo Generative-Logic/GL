@@ -1,31 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
 #include "copy_ref.hpp"
 #include "../parameters.hpp"
+#include "../logical_block/var_type_table.hpp"
 namespace gl {
 /// @brief Expand an implication into its permitted variable-binding copies.
 /// @details Preserves the caller-owned scratch storage and ordered output contract.
@@ -35,9 +19,8 @@ public:
 /// @details References outlive the algorithm; construction performs no expansion.
 /// @param definitions Configuration and compiled-definition readers.
 /// @param parameters Existing multiplication flags and partition limit.
-/// @param ceFilteringActive Whether the counterexample phase is currently active.
 /// @return Constructed implication multiplier.
-ImplicationMultiplier(const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters, const bool& ceFilteringActive);
+ImplicationMultiplier(const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters);
 
 /// @brief Expand an implication into all variable-renamed copies needed
 /// to cover every meaningful binding partition.
@@ -100,6 +83,52 @@ std::vector<std::string> multiplyImplication(const std::string& implication);
 /// @return Nothing.
 void multiplyImplication(StrSpan implication, ScratchArena& outStrArena,
             PagedVector<CopyRef>& out);
+
+/// @brief Type one expression of an implication into multiplication's I-267
+///        table.
+///
+/// @details
+/// A flat operator application, optionally negated, is typed by the typing
+/// rule of `=` (I-267, `ScopeTypeResolver::typeLeafInto`): a configured name
+/// fixes its arguments by its slots, `=` only joins its two arguments, and a
+/// compact typed through its elements (`typesThroughElements`: no
+/// configuration, no definition set, or a generic compact) gives its
+/// arguments the types its parts give them. A raw form, an inline existence
+/// or implication, a conjunction or a disjunction, is no flat operator
+/// application and types nothing, just as it puts no variable at a
+/// configured slot of the one-typed scan; any other non-flat expression
+/// asserts.
+///
+/// @param definitions The configured and compiled definitions.
+/// @param expression  One premise, an anchor premise or the head of the
+///                    implication (a span into caller-stable text).
+/// @param types       The table receiving the expression's constraints.
+/// @return Nothing.
+/// @invariant I-267; allocates nothing (stack table, spans).
+/// @see typedAsSetOrRelation, ScopeTypeResolver::typeLeafInto,
+///      ScopeTypeResolver::isFlatOperatorLeaf.
+static void typeExpression(const CompiledDefinitionRegistry& definitions, StrSpan expression,
+            VarTypeTable& types);
+
+/// @brief Whether multiplication's I-267 table types a variable as a set or a
+///        relation.
+///
+/// @details
+/// True when the variable's group carries a fixed label other than `(1)`:
+/// the implication's expressions make it a set or a relation, so no
+/// partition may identify it with a number, even when it also sits at a
+/// `(1)` slot of `=` or of a generic compact (whose `(1)` is only the typing
+/// of the compact alone). False for a group fixed to `(1)` and for an
+/// unfixed group (it resolves to `=`'s starting label `(1)`).
+///
+/// @param types    The table built by `typeExpression` over the implication,
+///                 its anchor premises included.
+/// @param variable A variable at a `(1)` slot of a flat expression the table
+///                 holds (asserted).
+/// @return True when the variable is typed as a set or a relation.
+/// @invariant Allocates nothing.
+/// @see typeExpression, multiplyImplication.
+static bool typedAsSetOrRelation(VarTypeTable& types, StrSpan variable);
 private:
 /// @brief Compare argument labels in numeric binding order.
 /// @details Numeric labels use their values and other labels retain string order.
@@ -109,6 +138,5 @@ private:
 static bool numericLess(const std::string& a, const std::string& b);
 const CompiledDefinitionRegistry& definitions;
 const ProverParameters& parameters;
-const bool& ceFilteringActive;
 };
 }

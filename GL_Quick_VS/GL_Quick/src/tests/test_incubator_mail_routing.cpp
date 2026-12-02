@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for the incubator mail topology
@@ -29,7 +12,8 @@
 ///        `collectMailAncestors` (whole chain outside incubator mode, stops at
 ///        the anchor LB inside it), `incubatorAnchorLb`, and the routing of a
 ///        `broadcastTheorems` batch through the root's log (anchor LB only)
-///        versus the anchor LB's log (anchor LB and every LB below it), and
+///        versus the anchor LB's log (anchor LB and every LB below it), a
+///        discharged store's log-only delivery (no inbox, no wake), and
 ///        the anchor LB's history relay (`relaysAbsorbedHistory`: the origin
 ///        rows of an absorbed root batch reach the anchor's `mailOut`, the
 ///        statements do not).
@@ -228,6 +212,91 @@ TEST(incubator_mail_routing, anchor_log_reaches_the_anchor_lb_and_every_lb_below
     ASSERT_TRUE(anchorPulled.statements.empty());
 }
 
+// One Peano lemma, s(w2) + w4 = w1 + s(w4) in two premise orders: the order
+// an earlier batch's conjecture registered, and the order an external list
+// gives (the two spellings of run ij_ent2_01's IncubatorGauss1).
+namespace {
+    const char* kLemmaRegistered =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[10](in2[10,7,3])(>[11](in2[8,11,3])(in3[11,10,9,4])))))";
+    const char* kLemmaExternal =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[10](in2[8,10,3])(>[11](in2[11,7,3])(in3[10,11,9,4])))))";
+}
+
+TEST(incubator_mail_routing, broadcast_returns_the_installed_spelling_of_each_theorem) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    registerChain(ea);
+    registerMailEdges(ea);
+    // A theorem whose compact is new installs its own spelling.
+    const std::vector<std::string> installed = ea.blockMailProcessor.broadcastTheorems(
+        { std::string(kThm2) }, "externally provided theorem", ea.body, nullptr);
+    ASSERT_EQ(installed.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(installed[0], std::string(kThm2));
+}
+
+TEST(incubator_mail_routing, broadcast_returns_the_registry_spelling_of_a_reused_compact) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    registerChain(ea);
+    registerMailEdges(ea);
+    // The earlier batch's conjecture holds the lemma's registry entry ...
+    const std::string registered = ea.structuralCompiler.compileImplicationToCompact(std::string(kLemmaRegistered));
+    // ... so the external, the same lemma in another premise order, compiles
+    // to that entry and installs the entry's rule: its installed spelling is
+    // the registered order, not the given one.
+    const std::vector<std::string> installed = ea.blockMailProcessor.broadcastTheorems(
+        { std::string(kLemmaExternal) }, "externally provided theorem", ea.body, nullptr);
+    ASSERT_EQ(installed.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(installed[0], ea.integrationRuleCompiler.expandIntegrationCompact(registered));
+    ASSERT_EQ(installed[0], std::string(kLemmaRegistered));
+    ASSERT_NE(installed[0], std::string(kLemmaExternal));
+    ASSERT_EQ(ea.structuralCompiler.compileImplicationToCompact(std::string(kLemmaExternal)), registered);
+}
+
+// A proved theorem with an AND conclusion, as its batch writes it to
+// theorems.txt: scratch conjecture 2 of the release 16 customer rehearsal
+// (x + y = z and x·y = w imply y + x = z and y·x = w).
+namespace {
+    const char* kAndConclusion =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(>[10](in3[7,8,10,5])(&(in3[8,7,9,4])(in3[8,7,10,5])))))";
+}
+
+// The next batch installs such a theorem as the batch that proved it did: one
+// rule whose head is the and compact `compileConjecture` gave, the compact of
+// the proving batch reused, nothing minted.
+TEST(incubator_mail_routing, broadcast_installs_an_and_conclusion_with_the_proving_batch_and_compact) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    registerChain(ea);
+    registerMailEdges(ea);
+    // The proving batch: the conjecture compiles whole, its proof is
+    // broadcast as the compact of that compiled form.
+    std::string proved = kAndConclusion;
+    ea.structuralCompiler.compileConjecture(proved);
+    std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> links;
+    const std::string provedHead = ce::disintegrateImplication(proved, links, ea.definitions.configurations());
+    ASSERT_EQ(ea.definitions.compiledEntity(gl::extractExpressionUniversalSpan(gl::StrSpan(provedHead)))->category,
+              std::string("and"));
+    const std::string compact = ea.structuralCompiler.compileImplicationToCompact(proved);
+    const int nextAnd = ea.definitions.nextConjunction();
+    const int nextImplication = ea.definitions.nextImplication();
+    // The next batch loads the row as the file stores it.
+    std::string loaded = kAndConclusion;
+    ea.structuralCompiler.precompileStructuralOperators(loaded);
+    const std::vector<std::string> installed = ea.blockMailProcessor.broadcastTheorems(
+        { loaded }, "broadcast", ea.body, nullptr);
+    ASSERT_EQ(installed.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(installed[0], ea.integrationRuleCompiler.expandIntegrationCompact(compact));
+    links.clear();
+    ASSERT_EQ(ce::disintegrateImplication(installed[0], links, ea.definitions.configurations()), provedHead);
+    ASSERT_EQ(ea.definitions.nextConjunction(), nextAnd);
+    ASSERT_EQ(ea.definitions.nextImplication(), nextImplication);
+}
+
+TEST(incubator_mail_routing, broadcast_of_no_theorem_installs_nothing) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    registerChain(ea);
+    registerMailEdges(ea);
+    ASSERT_TRUE(ea.blockMailProcessor.broadcastTheorems({}, "broadcast", ea.body, nullptr).empty());
+}
+
 TEST(incubator_mail_routing, root_log_reaches_every_lb_outside_incubator_mode) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     registerChain(ea);
@@ -331,6 +400,62 @@ TEST(incubator_mail_routing, load_routing_splits_nested_theorems_by_shape) {
     ASSERT_EQ(innerPulled.statements.size(), static_cast<std::size_t>(1));
     ASSERT_FALSE(innerPulled.statements.begin()->first
                  == anchorPulled.statements.begin()->first);
+}
+
+TEST(incubator_mail_routing, discharged_stores_keep_the_log_batch_without_inbox_delivery) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    registerChain(ea);
+    ea.parameters.incubator_mode = true;
+    registerMailEdges(ea);
+    gl::Memory* anchorLB = anchorOf(ea);
+    gl::Memory* innerLB = innerOf(ea);
+
+    // Warm-up closed every goal: the root and the anchor LB left the active
+    // set and were discharged before the between-warm-up-and-main broadcast.
+    ((ea.body).dischargedForever) = true;
+    ((ea.body).hasWork) = false;
+    ((*(anchorLB)).dischargedForever) = true;
+    ((*(anchorLB)).hasWork) = false;
+
+    ea.blockMailProcessor.broadcastTheorems({ std::string(kSingle), std::string(kNestedHead) },
+                         "broadcast", ea.body, anchorLB);
+
+    // Neither discharged store is self-injected or woken: it never runs
+    // again, so nothing would drain its inbox.
+    ASSERT_TRUE(((ea.body).mailIn).empty());
+    ASSERT_FALSE(((ea.body).hasWork));
+    ASSERT_TRUE(((*(anchorLB)).mailIn).empty());
+    ASSERT_FALSE(((*(anchorLB)).hasWork));
+
+    // Both logs still carry their batch for the LBs below them.
+    gl::Mail anchorPulled;
+    ea.mailLog.pull(anchorLB, anchorPulled);
+    ASSERT_EQ(anchorPulled.statements.size(), static_cast<std::size_t>(1));
+    gl::Mail innerPulled;
+    ea.mailLog.pull(innerLB, innerPulled);
+    ASSERT_EQ(innerPulled.statements.size(), static_cast<std::size_t>(1));
+}
+
+TEST(incubator_mail_routing, discharged_externals_store_reaches_the_lbs_below_by_its_log) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    registerChain(ea);
+    ea.parameters.incubator_mode = true;
+    registerMailEdges(ea);
+    gl::Memory* anchorLB = anchorOf(ea);
+    gl::Memory* innerLB = innerOf(ea);
+
+    ((*(anchorLB)).dischargedForever) = true;
+    ((*(anchorLB)).hasWork) = false;
+
+    ea.blockMailProcessor.broadcastTheorems({ std::string(kThm2) }, "externally provided theorem",
+                         *anchorLB, nullptr);
+
+    ASSERT_TRUE(((*(anchorLB)).mailIn).empty());
+    ASSERT_FALSE(((*(anchorLB)).hasWork));
+
+    gl::Mail innerPulled;
+    ea.mailLog.pull(innerLB, innerPulled);
+    ASSERT_EQ(innerPulled.statements.size(), static_cast<std::size_t>(1));
 }
 
 TEST(incubator_mail_routing, anchor_bridge_reaches_the_copied_anchor_consumer) {

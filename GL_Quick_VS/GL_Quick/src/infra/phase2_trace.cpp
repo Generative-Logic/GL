@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "phase2_trace.hpp"
 #include <cassert>
@@ -36,7 +19,7 @@
 #else
 #include <sys/resource.h>
 #endif
-#ifdef GL_CUDA
+#ifdef GL_NVTX
 #include <nvtx3/nvToolsExt.h>
 #endif
 
@@ -44,7 +27,7 @@ namespace gl {
     namespace { thread_local uint32_t traceDepth = 0; }
 
 
-    /// @brief Read cumulative current-thread CPU usage without observing CUDA.
+    /// @brief Read cumulative current-thread CPU usage.
     /// @details The operating system accounts user and system execution
     /// separately: `GetThreadTimes` on Windows, the Mach `thread_info` basic
     /// record on macOS (which has no `RUSAGE_THREAD`), `getrusage` with
@@ -110,17 +93,23 @@ namespace gl {
 #endif
             assert(value == nullptr || std::strcmp(value, "0") == 0
                 || std::strcmp(value, "1") == 0);
-            return value != nullptr && std::strcmp(value, "1") == 0;
+            const bool on = value != nullptr && std::strcmp(value, "1") == 0;
+#ifndef GL_NVTX
+            // The ranges reach Nsight Systems through NVTX, which a build
+            // without the NVTX headers cannot emit.
+            assert(!on && "GL_PHASE2_RT=1 needs a build with NVTX (MSBuild -p:GlNvtxInclude=<dir>, make NVTX_INCLUDE=<dir>)");
+#endif
+            return on;
         }();
         return enabled;
     }
 
     /// @brief Return current-thread observation nesting.
-    /// @details The counter is independent of prover and CUDA execution state.
+    /// @details The counter is independent of prover execution state.
     /// @return The number of enabled ranges not yet closed.
     uint32_t phase2TraceDepth() { return traceDepth; }
 
-    /// @brief Begin an optional host range associated with CUDA launches.
+    /// @brief Begin an optional observation range around one processor operation.
     /// @details NVTX consumes the supplied text at entry. The numeric payload
     /// connects ranges with the separately recorded task and full-chain census.
     /// @param label Nonempty operation name.
@@ -135,7 +124,7 @@ namespace gl {
             depth_ = ++traceDepth;
             measureCpu_ = measureCpu;
             if (measureCpu_) cpuStart_ = readPhase2ThreadCpu();
-#ifdef GL_CUDA
+#ifdef GL_NVTX
             nvtxEventAttributes_t event{};
             event.version = NVTX_VERSION;
             event.size = NVTX_EVENT_ATTRIB_STRUCT_SIZE;
@@ -169,7 +158,7 @@ namespace gl {
                 assert(end.systemNanoseconds >= cpuStart_.systemNanoseconds);
                 assert(end.cyclesAvailable == cpuStart_.cyclesAvailable);
                 assert(end.cycles >= cpuStart_.cycles);
-#ifdef GL_CUDA
+#ifdef GL_NVTX
                 const auto mark = [](const char* label, uint64_t value) {
                     nvtxEventAttributes_t event{};
                     event.version = NVTX_VERSION;
@@ -187,7 +176,7 @@ namespace gl {
 #endif
             }
 
-#ifdef GL_CUDA
+#ifdef GL_NVTX
             nvtxRangePop();
 #endif
             --traceDepth;

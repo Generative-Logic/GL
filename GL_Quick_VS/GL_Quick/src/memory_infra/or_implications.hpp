@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 
 #include "typed_cold_map.hpp"
@@ -66,6 +49,8 @@ namespace gl {
     struct OrImplications {
         static constexpr uint32_t Active = 1u;
         static constexpr uint32_t Local = 2u;
+        /// A case table (`LogicalEntity::caseTable`): only its K-rules fire.
+        static constexpr uint32_t CaseTable = 4u;
         static constexpr uint32_t kFacetCount = 8u;
 
         TypedColdMap<int64_t, OrImplicationSource> sources;
@@ -195,20 +180,6 @@ namespace gl {
             }
             leaves = keptLeaves;
             levels = keptLevels;
-        }
-
-        /// @brief Deep-copy all source and pending-event state across arenas.
-        /// @details Derived matching indexes are rebuilt by the receiving block.
-        /// @param other The resident source store to copy.
-        /// @return Void.
-        void copyFrom(const OrImplications& other) {
-            sources.copyFrom(other.sources);
-            leaves = other.leaves;
-            levels = other.levels;
-            pendingSources = other.pendingSources;
-            pendingFacts = other.pendingFacts;
-            pendingClasses = other.pendingClasses;
-            retiredSources = other.retiredSources;
         }
 
         /// @brief Enumerate writable canonical deload facets in fixed order.

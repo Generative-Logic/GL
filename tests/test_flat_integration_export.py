@@ -1,7 +1,8 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-# Dual-licensed under AGPLv3 and a commercial license.
-# See https://generative-logic.com/license. Contributions require CLA.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 """Structural and Lean-kernel tests for explicit flat integration replay."""
 
@@ -27,6 +28,20 @@ DEFINITIONS = {
              "elements": ["(p[u_1,u_2])", "(q[u_1])"]},
 }
 RULE = "(>[w](in[w,N])(>[](p[w,N])(>[](q[w])(root[N]))))"
+# bezGcd reaches cd(g,a,b) twice: as its binder premise and inside bezCd.
+REPEATED = {
+    "bezGcd": {"category": "existence", "signature": "(bezGcd[u_1,u_2,u_3,u_4,u_5])",
+               "elements": ["(cd[u_1,u_3,1,u_4,u_5])", "(bezCd[u_1,u_2,u_3,1,u_4,u_5])"]},
+    "bezCd": {"category": "and", "signature": "(bezCd[u_1,u_2,u_3,u_4,u_5,u_6])",
+              "elements": ["(cd[u_1,u_3,u_4,u_5,u_6])", "(bez1[u_1,u_2,u_3,u_4,u_5,u_6])"]},
+    "cd": {"category": "and", "signature": "(cd[u_1,u_2,u_3,u_4,u_5])",
+           "elements": ["(preorder[u_1,u_2,u_3,u_4])", "(preorder[u_1,u_2,u_3,u_5])"]},
+    "preorder": {"category": "existence", "signature": "(preorder[u_1,u_2,u_3,u_4])",
+                 "elements": ["(in[1,u_1])", "(in3[u_3,1,u_4,u_2])"]},
+}
+# Both occurrences of cd unfold g|a to its witness k: the prover names k once.
+REPEATED_RULE = ("(>[k](in[k,N])(>[g](in3[g,k,a,*])(>[](preorder[N,*,g,b])"
+                 "(>[](bez1[N,+,*,g,a,b])(bezGcd[N,+,*,a,b])))))")
 
 
 class FlatIntegrationExportTests(unittest.TestCase):
@@ -91,6 +106,45 @@ class FlatIntegrationExportTests(unittest.TestCase):
         term = render_flat_integration_term(plan, ["h0", "h1", "h2"], lambda name: name)
         self.assertGreaterEqual(term.count("h1"), 2)
         self.assertNotIn("sorry", term)
+
+    def test_repeated_definition_shares_one_witness_set(self):
+        plan = build_flat_integration_plan(parse_mpl(REPEATED_RULE),
+                                           parse_mpl("(bezGcd[N,+,*,a,b])"), REPEATED)
+        self.assertEqual(plan["premise_count"], 4)
+        root = plan["construction"]
+        self.assertEqual(root["witness_groups"], [["g"]])
+        divisors = {"kind": "and", "head": "cd", "witness_groups": [[]], "children": [
+            {"kind": "existence", "head": "preorder", "witness_groups": [["k"]],
+             "children": [{"kind": "premise", "index": 0}, {"kind": "premise", "index": 1}]},
+            {"kind": "premise", "index": 2}]}
+        self.assertEqual(root["children"][0], divisors)
+        self.assertEqual(root["children"][1]["children"],
+                         [divisors, {"kind": "premise", "index": 3}])
+
+    def test_lean_kernel_checks_repeated_definition_construction(self):
+        lean = lean_executable()
+        plan = build_flat_integration_plan(parse_mpl(REPEATED_RULE),
+                                           parse_mpl("(bezGcd[N,+,*,a,b])"), REPEATED)
+        term = render_flat_integration_term(plan, ["h0", "h1", "h2", "h3"], lambda name: name)
+        source = f"""def Pre {{U : Type}} (N : U → Prop) (T : U → U → U → Prop) (g a : U) : Prop :=
+    ¬ (∀ k, N k → ¬ T g k a)
+def Cd {{U : Type}} (N : U → Prop) (T : U → U → U → Prop) (g a b : U) : Prop :=
+    Pre N T g a ∧ Pre N T g b
+def BezCd {{U : Type}} (N : U → Prop) (T : U → U → U → Prop) (B : U → Prop) (g a b : U) : Prop :=
+    Cd N T g a b ∧ B g
+def BezGcd {{U : Type}} (N : U → Prop) (T : U → U → U → Prop) (B : U → Prop) (a b : U) : Prop :=
+    ¬ (∀ g, Cd N T g a b → ¬ BezCd N T B g a b)
+example {{U : Type}} (N : U → Prop) (T : U → U → U → Prop) (B : U → Prop) (a b k g : U)
+    (h0 : N k) (h1 : T g k a) (h2 : Pre N T g b) (h3 : B g) : BezGcd N T B a b := by
+  exact {term}
+"""
+        with tempfile.TemporaryDirectory(prefix="flat_lean_") as temporary:
+            proof = Path(temporary) / "FlatRepeated.lean"
+            proof.write_text(source, encoding="utf-8")
+            result = subprocess.run([str(lean), str(proof)], cwd=LEAN_PROJECT,
+                                    env=lean_environment(), text=True, encoding="utf-8",
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_d1_intact_and_extended_variants(self):
         from tests.test_verifier_flattened import GOAL, RULE_LT, RULE_LE, RULE_FLAT

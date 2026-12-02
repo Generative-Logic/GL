@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for the antisymmetry-shaped variable-copy trigger:
@@ -136,6 +119,27 @@ TEST(antisym_variable_copy, deposit_at_innermost_lb) {
 
     // The ancestors carry no copy axiom (the deposit is innermost-only).
     ASSERT_TRUE(((*(outerLB)).nameMap).lookup("(=[7,7_copy])") == 0);
+}
+
+// In a join batch the same theorem writes no copy axiom: the join
+// binds two variables to one name (D-863).
+TEST(antisym_variable_copy, no_deposit_in_a_join_batch) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    ea.parameters.inference_engine = gl::InferenceEngine::join;
+    const std::string conj =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](preorder[1,4,7,8])(>[](preorder[1,4,8,7])(=[7,8]))))";
+    ea.proofGridBuilder.addTheoremToMemory(conj, ea.body, 0, false, ea.globalDependencies);
+
+    gl::Memory* anchorLB =
+        ea.simpleMapStore.findChild(&ea.body, "(AnchorPeano[1,2,3,4,5,6])");
+    ASSERT_TRUE(anchorLB != nullptr);
+    gl::Memory* outerLB =
+        ea.simpleMapStore.findChild(anchorLB, "(preorder[1,4,7,8])");
+    ASSERT_TRUE(outerLB != nullptr);
+    gl::Memory* innerLB =
+        ea.simpleMapStore.findChild(outerLB, "(preorder[1,4,8,7])");
+    ASSERT_TRUE(innerLB != nullptr);
+    ASSERT_TRUE(((*(innerLB)).nameMap).lookup("(=[7,7_copy])") == 0);
 }
 
 TEST(antisym_variable_copy, no_deposit_for_other_shapes) {

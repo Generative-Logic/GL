@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for `rejectedMapSubproof` — parked implication subproofs
@@ -39,6 +22,7 @@
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 #include "case_processor_fixture.hpp"
+#include "hash_rule_installer_fixture.hpp"
 #include "implication_subproofs_fixture.hpp"
 
 #include "compiled_definition_fixture.hpp"
@@ -70,6 +54,9 @@ namespace {
         start = wi.elemMark();
         wi.addElement(sp(gate));
         wi.commitEntity(sp("and"), sp(andSignature), sp(""), 3, start);
+        // A park record carries an empty original goal, as production parks
+        // without a goal do (D-777).
+        wi.setGoal(sp(""));
     }
 
     /// @brief Park @p wi under @p pk through the production read-modify-write.
@@ -337,6 +324,34 @@ TEST(rejected_subproof, element_known_at_or_above_probe) {
     ASSERT_FALSE(analyzer.equivalenceQueries.elementKnownAtOrAbove(sp("(in2[e,7,3])"), gl::NameMap::MAIN_ID, m));
 }
 
+// statementKnownAtOrAbove (D-771): a row at the scope or
+// an ancestor, literally or up to the scope's classes; a reflexive equality
+// counts only as a row; a descendant-only row and an unrelated row miss.
+TEST(rejected_subproof, statement_known_at_or_above_probe) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory m;
+    const gl::NameId child = ((m).nameMap).encodePush(gl::NameMap::MAIN_ID, sp("(implication7[a])"));
+    ASSERT_FALSE(analyzer.equivalenceQueries.statementKnownAtOrAbove(sp("(=[q,q])"), child, m));
+    ASSERT_TRUE(analyzer.equivalenceQueries.elementKnownAtOrAbove(sp("(=[q,q])"), child, m));
+    makeKnown(m, "(=[q,q])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.equivalenceQueries.statementKnownAtOrAbove(sp("(=[q,q])"), child, m));
+
+    makeKnown(m, "(in2[c,7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.equivalenceQueries.statementKnownAtOrAbove(sp("(in2[c,7,3])"), child, m));
+    ASSERT_TRUE(analyzer.equivalenceQueries.statementKnownAtOrAbove(sp("(in2[c,7,3])"), gl::NameMap::MAIN_ID, m));
+    makeKnown(m, "(in2[d,7,3])", child);
+    ASSERT_FALSE(analyzer.equivalenceQueries.statementKnownAtOrAbove(sp("(in2[d,7,3])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_TRUE(analyzer.equivalenceQueries.statementKnownAtOrAbove(sp("(in2[d,7,3])"), child, m));
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, ((m).nameMap));
+    m.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(m);
+    makeKnown(m, "(in2[b,7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.equivalenceQueries.statementKnownAtOrAbove(sp("(in2[a,7,3])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_FALSE(analyzer.equivalenceQueries.statementKnownAtOrAbove(sp("(in2[e,7,3])"), gl::NameMap::MAIN_ID, m));
+}
+
 // orDisjunctTrueAt (D-438): a reflexive equality or a
 // known row at the scope or an ancestor holds; a positive conjunction holds
 // when every flattened element holds, nested conjunctions included; one open
@@ -373,6 +388,199 @@ TEST(rejected_subproof, or_disjunct_true_at_probe) {
     ASSERT_TRUE(gl::tests::CaseProcessorFixture::orDisjunctTrueAt(analyzer.caseProcessor, sp("!(in2[d,7,3])"), child, m));
 }
 
+// orDisjunctRefutedAt (D-789): a disjunct whose
+// negation is known at the scope or an ancestor is refuted, a negated
+// disjunct through its own positive row; a positive conjunction is refuted
+// when one flattened element is, nested conjunctions included; an unknown
+// negation, a refutation known only in a descendant scope, or a negated
+// conjunction without its own positive row does not refute.
+TEST(rejected_subproof, or_disjunct_refuted_at_probe) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["and9001"] = gl::LogicalEntity("and",
+        { "(=[u_1,u_2])", "(=[u_3,u_4])" }, "(and9001[u_1,u_2,u_3,u_4])", 4);
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["and9002"] = gl::LogicalEntity("and",
+        { "(in2[u_1,u_2,u_3])", "(and9001[u_1,u_2,u_3,u_3])" }, "(and9002[u_1,u_2,u_3])", 3);
+    gl::Memory m;
+    const gl::NameId child = ((m).nameMap).encodePush(gl::NameMap::MAIN_ID, sp("(implication7[a])"));
+    const auto refuted = [&](const char* disjunct, gl::NameId scope) {
+        return gl::tests::CaseProcessorFixture::orDisjunctRefutedAt(analyzer.caseProcessor, sp(disjunct), scope, m);
+    };
+
+    ASSERT_FALSE(refuted("(=[z,n])", child));
+    ASSERT_FALSE(refuted("(and9001[z,n,r,p])", child));
+
+    makeKnown(m, "!(=[z,n])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(refuted("(=[z,n])", child));
+    ASSERT_TRUE(refuted("(and9001[z,n,r,p])", child));
+    ASSERT_TRUE(refuted("(and9001[r,p,z,n])", child));
+    ASSERT_FALSE(refuted("(and9001[r,p,q,s])", child));
+    ASSERT_FALSE(refuted("!(and9001[z,n,r,p])", child));
+    ASSERT_TRUE(refuted("(and9002[z,n,f])", child));
+    ASSERT_FALSE(refuted("(and9002[r,p,f])", child));
+
+    makeKnown(m, "!(in2[r,p,f])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(refuted("(and9002[r,p,f])", child));
+
+    makeKnown(m, "(in2[c,7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(refuted("!(in2[c,7,3])", child));
+
+    makeKnown(m, "!(=[q,s])", child);
+    ASSERT_FALSE(refuted("(=[q,s])", gl::NameMap::MAIN_ID));
+    ASSERT_TRUE(refuted("(=[q,s])", child));
+}
+
+// retireRefutedOrIntegrationCases (D-789): an open
+// bare OR-integration case whose disjunct is refuted at its parent scope is
+// queued for the wipe drain, once; its sibling, a case refuted only inside
+// itself, a goal-qualified case, a wiped case, and every case of a block
+// primed for contradiction stay.
+TEST(rejected_subproof, retire_refuted_or_integration_cases) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["and9001"] = gl::LogicalEntity("and",
+        { "(=[u_1,u_2])", "(=[u_3,u_4])" }, "(and9001[u_1,u_2,u_3,u_4])", 4);
+    // Opens one case below @p parent the way Case OR does: the case scope
+    // and its disjunct as the goal row there.
+    const auto openCase = [](gl::Memory& m, gl::NameId parent, const char* payload, const char* goal) {
+        const gl::NameId scope = ((m).nameMap).encodePush(parent, sp(payload));
+        ((m).intToBeProved).assignSet(gl::StatementKey{ ((m).nameMap).encode(sp(goal)), scope }, nullptr, 0);
+        return scope;
+    };
+    {
+        gl::Memory m;
+        const gl::NameId parent = ((m).nameMap).encodePush(gl::NameMap::MAIN_ID, sp("(implication7[a])"));
+        const gl::NameId refutedCase = openCase(m, parent,
+            "orint_(or7[z,n,r,p,f])_((and9001[z,n,r,p]))", "(and9001[z,n,r,p])");
+        const gl::NameId sibling = openCase(m, parent,
+            "orint_(or7[z,n,r,p,f])_((in2[z,r,f]))", "(in2[z,r,f])");
+        const gl::NameId inner = openCase(m, parent, "orint_(or8[q,s,t])_((=[q,s]))", "(=[q,s])");
+        const gl::NameId wiped = openCase(m, parent, "orint_(or9[z,n,t])_((=[z,n]))", "(=[z,n])");
+        const gl::NameId qualified = openCase(m, gl::NameMap::MAIN_ID,
+            "(fold[x])_subproof_orint_(or9[z,n,t])_((=[z,n]))", "(=[z,n])");
+        ((m).intValidityNamesToFilter).mint(wiped);
+        makeKnown(m, "!(=[z,n])", gl::NameMap::MAIN_ID);
+        makeKnown(m, "!(=[q,s])", inner);
+
+        analyzer.caseProcessor.retireRefutedOrIntegrationCases(m);
+
+        ASSERT_TRUE(((m).pendingWipeScopes).contains(refutedCase));
+        ASSERT_FALSE(((m).pendingWipeScopes).contains(sibling));
+        ASSERT_FALSE(((m).pendingWipeScopes).contains(inner));
+        ASSERT_FALSE(((m).pendingWipeScopes).contains(wiped));
+        ASSERT_FALSE(((m).pendingWipeScopes).contains(qualified));
+        ASSERT_EQ(((m).pendingWipeScopes).count(), 1);
+
+        analyzer.caseProcessor.retireRefutedOrIntegrationCases(m);
+        ASSERT_EQ(((m).pendingWipeScopes).count(), 1);
+    }
+    {
+        gl::Memory m;
+        m.primedForContradiction = true;
+        const gl::NameId parent = ((m).nameMap).encodePush(gl::NameMap::MAIN_ID, sp("(implication7[a])"));
+        openCase(m, parent, "orint_(or7[z,n,r,p,f])_((and9001[z,n,r,p]))", "(and9001[z,n,r,p])");
+        makeKnown(m, "!(=[z,n])", gl::NameMap::MAIN_ID);
+
+        analyzer.caseProcessor.retireRefutedOrIntegrationCases(m);
+
+        ASSERT_TRUE(((m).pendingWipeScopes).empty());
+    }
+}
+
+// compactStatementImplied (D-771), OR compacts: a
+// positive OR compact one of whose disjuncts is a known statement at the scope
+// or an ancestor is implied, unless the block reads its compact as a positive
+// premise; an OR without such a disjunct, a negated OR, a non-OR expression and
+// a disjunct known only in a descendant scope are not. A disjunct that is true
+// without being a row (a reflexive equality, a conjunction of known elements)
+// does not make the OR implied.
+TEST(rejected_subproof, compact_statement_implied_or_probe) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["or9003"] = gl::LogicalEntity("or",
+        { "(in2[u_1,u_2,u_3])", "(=[u_1,u_2])" }, "(or9003[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["and9005"] = gl::LogicalEntity("and",
+        { "(in2[u_1,u_2,u_3])", "(in2[u_2,u_1,u_3])" }, "(and9005[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["or9006"] = gl::LogicalEntity("or",
+        { "(and9005[u_1,u_2,u_3])", "(=[u_1,u_2])" }, "(or9006[u_1,u_2,u_3])", 3);
+    gl::Memory m;
+    const gl::NameId child = ((m).nameMap).encodePush(gl::NameMap::MAIN_ID, sp("(implication7[a])"));
+
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(or9003[c,7,3])"), child, m));
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(or9003[q,q,3])"), child, m));
+    makeKnown(m, "(=[q,q])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.caseProcessor.compactStatementImplied(sp("(or9003[q,q,3])"), child, m));
+
+    // Both elements of the conjunction are rows, the conjunction is not.
+    makeKnown(m, "(in2[g,7,3])", gl::NameMap::MAIN_ID);
+    makeKnown(m, "(in2[7,g,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(gl::tests::CaseProcessorFixture::orDisjunctTrueAt(analyzer.caseProcessor, sp("(and9005[g,7,3])"), child, m));
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(or9006[g,7,3])"), child, m));
+    makeKnown(m, "(and9005[g,7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.caseProcessor.compactStatementImplied(sp("(or9006[g,7,3])"), child, m));
+
+    makeKnown(m, "(in2[c,7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.caseProcessor.compactStatementImplied(sp("(or9003[c,7,3])"), child, m));
+    ASSERT_TRUE(analyzer.caseProcessor.compactStatementImplied(sp("(or9003[c,7,3])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("!(or9003[c,7,3])"), child, m));
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(in2[c,7,3])"), child, m));
+
+    makeKnown(m, "(in2[d,7,3])", child);
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(or9003[d,7,3])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_TRUE(analyzer.caseProcessor.compactStatementImplied(sp("(or9003[d,7,3])"), child, m));
+
+    // A block whose rules read the compact as a positive premise keeps the row.
+    const gl::NameId coreId = ((m).nameMap).encode(sp("or9003"));
+    gl::tests::HashRuleInstallerFixture::plantPremiseCore(m.joinRules, gl::JoinRuleStore::kPoolLocal,
+        coreId, 0, 1);
+    gl::refreshUsedAsPremise(m);
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(or9003[c,7,3])"), child, m));
+}
+
+// compactStatementImplied (D-771), implication
+// compacts: a positive ground implication is implied when its head or the
+// negation of one of its premises is a known statement at the scope or an
+// ancestor; a known premise, a negated implication and an implication with a
+// bound variable are not.
+TEST(rejected_subproof, compact_statement_implied_implication_probe) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["implication9010"] = gl::LogicalEntity(
+        "implication", { "(in2[u_1,u_2,u_3])", "(=[u_1,u_2])" }, "(implication9010[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["implication9011"] = gl::LogicalEntity(
+        "implication", { "!(in2[u_1,u_2,u_3])", "(in2[u_2,u_1,u_3])", "!(=[u_1,u_2])" },
+        "(implication9011[u_1,u_2,u_3])", 3);
+    gl::CompiledDefinitionFixture::compiledExpressions(analyzer.definitions)["implication9012"] = gl::LogicalEntity(
+        "implication", { "(in3[u_1,1,u_2,u_3])", "!(in[1,u_4])" }, "(implication9012[u_1,u_2,u_3,u_4])", 4);
+    gl::Memory m;
+    const gl::NameId child = ((m).nameMap).encodePush(gl::NameMap::MAIN_ID, sp("(implication7[a])"));
+
+    // Head known.
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9010[c,7,3])"), child, m));
+    makeKnown(m, "(=[c,7])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9010[c,7,3])"), child, m));
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("!(implication9010[c,7,3])"), child, m));
+    // A known premise decides nothing; its known negation does.
+    makeKnown(m, "(in2[d,7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9010[d,7,3])"), child, m));
+    makeKnown(m, "!(in2[e,7,3])", child);
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9010[e,7,3])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_TRUE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9010[e,7,3])"), child, m));
+    // Two premises: the refuted second premise decides it; a negated premise is refuted by its positive row.
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9011[f,7,3])"), child, m));
+    makeKnown(m, "!(in2[7,f,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9011[f,7,3])"), child, m));
+    makeKnown(m, "(in2[g,7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9011[g,7,3])"), child, m));
+    // A bound variable: never implied, whatever rows exist.
+    makeKnown(m, "!(in[1,h])", gl::NameMap::MAIN_ID);
+    makeKnown(m, "!(in3[k,1,7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9012[k,7,3,h])"), child, m));
+
+    // A block whose rules read the compact as a positive premise keeps the row.
+    const gl::NameId coreId = ((m).nameMap).encode(sp("implication9010"));
+    gl::tests::HashRuleInstallerFixture::plantPremiseCore(m.joinRules, gl::JoinRuleStore::kPoolLocal,
+        coreId, 0, 1);
+    gl::refreshUsedAsPremise(m);
+    ASSERT_FALSE(analyzer.caseProcessor.compactStatementImplied(sp("(implication9010[c,7,3])"), child, m));
+}
+
 // openImplicationSubproof gate: an unknown gate element parks the implication
 // (record = implication + parent and + root goal) and opens nothing; a known
 // gate element lets it open.
@@ -400,6 +608,25 @@ TEST(rejected_subproof, open_parks_under_unknown_gate_and_opens_when_known) {
     ASSERT_TRUE(f.analyzer.implicationSubproofs.openImplicationSubproof(wi, 0, f.memory, sp("main"), gl::StrSpan(f.goal))
                 == gl::ImplicationSubproofOutcome::Opened);
     ASSERT_EQ(countSubproofScopes(f.analyzer, f.memory, f.goal, f.bare), 1);
+}
+
+// A subproof park keeps the goal its instruction serves; its marked goal stays
+// the root goal the subproof is opened for
+// (D-777).
+TEST(rejected_subproof, park_keeps_the_goal_its_instruction_serves) {
+    GateFixture f;
+    gl::WorkInstruction wi(f.lb);
+    buildGatedImplication90(wi);
+    wi.setGoal(sp("(power[c,n,15])"));
+    ASSERT_TRUE(f.analyzer.implicationSubproofs.openImplicationSubproof(wi, 0, f.memory, sp("main"), gl::StrSpan(f.goal))
+                == gl::ImplicationSubproofOutcome::Parked);
+    const int64_t pk = mainParkKey(f.memory, "(in2[1,2,3])");
+    const gl::IntegrationEntryMap records = gl::admissionIntegrationRecordsAt(
+        ((((f.memory).overallHashMemory)).rejectedMapSubproof), pk, ((f.memory).valueInterner));
+    ASSERT_EQ(records.size(), static_cast<std::size_t>(1));
+    const gl::IntInstruction& record = records.begin()->first;
+    ASSERT_EQ(((f.memory).valueInterner).decode(record.markedGoal), f.goal);
+    ASSERT_EQ(((f.memory).valueInterner).decode(record.goal), std::string("(power[c,n,15])"));
 }
 
 namespace {
@@ -702,6 +929,161 @@ TEST(rejected_subproof, revisit_keeps_unknown_gate_and_reparks_under_next_gate) 
     ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMapSubproof).lookup(first) == 0);
     ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMapSubproof).lookup(second) != 0);
     ASSERT_EQ(countSubproofScopes(f.analyzer, f.memory, f.goal, f.bare), 0);
+}
+
+// hasOpenVariable / isOpenGateElement (D-641): a
+// non-implication, non-equality element whose arguments are fixed or open
+// variables (`marker`, `pi_`), with at least one open variable, is an open
+// gate element.
+TEST(rejected_subproof, open_gate_element_classification) {
+    using F = gl::tests::ImplicationSubproofsFixture;
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    ASSERT_TRUE(F::hasOpenVariable(sp("(in2[marker,7,3])")));
+    ASSERT_FALSE(F::hasOpenVariable(sp("(in2[markers,7,3])")));
+    ASSERT_FALSE(F::hasOpenVariable(sp("(in2[c,7,3])")));
+    ASSERT_TRUE(F::hasOpenVariable(sp("(fold[1,3,4,5,x,2,pi_lev_2_8,9])")));
+
+    ASSERT_TRUE(F::isOpenGateElement(sp("(in2[marker,u_14,u_g])"), ea.definitions));
+    ASSERT_TRUE(F::isOpenGateElement(sp("!(in2[marker,u_14,u_g])"), ea.definitions));
+    ASSERT_TRUE(F::isOpenGateElement(sp("(in2[marker,marker,u_g])"), ea.definitions));
+    ASSERT_TRUE(F::isOpenGateElement(sp("(fold[u_1,u_3,u_4,u_5,u_10,u_2,marker,u_9])"), ea.definitions));
+    ASSERT_FALSE(F::isOpenGateElement(sp("(in2[u_10,u_14,u_g])"), ea.definitions));
+    ASSERT_TRUE(F::isOpenGateElement(sp("(in2[marker,pi_1,u_g])"), ea.definitions));
+    ASSERT_TRUE(F::isOpenGateElement(sp("(fold[u_1,u_3,u_4,u_5,u_10,u_2,pi_lev_2_8,u_9])"), ea.definitions));
+    ASSERT_FALSE(F::isOpenGateElement(sp("(in2[marker,i,u_g])"), ea.definitions));
+    ASSERT_FALSE(F::isOpenGateElement(sp("(=[marker,u_2])"), ea.definitions));
+    ASSERT_FALSE(F::isOpenGateElement(sp("!(=[u_1,marker])"), ea.definitions));
+    ASSERT_FALSE(F::isOpenGateElement(sp("(implication32[marker,u_11,u_g])"), ea.definitions));
+    ASSERT_FALSE(F::isOpenGateElement(sp("(primeseq[u_1,u_4,u_5,u_6,u_7,marker])"), ea.definitions));
+    ASSERT_FALSE(F::isOpenGateElement(sp("(=[pi_1,u_2])"), ea.definitions));
+    // The ground gate test is unchanged: an open element is not a ground gate.
+    ASSERT_FALSE(F::isSubproofGateElement(sp("(in2[marker,u_14,u_g])"), ea.definitions));
+    ASSERT_FALSE(F::isSubproofGateElement(sp("(in2[pi_1,u_14,u_g])"), ea.definitions));
+}
+
+// openElementMatches / openElementKnownAtOrAbove (D-641):
+// a known row at the scope or an ancestor fills an open element when every
+// fixed argument agrees, up to the scope's classes, and the places of each
+// open variable hold one value; a row known only below never counts.
+TEST(rejected_subproof, open_element_known_at_or_above_probe) {
+    gl::tests::ProverFixture analyzer("Peano");
+    gl::Memory m;
+    auto& queries = analyzer.equivalenceQueries;
+    const gl::NameId child = ((m).nameMap).encodePush(gl::NameMap::MAIN_ID, sp("(implication7[a])"));
+    ASSERT_FALSE(queries.openElementKnownAtOrAbove(sp("(in2[marker,7,3])"), child, m));
+
+    makeKnown(m, "(in2[c,7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(queries.openElementKnownAtOrAbove(sp("(in2[marker,7,3])"), child, m));
+    ASSERT_TRUE(queries.openElementKnownAtOrAbove(sp("(in2[marker,7,3])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_FALSE(queries.openElementKnownAtOrAbove(sp("(in2[marker,8,3])"), child, m));
+    ASSERT_FALSE(queries.openElementKnownAtOrAbove(sp("!(in2[marker,7,3])"), child, m));
+
+    makeKnown(m, "(in2[d,9,3])", child);
+    ASSERT_FALSE(queries.openElementKnownAtOrAbove(sp("(in2[marker,9,3])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_TRUE(queries.openElementKnownAtOrAbove(sp("(in2[marker,9,3])"), child, m));
+
+    makeKnown(m, "(in2[c,c,5])", gl::NameMap::MAIN_ID);
+    makeKnown(m, "(in2[c,d,6])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(queries.openElementKnownAtOrAbove(sp("(in2[marker,marker,5])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_FALSE(queries.openElementKnownAtOrAbove(sp("(in2[marker,marker,6])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_TRUE(queries.openElementKnownAtOrAbove(sp("(in2[pi_1,pi_1,5])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_FALSE(queries.openElementKnownAtOrAbove(sp("(in2[pi_1,pi_1,6])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_TRUE(queries.openElementKnownAtOrAbove(sp("(in2[pi_1,pi_2,6])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_TRUE(queries.openElementKnownAtOrAbove(sp("(in2[marker,pi_1,6])"), gl::NameMap::MAIN_ID, m));
+
+    ASSERT_TRUE(queries.openElementMatches(sp("(in2[marker,7,3])"), sp("(in2[q,7,3])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_FALSE(queries.openElementMatches(sp("(in2[marker,7,3])"), sp("!(in2[q,7,3])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_FALSE(queries.openElementMatches(sp("(in2[marker,7,3])"), sp("(in2[q,7,4])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_FALSE(queries.openElementMatches(sp("(in2[marker,7,3])"), sp("(in3[q,7,3])"), gl::NameMap::MAIN_ID, m));
+
+    gl::EquivalenceClass cls;
+    cls.setMembersFromNames({ "a", "b" }, ((m).nameMap));
+    m.assignClassesById(gl::NameMap::MAIN_ID, { cls });
+    seedFixtureCanonicalClasses(m);
+    makeKnown(m, "(in2[e,b,4])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(queries.openElementKnownAtOrAbove(sp("(in2[marker,a,4])"), gl::NameMap::MAIN_ID, m));
+    ASSERT_FALSE(queries.openElementKnownAtOrAbove(sp("(in2[marker,f,4])"), gl::NameMap::MAIN_ID, m));
+}
+
+// gateElementKnownAtOrAbove: a gate with an open variable asks for some
+// value, any other gate for its own row.
+TEST(rejected_subproof, gate_known_test_dispatches_on_the_marker) {
+    GateFixture f;
+    auto& subproofs = f.analyzer.implicationSubproofs;
+    using F = gl::tests::ImplicationSubproofsFixture;
+    makeKnown(f.memory, "(in[7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(F::gateElementKnownAtOrAbove(subproofs, sp("(in[7,3])"), gl::NameMap::MAIN_ID, f.memory));
+    ASSERT_FALSE(F::gateElementKnownAtOrAbove(subproofs, sp("(in[8,3])"), gl::NameMap::MAIN_ID, f.memory));
+    ASSERT_TRUE(F::gateElementKnownAtOrAbove(subproofs, sp("(in[marker,3])"), gl::NameMap::MAIN_ID, f.memory));
+    ASSERT_FALSE(F::gateElementKnownAtOrAbove(subproofs, sp("(in[marker,4])"), gl::NameMap::MAIN_ID, f.memory));
+    ASSERT_TRUE(F::gateElementKnownAtOrAbove(subproofs, sp("(in[pi_lev_2_8,3])"), gl::NameMap::MAIN_ID, f.memory));
+}
+
+// openImplicationSubproof with an open gate (D-641): the
+// implication parks under the open element while no value fills it, a row
+// with another fixed argument does not fill it, and a filling row opens it;
+// the same holds for a `pi_` variable of an enclosing existence.
+TEST(rejected_subproof, open_parks_under_unknown_open_gate_and_opens_for_some_value) {
+    GateFixture f;
+    gl::WorkInstruction wi(f.lb);
+    buildGatedImplication90(wi, "(in[marker,u_3])");
+    makeKnown(f.memory, "(in2[1,2,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(f.analyzer.implicationSubproofs.openImplicationSubproof(wi, 0, f.memory, sp("main"), gl::StrSpan(f.goal))
+                == gl::ImplicationSubproofOutcome::Parked);
+    ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMapSubproof).lookup(
+        mainParkKey(f.memory, "(in[marker,3])")) != 0);
+    ASSERT_EQ(countSubproofScopes(f.analyzer, f.memory, f.goal, f.bare), 0);
+
+    makeKnown(f.memory, "(in[7,4])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(f.analyzer.implicationSubproofs.openImplicationSubproof(wi, 0, f.memory, sp("main"), gl::StrSpan(f.goal))
+                == gl::ImplicationSubproofOutcome::Parked);
+    makeKnown(f.memory, "(in[7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(f.analyzer.implicationSubproofs.openImplicationSubproof(wi, 0, f.memory, sp("main"), gl::StrSpan(f.goal))
+                == gl::ImplicationSubproofOutcome::Opened);
+    ASSERT_EQ(countSubproofScopes(f.analyzer, f.memory, f.goal, f.bare), 1);
+
+    GateFixture g;
+    gl::WorkInstruction pi(g.lb);
+    buildGatedImplication90(pi, "(in[pi_lev_2_8,u_3])");
+    makeKnown(g.memory, "(in2[1,2,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(g.analyzer.implicationSubproofs.openImplicationSubproof(pi, 0, g.memory, sp("main"), gl::StrSpan(g.goal))
+                == gl::ImplicationSubproofOutcome::Parked);
+    ASSERT_TRUE(((((g.memory).overallHashMemory)).rejectedMapSubproof).lookup(
+        mainParkKey(g.memory, "(in[pi_lev_2_8,3])")) != 0);
+    makeKnown(g.memory, "(in[7,3])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(g.analyzer.implicationSubproofs.openImplicationSubproof(pi, 0, g.memory, sp("main"), gl::StrSpan(g.goal))
+                == gl::ImplicationSubproofOutcome::Opened);
+}
+
+// drainSubproofArrivals with an open park (D-641): a row
+// with another fixed argument, or one known only below the park scope, leaves
+// the park asleep; a row that fills the open gate at the park scope reopens
+// it.
+TEST(rejected_subproof, drain_reopens_an_open_park_when_a_row_fills_it) {
+    GateFixture f;
+    addMainGoal(f.memory, f.goal);
+    gl::WorkInstruction wi(f.lb);
+    buildGatedImplication90(wi, "(in[marker,u_3])");
+    makeKnown(f.memory, "(in2[1,2,3])", gl::NameMap::MAIN_ID);
+    (void)f.analyzer.implicationSubproofs.openImplicationSubproof(wi, 0, f.memory, sp("main"), gl::StrSpan(f.goal));
+    const int64_t pk = mainParkKey(f.memory, "(in[marker,3])");
+    ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMapSubproof).lookup(pk) != 0);
+
+    gl::StatementArrivals::stageSubproofArrival(f.memory, makeKnown(f.memory, "(in[7,4])", gl::NameMap::MAIN_ID));
+    f.analyzer.implicationSubproofs.drainSubproofArrivals(f.memory);
+    ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMapSubproof).lookup(pk) != 0);
+
+    const gl::NameId child = ((f.memory).nameMap).encodePush(gl::NameMap::MAIN_ID, sp("(implication7[a])"));
+    gl::StatementArrivals::stageSubproofArrival(f.memory, makeKnown(f.memory, "(in[7,3])", child));
+    f.analyzer.implicationSubproofs.drainSubproofArrivals(f.memory);
+    ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMapSubproof).lookup(pk) != 0);
+    ASSERT_EQ(countSubproofScopes(f.analyzer, f.memory, f.goal, f.bare), 0);
+
+    gl::StatementArrivals::stageSubproofArrival(f.memory, makeKnown(f.memory, "(in[8,3])", gl::NameMap::MAIN_ID));
+    f.analyzer.implicationSubproofs.drainSubproofArrivals(f.memory);
+    ASSERT_EQ(((f.memory).pendingSubproofArrivals).size(), 0);
+    ASSERT_TRUE(((((f.memory).overallHashMemory)).rejectedMapSubproof).lookup(pk) == 0);
+    ASSERT_EQ(countSubproofScopes(f.analyzer, f.memory, f.goal, f.bare), 1);
 }
 
 namespace {
@@ -1167,6 +1549,175 @@ TEST(rejected_subproof, hypothesis_reductio_waits_for_positive_premise) {
     }
 }
 
+// premisesJointlyKnown (D-730): shared variables bind
+// across premises; individual matches without a joint instance do not
+// count; negated premises match negated statements; no premise is known.
+TEST(rejected_subproof, premises_jointly_known_binds_shared_variables) {
+    gl::tests::ProverFixture analyzer("FTA");
+    gl::Memory memory;
+    memory.level = 0;
+    memory.nameMap.encode(sp("main"));
+    makeKnown(memory, "(in3[d,r,x,5])", gl::NameMap::MAIN_ID);
+    makeKnown(memory, "(lcm[1,4,5,6,a,q,z])", gl::NameMap::MAIN_ID);
+    const gl::StrSpan premises[2] = { sp("(in3[u_d,u_r,13,u_5])"), sp("(lcm[u_1,u_4,u_5,u_6,u_a,13,15])") };
+    // Each premise has an instance, the two together do not (13 = x, but
+    // the lcm holds q).
+    ASSERT_FALSE(gl::IntegrationProcessor::premisesJointlyKnown(premises, 2, memory, gl::NameMap::MAIN_ID));
+    ASSERT_TRUE(gl::IntegrationProcessor::premisesJointlyKnown(premises, 1, memory, gl::NameMap::MAIN_ID));
+    makeKnown(memory, "(lcm[1,4,5,6,a,x,z])", gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(gl::IntegrationProcessor::premisesJointlyKnown(premises, 2, memory, gl::NameMap::MAIN_ID));
+    // A statement known only below the scope does not count.
+    const gl::NameId child = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, sp("child"));
+    makeKnown(memory, "!(in3[d,r,w,5])", child);
+    const gl::StrSpan negated[1] = { sp("!(in3[u_d,u_r,u_w,u_5])") };
+    ASSERT_FALSE(gl::IntegrationProcessor::premisesJointlyKnown(negated, 1, memory, gl::NameMap::MAIN_ID));
+    ASSERT_TRUE(gl::IntegrationProcessor::premisesJointlyKnown(negated, 1, memory, child));
+    ASSERT_TRUE(gl::IntegrationProcessor::premisesJointlyKnown(nullptr, 0, memory, gl::NameMap::MAIN_ID));
+}
+
+// premisesJointlyAvailable (D-730): a premise with
+// one free variable that no other premise names counts as supplied when a
+// cohort parked at the scope or an ancestor matches its marker template; the
+// other premises still need a joint instance; a free variable another premise
+// names is never supplied by a park.
+TEST(rejected_subproof, premises_jointly_available_counts_a_parked_existence) {
+    gl::tests::ProverFixture analyzer("FTA");
+    gl::Memory memory;
+    memory.level = 0;
+    memory.nameMap.encode(sp("main"));
+    gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+    makeKnown(memory, "(sequence[1,4,2,rec,p])", gl::NameMap::MAIN_ID);
+    const gl::NameId child = memory.nameMap.encodePush(gl::NameMap::MAIN_ID, sp("case"));
+    const gl::StrSpan premises[2] = { sp("(in2[u_rec,11,u_p])"), sp("(sequence[u_1,u_4,u_2,u_rec,u_p])") };
+    // Nothing parked and the element unknown: no joint instance.
+    ASSERT_FALSE(analyzer.integrationProcessor.premisesJointlyAvailable(premises, 2, memory, child));
+    // The existence of the element p(rec), parked at main, supplies it.
+    const int64_t pk = gl::mintTemplateKey(memory.templateInterner, memory.nameMap, "(in2[rec,marker,p])", "main");
+    gl::RejectedMapValue rv;
+    rv.sourceExpression = memory.valueInterner.encode("(existence0[1,rec,p])");
+    rv.flags = 1;
+    rv.levels = std::set<int>{ 0 };
+    gl::insertRejectedValue(memory.overallHashMemory.rejectedMap, pk, rv, memory.valueInterner, arena);
+    ASSERT_TRUE(analyzer.integrationProcessor.premisesJointlyAvailable(premises, 2, memory, child));
+    // The other premise must still have an instance.
+    const gl::StrSpan otherUnknown[2] = { sp("(in2[u_rec,11,u_p])"), sp("(sequence[u_1,u_4,u_2,u_rec,u_q])") };
+    ASSERT_FALSE(analyzer.integrationProcessor.premisesJointlyAvailable(otherUnknown, 2, memory, child));
+    // A free variable another premise names is not supplied by the park.
+    const gl::StrSpan shared[2] = { sp("(in2[u_rec,11,u_p])"), sp("(fold[u_1,u_3,u_4,u_5,u_p,u_2,u_rec,11])") };
+    ASSERT_FALSE(analyzer.integrationProcessor.premisesJointlyAvailable(shared, 2, memory, child));
+}
+
+namespace {
+    /// @brief A hypothesis chain with a positive fully bound compound premise
+    ///        and two premises that share the variable 13, and its sorted
+    ///        bound arguments.
+    const char* kJointPremise = "(coprime[1,2,3,5,9,rec])";
+    void jointChain(gl::StrSpan* chain, gl::StrSpan* remaining) {
+        chain[0] = sp(kJointPremise);
+        chain[1] = sp("(in3[11,rec,13,5])");
+        chain[2] = sp("(lcm[1,4,5,6,12,13,15])");
+        static const char* names[10] = { "1", "11", "12", "2", "3", "4", "5", "6", "9", "rec" };
+        for (int32_t i = 0; i < 10; ++i) remaining[i] = sp(names[i]);
+    }
+} // namespace
+
+// deferHypothesisPremiseForJointMatch / reviveJointParkedPremises
+// (D-730): the positive premise parks while the other premises have no
+// joint instance, is prepared once they have one, and is dropped without
+// preparation when it becomes known itself.
+TEST(rejected_subproof, positive_hypothesis_premise_waits_for_a_joint_instance) {
+    {
+        gl::tests::ProverFixture analyzer("FTA");
+        gl::Memory memory;
+        memory.level = 0;
+        memory.nameMap.encode(sp("main"));
+        gl::StrSpan chain[3];
+        gl::StrSpan remaining[10];
+        jointChain(chain, remaining);
+        makeKnown(memory, "(in3[11,rec,x,5])", gl::NameMap::MAIN_ID);
+        analyzer.integrationProcessor.prepareHypothesisPremise(sp(kJointPremise), chain, 3, remaining, 10,
+            memory, sp("main"));
+        ASSERT_FALSE(memory.overallHashMemory.rejectedMapSubproof.empty());
+        ASSERT_EQ(memory.integrationPrepared.count(), 0);
+        // Still no joint instance: the park stays.
+        analyzer.integrationProcessor.reviveJointParkedPremises(memory);
+        ASSERT_FALSE(memory.overallHashMemory.rejectedMapSubproof.empty());
+        ASSERT_EQ(memory.integrationPrepared.count(), 0);
+        // The lcm of 12 with the product arrives: prepared.
+        makeKnown(memory, "(lcm[1,4,5,6,12,x,m])", gl::NameMap::MAIN_ID);
+        analyzer.integrationProcessor.reviveJointParkedPremises(memory);
+        ASSERT_TRUE(memory.overallHashMemory.rejectedMapSubproof.empty());
+        ASSERT_TRUE(memory.integrationPrepared.count() > 0);
+    }
+    {
+        gl::tests::ProverFixture analyzer("FTA");
+        gl::Memory memory;
+        memory.level = 0;
+        memory.nameMap.encode(sp("main"));
+        gl::StrSpan chain[3];
+        gl::StrSpan remaining[10];
+        jointChain(chain, remaining);
+        analyzer.integrationProcessor.prepareHypothesisPremise(sp(kJointPremise), chain, 3, remaining, 10,
+            memory, sp("main"));
+        ASSERT_FALSE(memory.overallHashMemory.rejectedMapSubproof.empty());
+        // The premise itself becomes known: the park leaves, nothing prepared.
+        makeKnown(memory, kJointPremise, gl::NameMap::MAIN_ID);
+        analyzer.integrationProcessor.reviveJointParkedPremises(memory);
+        ASSERT_TRUE(memory.overallHashMemory.rejectedMapSubproof.empty());
+        ASSERT_EQ(memory.integrationPrepared.count(), 0);
+    }
+    {
+        // A joint instance at the install: prepared at once, nothing parks.
+        gl::tests::ProverFixture analyzer("FTA");
+        gl::Memory memory;
+        memory.level = 0;
+        memory.nameMap.encode(sp("main"));
+        gl::StrSpan chain[3];
+        gl::StrSpan remaining[10];
+        jointChain(chain, remaining);
+        makeKnown(memory, "(in3[11,rec,x,5])", gl::NameMap::MAIN_ID);
+        makeKnown(memory, "(lcm[1,4,5,6,12,x,m])", gl::NameMap::MAIN_ID);
+        ASSERT_FALSE(analyzer.integrationProcessor.deferHypothesisPremiseForJointMatch(sp(kJointPremise), chain, 3,
+            remaining, 10, memory, sp("main")));
+        ASSERT_TRUE(memory.overallHashMemory.rejectedMapSubproof.empty());
+    }
+}
+
+// deferNecessityPremise (D-731): a determined compound
+// premise of a goal's matched chain waits for the chain's determined atomic
+// premises; an atomic premise and a chain without such gates prepare at once.
+TEST(rejected_subproof, necessity_premise_waits_for_its_determined_atomic_premises) {
+    gl::tests::ProverFixture analyzer("FTA");
+    gl::Memory memory;
+    memory.level = 0;
+    memory.nameMap.encode(sp("main"));
+    const gl::StrSpan chain[3] = { sp("(coprime[u_1,u_2,u_3,u_5,u_9,u_rec])"), sp("(in3[u_12,u_rec,u_14,u_5])"),
+                                   sp("(in3[u_11,u_rec,13,u_5])") };
+    const gl::StrSpan goal = sp("(preorder[1,5,14,15])");
+    // The atomic premise is no compound: never parked.
+    ASSERT_FALSE(analyzer.integrationProcessor.deferNecessityPremise(sp("(in3[12,rec,14,5])"), chain, 3, 1,
+        memory, sp("main"), goal));
+    // Without a fully fixed atomic sibling there is no gate.
+    ASSERT_FALSE(analyzer.integrationProcessor.deferNecessityPremise(sp(kJointPremise), chain, 1, 0,
+        memory, sp("main"), goal));
+    const gl::StrSpan noGate[2] = { chain[0], chain[2] };
+    ASSERT_FALSE(analyzer.integrationProcessor.deferNecessityPremise(sp(kJointPremise), noGate, 2, 0,
+        memory, sp("main"), goal));
+    ASSERT_TRUE(memory.overallHashMemory.rejectedMapSubproof.empty());
+    // a*rec = c is not known: the compound premise parks.
+    ASSERT_TRUE(analyzer.integrationProcessor.deferNecessityPremise(sp(kJointPremise), chain, 3, 0,
+        memory, sp("main"), goal));
+    ASSERT_FALSE(memory.overallHashMemory.rejectedMapSubproof.empty());
+    analyzer.integrationProcessor.reviveJointParkedPremises(memory);
+    ASSERT_FALSE(memory.overallHashMemory.rejectedMapSubproof.empty());
+    ASSERT_EQ(memory.integrationPrepared.count(), 0);
+    // The gate arrives: prepared under the goal.
+    makeKnown(memory, "(in3[12,rec,14,5])", gl::NameMap::MAIN_ID);
+    analyzer.integrationProcessor.reviveJointParkedPremises(memory);
+    ASSERT_TRUE(memory.overallHashMemory.rejectedMapSubproof.empty());
+    ASSERT_TRUE(memory.integrationPrepared.count() > 0);
+}
+
 // hasBuiltOnListedArgument (I-293): a listed argument refuses only when its
 // whole complete class at the scope is listed; an argument in no class
 // stands for itself.
@@ -1361,4 +1912,180 @@ TEST(rejected_subproof, closure_of_a_nested_subproof_lands_at_its_parent) {
     ASSERT_EQ(originIt->second[0].second[0].original, goal);
     ASSERT_EQ(originIt->second[0].second[0].validityName, scopeName);
     ASSERT_TRUE(memory.pendingWipeScopes.contains(scope));
+}
+
+namespace {
+    /// @brief Commit one entity of @p category and @p signature, with the
+    ///        given element texts, to @p wi.
+    void commitOutputTestEntity(gl::WorkInstruction& wi, const char* category, const char* signature,
+                                std::initializer_list<const char*> elements, int32_t arity) {
+        const int32_t mark = wi.elemMark();
+        for (const char* element : elements) wi.addElement(sp(element));
+        wi.commitEntity(sp(category), sp(signature), sp(""), arity, mark);
+    }
+}
+
+// holdConsumersOfUnprovedOutputs (D-784): in an
+// existence, the element whose configured output slot holds the bound
+// variable (in3, output slot 3) produces it; another element holding the
+// variable waits while the producer is unfilled, or ground but not known,
+// and a ground unknown producer becomes the park gate; a known producer, or
+// one whose entity the commit removed, frees it, a variable without a
+// producer holds nothing, an entity that a free part also lists stays free,
+// and a property with the variable at its input slot gates only with
+// propertyInputs.
+TEST(rejected_subproof, hold_consumers_of_unproved_outputs) {
+    GateFixture f;
+    gl::ScratchArena& arena = gl::scratchArenas().forSlot(gl::scratchArenas().slotCount() - 1);
+    gl::ScratchScope scope(arena);
+    bool held[8] = {};
+    const auto hold = [&](const gl::WorkInstruction& wi, gl::ScratchString& gate, bool propertyInputs = false) {
+        for (bool& h : held) h = false;
+        return f.analyzer.integrationProcessor.holdConsumersOfUnprovedOutputs(
+            wi, f.memory, gl::NameMap::MAIN_ID, held, arena, gate, propertyInputs);
+    };
+    {
+        // Unfilled producer: the consumer waits, no gate.
+        gl::WorkInstruction wi(f.lb);
+        commitOutputTestEntity(wi, "existence", "(existence900[u_a,u_b,u_p,u_s,u_y])",
+            { "(in3[u_a,u_b,marker,u_p])", "(in2[marker,u_y,u_s])" }, 5);
+        commitOutputTestEntity(wi, "atomic", "(in3[u_a,u_b,marker,u_p])", { "" }, 4);
+        commitOutputTestEntity(wi, "atomic", "(in2[marker,u_y,u_s])", { "" }, 3);
+        gl::ScratchString gate;
+        ASSERT_FALSE(hold(wi, gate));
+        ASSERT_FALSE(held[0]);
+        ASSERT_FALSE(held[1]);
+        ASSERT_TRUE(held[2]);
+    }
+    {
+        // Ground producer: unknown it holds the consumer and is the gate;
+        // known it frees the consumer.
+        gl::WorkInstruction wi(f.lb);
+        commitOutputTestEntity(wi, "existence", "(existence900[u_a,u_b,u_p,u_s,u_y])",
+            { "(in3[u_a,u_b,u_x,u_p])", "(in2[u_x,u_y,u_s])" }, 5);
+        commitOutputTestEntity(wi, "atomic", "(in3[u_a,u_b,u_x,u_p])", { "" }, 4);
+        commitOutputTestEntity(wi, "atomic", "(in2[u_x,u_y,u_s])", { "" }, 3);
+        gl::ScratchString gate;
+        ASSERT_TRUE(hold(wi, gate));
+        ASSERT_EQ(std::string(gl::StrSpan(gate).ptr, static_cast<std::size_t>(gl::StrSpan(gate).len)),
+                  std::string("(in3[a,b,x,p])"));
+        ASSERT_FALSE(held[0]);
+        ASSERT_FALSE(held[1]);
+        ASSERT_TRUE(held[2]);
+        makeKnown(f.memory, "(in3[a,b,x,p])", gl::NameMap::MAIN_ID);
+        gl::ScratchString freed;
+        ASSERT_FALSE(hold(wi, freed));
+        ASSERT_FALSE(held[2]);
+    }
+    {
+        // A variable without a producer holds nothing.
+        gl::WorkInstruction wi(f.lb);
+        commitOutputTestEntity(wi, "existence", "(existence901[u_N,u_M])",
+            { "(in[u_v,u_N])", "(in[u_v,u_M])" }, 2);
+        commitOutputTestEntity(wi, "atomic", "(in[u_v,u_N])", { "" }, 2);
+        commitOutputTestEntity(wi, "atomic", "(in[u_v,u_M])", { "" }, 2);
+        gl::ScratchString gate;
+        ASSERT_FALSE(hold(wi, gate));
+        ASSERT_FALSE(held[1]);
+        ASSERT_FALSE(held[2]);
+    }
+    {
+        // The consumer's subtree waits; its part that another root also
+        // lists stays free.
+        gl::WorkInstruction wi(f.lb);
+        commitOutputTestEntity(wi, "existence", "(existence902[u_a,u_b,u_p,u_s,u_y,u_N])",
+            { "(in3[u_a,u_b,u_z,u_p])", "(and902[u_z,u_y,u_s,u_a,u_N])" }, 6);
+        commitOutputTestEntity(wi, "atomic", "(in3[u_a,u_b,u_z,u_p])", { "" }, 4);
+        commitOutputTestEntity(wi, "and", "(and902[u_z,u_y,u_s,u_a,u_N])",
+            { "(in2[u_z,u_y,u_s])", "(in[u_a,u_N])" }, 5);
+        commitOutputTestEntity(wi, "atomic", "(in2[u_z,u_y,u_s])", { "" }, 3);
+        commitOutputTestEntity(wi, "atomic", "(in[u_a,u_N])", { "" }, 2);
+        commitOutputTestEntity(wi, "and", "(and903[u_a,u_N])", { "(in[u_a,u_N])" }, 2);
+        gl::ScratchString gate;
+        ASSERT_TRUE(hold(wi, gate));
+        ASSERT_EQ(std::string(gl::StrSpan(gate).ptr, static_cast<std::size_t>(gl::StrSpan(gate).len)),
+                  std::string("(in3[a,b,z,p])"));
+        ASSERT_FALSE(held[0]);
+        ASSERT_FALSE(held[1]);
+        ASSERT_TRUE(held[2]);
+        ASSERT_TRUE(held[3]);
+        ASSERT_FALSE(held[4]);
+        ASSERT_FALSE(held[5]);
+    }
+    {
+        // A producer the commit matched has lost its entity and holds.
+        gl::WorkInstruction wi(f.lb);
+        commitOutputTestEntity(wi, "existence", "(existence904[u_a,u_b,u_p,u_s,u_y])",
+            { "(in3[u_a,u_b,u_q,u_p])", "(in2[u_q,u_y,u_s])" }, 5);
+        commitOutputTestEntity(wi, "atomic", "(in2[u_q,u_y,u_s])", { "" }, 3);
+        gl::ScratchString gate;
+        ASSERT_FALSE(hold(wi, gate));
+        ASSERT_FALSE(held[1]);
+    }
+    {
+        // A property with the variable at its input slot (in, input slot 1)
+        // gates only with propertyInputs, until it is known.
+        gl::WorkInstruction wi(f.lb);
+        commitOutputTestEntity(wi, "existence", "(existence905[u_N,u_s,u_y])",
+            { "(in[u_t,u_N])", "(in2[u_t,u_y,u_s])" }, 3);
+        commitOutputTestEntity(wi, "atomic", "(in[u_t,u_N])", { "" }, 2);
+        commitOutputTestEntity(wi, "atomic", "(in2[u_t,u_y,u_s])", { "" }, 3);
+        gl::ScratchString off;
+        ASSERT_FALSE(hold(wi, off, false));
+        ASSERT_FALSE(held[2]);
+        gl::ScratchString gate;
+        ASSERT_TRUE(hold(wi, gate, true));
+        ASSERT_EQ(std::string(gl::StrSpan(gate).ptr, static_cast<std::size_t>(gl::StrSpan(gate).len)),
+                  std::string("(in[t,N])"));
+        ASSERT_FALSE(held[1]);
+        ASSERT_TRUE(held[2]);
+        makeKnown(f.memory, "(in[t,N])", gl::NameMap::MAIN_ID);
+        gl::ScratchString freed;
+        ASSERT_FALSE(hold(wi, freed, true));
+        ASSERT_FALSE(held[2]);
+    }
+}
+
+// parkUnprovedOutput / revisitRejectedSubproof / reviveUnprovedOutputParks
+// (D-784): the park record is the gate entity of
+// category operator_output followed by the instruction with its marked goal,
+// a repeated park adds nothing, the arrival revisit keeps it even when its
+// gate is known, and the phase-3 revival takes out exactly the parks whose
+// gate is known.
+TEST(rejected_subproof, park_and_revive_unproved_output) {
+    GateFixture f;
+    const auto parkOne = [&](const char* entity, const char* gate) {
+        gl::WorkInstruction wi(f.lb);
+        commitOutputTestEntity(wi, "atomic", entity, { "" }, 3);
+        wi.setMarkedGoal(sp("(in2[marker,u_y,u_s])"));
+        wi.setGoal(sp("(in2[marker,u_y,u_s])"));
+        f.analyzer.implicationSubproofs.parkUnprovedOutput(wi, sp(gate), f.memory, sp("main"));
+    };
+    parkOne("(in2[u_x,u_y,u_s])", "(in3[a,b,x,p])");
+    parkOne("(in2[u_x,u_y,u_s])", "(in3[a,b,x,p])");
+    parkOne("(in2[u_w,u_y,u_s])", "(in3[a,b,w,p])");
+    auto& parks = f.memory.overallHashMemory.rejectedMapSubproof;
+    const int64_t known = mainParkKey(f.memory, "(in3[a,b,x,p])");
+    const int64_t open = mainParkKey(f.memory, "(in3[a,b,w,p])");
+    {
+        const gl::IntegrationEntryMap records = gl::admissionIntegrationRecordsAt(parks, known, f.memory.valueInterner);
+        ASSERT_EQ(records.size(), static_cast<std::size_t>(1));
+        const gl::IntInstruction& record = records.begin()->first;
+        ASSERT_EQ(record.data.size(), static_cast<std::size_t>(2));
+        ASSERT_EQ(f.memory.valueInterner.decode(record.data[0].category), std::string("operator_output"));
+        ASSERT_EQ(f.memory.valueInterner.decode(record.data[0].signature), std::string("(in3[a,b,x,p])"));
+        ASSERT_EQ(f.memory.valueInterner.decode(record.data[1].signature), std::string("(in2[u_x,u_y,u_s])"));
+        ASSERT_EQ(f.memory.valueInterner.decode(record.markedGoal), std::string("(in2[marker,u_y,u_s])"));
+    }
+    f.analyzer.integrationProcessor.reviveUnprovedOutputParks(f.memory);
+    ASSERT_NE(parks.lookup(known), 0);
+    ASSERT_NE(parks.lookup(open), 0);
+
+    makeKnown(f.memory, "(in3[a,b,x,p])", gl::NameMap::MAIN_ID);
+    gl::tests::ImplicationSubproofsFixture::revisitRejectedSubproof(f.analyzer.implicationSubproofs, known, f.memory);
+    ASSERT_EQ(gl::admissionIntegrationRecordsAt(parks, known, f.memory.valueInterner).size(), static_cast<std::size_t>(1));
+
+    f.analyzer.integrationProcessor.reviveUnprovedOutputParks(f.memory);
+    ASSERT_EQ(parks.lookup(known), 0);
+    ASSERT_NE(parks.lookup(open), 0);
 }

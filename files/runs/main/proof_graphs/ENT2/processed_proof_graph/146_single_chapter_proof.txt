@@ -1,0 +1,6 @@
+(sequence[N,+,i0,m,f])	main	implication	(>[M](interval[N,+,i0,m,M])(>[](fXY[f,M,N])(sequence[N,+,i0,m,f])))	main	(fXY[f,X,N])	main	(interval[N,+,i0,m,X])	main
+(>[M](interval[N,+,i0,m,M])(>[](fXY[f,M,N])(sequence[N,+,i0,m,f])))	main	expansion	(implication47[N,+,i0,m,f])	main
+(implication47[N,+,i0,m,f])	main	reformulation for integration >[bound]	!(>[L](interval[N,+,i0,m,L])!(fXY[f,L,N]))_integration_goal	main
+!(>[L](interval[N,+,i0,m,L])!(fXY[f,L,N]))_integration_goal	main	expansion for integration	(sequence[N,+,i0,m,f])_integration_goal	main
+(interval[N,+,i0,m,X])	main	task formulation
+(fXY[f,X,N])	main	task formulation

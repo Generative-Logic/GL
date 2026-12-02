@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 namespace gl {
@@ -66,7 +49,7 @@ static inline bool hasContradictedAncestor(const Memory* lb) {
     /// inheritance, so a deposit whose expression is already known at the
     /// deposit scope or an ancestor adds nothing and is refused. Callers:
     /// Site F at `addExprToMemoryBlock` entry, the firing-record mirror in
-    /// `checkLocalEncodedMemoryStatic`, and the registration-door gates
+    /// `HashRuleEvaluator::fireRuleRecord`, and the registration-door gates
     /// (`addStatement`, `applyEquivalenceClass`, the negated-equality
     /// expander's emit gate).
     ///
@@ -133,6 +116,57 @@ static inline NameId innermostGoalScope(const Memory& mb, NameId scope) {
             if (s == NameMap::MAIN_ID) break;
         }
         return 0;
+    }
+
+/// @brief The scope a gated OR copy's firing deposits its head at: the
+    ///        deepest scope of the original rule and its own premises.
+    ///
+    /// @details
+    /// A gated OR copy fires only where its gate, a fact refuting one
+    /// disjunct, holds; its firing is the original rule's firing on the other
+    /// premises, and its history row cites exactly those
+    /// (D-728). The hash engine places the head at the
+    /// deepest scope of every constituent, the gate included. When the gate
+    /// holds only in a deeper scope than the rule and the other premises,
+    /// that scope is not one the history row cites, and the row would sit
+    /// deeper than every scope it cites. The original rule's firing places
+    /// its head at the deepest of the rule's scope and its premises' scopes;
+    /// the gate only decides that the firing happens
+    /// (D-752).
+    ///
+    /// The recomputation covers constituents on the hit scope's own chain
+    /// (the hit scope and its ancestors). A constituent off that chain, a
+    /// fact of an induction hypothesis's `_if_` scope that a sibling scope
+    /// sees (D-723), means the engine placed the head by that
+    /// visibility, not by the chain; the hit scope then stands.
+    ///
+    /// @param names  The block's name map; every scope is minted.
+    /// @param scopes The firing's constituent scopes: the rule's first, then
+    ///               its premises' in firing order.
+    /// @param count  The number of constituents, at least two (the rule and
+    ///               the gate).
+    /// @param gate   The gate premise's index among @p scopes, at least 1.
+    /// @param hit    The scope the engine placed the head at.
+    /// @return The deepest constituent scope other than the gate's when
+    ///         every such scope lies on @p hit's chain, else @p hit.
+    /// @invariant Pure read; mints nothing; the result is @p hit or one of
+    ///            its ancestors.
+    /// @see HashRuleEvaluator::applyFiringRecords (D-797).
+static inline NameId gatedDepositScope(const NameMap& names, const NameId* scopes,
+                                       int32_t count, int32_t gate, NameId hit) {
+        assert(count >= 2 && gate >= 1 && gate < count
+            && "gatedDepositScope: a gated firing cites its rule and holds its gate premise");
+        assert(hit != 0 && "gatedDepositScope: the hit scope is minted");
+        NameId deepest = 0;
+        for (int32_t i = 0; i < count; ++i) {
+            if (i == gate) continue;
+            assert(scopes[i] != 0 && "gatedDepositScope: a constituent's scope is minted");
+            const bool onHitChain = names.comparable(scopes[i], hit)
+                && names.deeperOf(scopes[i], hit) == hit;
+            if (!onHitChain) return hit;
+            deepest = deepest == 0 ? scopes[i] : names.deeperOf(deepest, scopes[i]);
+        }
+        return deepest;
     }
 };
 }

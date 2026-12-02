@@ -1,27 +1,11 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
+#include "theorem_store.hpp"
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../memory.hpp"
@@ -38,7 +22,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -106,6 +90,7 @@ namespace gl {
 class AdmissionMemory;
 class CompactRuleProcessor;
 class DisintegrationProcessor;
+class EquivalenceQueries;
 class HashRuleInstaller;
 class ImplicationSubproofs;
 class RejectedSourceReplay;
@@ -134,8 +119,9 @@ public:
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
 /// @param unaryIntegrationProcessor Borrowed UnaryIntegrationProcessor interface or state; must outlive this component.
 /// @param compactRuleProcessor Borrowed CompactRuleProcessor interface or state; must outlive this component.
+/// @param equivalenceQueries Borrowed EquivalenceQueries interface (the class-aware known probe of the known-part checks); must outlive this component.
 /// @return None; construction binds the supplied references.
-IntegrationProcessor(AdmissionPolicy& admissionPolicy, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, ScopeTypeResolver& scopeTypes, AdmissionMemory& admissionMemory, DisintegrationProcessor& disintegrationProcessor, HashRuleInstaller& hashRuleInstaller, ImplicationSubproofs& implicationSubproofs, RejectedSourceReplay& rejectedSourceReplay, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, CompactRuleProcessor& compactRuleProcessor);
+IntegrationProcessor(AdmissionPolicy& admissionPolicy, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, ScopeTypeResolver& scopeTypes, AdmissionMemory& admissionMemory, DisintegrationProcessor& disintegrationProcessor, HashRuleInstaller& hashRuleInstaller, ImplicationSubproofs& implicationSubproofs, RejectedSourceReplay& rejectedSourceReplay, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, CompactRuleProcessor& compactRuleProcessor, EquivalenceQueries& equivalenceQueries);
 
 public:
 /// @brief Run CNFE for every open goal over the rule chains no earlier
@@ -259,7 +245,7 @@ private:
         ///        compiled integration set: the flat variants, the
         ///        introductions of their OR premises and the flat rules of
         ///        those premises' existence disjuncts
-        ///        (D-503, D-352, D-492).
+        ///        (D-503, D-352, D-492, D-725).
         ///
         /// @details
         /// The addon to Case B for the entity that IS the expression handed to
@@ -273,7 +259,12 @@ private:
         ///   `<root>_integration_goal`, install kind `IntegrationFlat` (its
         ///   near-miss demand variants report its one missing compound
         ///   premise to the goal-driven rule search,
-        ///   D-574);
+        ///   D-574); a variant made of two witnesses' typing and one compiled
+        ///   non-atomic condition holding both
+        ///   (`AdmissionMemory::singleTwoOpenFlatPremise`) then offers that
+        ///   condition to
+        ///   `AdmissionMemory::updateAdmissionMapIntegrationDouble`, installed
+        ///   or not (D-725);
         /// - `OrIntroduction`: tag `expansion`, citing the filled compact of
         ///   the rule it serves (`cites`); its disjunct (found among the OR
         ///   premise's `forEachOrIntroductionRule` disjuncts by the expanded
@@ -294,6 +285,9 @@ private:
         /// @param cleanSignature The root signature `u_`-stripped.
         /// @param mb             The owning LB (single-threaded seam).
         /// @param validityName   The install scope.
+        /// @param goal           The installing instruction's original
+        ///                       integration goal: every rule of the family
+        ///                       serves it (D-777).
         /// @param coreArena      The caller's string-tier scratch arena.
         /// @return Nothing.
         /// @invariant 0% heap; every filled compact rides @p coreArena (the
@@ -301,10 +295,46 @@ private:
         /// @see prepareIntegrationCore2 (Case B), installIntegrationCompact,
         ///      forEachOrIntroductionRule.
 void installRootIntegrationFamily(const LogicalEntity& entity, const StrSpan* owners, int32_t ownerN,
-            StrSpan oneLevel, StrSpan cleanSignature, Memory& mb, StrSpan validityName,
+            StrSpan oneLevel, StrSpan cleanSignature, Memory& mb, StrSpan validityName, StrSpan goal,
             ScratchArena& coreArena);
 
 public:
+/// @brief Whether an instruction part is an element of an existence part
+///        the block already knows.
+        ///
+        /// @details
+        /// An integration instruction lists an existence part and, after it,
+        /// the existence's elements as parts of their own. When that existence
+        /// is fully fixed (every signature argument `u_`) and its
+        /// `u_`-stripped signature is a statement known at the scope or an
+        /// ancestor, its elements need no integration: Case C of
+        /// `prepareIntegrationCore2` files no key for them. Such a key could
+        /// only revive the existence's parked expansion and mint a second
+        /// witness beside the one that made the existence known
+        /// (D-746).
+        ///
+        /// The part belongs to an existence when its signature is one of the
+        /// existence's elements, byte for byte. Knowledge is read up to the
+        /// scope's complete classes (`EquivalenceQueries::elementKnownAtOrAbove`):
+        /// a statement known at the scope or an ancestor that names another
+        /// member of a class counts, because admission re-instantiates an
+        /// instruction with the class representatives (I-254).
+        ///
+        /// @param instruction  The rewritten instruction.
+        /// @param partIndex    The part (`0 <= partIndex < entityCount()`).
+        /// @param mb           The owning LB.
+        /// @param validityName The preparation scope; registered whenever an
+        ///                     existence of the instruction lists the part.
+        /// @param arena        String-tier scratch arena for the stripped
+        ///                     signatures (the caller's scope holds them).
+        /// @return True iff a known fully fixed existence of @p instruction
+        ///         lists the part's signature among its elements.
+        /// @invariant Mints nothing; allocates only on @p arena and the derived
+        ///            comparison indexes the class-aware probe synchronizes.
+        /// @see prepareIntegrationCore2 (Case C), EquivalenceQueries::elementKnownAtOrAbove.
+bool partOfKnownExistence(const WorkInstruction& instruction, int32_t partIndex,
+            Memory& mb, StrSpan validityName, ScratchArena& arena);
+
 /// @brief Prepare an integration instruction's entities at a scope: open
         ///        implication subproofs (Case A), split ORs (Case OR), install
         ///        the compacts and admission keys of existences and ands
@@ -324,6 +354,15 @@ public:
         /// an instruction owned at an ancestor continues below it as at its
         /// owner, whose preparation, the root goal's included, holds there
         /// (D-572).
+        ///
+        /// The consumers of an existence variable whose producer, the element
+        /// with the variable at a configured output slot, is not yet ground
+        /// and known are skipped with their entities
+        /// (`holdConsumersOfUnprovedOutputs`); a ground producer that is not
+        /// known parks the instruction under it
+        /// (`ImplicationSubproofs::parkUnprovedOutput`), which
+        /// `reviveUnprovedOutputParks` prepares again once the producer is
+        /// known (D-784).
         ///
         /// @param instructions The instruction (entities, marked goal, path
         ///                     list).
@@ -467,6 +506,11 @@ public:
         ///        core of `prepareIntegration`.
         ///
         /// @details
+        /// In compressor mode nothing is prepared: a compressor node proves
+        /// its head directly, by firing the other theorems on its premises,
+        /// with no reductio, subproof, OR branch or admission key
+        /// (D-695).
+        ///
         /// The full gated stage, in order: (1) marker-arg scan; (2)
         /// `integrationPrepared` double gate (non-minting probes at the scope
         /// AND at `"main"`) — every early return is copy-free; (2b) the
@@ -536,6 +580,16 @@ public:
         ///                              every instruction once per set
         ///                              (D-579).
         /// @param splitN                Number of @p splitSets (0; at least 2, or 1 for a twin premise's goal, D-589).
+        /// @param originalGoal          The original integration goal the new
+        ///                              instruction serves when it is not its own
+        ///                              root: the goal recorded for the
+        ///                              integration rule whose marker firing
+        ///                              queued @p expression
+        ///                              (D-777).
+        ///                              Empty: the goal is @p rootGoal when that
+        ///                              is given (the goal door, a
+        ///                              necessity-check premise and its revival),
+        ///                              else @p expression itself, a root.
         /// @invariant Mint-sequence-preserving vs the retired string body: per
         ///            call the interner touches are [gates: none] →
         ///            `disintegrateExprHypothetically`'s interior mints →
@@ -555,7 +609,82 @@ void prepareIntegration(StrSpan expression,
             bool typedEqualityGoal = false,
             bool twoChangeables = false,
             const IntegrationForbiddenSets* splitSets = nullptr,
-            int32_t splitN = 0);
+            int32_t splitN = 0,
+            StrSpan originalGoal = StrSpan());
+
+/// @brief The original integration goal a fresh preparation records on its
+///        instructions.
+///
+/// @details
+/// Every integration instruction carries the goal whose integration it belongs
+/// to (D-777). A
+/// fresh preparation decides it once, in this order: an explicit original goal
+/// (the goal recorded for the integration rule whose marker firing queued the
+/// prepared premise); else the goal driving the preparation (the goal door, a
+/// necessity-check premise and its joint-park revival pass it as the root
+/// goal); else the prepared expression itself, which makes the preparation a
+/// root whose original goal is its own marked goal. Every later copy of an
+/// instruction carries the field over unchanged. Pure span selection: nothing
+/// is minted or allocated.
+///
+/// @param originalGoal The explicit original goal, or empty.
+/// @param rootGoal     The goal driving the preparation, or empty.
+/// @param expression   The prepared expression (the instruction's marked goal).
+/// @return The span to record: the first non-empty of the three.
+/// @see prepareIntegration, WorkInstruction::setGoal,
+///      AdmissionMemory::drainDeferredIntegrationPreps.
+static StrSpan originalIntegrationGoal(StrSpan originalGoal, StrSpan rootGoal, StrSpan expression) {
+            if (!originalGoal.empty()) return originalGoal;
+            if (!rootGoal.empty()) return rootGoal;
+            return expression;
+        }
+
+/// @brief The original integration goal a marker firing of a rule copy
+///        passes to the missing premise it queues.
+///
+/// @details
+/// A marker firing names the fired copy, not the rule
+/// (D-777). The
+/// copy's owning rules are those the copy's join records in the pool of all
+/// rules still name (`JoinRuleStore::copyRuleOwners` on the join records of
+/// `overallHashMemory`, keyed by the copy and its install scope, each owner
+/// list ascending). Starting at @p scope and walking up
+/// through its ancestors, the nearest install scope at which an integration
+/// rule owns the copy decides: there the first owning rule that records a
+/// goal in `LbMemory::integrationRuleGoals` gives the goal. A scope that lists
+/// the copy only under other rules is passed over. A copy that no integration
+/// rule owns at the scope or an ancestor (an ordinary rule, a theorem-store
+/// rule, whose owners the store holds) gives none: its premise is prepared as
+/// a root. Reads only: non-minting lookups and a stack array of owners.
+///
+/// @param mb     The owning LB (single-threaded seam).
+/// @param copyId The fired copy's rule-interner id in the block (positive,
+///               asserted).
+/// @param scope  The firing scope, a minted name (asserted).
+/// @return The goal's `valueInterner` id, or 0 when no integration rule owns
+///         the copy (both defined results).
+/// @see AdmissionMemory::drainDeferredIntegrationPreps,
+///      CompactRuleProcessor::installExpandedIntegrationCompact,
+///      originalIntegrationGoal.
+static int32_t integrationRuleGoalOf(Memory& mb, int32_t copyId, StrSpan scope) {
+            assert(copyId > 0 && "integrationRuleGoalOf: a marker firing names its copy");
+            NameId vid = mb.nameMap.lookup(scope);
+            assert(vid != 0 && "integrationRuleGoalOf: the firing scope is a minted name");
+            const HashMemory& hm = mb.overallHashMemory;
+            assert(hm.joinRules != nullptr
+                && "integrationRuleGoalOf: the memory of all rules reads its join records");
+            RuleOwner owners[JoinRuleStore::kMaxCopyRuleOwners];
+            for (; vid != 0; vid = mb.nameMap.parentOf(vid)) {
+                const RuleOwner copyOwner = packRuleOwner(copyId, vid);
+                const int32_t ownerCount = hm.joinRules->copyRuleOwners(copyOwner, hm.joinPool,
+                    owners, JoinRuleStore::kMaxCopyRuleOwners);
+                for (int32_t j = 0; j < ownerCount; ++j) {
+                    const int32_t* goal = mb.lbMemory.integrationRuleGoals.find(owners[j]);
+                    if (goal != nullptr) return *goal;
+                }
+            }
+            return 0;
+        }
 
 /// @brief Whether `prepareIntegration` proves @p expression by a reductio
 ///        (the negated-compound intercept).
@@ -609,6 +738,335 @@ bool negatedCompoundTakesReductio(StrSpan expression) const;
 void prepareHypothesisPremise(StrSpan element, const StrSpan* chain, int32_t chainN,
             const StrSpan* remainingArgs, int32_t remN, Memory& mb, StrSpan validityName);
 
+/// @brief Whether premises have one joint instance among the statements
+///        known at a scope or its ancestors.
+///
+/// @details
+/// D-730.
+/// Each premise is a flat statement, optionally negated. An argument spelled
+/// `u_<name>` is fixed to `<name>`; any other argument is a variable shared
+/// by every premise that names it. The premises have a joint instance when
+/// one value per variable makes every premise a statement known at @p scope
+/// or an ancestor. The search binds variables premise by premise from the
+/// known statements (a premise with no unbound variable is looked up), so it
+/// reads the block's statement index only.
+///
+/// @param premises The premises.
+/// @param premiseN Their number (at most `MAX_ADMISSION_KEY_ELEMENTS`,
+///                 asserted).
+/// @param mb       The owning block.
+/// @param scope    The scope whose chain counts as known.
+/// @return True when a joint instance exists; true for no premises.
+/// @invariant Read-only; mints nothing; heap-free (stack frames only).
+/// @see deferHypothesisPremiseForJointMatch, reviveJointParkedPremises.
+static bool premisesJointlyKnown(const StrSpan* premises, int32_t premiseN, const Memory& mb, NameId scope);
+/// @brief Whether the hypothesis's other premises have a joint instance,
+///        counting a premise that a parked existence supplies on demand.
+///
+/// @details
+/// `premisesJointlyKnown` first. Failing that, a positive premise with one
+/// free variable, named by no other premise of the list, counts as available
+/// when a cohort parked at the scope or an ancestor, in `rejectedMap` or
+/// `rejectedMapIntegration`, matches its marker template (the free variable
+/// written `marker`, the fixed arguments without `u_`): the existence is
+/// known and its element is released into any descendant scope that asks
+/// (`RejectedSourceReplay::releaseAncestorRejected2`). The other premises
+/// must still have a joint instance. A hypothesis premise such as
+/// primeseq(P) of a sequence P waits on the element P(rec), which exists only
+/// in a case scope below the park until the hypothesis reaches it there; the
+/// known existence of that element is what lets the hypothesis fire.
+///
+/// @param premises  The other premises, `u_`-prefixed fixed arguments.
+/// @param premiseN  Their number.
+/// @param mb        The owning block (the probes update derived caches).
+/// @param scope     The park's scope.
+/// @return True when the premises are jointly available at @p scope.
+/// @see premisesJointlyKnown, deferHypothesisPremiseForJointMatch, reviveJointParkedPremises.
+bool premisesJointlyAvailable(const StrSpan* premises, int32_t premiseN, Memory& mb, NameId scope);
+
+/// @brief Park a positive fully bound premise of an induction hypothesis
+///        until the hypothesis's other premises have a joint instance.
+///
+/// @details
+/// D-730,
+/// the positive twin of D-552: a hypothesis fires only when all its premises
+/// hold, so a premise's subproof opened before the other premises can hold
+/// together works for a rule that cannot fire. The other premises are the
+/// chain's positive elements other than @p element that are not themselves
+/// fully bound compound premises (those wait for their own preparation, so
+/// two of them never wait on each other); negated elements follow D-552.
+/// Their arguments in @p remainingArgs are fixed, the rest are variables
+/// (`premisesJointlyKnown`). Without a joint instance at @p validityName the
+/// premise parks in `rejectedMapSubproof` under its own text with those
+/// premises (category `kJointParkCategory`); `reviveJointParkedPremises`
+/// prepares it once a joint instance exists, and the premise's own arrival
+/// retires the park (it needs no preparation then).
+///
+/// @param element       The positive fully bound premise.
+/// @param chain         The hypothesis chain, @p element among them.
+/// @param chainN        Its length.
+/// @param remainingArgs The chain's bound arguments, sorted strictly unique.
+/// @param remN          Their number.
+/// @param mb            The owning block.
+/// @param validityName  The preparing scope; one not registered yet parks
+///                      nothing.
+/// @return True when the premise parked; false when it is to be prepared now.
+/// @invariant Mints only the park key and its record.
+/// @see prepareHypothesisPremise, premisesJointlyKnown, reviveJointParkedPremises.
+bool deferHypothesisPremiseForJointMatch(StrSpan element, const StrSpan* chain, int32_t chainN,
+            const StrSpan* remainingArgs, int32_t remN, Memory& mb, StrSpan validityName);
+
+/// @brief Prepare the parked hypothesis premises whose other premises now
+///        have a joint instance.
+///
+/// @details
+/// D-730.
+/// Once per burst, in phase 3 (`Prover::performElemPhase3`), every park key
+/// of `rejectedMapSubproof` holding a record of category `kJointParkCategory`
+/// is visited in key order: a record whose stored premises have a joint
+/// instance at the key's scope (`premisesJointlyKnown`) leaves the park and
+/// its premise is prepared (`prepareIntegration`, the premise's own
+/// arguments as its bound arguments); every other record of the key stays.
+///
+/// @param mb The owning block.
+/// @return Nothing.
+/// @invariant Heap-free (the slot's scratch arenas); copies every text before
+///            a preparation mints (I-3).
+/// @see deferHypothesisPremiseForJointMatch, premisesJointlyKnown.
+void reviveJointParkedPremises(Memory& mb);
+
+/// @brief Mark the entities of an integration instruction that wait for an
+///        unproved operator output (D-784).
+///
+/// @details
+/// An existence entity binds the arguments of its elements that its own
+/// signature does not carry. A positive element whose configured output
+/// slot (`ce::CoreExpressionConfig::outputIndices`) holds such a bound
+/// variable produces it; every other element that holds the variable
+/// consumes it. A consumer waits until every producer of each variable it
+/// holds is ground (every argument fixed, `u_`-prefixed) and known at
+/// @p scopeId or an ancestor (`elementKnownAtOrAbove` on the clean text). A
+/// variable without a producer holds nothing, and a producer never waits for
+/// its own variable. For `power(a, n, p)` = ∃P: `powSeq(a, n, P)` ∧
+/// `fold(P, 0, n, p)`, `powSeq` (output P) produces P and `fold` waits. A
+/// producer whose own entity the instruction no longer lists holds: the
+/// commit that filled the variable matched it and removed its entity
+/// (`cleanInstructionWork`). With @p propertyInputs a positive element
+/// configured without outputs (a property) that holds the variable at a
+/// configured input slot gates the consumers the same way; the run passes
+/// false (maintainer, 2026-11-22: implemented now, tested only in unit
+/// tests).
+///
+/// The walk starts at the entities no other entity lists and descends from
+/// every entity it reaches into the entities its elements name, entering a
+/// consumer only when it does not wait. An entity the walk never reaches is
+/// held, so an entity a waiting consumer shares with a free part stays
+/// free.
+///
+/// @param wi       The rewritten instruction (fills and canonical texts
+///                 applied); read only.
+/// @param mb       The owning block, read through the known probe.
+/// @param scopeId  The preparation scope.
+/// @param held     Out: one flag per entity of @p wi (at least
+///                 `wi.entityCount()` slots), true when it waits.
+/// @param arena    String scratch arena receiving @p parkGate's bytes.
+/// @param parkGate Out: the clean text of the first ground producer, in
+///                 instruction order, that is not known and holds an entity
+///                 that the walk never reaches; untouched otherwise.
+/// @param propertyInputs Whether a property with the variable at a
+///                 configured input slot also gates its consumers.
+/// @return True iff @p parkGate was set: some held entity waits for a ground
+///         producer that is not known (and not only for an unfilled one).
+/// @invariant Reads only; creates no proof row, park or key.
+/// @see prepareIntegrationCore2, reviveUnprovedOutputParks,
+///      ImplicationSubproofs::parkUnprovedOutput.
+bool holdConsumersOfUnprovedOutputs(const WorkInstruction& wi, Memory& mb, NameId scopeId,
+            bool* held, ScratchArena& arena, ScratchString& parkGate, bool propertyInputs);
+
+/// @brief Prepare again the parked instructions whose operator output is
+///        now known (D-784).
+///
+/// @details
+/// Once per burst, in phase 3 (`Prover::performElemPhase3`), beside
+/// `reviveJointParkedPremises`: every park key of `rejectedMapSubproof`
+/// holding records of category `ImplicationSubproofs::kOutputParkCategory`
+/// is visited in key order. When the key's gate (the canonical producer
+/// text) is known at the key's scope (`elementKnownAtOrAbove`), those
+/// records leave the park, the key's other records stay, and each stored
+/// instruction (entities after the record's entity 0, with its marked
+/// goal, path list and forbidden sets) is prepared again as a continuation
+/// at the key's scope (`prepareIntegrationCore2`); its consumers now pass
+/// `holdConsumersOfUnprovedOutputs`. Records under a gate that is not known
+/// stay.
+///
+/// @param mb The owning block.
+/// @return Nothing.
+/// @invariant Heap-free (the slot's scratch arenas); copies the scope name
+///            before a preparation mints (I-3).
+/// @see ImplicationSubproofs::parkUnprovedOutput, holdConsumersOfUnprovedOutputs,
+///      reviveJointParkedPremises.
+void reviveUnprovedOutputParks(Memory& mb);
+
+/// @brief Whether a visible rule computes a compound operator's value from
+///        the operator's fixed arguments alone (D-893).
+///
+/// @details
+/// @p signature must be a compound operator whose only open argument is its
+/// uniquely definable output (`AdmissionPolicy::goalShotSlotQualifies`: a
+/// positive configured operator with a compiled entity that is not atomic,
+/// every other argument `u_`). It is read in its canonical form at @p scope
+/// (`CanonicalTemplateMatcher::canonicalAdmissionText`), so an argument the
+/// scope's classes equate with a rule's fixed argument binds: a zero block
+/// reads the induction variable as the zero. A rule computes it when
+/// - its head carries the operator, an owner of it is visible at @p scope
+///   (`forEachVisibleHeadChain`: the block's own chains, then the received
+///   chains of its theorem store), every fixed `u_` argument of the head
+///   equals the signature's argument at its slot, every rule variable of the
+///   head binds one argument of the signature consistently, and the head's
+///   output slot holds a rule variable that occurs nowhere else in the head;
+/// - its premises, bound by the head, compute the head's output variable
+///   (`premisesComputeVariable`): the anchor aside, they can be taken in an
+///   order in which each is a positive atomic configured expression with one
+///   output slot that the configuration lists as uniquely definable, holding a rule
+///   variable that is not yet determined, while every other argument is
+///   determined (a `u_` name, an argument of the anchor premise, a variable
+///   the head binds, an earlier premise's output), and the head's output
+///   variable is determined at the end.
+/// Such a rule is a recipe: atomic function values at known arguments, one
+/// after the other, ending in the operator's value. Rung 1.4a of HWD1 is one
+/// (`A(0) = d`, `W(0) = w`, `d * w = t` give `placeVal(0, W, A, t)`); rung
+/// 1.4b is not, since its first premise asks for the predecessor of the
+/// index.
+///
+/// @param mb        The owning block (single-threaded seam).
+/// @param signature The instruction part's signature, `u_` form.
+/// @param scope     The scope the rule must be visible at (registered).
+/// @return True iff @p signature has the shape and such a rule is visible.
+/// @invariant Writes no proof container; mints only into the head index's
+///            derived interners; 0% heap (the slot's scratch arenas).
+/// @see holdDefinitionsOfComputedCompounds, forEachVisibleHeadChain,
+///      AdmissionPolicy::goalShotSlotQualifies.
+bool ruleComputesCompound(Memory& mb, StrSpan signature, NameId scope);
+
+/// @brief Whether a rule's premises compute one of its variables by
+///        function values at determined arguments
+///        (D-893).
+///
+/// @details
+/// @p premises are a rule's premises after its head was bound: an argument
+/// the head fixes is spelled `u_`. Determined are the `u_` names, every
+/// argument of an anchor premise, and the outputs the walk adds. A premise
+/// evaluates when it is a positive atomic configured expression (a function
+/// application `in2`, an operation `in3`; its compiled entity is atomic or
+/// absent) with one output slot that the configuration lists as uniquely
+/// definable, holding a name that is not determined yet, while its other
+/// arguments are determined; its output is then determined. The walk repeats
+/// until no premise evaluates. The premises compute @p variable when every
+/// premise, the anchor aside, was evaluated and @p variable is determined:
+/// the rule is a recipe of atomic function values, each at arguments already
+/// known, ending in the value. A premise that evaluates nothing (a typing, a
+/// relation, a negated premise, an operator whose output is already
+/// determined, a compound operator) makes the answer false. A compound
+/// premise does not evaluate: its value is not read off, it has to be
+/// constructed, and a rule over such values cannot stand in for a
+/// definition (ENT2's lemma "powSeq, fold give power" is no recipe).
+///
+/// @param premises The bound premises, in rule order (at most 64).
+/// @param premiseN Their number.
+/// @param variable The rule variable asked for (the head's open output).
+/// @return True iff the premises compute @p variable.
+/// @invariant Pure read of the texts and the configuration; 0% heap.
+/// @see ruleComputesCompound, forEachGoalDemandVariant.
+bool premisesComputeVariable(const StrSpan* premises, int32_t premiseN, StrSpan variable) const;
+
+/// @brief Hold every part of an instruction that is reachable only through
+///        the definition of a compound operator whose value a visible rule
+///        computes (D-893).
+///
+/// @details
+/// A part whose signature `ruleComputesCompound` accepts is a computed
+/// compound: the rule gives its value as a fact, which fills the compound's
+/// own key, so its definition is not opened for construction. The walk
+/// starts at the parts no other part lists and that are not held already
+/// (`holdConsumersOfUnprovedOutputs` runs first), descends from every part
+/// it reaches into the parts its elements name, and does not descend from a
+/// computed compound. A part the walk never reaches is held: the entity loop
+/// of `prepareIntegrationCore2` opens no subproof, installs no compact and
+/// files no key for it. A part that a free part also lists stays free, and
+/// the computed compound itself stays free (its key is filed).
+///
+/// @param wi      The rewritten instruction; read only.
+/// @param mb      The owning block.
+/// @param scopeId The preparation scope (registered).
+/// @param held    In: the parts held already. Out: those and the parts held
+///                here (at least `wi.entityCount()` slots).
+/// @return True iff a part was newly held.
+/// @invariant Reads only; creates no proof row, park or key.
+/// @see ruleComputesCompound, prepareIntegrationCore2,
+///      retireInstructionsInsideComputedCompounds.
+bool holdDefinitionsOfComputedCompounds(const WorkInstruction& wi, Memory& mb, NameId scopeId, bool* held);
+
+/// @brief Remove the filed integration instructions whose key lies inside
+///        the definition of a compound operator that a visible rule now
+///        computes (D-893).
+///
+/// @details
+/// A key filed before the computing rule became visible (a theorem of the
+/// same batch reaches the block through its theorem store in a later burst)
+/// would go on catching candidates for the definition's inner objects. When
+/// the block's visible rules have changed since the last check
+/// (`Memory::computedCompoundRulesStamp`: the count of
+/// `overallHashMemory.originals` and `theoremStoreCursor`) or its class view
+/// has (`Memory::computedCompoundClassVersion`), every key of
+/// `admissionMapIntegration` is visited in key order: each stored
+/// instruction whose part with the key's text is held by
+/// `holdDefinitionsOfComputedCompounds` at the key's scope is removed, the
+/// others stay with their consumed values, and a key left without an
+/// instruction is erased. Called at the start of phase 1, after the theorem
+/// store cursor moved and before the mail absorb.
+///
+/// @param mb The owning block (single-threaded seam).
+/// @return The number of removed instructions.
+/// @invariant Writes only `admissionMapIntegration` and the stamp; an
+///            instruction whose key part is not held is kept with its
+///            values; 0% heap.
+/// @see holdDefinitionsOfComputedCompounds, prepareIntegrationCore2.
+int32_t retireInstructionsInsideComputedCompounds(Memory& mb);
+
+/// @brief Park a determined compound premise of a goal's matched chain
+///        until the chain's determined atomic premises are known.
+///
+/// @details
+/// D-731,
+/// D-406's rule applied to the necessity check: there an implication inside
+/// an and waits for the and's elements with fixed arguments; here a premise
+/// the goal's head match determines, whose compiled entity is not atomic
+/// (its preparation opens subproofs or integrations), waits for the chain's
+/// other determined premises that are atomic (or have no compiled entity),
+/// positive or negated, with every argument fixed after the head match.
+/// Such a premise cannot be built by the chain's own preparations, and the
+/// chain fires for the goal only when it holds. While one of them is not
+/// known at @p validityName or an ancestor, @p premise parks in
+/// `rejectedMapSubproof` under its own canonical text (category
+/// `kJointParkCategory`, the gates as its elements, @p rootGoal as its
+/// marked goal); `reviveJointParkedPremises` prepares it under that goal
+/// once every gate is known, and its own arrival retires the park.
+///
+/// @param premise        The determined premise, `u_` prefixes removed.
+/// @param instantiated   Every premise of the chain after the head match, in
+///                       chain order (`u_` marks a fixed argument).
+/// @param instantiatedN  Their number.
+/// @param self           The position of @p premise among them.
+/// @param mb             The owning block.
+/// @param validityName   The goal's scope; one not registered yet parks
+///                       nothing.
+/// @param rootGoal       The goal the preparation serves.
+/// @return True when the premise parked; false when it is to be prepared now.
+/// @invariant Mints only the park key and its record.
+/// @see checkNecessityForEquality, premisesJointlyKnown, reviveJointParkedPremises.
+bool deferNecessityPremise(StrSpan premise, const StrSpan* instantiated, int32_t instantiatedN, int32_t self,
+            Memory& mb, StrSpan validityName, StrSpan rootGoal);
+
 public:
 //#pragma optimize("", off)
 
@@ -635,9 +1093,17 @@ public:
 /// held Y as a fixed argument), unless Y is already in an equivalence class at
 /// the goal's scope; with two constants each gets its own verdict and copy
 /// (D-483). The class test reads Y by its block name and the copy is written
-/// at the goal's scope (D-536); an anchor argument whose
+/// at the goal's scope (D-536). Once a chain's copies are written, each of
+/// its determined OR premises shaped like a registered equality
+/// introduction's head requests that introduction's instance, spelled with
+/// the copies (`RejectedSourceReplay::requestEqualityIntroductions`,
+/// D-815); a copy an earlier visit
+/// wrote counts as written; an anchor argument whose
 /// anchor slot is not `(1)` is never a copy target (asserted,
-/// I-327). Only chains with an id of at least
+/// I-327). In a join batch no copy verdict is
+/// taken and nothing is requested: the premise is prepared as it reads,
+/// since the join binds two variables to one name
+/// (D-863). Only chains with an id of at least
 /// @p firstChainId are visited: the goal door passes `1`, the goal rescan
 /// passes the first chain its previous rescans left unvisited, since a
 /// repeated visit of a (goal, chain) pair changes nothing. The candidate list
@@ -654,11 +1120,17 @@ public:
 /// @param mb           The owning LB.
 /// @param validityName The goal's scope (span over a caller-stable buffer).
 /// @param firstChainId The smallest chain id to visit; `>= 1`.
+/// @param firstStoreChainId The smallest chain id of the block's theorem
+///                     store to visit; `>= 1`. With shared theorem storage the
+///                     store's chains the block has received are visited after
+///                     the block's own, through the store's head index and
+///                     rule interner (D-663).
 /// @return Nothing.
-/// @invariant Zero heap; visits candidates in ascending chain-id order.
+/// @invariant Zero heap; visits the block's candidates, then the store's, each
+///            in ascending chain-id order.
 /// @see OriginalsHeadIndex, maskedHeadKey, prepareIntegration.
 void checkNecessityForEquality(StrSpan inputExprStr, Memory& mb, StrSpan validityName,
-                                       int32_t firstChainId);
+                                       int32_t firstChainId, int32_t firstStoreChainId);
 
 /// @brief Visit the goal-driven marked-head implications of the rules
 ///        whose head can conclude a missing expression
@@ -686,11 +1158,20 @@ void checkNecessityForEquality(StrSpan inputExprStr, Memory& mb, StrSpan validit
 /// of the present premises and the operator premise with `marker` in its
 /// output slot.
 ///
+/// A goal shot (D-892) passes a marked expression instead:
+/// one `marker` argument, at the output slot of a configured operator. The
+/// head's argument there stays an open rule variable (a fixed `u_` argument
+/// or a variable repeated elsewhere in the head rejects the chain), and only
+/// the operator premise whose output is that variable qualifies: the premise
+/// that carries the value the shot asks for (rung 1.4b's `mac` for a
+/// `placeVal` shot).
+///
 /// @tparam Sink Callable `void(const StrSpan* key, int32_t keyN,
 ///              StrSpan markedArg, StrSpan identity)`; it may mint into the
 ///              block's interners (every chain text is copied first).
 /// @param mb         The owning LB; its head index is built (asserted).
-/// @param expression The ground missing expression (never `marker`).
+/// @param expression The ground missing expression, or a goal shot's
+///                   expression with one `marker` at its operator's output.
 /// @param validity   The scope it is missing at, an existing scope name.
 /// @param strArena   String-tier scratch arena; the spans handed to @p sink
 ///                   live until it returns.
@@ -701,6 +1182,35 @@ void checkNecessityForEquality(StrSpan inputExprStr, Memory& mb, StrSpan validit
 /// @see serveGoalNearMiss, HashRuleInstaller::installGoalDemandVariant.
 template <typename Sink>
 void forEachGoalDemandVariant(Memory& mb, StrSpan expression, StrSpan validity,
+            ScratchArena& strArena, ScratchArena& genArena, Sink&& sink) const;
+
+/// @brief Visit every rule chain whose head has a predicate and whose owner
+///        is visible at a scope: the block's own chains, then the chains of
+///        its theorem store it has received (D-663).
+///
+/// @details
+/// Candidates come from `OriginalsHeadIndex::chainsWithHead` (ascending
+/// chain id, snapshotted at entry: the sink may mint into the block's
+/// interners). A store chain counts only when the block's cumulative store
+/// side allows its owners; a chain applies where one of its owners' scopes
+/// is @p scope or a strict ancestor of it and phase 3 does not ignore it.
+/// Each chain's texts are copied onto @p strArena before @p sink sees them
+/// (I-3, I-370).
+///
+/// @tparam Sink Callable `void(const StrSpan* elements, int32_t count)`:
+///              the premises in order, the head last.
+/// @param mb       The owning LB; its head index is built (asserted).
+/// @param headName The head predicate's name, without sign.
+/// @param scope    The scope the rules must be visible at.
+/// @param strArena String-tier scratch arena; the spans handed to @p sink
+///                 live until it returns.
+/// @param genArena Gen-tier scratch arena holding the candidate snapshot,
+///                 popped before the return.
+/// @return Nothing.
+/// @invariant Reads the rule chains only; 0% heap.
+/// @see forEachGoalDemandVariant, AdmissionMemory::fileMarkedPremiseGroups.
+template <typename Sink>
+void forEachVisibleHeadChain(Memory& mb, StrSpan headName, NameId scope,
             ScratchArena& strArena, ScratchArena& genArena, Sink&& sink) const;
 
 /// @brief Serve one near-miss of a goal's flat integration rule: install
@@ -716,15 +1226,20 @@ void forEachGoalDemandVariant(Memory& mb, StrSpan expression, StrSpan validity,
 /// (`HashRuleInstaller::installGoalDemandVariant`) once:
 /// `LbMemory::goalDemandInstalls` holds the rule owner (identity text,
 /// scope) of every implication installed, since a marker LMV run appends
-/// without dedup. Under `ban_disintegration` (the compressor) nothing is
-/// served, as in CNFE: the witness a demand wakes needs the disintegration
-/// the compressor bans.
+/// without dedup. Under `ban_disintegration` (the compressor included)
+/// nothing is served: the witness a demand wakes needs a disintegration such
+/// a batch bans.
+///
+/// A goal shot (D-892) is served the same way:
+/// `AdmissionMemory::drainDeferredIntegrationPreps` passes the shot's marked
+/// expression (one `marker` at its operator's output), and the search
+/// demands the premise that carries the value the shot asks for.
 ///
 /// @param mb         The owning LB (single-threaded seam, I-83).
-/// @param expression The ground missing expression; span stable across
-///                   the call.
-/// @param validity   The scope the near-miss fired at, an existing scope
-///                   name; span stable across the call.
+/// @param expression The ground missing expression, or a goal shot's marked
+///                   expression; span stable across the call.
+/// @param validity   The scope the near-miss or the shot fired at, an
+///                   existing scope name; span stable across the call.
 /// @return Nothing.
 /// @invariant Each (implication, scope) pair is installed at most once per
 ///            block; 0% heap.
@@ -770,7 +1285,7 @@ bool headMatchPossible(StrSpan inputName, int32_t inputArgN) const;
 /// @return The key as a span over @p keyBuf, or an empty span.
 /// @invariant Reads only; mints nothing.
 /// @see ensureOriginalsHeadIndexBuilt, maskedHeadKey, OriginalsHeadIndex.
-StrSpan maskedKeyOfChain(Memory& mb, int32_t chainId, char* keyBuf, int32_t cap) const;
+StrSpan maskedKeyOfChain(const Memory& mb, int32_t chainId, char* keyBuf, int32_t cap) const;
 
 /// @brief Bring the block's derived rule-head index up to date with its
 ///        rule-chain map.
@@ -801,7 +1316,8 @@ void ensureOriginalsHeadIndexBuilt(Memory& mb) const;
 ///
 /// @param genericInput The input with every argument `u_`-prefixed (span over
 ///                     a caller-stable buffer).
-/// @param mb           The owning LB.
+/// @param mb           The block whose head index is probed: a grid block,
+///                     or a theorem store block (D-663).
 /// @param firstChainId The smallest chain id to collect; `>= 1`.
 /// @param lastChainId  The largest chain id to collect.
 /// @param ocArena      The gen-scratch arena holding the candidate run; the
@@ -810,7 +1326,7 @@ void ensureOriginalsHeadIndexBuilt(Memory& mb) const;
 /// @return The number of chain ids appended.
 /// @invariant Zero heap; reads the index only.
 /// @see checkNecessityForEquality, maskedHeadKey.
-int32_t collectHeadMatchChains(StrSpan genericInput, Memory& mb, int32_t firstChainId,
+int32_t collectHeadMatchChains(StrSpan genericInput, const Memory& mb, int32_t firstChainId,
                                 int32_t lastChainId, ScratchArena& ocArena,
                                 PagedVector<int32_t>& chainIdx) const;
 
@@ -854,11 +1370,13 @@ RejectedSourceReplay& rejectedSourceReplay;
 StatementMemory& statementMemory;
 UnaryIntegrationProcessor& unaryIntegrationProcessor;
 CompactRuleProcessor& compactRuleProcessor;
+EquivalenceQueries& equivalenceQueries;
 };
 }
 #include "../logical_block/admission_memory.hpp"
 #include "../logical_block/compact_rule_processor.hpp"
 #include "../logical_block/disintegration_processor.hpp"
+#include "../logical_block/equivalence_queries.hpp"
 #include "../inference/hash_rule_installer.hpp"
 #include "../logical_block/implication_subproofs.hpp"
 #include "../logical_block/rejected_source_replay.hpp"
@@ -1029,7 +1547,7 @@ inline bool IntegrationProcessor::witnessDoublesAsArgument(const WorkInstruction
         ///        compiled integration set: the flat variants, the
         ///        introductions of their OR premises and the flat rules of
         ///        those premises' existence disjuncts
-        ///        (D-503, D-352, D-492).
+        ///        (D-503, D-352, D-492, D-725).
         ///
         /// @details
         /// The addon to Case B for the entity that IS the expression handed to
@@ -1043,7 +1561,12 @@ inline bool IntegrationProcessor::witnessDoublesAsArgument(const WorkInstruction
         ///   `<root>_integration_goal`, install kind `IntegrationFlat` (its
         ///   near-miss demand variants report its one missing compound
         ///   premise to the goal-driven rule search,
-        ///   D-574);
+        ///   D-574); a variant made of two witnesses' typing and one compiled
+        ///   non-atomic condition holding both
+        ///   (`AdmissionMemory::singleTwoOpenFlatPremise`) then offers that
+        ///   condition to
+        ///   `AdmissionMemory::updateAdmissionMapIntegrationDouble`, installed
+        ///   or not (D-725);
         /// - `OrIntroduction`: tag `expansion`, citing the filled compact of
         ///   the rule it serves (`cites`); its disjunct (found among the OR
         ///   premise's `forEachOrIntroductionRule` disjuncts by the expanded
@@ -1064,6 +1587,9 @@ inline bool IntegrationProcessor::witnessDoublesAsArgument(const WorkInstruction
         /// @param cleanSignature The root signature `u_`-stripped.
         /// @param mb             The owning LB (single-threaded seam).
         /// @param validityName   The install scope.
+        /// @param goal           The installing instruction's original
+        ///                       integration goal: every rule of the family
+        ///                       serves it (D-777).
         /// @param coreArena      The caller's string-tier scratch arena.
         /// @return Nothing.
         /// @invariant 0% heap; every filled compact rides @p coreArena (the
@@ -1072,7 +1598,7 @@ inline bool IntegrationProcessor::witnessDoublesAsArgument(const WorkInstruction
         ///      forEachOrIntroductionRule.
 inline void IntegrationProcessor::installRootIntegrationFamily(const LogicalEntity& entity,
             const StrSpan* owners, int32_t ownerN, StrSpan oneLevel, StrSpan cleanSignature,
-            Memory& mb, StrSpan validityName, ScratchArena& coreArena) {
+            Memory& mb, StrSpan validityName, StrSpan goal, ScratchArena& coreArena) {
             const int32_t recordN = static_cast<int32_t>(entity.integrationImplications.size());
             // An existence's occupied form (record 1) is never part of the
             // root family: the root's witness is bound.
@@ -1103,15 +1629,21 @@ inline void IntegrationProcessor::installRootIntegrationFamily(const LogicalEnti
                     // A root goal's flat variant reports its one missing
                     // compound premise (D-574).
                     const OriginDep deps[1] = { { rootGoal, validityName } };
-                    compactRuleProcessor.installIntegrationCompact(mb, StrSpan(compactU), validityName,
+                    compactRuleProcessor.installIntegrationCompact(mb, StrSpan(compactU), validityName, goal,
                         OriginTag::reformulationForIntegrationFlattened, deps, 1, coreArena,
                         premises, ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head,
                         RuleInstallKind::IntegrationFlat);
+                    // A variant whose one condition holds both open witnesses
+                    // files that condition's double-marker demand, whether or
+                    // not the rule was new (D-725).
+                    StrSpan condition;
+                    if (AdmissionMemory::singleTwoOpenFlatPremise(premises, premiseN, this->definitions, condition))
+                        admissionMemory.updateAdmissionMapIntegrationDouble(mb, condition, validityName);
                 } else if (record.kind == IntegrationRuleKind::OrIntroduction) {
                     assert(record.cites >= 0 && record.cites < i && (record.cites == 0 || record.cites >= first)
                         && "installRootIntegrationFamily: an introduction cites a rule outside the root family");
                     const OriginDep deps[1] = { { filled[record.cites], validityName } };
-                    compactRuleProcessor.installIntegrationCompact(mb, StrSpan(compactU), validityName,
+                    compactRuleProcessor.installIntegrationCompact(mb, StrSpan(compactU), validityName, goal,
                         OriginTag::expansion, deps, 1, coreArena,
                         premises, ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, premiseN, head);
                     // The disjunct this introduction concludes from files its
@@ -1135,11 +1667,104 @@ inline void IntegrationProcessor::installRootIntegrationFamily(const LogicalEnti
                         premises, ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, head);
                     const OriginDep deps[1] = {
                         { goalOf(StrSpan(gl::DefinitionExpansion::removeUPrefixScratch(coreArena, head))), validityName } };
-                    compactRuleProcessor.installExpandedIntegrationCompact(mb, StrSpan(compactU), validityName,
+                    compactRuleProcessor.installExpandedIntegrationCompact(mb, StrSpan(compactU), validityName, goal,
                         OriginTag::reformulationForIntegrationFlattened, deps, 1, coreArena,
                         premises, premiseN, head);
                 }
             }
+        }
+
+/// @brief Visit every rule chain whose head has a predicate and whose owner
+///        is visible at a scope: the block's own chains, then the chains of
+///        its theorem store it has received (D-663).
+///
+/// @details
+/// Candidates come from `OriginalsHeadIndex::chainsWithHead` (ascending
+/// chain id, snapshotted at entry: the sink may mint into the block's
+/// interners). A store chain counts only when the block's cumulative store
+/// side allows its owners; a chain applies where one of its owners' scopes
+/// is @p scope or a strict ancestor of it and phase 3 does not ignore it.
+/// Each chain's texts are copied onto @p strArena before @p sink sees them
+/// (I-3, I-370).
+///
+/// @tparam Sink Callable `void(const StrSpan* elements, int32_t count)`:
+///              the premises in order, the head last.
+/// @param mb       The owning LB; its head index is built (asserted).
+/// @param headName The head predicate's name, without sign.
+/// @param scope    The scope the rules must be visible at.
+/// @param strArena String-tier scratch arena; the spans handed to @p sink
+///                 live until it returns.
+/// @param genArena Gen-tier scratch arena holding the candidate snapshot,
+///                 popped before the return.
+/// @return Nothing.
+/// @invariant Reads the rule chains only; 0% heap.
+/// @see forEachGoalDemandVariant, AdmissionMemory::fileMarkedPremiseGroups.
+template <typename Sink>
+inline void IntegrationProcessor::forEachVisibleHeadChain(Memory& mb, StrSpan headName, NameId scope,
+            ScratchArena& strArena, ScratchArena& genArena, Sink&& sink) const {
+            const OriginalsHeadIndex& headIndex = mb.overallHashMemory.originalsHeadIndex;
+            assert(headIndex.built() && "forEachVisibleHeadChain: probe on an unbuilt head index");
+            // The candidates, snapshotted: the sink may mint into the block's
+            // interners.
+            const ArenaOffset genMark = genArena.cursor();
+            DirtyState dirty = DirtyState::Clean;
+            PagedVector<int32_t> chains(&genArena, &dirty);
+            headIndex.chainsWithHead(headName, [&](int32_t id) { chains.push_back(id); });
+
+            const auto visit = [&](const Memory& src, int32_t chainId, bool fromStore) {
+                if (fromStore && !mb.theoremStore->cumulativeSide(mb).allowsOwners(
+                        src.overallHashMemory.originals, chainId)) return;
+                // A rule applies only where one of its owners is visible.
+                bool visible = false;
+                const int32_t ownerN = src.overallHashMemory.originals.runLen(chainId);
+                for (int32_t o = 0; o < ownerN && !visible; ++o) {
+                    const RuleOwner owner = src.overallHashMemory.originals.recordAt(chainId, o).owner;
+                    const NameId ownerScope = static_cast<NameId>(static_cast<uint64_t>(owner) & 0xffffffffu);
+                    // A store rule's scope is the store's main, the block's main.
+                    assert((!fromStore || ownerScope == NameMap::MAIN_ID)
+                        && "forEachVisibleHeadChain: a store chain owned below main");
+                    visible = !mb.phase3IgnoresScope(ownerScope)
+                        && (ownerScope == scope || mb.nameMap.isStrictAncestor(ownerScope, scope));
+                }
+                if (!visible) return;
+
+                // The chain's texts are copied before any mint (I-3).
+                ScratchScope chainFrame(strArena);
+                StrSpan elems[64];
+                int32_t count = 0;
+                {
+                    const StrSpan kb = src.overallHashMemory.originals.inner().keyAt(chainId);
+                    const IdVecKeyView kv = viewIdVecKey(kb);
+                    count = kv.count();
+                    assert(count >= 1 && count <= 64
+                        && "forEachVisibleHeadChain: a headed chain of at most 64 elements");
+                    for (int32_t i = 0; i < count; ++i) {
+                        const StrSpan dv = src.ruleInterner.decodeView(kv.idAt(i));
+                        elems[i] = StrSpan(ScratchString::copyFrom(strArena, dv.ptr, dv.len));
+                    }
+                }
+                sink(static_cast<const StrSpan*>(elems), count);
+            };
+            for (int32_t c = 0; c < chains.size(); ++c) visit(mb, chains[c], false);
+            // The store's headed chains the block has received, after its own.
+            if (theoremStoreMode() == 1 && mb.theoremStore != nullptr) {
+                const Memory* storeBlock = mb.theoremStore->storeBlock(*mb.theoremStoreStream);
+                const int32_t storeEnd =
+                    mb.theoremStore->chainEndOfSegment(*mb.theoremStoreStream, mb.theoremStoreCursor);
+                if (storeBlock != nullptr && storeEnd > 0) {
+                    const OriginalsHeadIndex& storeIndex = storeBlock->overallHashMemory.originalsHeadIndex;
+                    assert(storeIndex.built()
+                        && "forEachVisibleHeadChain: the store's head index is built at its seam");
+                    DirtyState storeDirty = DirtyState::Clean;
+                    PagedVector<int32_t> storeChains(&genArena, &storeDirty);
+                    storeIndex.chainsWithHead(headName,
+                        [&](int32_t id) { if (id <= storeEnd) storeChains.push_back(id); });
+                    for (int32_t c = 0; c < storeChains.size(); ++c) visit(*storeBlock, storeChains[c], true);
+                    storeChains.clear();
+                }
+            }
+            chains.clear();
+            genArena.popTo(genMark);
         }
 
 /// @brief Visit the goal-driven marked-head implications of the rules
@@ -1162,7 +1787,9 @@ inline void IntegrationProcessor::installRootIntegrationFamily(const LogicalEnti
         /// variable occurring once in it — qualifies when the premises that do
         /// not name that output hold at least
         /// `ExecutionParameters::kGoalDemandMinPresentPremises` positive
-        /// non-anchor premises and fix every other argument of the operator
+        /// non-anchor premises (a goal shot needs none of that minimum when
+        /// the rule's premises compute the head's open value,
+        /// `premisesComputeVariable`, D-894) and fix every other argument of the operator
         /// premise: a `u_` name, or an argument of a present premise, the
         /// anchor included (an anchor-slot argument is ground, D-287). For
         /// each, @p sink receives the present premises followed by the
@@ -1170,12 +1797,25 @@ inline void IntegrationProcessor::installRootIntegrationFamily(const LogicalEnti
         /// fully bound implication of the present premises and the operator
         /// premise with `marker` in its output slot.
         ///
+        /// A goal shot (D-892) passes a marked expression
+        /// instead: one `marker` argument, at the output slot of a configured
+        /// operator. The head's argument there stays an open rule variable (a
+        /// fixed `u_` argument or a variable repeated elsewhere in the head
+        /// rejects the chain), and only the operator premise whose output is
+        /// that variable qualifies: the premise that carries the value the
+        /// shot asks for (rung 1.4b's `mac` for a `placeVal` shot).
+        ///
         /// @tparam Sink Callable `void(const StrSpan* key, int32_t keyN,
         ///              StrSpan markedArg, StrSpan identity)`; it may mint into
         ///              the block's interners (every chain text is copied
         ///              first).
         /// @param mb         The owning LB; its head index is built (asserted).
-        /// @param expression The ground missing expression (never `marker`).
+        ///                   With shared theorem storage the block's theorem
+        ///                   store's received chains are searched after the
+        ///                   block's own (D-663).
+        /// @param expression The ground missing expression, or a goal shot's
+        ///                   expression with one `marker` at its operator's
+        ///                   output.
         /// @param validity   The scope it is missing at, an existing scope name.
         /// @param strArena   String-tier scratch arena; the spans handed to
         ///                   @p sink live until it returns.
@@ -1187,15 +1827,31 @@ inline void IntegrationProcessor::installRootIntegrationFamily(const LogicalEnti
 template <typename Sink>
 inline void IntegrationProcessor::forEachGoalDemandVariant(Memory& mb, StrSpan expression,
             StrSpan validity, ScratchArena& strArena, ScratchArena& genArena, Sink&& sink) const {
-            const OriginalsHeadIndex& headIndex = mb.overallHashMemory.originalsHeadIndex;
-            assert(headIndex.built() && "forEachGoalDemandVariant: probe on an unbuilt head index");
-            assert(!containsSpan(expression, StrSpan("marker", 6))
-                && "forEachGoalDemandVariant: a missing expression is ground");
             const NameId scope = mb.nameMap.lookup(validity);
             assert(scope != 0 && "forEachGoalDemandVariant: a scope the block does not know");
             const bool negated = expression.len > 0 && expression.ptr[0] == '!';
             StrSpan exprArgs[ExecutionParameters::MAX_ARITY];
             const int32_t exprArgN = getArgsSpans(expression, exprArgs, ExecutionParameters::MAX_ARITY);
+            // A goal shot's expression holds one `marker`, at its operator's
+            // output slot; a near miss's expression is ground.
+            int32_t markedSlot = -1;
+            for (int32_t i = 0; i < exprArgN; ++i) {
+                if (!equalSpans(exprArgs[i], StrSpan("marker", 6))) continue;
+                assert(markedSlot < 0 && "forEachGoalDemandVariant: a goal shot marks one argument");
+                markedSlot = i;
+            }
+            if (markedSlot >= 0) {
+                assert(!negated && "forEachGoalDemandVariant: a goal shot is positive");
+                const ce::CoreExpressionConfig* shotCfg =
+                    this->definitions.coreConfig(extractExpressionSpan(expression));
+                assert(shotCfg != nullptr && shotCfg->outputIndices.size() == 1
+                    && shotCfg->outputIndices[0] == markedSlot
+                    && "forEachGoalDemandVariant: a goal shot marks its operator's output");
+                (void)shotCfg;
+            } else {
+                assert(!containsSpan(expression, StrSpan("marker", 6))
+                    && "forEachGoalDemandVariant: a missing expression is ground");
+            }
             const auto isAnchor = [](StrSpan e) -> bool {
                 return e.len >= 7 && equalSpans(StrSpan(e.ptr, 7), StrSpan("(Anchor", 7));
             };
@@ -1207,134 +1863,182 @@ inline void IntegrationProcessor::forEachGoalDemandVariant(Memory& mb, StrSpan e
                 return false;
             };
 
-            // The candidates, snapshotted: the sink mints into the block's
-            // interners.
-            const ArenaOffset genMark = genArena.cursor();
-            DirtyState dirty = DirtyState::Clean;
-            PagedVector<int32_t> chains(&genArena, &dirty);
-            headIndex.chainsWithHead(extractExpressionSpan(expression),
-                [&](int32_t id) { chains.push_back(id); });
+            forEachVisibleHeadChain(mb, extractExpressionSpan(expression), scope, strArena, genArena,
+                [&](const StrSpan* elems, int32_t count) {
+                    const StrSpan head = elems[count - 1];
+                    const int32_t premiseN = count - 1;
+                    if ((head.ptr[0] == '!') != negated) return;
+                    StrSpan headArgs[ExecutionParameters::MAX_ARITY];
+                    const int32_t headArgN = getArgsSpans(head, headArgs, ExecutionParameters::MAX_ARITY);
+                    assert(headArgN == exprArgN
+                        && "forEachGoalDemandVariant: a head of the expression's operator with another arity");
 
-            for (int32_t c = 0; c < chains.size(); ++c) {
-                const int32_t chainId = chains[c];
-                // A rule applies only where one of its owners is visible.
-                bool visible = false;
-                const int32_t ownerN = mb.overallHashMemory.originals.runLen(chainId);
-                for (int32_t o = 0; o < ownerN && !visible; ++o) {
-                    const RuleOwner owner = mb.overallHashMemory.originals.recordAt(chainId, o).owner;
-                    const NameId ownerScope = static_cast<NameId>(static_cast<uint64_t>(owner) & 0xffffffffu);
-                    visible = !mb.phase3IgnoresScope(ownerScope)
-                        && (ownerScope == scope || mb.nameMap.isStrictAncestor(ownerScope, scope));
-                }
-                if (!visible) continue;
-
-                // The chain's texts are copied before any mint (I-3).
-                ScratchScope chainFrame(strArena);
-                StrSpan elems[64];
-                int32_t count = 0;
-                {
-                    const StrSpan kb = mb.overallHashMemory.originals.inner().keyAt(chainId);
-                    const IdVecKeyView kv = viewIdVecKey(kb);
-                    count = kv.count();
-                    assert(count >= 1 && count <= 64
-                        && "forEachGoalDemandVariant: a headed chain of at most 64 elements");
-                    for (int32_t i = 0; i < count; ++i) {
-                        const StrSpan dv = mb.ruleInterner.decodeView(kv.idAt(i));
-                        elems[i] = StrSpan(ScratchString::copyFrom(strArena, dv.ptr, dv.len));
+                    // Bind the head to the expression. A goal shot's marked
+                    // slot leaves the head's variable open: the value the
+                    // shot asks for (a fixed argument there, or the variable
+                    // bound elsewhere in the head, rejects the chain).
+                    StrReplacement bind[ExecutionParameters::MAX_ARITY];
+                    int32_t bindN = 0;
+                    bool matches = true;
+                    StrSpan openVar;
+                    for (int32_t i = 0; i < headArgN && matches; ++i) {
+                        const StrSpan h = headArgs[i];
+                        if (i == markedSlot) {
+                            if (startsWithSpan(h, "u_", 2)) {
+                                matches = false;
+                                continue;
+                            }
+                            for (int32_t b = 0; b < bindN && matches; ++b)
+                                if (equalSpans(bind[b].key, h)) matches = false;
+                            openVar = h;
+                            continue;
+                        }
+                        if (markedSlot >= 0 && openVar.len > 0 && equalSpans(h, openVar)) {
+                            matches = false;
+                            continue;
+                        }
+                        if (startsWithSpan(h, "u_", 2)) {
+                            matches = equalSpans(StrSpan(h.ptr + 2, h.len - 2), exprArgs[i]);
+                            continue;
+                        }
+                        int32_t prior = -1;
+                        for (int32_t b = 0; b < bindN && prior < 0; ++b)
+                            if (equalSpans(bind[b].key, h)) prior = b;
+                        if (prior >= 0) {
+                            const StrSpan value = bind[prior].value;
+                            matches = equalSpans(StrSpan(value.ptr + 2, value.len - 2), exprArgs[i]);
+                            continue;
+                        }
+                        char* buf = strArena.allocBytes(exprArgs[i].len + 2);
+                        buf[0] = 'u';
+                        buf[1] = '_';
+                        std::memcpy(buf + 2, exprArgs[i].ptr, static_cast<std::size_t>(exprArgs[i].len));
+                        bind[bindN++] = StrReplacement{ h, StrSpan(buf, exprArgs[i].len + 2) };
                     }
-                }
-                const StrSpan head = elems[count - 1];
-                const int32_t premiseN = count - 1;
-                if ((head.ptr[0] == '!') != negated) continue;
-                StrSpan headArgs[ExecutionParameters::MAX_ARITY];
-                const int32_t headArgN = getArgsSpans(head, headArgs, ExecutionParameters::MAX_ARITY);
-                assert(headArgN == exprArgN
-                    && "forEachGoalDemandVariant: a head of the expression's operator with another arity");
+                    if (!matches) return;
+                    StrSpan bound[64];
+                    for (int32_t k = 0; k < premiseN; ++k)
+                        bound[k] = StrSpan(replaceKeysScratch(strArena, elems[k], bind, bindN));
 
-                // Bind the head to the expression.
-                StrReplacement bind[ExecutionParameters::MAX_ARITY];
-                int32_t bindN = 0;
-                bool matches = true;
-                for (int32_t i = 0; i < headArgN && matches; ++i) {
-                    const StrSpan h = headArgs[i];
-                    if (startsWithSpan(h, "u_", 2)) {
-                        matches = equalSpans(StrSpan(h.ptr + 2, h.len - 2), exprArgs[i]);
-                        continue;
-                    }
-                    int32_t prior = -1;
-                    for (int32_t b = 0; b < bindN && prior < 0; ++b)
-                        if (equalSpans(bind[b].key, h)) prior = b;
-                    if (prior >= 0) {
-                        const StrSpan value = bind[prior].value;
-                        matches = equalSpans(StrSpan(value.ptr + 2, value.len - 2), exprArgs[i]);
-                        continue;
-                    }
-                    char* buf = strArena.allocBytes(exprArgs[i].len + 2);
-                    buf[0] = 'u';
-                    buf[1] = '_';
-                    std::memcpy(buf + 2, exprArgs[i].ptr, static_cast<std::size_t>(exprArgs[i].len));
-                    bind[bindN++] = StrReplacement{ h, StrSpan(buf, exprArgs[i].len + 2) };
-                }
-                if (!matches) continue;
-                StrSpan bound[64];
-                for (int32_t k = 0; k < premiseN; ++k)
-                    bound[k] = StrSpan(replaceKeysScratch(strArena, elems[k], bind, bindN));
+                    for (int32_t o = 0; o < premiseN; ++o) {
+                        const StrSpan premise = bound[o];
+                        if (isAnchor(premise) || premise.ptr[0] != '(') continue;
+                        const StrSpan opName = extractExpressionSpan(premise);
+                        if (this->definitions.operatorNames().find(std::string_view(opName.ptr,
+                                static_cast<std::size_t>(opName.len)))
+                            == this->definitions.operatorNames().end()) continue;
+                        const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(opName);
+                        assert(cfg != nullptr && cfg->outputIndices.size() == 1
+                            && "forEachGoalDemandVariant: an operator without its one output slot");
+                        StrSpan opArgs[ExecutionParameters::MAX_ARITY];
+                        const int32_t opArgN = getArgsSpans(premise, opArgs, ExecutionParameters::MAX_ARITY);
+                        const int32_t outSlot = cfg->outputIndices[0];
+                        assert(outSlot >= 0 && outSlot < opArgN
+                            && "forEachGoalDemandVariant: an output slot outside the operator's arity");
+                        // The head leaves the output open: a rule variable, once in
+                        // the operator premise.
+                        const StrSpan out = opArgs[outSlot];
+                        if (startsWithSpan(out, "u_", 2)) continue;
+                        // A goal shot demands only the premise that carries
+                        // the head's open value.
+                        if (markedSlot >= 0 && !equalSpans(out, openVar)) continue;
+                        int32_t outCount = 0;
+                        for (int32_t a = 0; a < opArgN; ++a)
+                            if (equalSpans(opArgs[a], out)) ++outCount;
+                        if (outCount != 1) continue;
 
-                for (int32_t o = 0; o < premiseN; ++o) {
-                    const StrSpan premise = bound[o];
-                    if (isAnchor(premise) || premise.ptr[0] != '(') continue;
-                    const StrSpan opName = extractExpressionSpan(premise);
-                    if (this->definitions.operatorNames().find(std::string_view(opName.ptr,
-                            static_cast<std::size_t>(opName.len)))
-                        == this->definitions.operatorNames().end()) continue;
-                    const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(opName);
-                    assert(cfg != nullptr && cfg->outputIndices.size() == 1
-                        && "forEachGoalDemandVariant: an operator without its one output slot");
-                    StrSpan opArgs[ExecutionParameters::MAX_ARITY];
-                    const int32_t opArgN = getArgsSpans(premise, opArgs, ExecutionParameters::MAX_ARITY);
-                    const int32_t outSlot = cfg->outputIndices[0];
-                    assert(outSlot >= 0 && outSlot < opArgN
-                        && "forEachGoalDemandVariant: an output slot outside the operator's arity");
-                    // The head leaves the output open: a rule variable, once in
-                    // the operator premise.
-                    const StrSpan out = opArgs[outSlot];
-                    if (startsWithSpan(out, "u_", 2)) continue;
-                    int32_t outCount = 0;
-                    for (int32_t a = 0; a < opArgN; ++a)
-                        if (equalSpans(opArgs[a], out)) ++outCount;
-                    if (outCount != 1) continue;
+                        // The present premises: every other premise without the
+                        // output, the anchor included.
+                        StrSpan key[64];
+                        int32_t keyN = 0;
+                        int32_t positive = 0;
+                        for (int32_t k = 0; k < premiseN; ++k) {
+                            if (k == o || names(bound[k], out)) continue;
+                            key[keyN++] = bound[k];
+                            if (!isAnchor(bound[k]) && bound[k].ptr[0] == '(') ++positive;
+                        }
+                        // A goal shot's search takes a rule that computes
+                        // the value below the floor: its demand can name
+                        // one value only
+                        // (D-894).
+                        if (positive < ExecutionParameters::kGoalDemandMinPresentPremises
+                            && !(markedSlot >= 0 && premisesComputeVariable(bound, premiseN, openVar))) continue;
+                        bool fixed = true;
+                        for (int32_t a = 0; a < opArgN && fixed; ++a) {
+                            if (a == outSlot || startsWithSpan(opArgs[a], "u_", 2)) continue;
+                            bool named = false;
+                            for (int32_t k = 0; k < keyN && !named; ++k) named = names(key[k], opArgs[a]);
+                            fixed = named;
+                        }
+                        if (!fixed) continue;
 
-                    // The present premises: every other premise without the
-                    // output, the anchor included.
-                    StrSpan key[64];
-                    int32_t keyN = 0;
-                    int32_t positive = 0;
-                    for (int32_t k = 0; k < premiseN; ++k) {
-                        if (k == o || names(bound[k], out)) continue;
-                        key[keyN++] = bound[k];
-                        if (!isAnchor(bound[k]) && bound[k].ptr[0] == '(') ++positive;
+                        ScratchScope variantFrame(strArena);
+                        const StrReplacement markOutput[1] = { { out, StrSpan("marker", 6) } };
+                        const ScratchString markedHead = replaceKeysScratch(strArena, premise, markOutput, 1);
+                        const ScratchString identity = gl::ImplicationBuilder::reconstructImplicationFullBindScratch(
+                            strArena, key, keyN, StrSpan(markedHead));
+                        key[keyN++] = premise;
+                        sink(static_cast<const StrSpan*>(key), keyN, out, StrSpan(identity));
                     }
-                    if (positive < ExecutionParameters::kGoalDemandMinPresentPremises) continue;
-                    bool fixed = true;
-                    for (int32_t a = 0; a < opArgN && fixed; ++a) {
-                        if (a == outSlot || startsWithSpan(opArgs[a], "u_", 2)) continue;
-                        bool named = false;
-                        for (int32_t k = 0; k < keyN && !named; ++k) named = names(key[k], opArgs[a]);
-                        fixed = named;
-                    }
-                    if (!fixed) continue;
+                });
+        }
 
-                    ScratchScope variantFrame(strArena);
-                    const StrReplacement markOutput[1] = { { out, StrSpan("marker", 6) } };
-                    const ScratchString markedHead = replaceKeysScratch(strArena, premise, markOutput, 1);
-                    const ScratchString identity = gl::ImplicationBuilder::reconstructImplicationFullBindScratch(
-                        strArena, key, keyN, StrSpan(markedHead));
-                    key[keyN++] = premise;
-                    sink(static_cast<const StrSpan*>(key), keyN, out, StrSpan(identity));
-                }
+/// @brief Whether an instruction part is an element of an existence part
+///        the block already knows.
+        ///
+        /// @details
+        /// An integration instruction lists an existence part and, after it,
+        /// the existence's elements as parts of their own. When that existence
+        /// is fully fixed (every signature argument `u_`) and its
+        /// `u_`-stripped signature is a statement known at the scope or an
+        /// ancestor, its elements need no integration: Case C of
+        /// `prepareIntegrationCore2` files no key for them. Such a key could
+        /// only revive the existence's parked expansion and mint a second
+        /// witness beside the one that made the existence known
+        /// (D-746).
+        ///
+        /// The part belongs to an existence when its signature is one of the
+        /// existence's elements, byte for byte. Knowledge is read up to the
+        /// scope's complete classes (`EquivalenceQueries::elementKnownAtOrAbove`):
+        /// a statement known at the scope or an ancestor that names another
+        /// member of a class counts, because admission re-instantiates an
+        /// instruction with the class representatives (I-254).
+        ///
+        /// @param instruction  The rewritten instruction.
+        /// @param partIndex    The part (`0 <= partIndex < entityCount()`).
+        /// @param mb           The owning LB.
+        /// @param validityName The preparation scope; registered whenever an
+        ///                     existence of the instruction lists the part.
+        /// @param arena        String-tier scratch arena for the stripped
+        ///                     signatures (the caller's scope holds them).
+        /// @return True iff a known fully fixed existence of @p instruction
+        ///         lists the part's signature among its elements.
+        /// @invariant Mints nothing; allocates only on @p arena and the derived
+        ///            comparison indexes the class-aware probe synchronizes.
+        /// @see prepareIntegrationCore2 (Case C), EquivalenceQueries::elementKnownAtOrAbove.
+inline bool IntegrationProcessor::partOfKnownExistence(const WorkInstruction& instruction,
+            int32_t partIndex, Memory& mb, StrSpan validityName, ScratchArena& arena) {
+            assert(partIndex >= 0 && partIndex < instruction.entityCount()
+                && "partOfKnownExistence: part index out of range");
+            const StrSpan part = instruction.signature(partIndex);
+            for (int32_t e = 0; e < instruction.entityCount(); ++e) {
+                if (e == partIndex || !equalSpans(instruction.category(e), StrSpan("existence", 9))) continue;
+                const StrSpan signature = instruction.signature(e);
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argN = getArgsSpans(signature, args, ExecutionParameters::MAX_ARITY);
+                bool fixed = true;
+                for (int32_t a = 0; a < argN && fixed; ++a)
+                    fixed = args[a].len >= 2 && args[a].ptr[0] == 'u' && args[a].ptr[1] == '_';
+                bool lists = false;
+                for (int32_t j = 0; fixed && j < instruction.elemCount(e) && !lists; ++j)
+                    lists = equalSpans(instruction.elemAt(e, j), part);
+                if (!lists) continue;
+                const ScratchString clean = gl::DefinitionExpansion::removeUPrefixScratch(arena, signature);
+                const NameId scopeId = mb.nameMap.lookup(validityName);
+                assert(scopeId != 0 && "partOfKnownExistence: the preparation scope must be registered");
+                if (equivalenceQueries.elementKnownAtOrAbove(StrSpan(clean), scopeId, mb)) return true;
             }
-            chains.clear();
-            genArena.popTo(genMark);
+            return false;
         }
 
 /// @brief Prepare an integration instruction's entities at a scope: open
@@ -1356,6 +2060,15 @@ inline void IntegrationProcessor::forEachGoalDemandVariant(Memory& mb, StrSpan e
         /// an instruction owned at an ancestor continues below it as at its
         /// owner, whose preparation, the root goal's included, holds there
         /// (D-572).
+        ///
+        /// The consumers of an existence variable whose producer, the element
+        /// with the variable at a configured output slot, is not yet ground
+        /// and known are skipped with their entities
+        /// (`holdConsumersOfUnprovedOutputs`); a ground producer that is not
+        /// known parks the instruction under it
+        /// (`ImplicationSubproofs::parkUnprovedOutput`), which
+        /// `reviveUnprovedOutputParks` prepares again once the producer is
+        /// known (D-784).
         ///
         /// @param instructions The instruction (entities, marked goal, path
         ///                     list).
@@ -1528,6 +2241,7 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
             const bool canonicalFields = canonicalBucket != 0 && mb.canonicalEquivalenceClassesMap.runLen(canonicalBucket) != 0;
             WorkInstruction rewritten(instructions.arena);
             rewritten.setMarkedGoal(instructions.markedGoal());
+            rewritten.setGoal(instructions.goal());
             // The path list keeps the canonical form of every other field
             // (D-529).
             rewritten.setPathVariables(canonicalFields && !instructions.pathVariables().empty()
@@ -1538,59 +2252,62 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
             // classes do not rewrite them
             // (D-579).
             rewritten.forbidden = instructions.forbidden;
-            for (int32_t li = 0; li < instructions.entityCount(); ++li) {
-                const StrSpan sigSpan = instructions.signature(li);
-                const ScratchString newSig =
-                    replaceKeysScratch(coreArena, sigSpan, replacementMap, replacementN);
-                const int32_t em = rewritten.elemMark();
-                const int32_t ec = instructions.elemCount(li);
-                for (int32_t j = 0; j < ec; ++j) {
-                    const StrSpan rawSpan = instructions.elemAt(li, j);
-                    const ScratchString elem =
-                        replaceKeysScratch(coreArena, rawSpan, replacementMap, replacementN);
-                    const StrSpan elemSpan(elem);
+            {
+                RT_SCOPE_HERE("CORE2_REWRITE");
+                for (int32_t li = 0; li < instructions.entityCount(); ++li) {
+                    const StrSpan sigSpan = instructions.signature(li);
+                    const ScratchString newSig =
+                        replaceKeysScratch(coreArena, sigSpan, replacementMap, replacementN);
+                    const int32_t em = rewritten.elemMark();
+                    const int32_t ec = instructions.elemCount(li);
+                    for (int32_t j = 0; j < ec; ++j) {
+                        const StrSpan rawSpan = instructions.elemAt(li, j);
+                        const ScratchString elem =
+                            replaceKeysScratch(coreArena, rawSpan, replacementMap, replacementN);
+                        const StrSpan elemSpan(elem);
 
-                    const bool isControl =
-                        (elemSpan.len >= 12 && std::memcmp(elemSpan.ptr, "(implication", 12) == 0) ||
-                        (elemSpan.len >= 10 && std::memcmp(elemSpan.ptr, "(existence", 10) == 0) ||
-                        (elemSpan.len >= 4  && std::memcmp(elemSpan.ptr, "(and", 4) == 0);
+                        const bool isControl =
+                            (elemSpan.len >= 12 && std::memcmp(elemSpan.ptr, "(implication", 12) == 0) ||
+                            (elemSpan.len >= 10 && std::memcmp(elemSpan.ptr, "(existence", 10) == 0) ||
+                            (elemSpan.len >= 4  && std::memcmp(elemSpan.ptr, "(and", 4) == 0);
 
-                    if (isControl) {
-                        StrSpan args[ExecutionParameters::MAX_ARITY];
-                        const int32_t argN = getArgsSpans(elemSpan, args,
-                                                          ExecutionParameters::MAX_ARITY);
-                        // [MODIFIED CHECK] any repeated arg?
-                        bool hasRepeat = false;
-                        for (int32_t a = 0; a < argN && !hasRepeat; ++a)
-                            for (int32_t b = a + 1; b < argN; ++b)
-                                if (equalSpans(args[a], args[b])) { hasRepeat = true; break; }
+                        if (isControl) {
+                            StrSpan args[ExecutionParameters::MAX_ARITY];
+                            const int32_t argN = getArgsSpans(elemSpan, args,
+                                                              ExecutionParameters::MAX_ARITY);
+                            // [MODIFIED CHECK] any repeated arg?
+                            bool hasRepeat = false;
+                            for (int32_t a = 0; a < argN && !hasRepeat; ++a)
+                                for (int32_t b = a + 1; b < argN; ++b)
+                                    if (equalSpans(args[a], args[b])) { hasRepeat = true; break; }
 
-                        if (hasRepeat) {
-                            // A variable repeated HERE but not in the allowed set fails.
-                            bool unauthorizedRepetition = false;
-                            for (int32_t a = 0; a < argN && !unauthorizedRepetition; ++a) {
-                                int32_t occ = 0; bool first = true;
-                                for (int32_t b = 0; b < argN; ++b) {
-                                    if (equalSpans(args[a], args[b])) { ++occ; if (b < a) first = false; }
+                            if (hasRepeat) {
+                                // A variable repeated HERE but not in the allowed set fails.
+                                bool unauthorizedRepetition = false;
+                                for (int32_t a = 0; a < argN && !unauthorizedRepetition; ++a) {
+                                    int32_t occ = 0; bool first = true;
+                                    for (int32_t b = 0; b < argN; ++b) {
+                                        if (equalSpans(args[a], args[b])) { ++occ; if (b < a) first = false; }
+                                    }
+                                    if (occ > 1 && first
+                                        && !spanSetContains(allowedRepeatedVars, allowedN, args[a])) {
+                                        unauthorizedRepetition = true;
+                                    }
                                 }
-                                if (occ > 1 && first
-                                    && !spanSetContains(allowedRepeatedVars, allowedN, args[a])) {
-                                    unauthorizedRepetition = true;
-                                }
-                            }
 
-                            if (unauthorizedRepetition) {
-                                return;
+                                if (unauthorizedRepetition) {
+                                    return;
+                                }
                             }
                         }
+                        rewritten.addElement(canonicalFields
+                            ? StrSpan(canonicalTemplates.canonicalAdmissionText(mb, elemSpan, canonicalScope, coreArena, true)) : elemSpan);
                     }
-                    rewritten.addElement(canonicalFields
-                        ? StrSpan(canonicalTemplates.canonicalAdmissionText(mb, elemSpan, canonicalScope, coreArena, true)) : elemSpan);
+                    const StrSpan admittedSignature = canonicalFields
+                        ? StrSpan(canonicalTemplates.canonicalAdmissionText(mb, StrSpan(newSig), canonicalScope, coreArena, true)) : StrSpan(newSig);
+                    rewritten.commitEntity(instructions.category(li), admittedSignature,
+                        instructions.definedSet(li), instructions.arity(li), em);
                 }
-                const StrSpan admittedSignature = canonicalFields
-                    ? StrSpan(canonicalTemplates.canonicalAdmissionText(mb, StrSpan(newSig), canonicalScope, coreArena, true)) : StrSpan(newSig);
-                rewritten.commitEntity(instructions.category(li), admittedSignature,
-                    instructions.definedSet(li), instructions.arity(li), em);
             }
 
             // An existence part whose fixed witness is, after the canonical
@@ -1604,10 +2321,10 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
             // through the shared flattener first so a cyclic graph cannot hide
             // by marking every member as somebody else's child.
             assert(rewritten.entityCount()
-                       <= ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
+                       <= ExecutionParameters::MAX_INSTRUCTION_ENTITIES
                 && "prepareIntegrationCore2: entity count exceeds fixed OR-root table");
-            bool integrationOrEntity[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS] = {};
-            bool nestedIntegrationOrEntity[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS] = {};
+            bool integrationOrEntity[ExecutionParameters::MAX_INSTRUCTION_ENTITIES] = {};
+            bool nestedIntegrationOrEntity[ExecutionParameters::MAX_INSTRUCTION_ENTITIES] = {};
             for (int32_t li = 0; li < rewritten.entityCount(); ++li) {
                 if (!equalSpans(rewritten.category(li), StrSpan("or", 2))) continue;
 
@@ -1645,6 +2362,31 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                 }
             }
 
+            // Consumers of an existence variable wait for the element that has
+            // the variable as its configured output: they are prepared only
+            // once that producer is ground and known, and a ground producer
+            // that is not known parks the instruction under it until
+            // reviveUnprovedOutputParks prepares it again
+            // (D-784).
+            bool heldEntity[ExecutionParameters::MAX_INSTRUCTION_ENTITIES] = {};
+            {
+                ScratchString outputGate;
+                if (holdConsumersOfUnprovedOutputs(rewritten, mb, canonicalScope, heldEntity, coreArena, outputGate,
+                        /*propertyInputs=*/false)) {
+                    assert(continuation
+                        && "prepareIntegrationCore2: a ground unproved output in a fresh preparation");
+                    implicationSubproofs.parkUnprovedOutput(rewritten, StrSpan(outputGate), mb, validityName);
+                }
+            }
+            // The definition of a compound operator whose value a visible
+            // rule computes is not opened: its parts are held, its own key
+            // is filed and the rule's fact fills it
+            // (D-893).
+            {
+                RT_SCOPE_HERE("CORE2_COMPUTED_COMPOUND");
+                holdDefinitionsOfComputedCompounds(rewritten, mb, canonicalScope, heldEntity);
+            }
+
             // The two-marker start (D-586): a
             // fresh preparation of a `marker1` / `marker2` goal, whose two
             // changeables are open under their `pi_lev` names. Each open
@@ -1678,6 +2420,7 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
             // (D-579).
             const auto fileIntegrationKey = [&](StrSpan keyString, const StrReplacement& copyPair,
                                                 StrSpan label, bool wildcard) {
+                RT_SCOPE_HERE("CORE2_FILE_KEY");
                 // Where an induction hypothesis has an instance, every key is
                 // connected to the induction: at every scope of a weak step
                 // block, at an induction scope and below in a strong one
@@ -1693,16 +2436,26 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                 assert((splitN <= 1 || mb.twinSecondLevel == 0)
                     && "prepareIntegrationCore2: a twin block files no identical-goal group");
                 const int32_t copyLevel = splitN > 0 ? splitSets[0].premiseLevel : rewritten.forbidden.premiseLevel;
-                if (admissionMemory.stepKeyRuleBinds(mb, StrSpan(validityName))
-                        && !admissionMemory.stepKeyConnected(mb, keyString, StrSpan(validityName), copyLevel)) return;
-                // Outside the step blocks every key is connected to its goal:
-                // it names a head variable of the goal or a connected value
-                // (D-593).
-                if (!mb.weakStepBlock && !mb.strongStepBlock
-                        && !admissionMemory.goalKeyConnected(mb, keyString, rewritten.markedGoal(), canonicalScope)) return;
-                // Build the marker-rewritten copy for the admission map.
+                const bool connected = [&] {
+                    RT_SCOPE_HERE("CORE2_FILE_CONNECTED");
+                    if (admissionMemory.stepKeyRuleBinds(mb, StrSpan(validityName))
+                            && !admissionMemory.stepKeyConnected(mb, keyString, StrSpan(validityName), copyLevel)) return false;
+                    // Outside the step blocks every key is connected to its goal:
+                    // it names a head variable of the goal or a connected value
+                    // (D-593).
+                    return mb.weakStepBlock || mb.strongStepBlock
+                        || admissionMemory.goalKeyConnected(mb, keyString, rewritten.markedGoal(), canonicalScope);
+                }();
+                if (!connected) return;
+                // Build the marker-rewritten copy for the admission map. Only
+                // a park may carry an empty original goal; an admission key's
+                // instruction serves a real one
+                // (D-777).
+                assert(!rewritten.goal().empty()
+                    && "prepareIntegrationCore2: an admission key's instruction serves a non-empty original goal");
                 WorkInstruction markedCopy(rewritten.arena);
                 markedCopy.setMarkedGoal(label);
+                markedCopy.setGoal(rewritten.goal());
                 markedCopy.setPathVariables(rewritten.pathVariables());
                 markedCopy.forbidden = rewritten.forbidden;
                 for (int32_t mi = 0; mi < rewritten.entityCount(); ++mi) {
@@ -1724,31 +2477,64 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                 // Ensure the instruction entry exists (empty payload if
                 // new) at this admission key.
                 {
+                    RT_SCOPE_HERE("CORE2_FILE_ADMISSION");
                     const int64_t admPk = mintTemplateKey(mb.templateInterner,
                         mb.nameMap, keyString, StrSpan(validityName));
                     const unsigned aimSlot = (gl::WorkerContext::coreId() >= 0)
                         ? static_cast<unsigned>(gl::WorkerContext::coreId())
                         : genScratchArenas().slotCount() - 1;
-                    ArenaIntegrationMap admEntries(
-                        &genScratchArenas().forSlot(aimSlot), &mb.valueInterner);
-                    admEntries.buildFromCold(
-                        mb.overallHashMemory.admissionMapIntegration, admPk);
-                    // Flatten markedCopy into a byte-bump run (minting all
-                    // fields unconditionally in encodeWorkInstruction order,
-                    // markedGoal LAST) then find-or-emplace the run — no heap
-                    // IntInstruction.
-                    const int32_t previousInstructionCount = admEntries.entries.size();
+                    ScratchArena& admArena = genScratchArenas().forSlot(aimSlot);
+                    // Flatten markedCopy (minting every field in
+                    // encodeWorkInstruction order, markedGoal LAST), then file
+                    // it into the key's canonical run by binary search: a stored
+                    // equal instruction is found in place, a new one is spliced
+                    // in at its sorted position.
+                    bool filed = false;
+                    const auto fileCopy = [&]() {
+                        ScratchScope runScope(admArena);
+                        int32_t runLen = 0;
+                        const int32_t* run = ArenaIntegrationMap::flattenRun(markedCopy, mb.valueInterner, admArena, runLen);
+                        if (ArenaIntegrationMap::fileInstruction(mb.overallHashMemory.admissionMapIntegration,
+                                admPk, run, runLen, mb.valueInterner, admArena))
+                            filed = true;
+                    };
                     if (splitN == 0) {
-                        admEntries.findOrEmplaceWork(markedCopy, mb.valueInterner);
+                        fileCopy();
                     } else {
                         for (int32_t s = 0; s < splitN; ++s) {
                             markedCopy.forbidden = splitSets[s];
-                            admEntries.findOrEmplaceWork(markedCopy, mb.valueInterner);
+                            fileCopy();
                         }
                     }
-                    if (admEntries.entries.size() != previousInstructionCount) {
-                        admEntries.writeToCold(mb.overallHashMemory.admissionMapIntegration, admPk);
+                    if (filed)
                         mb.lbMemory.canonicalUses.integrationDemands.changed(admPk);
+                }
+
+                // The catch gate of a weak step block: a key whose witness has
+                // a value element installs the element's gate rules at the
+                // key's scope, whichever goal it serves; a fired rule permits
+                // the index and the value an element of the witness must have
+                // (D-880,
+                // D-879).
+                if (mb.weakStepBlock) {
+                    RT_SCOPE_HERE("CORE2_CATCH_GATE");
+                    const int32_t catchEntity = admissionMemory.catchExistenceEntity(markedCopy, keyString);
+                    if (catchEntity >= 0) {
+                        const ScratchString bareCatchKey =
+                            gl::DefinitionExpansion::removeUPrefixScratch(coreArena, keyString);
+                        const int32_t catchKeyId = mb.templateInterner.encode(StrSpan(bareCatchKey));
+                        admissionMemory.forEachCatchGateRule(mb, markedCopy, catchEntity, coreArena,
+                            [&](int32_t, const StrSpan* gateKey, int32_t gateKeyN, StrSpan markedArg,
+                                StrSpan identity) {
+                                const int32_t ruleId = mb.ruleInterner.encode(identity);
+                                if (!mb.lbMemory.catchGateKeys.setContains(ruleId, catchKeyId))
+                                    mb.lbMemory.catchGateKeys.insertSorted(ruleId, catchKeyId);
+                                const RuleOwner owner = packRuleOwner(ruleId, mb.nameMap.encode(StrSpan(validityName)));
+                                if (mb.lbMemory.goalDemandInstalls.contains(owner)) return;
+                                mb.lbMemory.goalDemandInstalls.mint(owner);
+                                hashRuleInstaller.installGoalDemandVariant(mb, gateKey, gateKeyN, markedArg, identity,
+                                    StrSpan(validityName), true);
+                            });
                     }
                 }
 
@@ -1778,6 +2564,7 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                 // u_-prefixed (built from le.signature which is in
                 // u_ form). Strip u_ before lookup.
                 {
+                    RT_SCOPE_HERE("CORE2_FILE_WAKES");
                     const ScratchString bareKeyS =
                         gl::DefinitionExpansion::removeUPrefixScratch(coreArena, keyString);
                     if (wildcard)
@@ -1794,6 +2581,10 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
             // 2. Analyze Instructions for Admission/Memory
             for (int32_t li = 0; li < rewritten.entityCount(); ++li)
             {
+                if (heldEntity[li]) {
+                    RT_SCOPE_HERE("CORE2_OUTPUT_HOLD");
+                    continue;
+                }
                 const StrSpan leSignatureSpan = rewritten.signature(li);
                 const StrSpan leCategorySpan = rewritten.category(li);
                 // leElements: span run into the (stable, read-only) `rewritten`
@@ -2072,6 +2863,19 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                         continue;
                     }
 
+                    // An entity already known at the scope or an ancestor is
+                    // not integrated: its rules could only re-derive it, and
+                    // its admission keys would let its existence expansion mint
+                    // a second witness beside the one that made it known
+                    // (D-746).
+                    {
+                        const NameId entityScope = mb.nameMap.lookup(validityName);
+                        if (entityScope != 0
+                            && equivalenceQueries.elementKnownAtOrAbove(StrSpan(cleanSignatureS), entityScope, mb)) {
+                            continue;
+                        }
+                    }
+
                     const int64_t entityGateKey = mintTemplateKey(
                         mb.templateInterner, mb.nameMap, StrSpan(cleanSignatureS), StrSpan(validityName));
                     mb.integrationPrepared.mint(entityGateKey);
@@ -2100,6 +2904,7 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                                   chainCount * static_cast<int32_t>(sizeof(int32_t)),
                                   static_cast<int32_t>(alignof(int32_t)))));
                         const int32_t chainN = sortOriginalChainIndex(mb, chainIdx, chainCount);
+                        RT_SCOPE_HERE("CORE2_CASEB_CHAINS");
                         for (int32_t ei = 0; ei < leElemN; ++ei) {
                             const ScratchString markedElemS = makeMarkedExprLambda(leElements[ei]);
 
@@ -2123,6 +2928,30 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                                     implRun[t] = mb.ruleInterner.decodeView(kv.idAt(t));
                                 admissionMemory.makeAdmissionKeys(implRun, implN, StrSpan(markedElemS),
                                     mb.overallHashMemory, validityName, mb);
+                            }
+                            // The theorem store's chains the block has
+                            // received, after its own, decoded through the
+                            // store's interner (D-663).
+                            if (theoremStoreMode() == 1 && mb.theoremStore != nullptr) {
+                                const Memory* storeBlock =
+                                    mb.theoremStore->storeBlock(*mb.theoremStoreStream);
+                                const int32_t storeEnd = mb.theoremStore->chainEndOfSegment(
+                                    *mb.theoremStoreStream, mb.theoremStoreCursor);
+                                for (int32_t sc = 1; storeBlock != nullptr && sc <= storeEnd; ++sc) {
+                                    if (!mb.theoremStore->cumulativeSide(mb).allowsOwners(
+                                            storeBlock->overallHashMemory.originals, sc)) continue;
+                                    const StrSpan kb = storeBlock->overallHashMemory.originals
+                                        .inner().keyAt(sc);
+                                    const IdVecKeyView kv = viewIdVecKey(kb);
+                                    const int32_t implN = kv.count();
+                                    assert(implN <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1
+                                        && "prepareIntegrationCore2: implication chain exceeds cap");
+                                    StrSpan implRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1];
+                                    for (int32_t t = 0; t < implN; ++t)
+                                        implRun[t] = storeBlock->ruleInterner.decodeView(kv.idAt(t));
+                                    admissionMemory.makeAdmissionKeys(implRun, implN, StrSpan(markedElemS),
+                                        mb.overallHashMemory, validityName, mb);
+                                }
                             }
                         }
                     }
@@ -2206,7 +3035,7 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                         int32_t oneLevelPremiseN = 0;
                         StrSpan oneLevelHead;
                         compactRuleProcessor.installIntegrationCompact(mb, StrSpan(oneLevelU), validityName,
-                            instrTag, compactDeps, compactDepN, coreArena, oneLevelPremises,
+                            rewritten.goal(), instrTag, compactDeps, compactDepN, coreArena, oneLevelPremises,
                             ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, oneLevelPremiseN, oneLevelHead);
                     }
 
@@ -2219,7 +3048,7 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                         assert(!occupied && "prepareIntegrationCore2: a root integration goal with its witness fixed");
                         installRootIntegrationFamily(integrationEntity, owners, ownerN,
                             StrSpan(gl::DefinitionExpansion::removeUPrefixScratch(coreArena, StrSpan(oneLevelU))),
-                            StrSpan(cleanSignatureS), mb, validityName, coreArena);
+                            StrSpan(cleanSignatureS), mb, validityName, rewritten.goal(), coreArena);
                     }
                 }
 
@@ -2256,7 +3085,12 @@ inline void IntegrationProcessor::prepareIntegrationCore2(WorkInstruction& instr
                     const bool keyEligible = admissionPolicy.isIntegrationInstructionKeyEligible(leSignatureSpan)
                         && this->definitions.configuredNames().count(
                             std::string_view(coreU.ptr, static_cast<std::size_t>(coreU.len))) > 0;
-                    if (keyEligible && countNonU == 1)
+                    // An element of an existence the block already knows files
+                    // no key: the key could only revive that existence's parked
+                    // expansion and mint a second witness beside the one that
+                    // made it known (D-746).
+                    if (keyEligible && countNonU == 1
+                        && !partOfKnownExistence(rewritten, li, mb, validityName, coreArena))
                     {
                         const StrReplacement markerPair[1] = { { nonUArg, StrSpan("marker", 6) } };
                         const ScratchString keyStringS =
@@ -2508,6 +3342,12 @@ inline bool IntegrationProcessor::knownVersionSettlesMarkedPremise(StrSpan expre
             const int32_t label = index.labels.lookup(StrSpan(expression.ptr, shapeLength));
             if (label == 0) return false;
 
+            // The premise's canonical arguments stand for the whole scan,
+            // which mints no name and changes no class.
+            StrSpan premiseCanonical[ExecutionParameters::MAX_ARITY];
+            for (int32_t i = 0; i < argN; ++i)
+                if (i != open)
+                    premiseCanonical[i] = canonicalTemplates.canonicalArgumentAtScope(mb, premiseArgs[i], scope);
             bool settled = false;
             const int32_t ancestorN = mb.nameMap.ancLen(scope);
             for (int32_t k = 0; k < ancestorN && !settled; ++k) {
@@ -2521,7 +3361,7 @@ inline bool IntegrationProcessor::knownVersionSettlesMarkedPremise(StrSpan expre
                     bool version = true;
                     for (int32_t i = 0; i < argN && version; ++i) {
                         if (i == open) continue;
-                        version = equalSpans(canonicalTemplates.canonicalArgumentAtScope(mb, premiseArgs[i], scope),
+                        version = equalSpans(premiseCanonical[i],
                             canonicalTemplates.canonicalArgumentAtScope(mb, knownArgs[i], scope));
                     }
                     settled = version;
@@ -2612,13 +3452,762 @@ inline void IntegrationProcessor::prepareHypothesisPremise(StrSpan element, cons
                 if (implicationSubproofs.deferPremiseReductio(element, gates, gateN, mb, validityName))
                     return;
             }
+            // A positive premise waits for a joint instance of the
+            // hypothesis's other premises (D-730).
+            if (!trial && element.len > 0 && element.ptr[0] == '('
+                && deferHypothesisPremiseForJointMatch(element, chain, chainN, remainingArgs, remN, mb,
+                       validityName))
+                return;
             prepareIntegration(element, remainingArgs, remN, mb, validityName, StrSpan());
+        }
+
+/// @brief Whether premises have one joint instance among the statements
+///        known at a scope or its ancestors.
+///
+/// @details
+/// D-730.
+/// Each premise is a flat statement, optionally negated. An argument spelled
+/// `u_<name>` is fixed to `<name>`; any other argument is a variable shared
+/// by every premise that names it. The premises have a joint instance when
+/// one value per variable makes every premise a statement known at @p scope
+/// or an ancestor. The search binds variables premise by premise from the
+/// known statements (a premise with no unbound variable is looked up), so it
+/// reads the block's statement index only.
+///
+/// @param premises The premises.
+/// @param premiseN Their number (at most `MAX_ADMISSION_KEY_ELEMENTS`,
+///                 asserted).
+/// @param mb       The owning block.
+/// @param scope    The scope whose chain counts as known.
+/// @return True when a joint instance exists; true for no premises.
+/// @invariant Read-only; mints nothing; heap-free (stack frames only).
+/// @see deferHypothesisPremiseForJointMatch, reviveJointParkedPremises.
+inline bool IntegrationProcessor::premisesJointlyKnown(const StrSpan* premises, int32_t premiseN,
+            const Memory& mb, NameId scope) {
+            assert(premiseN <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                && "premisesJointlyKnown: more premises than a key holds");
+            const int32_t chainN = mb.nameMap.ancLen(scope);
+            const auto knownOnChain = [&](NameId original) {
+                for (int32_t k = 0; k < chainN; ++k)
+                    if (mb.intKnownStatements.find(StatementKey{ original, mb.nameMap.ancAt(scope, k) }) != nullptr)
+                        return true;
+                return false;
+            };
+            const auto isFixed = [](StrSpan token) {
+                return token.len >= 2 && token.ptr[0] == 'u' && token.ptr[1] == '_';
+            };
+            // Variables are bound in order of appearance; at most every
+            // argument of every premise.
+            constexpr int32_t kVarCap = ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS * ExecutionParameters::MAX_ARITY;
+            StrSpan names[kVarCap];
+            StrSpan values[kVarCap];
+            bool bound[kVarCap] = {};
+            int32_t nameN = 0;
+            for (int32_t p = 0; p < premiseN; ++p) {
+                StrSpan body = premises[p];
+                if (body.len > 0 && body.ptr[0] == '!') body = StrSpan(body.ptr + 1, body.len - 1);
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argN = getArgsSpans(body, args, ExecutionParameters::MAX_ARITY);
+                for (int32_t a = 0; a < argN; ++a) {
+                    if (isFixed(args[a])) continue;
+                    bool seen = false;
+                    for (int32_t v = 0; v < nameN && !seen; ++v) seen = equalSpans(names[v], args[a]);
+                    if (!seen) names[nameN++] = args[a];
+                }
+            }
+            const auto variableOf = [&](StrSpan token) -> int32_t {
+                for (int32_t v = 0; v < nameN; ++v)
+                    if (equalSpans(names[v], token)) return v;
+                return -1;
+            };
+            const auto search = [&](const auto& self, int32_t p) -> bool {
+                if (p == premiseN) return true;
+                const bool negated = premises[p].len > 0 && premises[p].ptr[0] == '!';
+                const StrSpan body = negated ? StrSpan(premises[p].ptr + 1, premises[p].len - 1) : premises[p];
+                const StrSpan core = extractExpressionSpan(body);
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argN = getArgsSpans(body, args, ExecutionParameters::MAX_ARITY);
+                const int32_t knownN = mb.intKnownStatements.count();
+                for (int32_t id = 1; id <= knownN; ++id) {
+                    const StatementKey key = mb.intKnownStatements.decodeKey(id);
+                    StrSpan statement = mb.nameMap.decodeView(key.orig);
+                    const bool statementNegated = statement.len > 0 && statement.ptr[0] == '!';
+                    if (statementNegated != negated) continue;
+                    if (statementNegated) statement = StrSpan(statement.ptr + 1, statement.len - 1);
+                    if (statement.len < 3 || statement.ptr[0] != '(') continue;
+                    if (!equalSpans(extractExpressionSpan(statement), core)) continue;
+                    StrSpan statementArgs[ExecutionParameters::MAX_ARITY];
+                    if (getArgsSpans(statement, statementArgs, ExecutionParameters::MAX_ARITY) != argN) continue;
+                    if (!knownOnChain(key.orig)) continue;
+                    int32_t newly[ExecutionParameters::MAX_ARITY];
+                    int32_t newlyN = 0;
+                    bool matches = true;
+                    for (int32_t a = 0; a < argN && matches; ++a) {
+                        if (isFixed(args[a])) {
+                            matches = equalSpans(StrSpan(args[a].ptr + 2, args[a].len - 2), statementArgs[a]);
+                            continue;
+                        }
+                        const int32_t v = variableOf(args[a]);
+                        if (bound[v]) {
+                            matches = equalSpans(values[v], statementArgs[a]);
+                        } else {
+                            values[v] = statementArgs[a];
+                            bound[v] = true;
+                            newly[newlyN++] = v;
+                        }
+                    }
+                    const bool found = matches && self(self, p + 1);
+                    for (int32_t k = 0; k < newlyN; ++k) bound[newly[k]] = false;
+                    if (found) return true;
+                }
+                return false;
+            };
+            return search(search, 0);
+        }
+
+/// @brief Whether the hypothesis's other premises have a joint instance,
+///        counting a premise that a parked existence supplies on demand.
+///
+/// @details
+/// `premisesJointlyKnown` first. Failing that, a positive premise with one
+/// free variable, named by no other premise of the list, counts as available
+/// when a cohort parked at the scope or an ancestor, in `rejectedMap` or
+/// `rejectedMapIntegration`, matches its marker template (the free variable
+/// written `marker`, the fixed arguments without `u_`): the existence is
+/// known and its element is released into any descendant scope that asks
+/// (`RejectedSourceReplay::releaseAncestorRejected2`). The other premises
+/// must still have a joint instance. A hypothesis premise such as
+/// primeseq(P) of a sequence P waits on the element P(rec), which exists only
+/// in a case scope below the park until the hypothesis reaches it there; the
+/// known existence of that element is what lets the hypothesis fire.
+///
+/// @param premises  The other premises, `u_`-prefixed fixed arguments.
+/// @param premiseN  Their number.
+/// @param mb        The owning block (the probes update derived caches).
+/// @param scope     The park's scope.
+/// @return True when the premises are jointly available at @p scope.
+/// @see premisesJointlyKnown, deferHypothesisPremiseForJointMatch, reviveJointParkedPremises.
+inline bool IntegrationProcessor::premisesJointlyAvailable(const StrSpan* premises, int32_t premiseN,
+            Memory& mb, NameId scope) {
+            if (premisesJointlyKnown(premises, premiseN, mb, scope)) return true;
+            const unsigned slot = gl::WorkerContext::coreId() >= 0
+                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+            ScratchArena& arena = genScratchArenas().forSlot(slot);
+            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchScope frame(arena), textFrame(strings);
+            const StrSpan scopeView = mb.nameMap.decodeView(scope);
+            const ScratchString scopeText = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
+            StrSpan sources[ExecutionParameters::MAX_SCOPE_DEPTH + 1];
+            int32_t sourceN = gl::ScopeSyntax::copyStrictAncestorSpans(mb, StrSpan(scopeText), sources, strings);
+            sources[sourceN++] = StrSpan(scopeText);
+            StrSpan rest[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+            int32_t restN = 0;
+            bool supplied = false;
+            for (int32_t i = 0; i < premiseN; ++i) {
+                const StrSpan premise = premises[i];
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argN = premise.len > 0 && premise.ptr[0] == '('
+                    ? getArgsSpans(premise, args, ExecutionParameters::MAX_ARITY) : 0;
+                int32_t freeAt = -1;
+                int32_t freeN = 0;
+                for (int32_t a = 0; a < argN; ++a)
+                    if (!(args[a].len >= 2 && args[a].ptr[0] == 'u' && args[a].ptr[1] == '_')) { freeAt = a; ++freeN; }
+                bool shared = false;
+                for (int32_t j = 0; freeN == 1 && j < premiseN && !shared; ++j) {
+                    if (j == i) continue;
+                    StrSpan other[ExecutionParameters::MAX_ARITY];
+                    const int32_t otherN = getArgsSpans(premises[j], other, ExecutionParameters::MAX_ARITY);
+                    for (int32_t b = 0; b < otherN && !shared; ++b) shared = equalSpans(other[b], args[freeAt]);
+                }
+                bool parked = false;
+                if (freeN == 1 && !shared) {
+                    char text[1024];
+                    int32_t length = 0;
+                    const auto put = [&](const char* piece, int32_t n) {
+                        assert(length + n < 1024 && "premisesJointlyAvailable: a template exceeds its buffer");
+                        std::memcpy(text + length, piece, static_cast<std::size_t>(n));
+                        length += n;
+                    };
+                    const StrSpan core = extractExpressionSpan(premise);
+                    put("(", 1);
+                    put(core.ptr, core.len);
+                    put("[", 1);
+                    for (int32_t a = 0; a < argN; ++a) {
+                        if (a > 0) put(",", 1);
+                        if (a == freeAt) put("marker", 6);
+                        else put(args[a].ptr + 2, args[a].len - 2);
+                    }
+                    put("])", 2);
+                    const StrSpan marked(text, length);
+                    for (int32_t s = 0; s < sourceN && !parked; ++s) {
+                        const NameId sourceId = mb.nameMap.lookup(sources[s]);
+                        if (sourceId == 0) continue;
+                        DirtyState dirty = DirtyState::Clean;
+                        PagedVector<int64_t> algebra(&arena, &dirty);
+                        canonicalTemplates.matchingCanonicalTemplates(mb, mb.overallHashMemory.rejectedMap,
+                            mb.lbMemory.canonicalUses.algebraParkMatches, marked, sourceId, scope, algebra, arena);
+                        PagedVector<int64_t> integration(&arena, &dirty);
+                        canonicalTemplates.matchingCanonicalTemplates(mb, mb.overallHashMemory.rejectedMapIntegration,
+                            mb.lbMemory.canonicalUses.integrationParkMatches, marked, sourceId, scope, integration, arena);
+                        parked = algebra.size() > 0 || integration.size() > 0;
+                    }
+                }
+                if (parked) supplied = true;
+                else rest[restN++] = premise;
+            }
+            return supplied && premisesJointlyKnown(rest, restN, mb, scope);
+        }
+
+/// @brief Park a positive fully bound premise of an induction hypothesis
+///        until the hypothesis's other premises have a joint instance.
+///
+/// @details
+/// D-730,
+/// the positive twin of D-552: a hypothesis fires only when all its premises
+/// hold, so a premise's subproof opened before the other premises can hold
+/// together works for a rule that cannot fire. The other premises are the
+/// chain's positive elements other than @p element that are not themselves
+/// fully bound compound premises (those wait for their own preparation, so
+/// two of them never wait on each other); negated elements follow D-552.
+/// Their arguments in @p remainingArgs are fixed, the rest are variables
+/// (`premisesJointlyKnown`). Without a joint instance at @p validityName the
+/// premise parks in `rejectedMapSubproof` under its own text with those
+/// premises (category `kJointParkCategory`); `reviveJointParkedPremises`
+/// prepares it once a joint instance exists, and the premise's own arrival
+/// retires the park (it needs no preparation then).
+///
+/// @param element       The positive fully bound premise.
+/// @param chain         The hypothesis chain, @p element among them.
+/// @param chainN        Its length.
+/// @param remainingArgs The chain's bound arguments, sorted strictly unique.
+/// @param remN          Their number.
+/// @param mb            The owning block.
+/// @param validityName  The preparing scope; one not registered yet parks
+///                      nothing.
+/// @return True when the premise parked; false when it is to be prepared now.
+/// @invariant Mints only the park key and its record.
+/// @see prepareHypothesisPremise, premisesJointlyKnown, reviveJointParkedPremises.
+inline bool IntegrationProcessor::deferHypothesisPremiseForJointMatch(StrSpan element, const StrSpan* chain,
+            int32_t chainN, const StrSpan* remainingArgs, int32_t remN, Memory& mb, StrSpan validityName) {
+            // A scope not registered yet holds no statement and no park; the
+            // premise is prepared at once there, as prepareHypothesisPremise
+            // did before (it accepts such a scope).
+            const NameId scope = mb.nameMap.lookup(validityName);
+            if (scope == 0) return false;
+            const unsigned slot = gl::WorkerContext::coreId() >= 0
+                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+            ScratchArena& arena = genScratchArenas().forSlot(slot);
+            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchScope frame(arena), textFrame(strings);
+            // The other premises with their bound arguments written u_<name>.
+            ScratchString others[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+            StrSpan otherSpans[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+            int32_t otherN = 0;
+            for (int32_t i = 0; i < chainN; ++i) {
+                const StrSpan candidate = chain[i];
+                if (equalSpans(candidate, element) || candidate.len == 0 || candidate.ptr[0] == '!') continue;
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argN = getArgsSpans(candidate, args, ExecutionParameters::MAX_ARITY);
+                bool fullyBound = true;
+                for (int32_t a = 0; a < argN && fullyBound; ++a)
+                    fullyBound = spanSetContains(remainingArgs, remN, args[a]);
+                const LogicalEntity* entity = this->definitions.compiledEntity(extractExpressionSpan(candidate));
+                if (fullyBound && entity != nullptr && entity->category != "atomic") continue;
+                char text[1024];
+                int32_t textLength = 0;
+                const auto put = [&](const char* piece, int32_t length) {
+                    assert(textLength + length < 1024
+                        && "deferHypothesisPremiseForJointMatch: a premise exceeds its buffer");
+                    std::memcpy(text + textLength, piece, static_cast<std::size_t>(length));
+                    textLength += length;
+                };
+                const StrSpan core = extractExpressionSpan(candidate);
+                put("(", 1);
+                put(core.ptr, core.len);
+                put("[", 1);
+                for (int32_t a = 0; a < argN; ++a) {
+                    if (a > 0) put(",", 1);
+                    const bool fixed = spanSetContains(remainingArgs, remN, args[a]);
+                    const bool prefixed = args[a].len >= 2 && args[a].ptr[0] == 'u' && args[a].ptr[1] == '_';
+                    if (fixed && !prefixed) put("u_", 2);
+                    put(args[a].ptr, args[a].len);
+                }
+                put("])", 2);
+                assert(otherN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                    && "deferHypothesisPremiseForJointMatch: more premises than a key holds");
+                others[otherN] = ScratchString::copyFrom(strings, text, textLength);
+                otherSpans[otherN] = StrSpan(others[otherN]);
+                ++otherN;
+            }
+            if (otherN == 0 || premisesJointlyAvailable(otherSpans, otherN, mb, scope)) return false;
+            // Keyed like a D-552 park: the premise's canonical text at the
+            // scope, so that its own arrival retires the park.
+            const ScratchString parkText =
+                canonicalTemplates.canonicalAdmissionText(mb, element, scope, strings, true);
+            WorkInstruction record(&arena);
+            const int32_t mark = record.elemMark();
+            for (int32_t o = 0; o < otherN; ++o) record.addElement(otherSpans[o]);
+            record.commitEntity(StrSpan(ImplicationSubproofs::kJointParkCategory, static_cast<int32_t>(std::strlen(ImplicationSubproofs::kJointParkCategory))),
+                                element, StrSpan("", 0), 0, mark);
+            record.setMarkedGoal(StrSpan("", 0));
+            record.setGoal(StrSpan("", 0));
+            const int64_t pk = mintTemplateKey(mb.templateInterner, mb.nameMap, StrSpan(parkText), validityName);
+            ArenaIntegrationMap parks(&arena, &mb.valueInterner);
+            parks.buildFromCold(mb.overallHashMemory.rejectedMapSubproof, pk);
+            const int32_t before = parks.entries.size();
+            parks.findOrEmplaceWork(record, mb.valueInterner);
+            if (parks.entries.size() != before)
+                parks.writeToCold(mb.overallHashMemory.rejectedMapSubproof, pk);
+            return true;
+        }
+
+/// @brief Prepare the parked hypothesis premises whose other premises now
+///        have a joint instance.
+///
+/// @details
+/// D-730.
+/// Once per burst, in phase 3 (`Prover::performElemPhase3`), every park key
+/// of `rejectedMapSubproof` holding a record of category `kJointParkCategory`
+/// is visited in key order: a record whose stored premises have a joint
+/// instance at the key's scope (`premisesJointlyKnown`) leaves the park and
+/// its premise is prepared (`prepareIntegration`, the premise's own
+/// arguments as its bound arguments); every other record of the key stays.
+///
+/// @param mb The owning block.
+/// @return Nothing.
+/// @invariant Heap-free (the slot's scratch arenas); copies every text before
+///            a preparation mints (I-3).
+/// @see deferHypothesisPremiseForJointMatch, premisesJointlyKnown.
+inline void IntegrationProcessor::reviveJointParkedPremises(Memory& mb) {
+            auto& parks = mb.overallHashMemory.rejectedMapSubproof;
+            const int32_t keyN = parks.count();
+            if (keyN == 0) return;
+            const unsigned slot = gl::WorkerContext::coreId() >= 0
+                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+            ScratchArena& arena = genScratchArenas().forSlot(slot);
+            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchScope frame(arena), textFrame(strings);
+            const StrSpan category(ImplicationSubproofs::kJointParkCategory, static_cast<int32_t>(std::strlen(ImplicationSubproofs::kJointParkCategory)));
+            DirtyState dirty = DirtyState::Clean;
+            PagedVector<int64_t> keys(&arena, &dirty);
+            for (int32_t id = 1; id <= keyN; ++id) keys.push_back(parks.keyAt(id));
+            for (int32_t i = 0; i < keys.size(); ++i) {
+                const int64_t parkKey = keys[i];
+                if (parks.lookup(parkKey) == 0) continue;
+                ScratchScope keyFrame(strings);
+                const StatementKey key = Codec<StatementKey>::decode(parkKey);
+                ArenaIntegrationMap snapshot(&arena, &mb.valueInterner);
+                snapshot.buildFromCold(parks, parkKey);
+                int32_t n = 0;
+                const int32_t* order = snapshot.sortedIndexArray(n);
+                // The ready premises, copied before any preparation mints.
+                PagedVector<ScratchString> ready(&arena, &dirty);
+                PagedVector<ScratchString> readyGoal(&arena, &dirty);
+                int32_t droppedN = 0;
+                ArenaIntegrationMap kept(&arena, &mb.valueInterner);
+                for (int32_t r = 0; r < n; ++r) {
+                    WorkInstruction record(&arena);
+                    snapshot.loadInstructionInto(order[r], record, mb.valueInterner);
+                    if (equalSpans(record.category(0), category)) {
+                        // A premise known by now needs no preparation.
+                        const ScratchString bare =
+                            gl::DefinitionExpansion::removeUPrefixScratch(strings, record.signature(0));
+                        const NameId bareId = mb.nameMap.lookup(StrSpan(bare));
+                        bool known = false;
+                        for (int32_t k = 0; bareId != 0 && k < mb.nameMap.ancLen(key.validity) && !known; ++k)
+                            known = mb.intKnownStatements.find(
+                                StatementKey{ bareId, mb.nameMap.ancAt(key.validity, k) }) != nullptr;
+                        if (known) {
+                            ++droppedN;
+                            continue;
+                        }
+                        StrSpan premises[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                        const int32_t premiseN = record.elemCount(0);
+                        assert(premiseN <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                            && "reviveJointParkedPremises: a park with more premises than a key holds");
+                        for (int32_t p = 0; p < premiseN; ++p) premises[p] = record.elemAt(0, p);
+                        if (premisesJointlyAvailable(premises, premiseN, mb, key.validity)) {
+                            const StrSpan premise = record.signature(0);
+                            const StrSpan goal = record.markedGoal();
+                            readyGoal.push_back(goal.len > 0
+                                ? ScratchString::copyFrom(strings, goal.ptr, goal.len) : ScratchString());
+                            ready.push_back(ScratchString::copyFrom(strings, premise.ptr, premise.len));
+                            continue;
+                        }
+                    }
+                    kept.findOrEmplaceWork(record, mb.valueInterner);
+                }
+                if (ready.size() == 0 && droppedN == 0) continue;
+                parks.eraseBlobIf([parkKey](int64_t k) { return k == parkKey; });
+                if (kept.entries.size() > 0) kept.writeToCold(parks, parkKey);
+                const StrSpan scopeView = mb.nameMap.decodeView(key.validity);
+                const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
+                for (int32_t r = 0; r < ready.size(); ++r) {
+                    // A fully bound premise: its own arguments are its bound
+                    // arguments, sorted strictly unique.
+                    StrSpan args[ExecutionParameters::MAX_ARITY];
+                    const int32_t argN = getArgsSpans(StrSpan(ready[r]), args, ExecutionParameters::MAX_ARITY);
+                    std::sort(args, args + argN, [](const StrSpan& a, const StrSpan& b) { return compareSpans(a, b) < 0; });
+                    const int32_t uniqueN = static_cast<int32_t>(std::unique(args, args + argN,
+                        [](const StrSpan& a, const StrSpan& b) { return equalSpans(a, b); }) - args);
+                    prepareIntegration(StrSpan(ready[r]), args, uniqueN, mb, StrSpan(scope),
+                        readyGoal[r].size() > 0 ? StrSpan(readyGoal[r]) : StrSpan());
+                }
+            }
+        }
+
+/// @brief Mark the entities of an integration instruction that wait for an
+///        unproved operator output (D-784).
+///
+/// @details
+/// An existence entity binds the arguments of its elements that its own
+/// signature does not carry. A positive element whose configured output
+/// slot (`ce::CoreExpressionConfig::outputIndices`) holds such a bound
+/// variable produces it; every other element that holds the variable
+/// consumes it. A consumer waits until every producer of each variable it
+/// holds is ground (every argument fixed, `u_`-prefixed) and known at
+/// @p scopeId or an ancestor (`elementKnownAtOrAbove` on the clean text). A
+/// variable without a producer holds nothing, and a producer never waits for
+/// its own variable. For `power(a, n, p)` = ∃P: `powSeq(a, n, P)` ∧
+/// `fold(P, 0, n, p)`, `powSeq` (output P) produces P and `fold` waits. A
+/// producer whose own entity the instruction no longer lists holds: the
+/// commit that filled the variable matched it and removed its entity
+/// (`cleanInstructionWork`). With @p propertyInputs a positive element
+/// configured without outputs (a property) that holds the variable at a
+/// configured input slot gates the consumers the same way; the run passes
+/// false (maintainer, 2026-11-22: implemented now, tested only in unit
+/// tests).
+///
+/// The walk starts at the entities no other entity lists and descends from
+/// every entity it reaches into the entities its elements name, entering a
+/// consumer only when it does not wait. An entity the walk never reaches is
+/// held, so an entity a waiting consumer shares with a free part stays
+/// free.
+///
+/// @param wi       The rewritten instruction (fills and canonical texts
+///                 applied); read only.
+/// @param mb       The owning block, read through the known probe.
+/// @param scopeId  The preparation scope.
+/// @param held     Out: one flag per entity of @p wi (at least
+///                 `wi.entityCount()` slots), true when it waits.
+/// @param arena    String scratch arena receiving @p parkGate's bytes.
+/// @param parkGate Out: the clean text of the first ground producer, in
+///                 instruction order, that is not known and holds an entity
+///                 that the walk never reaches; untouched otherwise.
+/// @param propertyInputs Whether a property with the variable at a
+///                 configured input slot also gates its consumers.
+/// @return True iff @p parkGate was set: some held entity waits for a ground
+///         producer that is not known (and not only for an unfilled one).
+/// @invariant Reads only; creates no proof row, park or key.
+/// @see prepareIntegrationCore2, reviveUnprovedOutputParks,
+///      ImplicationSubproofs::parkUnprovedOutput.
+inline bool IntegrationProcessor::holdConsumersOfUnprovedOutputs(const WorkInstruction& wi, Memory& mb,
+            NameId scopeId, bool* held, ScratchArena& arena, ScratchString& parkGate, bool propertyInputs) {
+            constexpr int32_t kMax = ExecutionParameters::MAX_INSTRUCTION_ENTITIES;
+            const int32_t entityN = wi.entityCount();
+            assert(entityN <= kMax && "holdConsumersOfUnprovedOutputs: entity count exceeds the instruction table");
+            assert(scopeId != 0 && "holdConsumersOfUnprovedOutputs: expected a registered scope");
+            // The entity an element names (its signature), or -1.
+            const auto entityOf = [&](StrSpan element) -> int32_t {
+                for (int32_t c = 0; c < entityN; ++c)
+                    if (equalSpans(wi.signature(c), element)) return c;
+                return -1;
+            };
+            const auto fixed = [](StrSpan arg) {
+                return arg.len >= 2 && arg.ptr[0] == 'u' && arg.ptr[1] == '_';
+            };
+            // Whether a positive element gates `variable`: it holds the
+            // variable at a configured output slot, or, with propertyInputs,
+            // it is configured without outputs and holds the variable at a
+            // configured input slot.
+            const auto produces = [&](StrSpan element, StrSpan variable) -> bool {
+                if (element.len == 0 || element.ptr[0] != '(') return false;
+                const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(extractExpressionSpan(element));
+                if (cfg == nullptr) return false;
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argN = getArgsSpans(element, args, ExecutionParameters::MAX_ARITY);
+                for (const int index : cfg->outputIndices)
+                    if (index >= 0 && index < argN && equalSpans(args[index], variable)) return true;
+                if (propertyInputs && cfg->outputIndices.empty())
+                    for (const int index : cfg->inputIndices)
+                        if (index >= 0 && index < argN && equalSpans(args[index], variable)) return true;
+                return false;
+            };
+            const auto holds = [](StrSpan element, StrSpan variable) -> bool {
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argN = getArgsSpans(element, args, ExecutionParameters::MAX_ARITY);
+                for (int32_t a = 0; a < argN; ++a)
+                    if (equalSpans(args[a], variable)) return true;
+                return false;
+            };
+
+            bool listed[kMax] = {};
+            for (int32_t p = 0; p < entityN; ++p)
+                for (int32_t j = 0; j < wi.elemCount(p); ++j) {
+                    const int32_t c = entityOf(wi.elemAt(p, j));
+                    if (c >= 0 && c != p) listed[c] = true;
+                }
+            bool reached[kMax] = {};
+            bool expanded[kMax] = {};
+            for (int32_t e = 0; e < entityN; ++e) reached[e] = !listed[e];
+            // Candidates for the park gate: (held entity, its existence, producer element).
+            int32_t gateEntity[kMax];
+            int32_t gateOwner[kMax];
+            int32_t gateProducer[kMax];
+            int32_t gateN = 0;
+            for (bool changed = true; changed;) {
+                changed = false;
+                for (int32_t p = 0; p < entityN; ++p) {
+                    if (!reached[p] || expanded[p]) continue;
+                    expanded[p] = true;
+                    changed = true;
+                    const int32_t elemN = wi.elemCount(p);
+                    StrSpan bound[ExecutionParameters::MAX_ARITY];
+                    int32_t boundN = 0;
+                    if (equalSpans(wi.category(p), StrSpan("existence", 9))) {
+                        StrSpan sigArgs[ExecutionParameters::MAX_ARITY];
+                        const int32_t sigN = getArgsSpans(wi.signature(p), sigArgs, ExecutionParameters::MAX_ARITY);
+                        for (int32_t j = 0; j < elemN; ++j) {
+                            StrSpan args[ExecutionParameters::MAX_ARITY];
+                            const int32_t argN = getArgsSpans(wi.elemAt(p, j), args, ExecutionParameters::MAX_ARITY);
+                            for (int32_t a = 0; a < argN; ++a) {
+                                bool known = false;
+                                for (int32_t s = 0; s < sigN && !known; ++s) known = equalSpans(sigArgs[s], args[a]);
+                                for (int32_t b = 0; b < boundN && !known; ++b) known = equalSpans(bound[b], args[a]);
+                                if (known) continue;
+                                assert(boundN < ExecutionParameters::MAX_ARITY
+                                    && "holdConsumersOfUnprovedOutputs: an existence binds more variables than an expression holds");
+                                bound[boundN++] = args[a];
+                            }
+                        }
+                    }
+                    for (int32_t j = 0; j < elemN; ++j) {
+                        const StrSpan element = wi.elemAt(p, j);
+                        bool waits = false;
+                        int32_t groundProducer = -1;
+                        for (int32_t b = 0; b < boundN; ++b) {
+                            if (!holds(element, bound[b]) || produces(element, bound[b])) continue;
+                            for (int32_t k = 0; k < elemN; ++k) {
+                                if (k == j || !produces(wi.elemAt(p, k), bound[b])) continue;
+                                const StrSpan producer = wi.elemAt(p, k);
+                                // Matched by the commit that filled the
+                                // variable: its entity is gone and it holds.
+                                if (entityOf(producer) < 0) continue;
+                                StrSpan args[ExecutionParameters::MAX_ARITY];
+                                const int32_t argN = getArgsSpans(producer, args, ExecutionParameters::MAX_ARITY);
+                                bool ground = true;
+                                for (int32_t a = 0; a < argN && ground; ++a) ground = fixed(args[a]);
+                                if (!ground) {
+                                    waits = true;
+                                    continue;
+                                }
+                                ScratchScope probe(arena);
+                                const ScratchString clean =
+                                    gl::DefinitionExpansion::removeUPrefixScratch(arena, producer);
+                                if (equivalenceQueries.elementKnownAtOrAbove(StrSpan(clean), scopeId, mb)) continue;
+                                waits = true;
+                                if (groundProducer < 0) groundProducer = k;
+                            }
+                        }
+                        const int32_t child = entityOf(element);
+                        if (waits) {
+                            if (child >= 0 && groundProducer >= 0) {
+                                assert(gateN < kMax && "holdConsumersOfUnprovedOutputs: gate table overflow");
+                                gateEntity[gateN] = child;
+                                gateOwner[gateN] = p;
+                                gateProducer[gateN] = groundProducer;
+                                ++gateN;
+                            }
+                            continue;
+                        }
+                        if (child >= 0) reached[child] = true;
+                    }
+                }
+            }
+            for (int32_t e = 0; e < entityN; ++e) held[e] = !reached[e];
+            for (int32_t g = 0; g < gateN; ++g) {
+                if (!held[gateEntity[g]]) continue;
+                parkGate = gl::DefinitionExpansion::removeUPrefixScratch(arena,
+                    wi.elemAt(gateOwner[g], gateProducer[g]));
+                return true;
+            }
+            return false;
+        }
+
+/// @brief Prepare again the parked instructions whose operator output is
+///        now known (D-784).
+///
+/// @details
+/// Once per burst, in phase 3 (`Prover::performElemPhase3`), beside
+/// `reviveJointParkedPremises`: every park key of `rejectedMapSubproof`
+/// holding records of category `ImplicationSubproofs::kOutputParkCategory`
+/// is visited in key order. When the key's gate (the canonical producer
+/// text) is known at the key's scope (`elementKnownAtOrAbove`), those
+/// records leave the park, the key's other records stay, and each stored
+/// instruction (entities after the record's entity 0, with its marked
+/// goal, path list and forbidden sets) is prepared again as a continuation
+/// at the key's scope (`prepareIntegrationCore2`); its consumers now pass
+/// `holdConsumersOfUnprovedOutputs`. Records under a gate that is not known
+/// stay.
+///
+/// @param mb The owning block.
+/// @return Nothing.
+/// @invariant Heap-free (the slot's scratch arenas); copies the scope name
+///            before a preparation mints (I-3).
+/// @see ImplicationSubproofs::parkUnprovedOutput, holdConsumersOfUnprovedOutputs,
+///      reviveJointParkedPremises.
+inline void IntegrationProcessor::reviveUnprovedOutputParks(Memory& mb) {
+            auto& parks = mb.overallHashMemory.rejectedMapSubproof;
+            const int32_t keyN = parks.count();
+            if (keyN == 0) return;
+            const unsigned slot = gl::WorkerContext::coreId() >= 0
+                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+            ScratchArena& arena = genScratchArenas().forSlot(slot);
+            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchScope frame(arena), textFrame(strings);
+            const StrSpan category(ImplicationSubproofs::kOutputParkCategory,
+                static_cast<int32_t>(std::strlen(ImplicationSubproofs::kOutputParkCategory)));
+            DirtyState dirty = DirtyState::Clean;
+            PagedVector<int64_t> keys(&arena, &dirty);
+            for (int32_t id = 1; id <= keyN; ++id) keys.push_back(parks.keyAt(id));
+            for (int32_t i = 0; i < keys.size(); ++i) {
+                const int64_t parkKey = keys[i];
+                if (parks.lookup(parkKey) == 0) continue;
+                ScratchScope keyFrame(strings);
+                const StatementKey key = Codec<StatementKey>::decode(parkKey);
+                ArenaIntegrationMap snapshot(&arena, &mb.valueInterner);
+                snapshot.buildFromCold(parks, parkKey);
+                int32_t n = 0;
+                const int32_t* order = snapshot.sortedIndexArray(n);
+                PagedVector<int32_t> ready(&arena, &dirty);
+                ArenaIntegrationMap kept(&arena, &mb.valueInterner);
+                for (int32_t r = 0; r < n; ++r) {
+                    WorkInstruction record(&arena);
+                    snapshot.loadInstructionInto(order[r], record, mb.valueInterner);
+                    if (equalSpans(record.category(0), category)) ready.push_back(order[r]);
+                    else kept.findOrEmplaceWork(record, mb.valueInterner);
+                }
+                if (ready.size() == 0) continue;
+                const StrSpan gateView = mb.templateInterner.decodeView(key.orig);
+                const ScratchString gate = ScratchString::copyFrom(strings, gateView.ptr, gateView.len);
+                if (!equivalenceQueries.elementKnownAtOrAbove(StrSpan(gate), key.validity, mb)) continue;
+                parks.eraseBlobIf([parkKey](int64_t k) { return k == parkKey; });
+                if (kept.entries.size() > 0) kept.writeToCold(parks, parkKey);
+                const StrSpan scopeView = mb.nameMap.decodeView(key.validity);
+                const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
+                for (int32_t r = 0; r < ready.size(); ++r) {
+                    WorkInstruction record(&arena);
+                    snapshot.loadInstructionInto(ready[r], record, mb.valueInterner);
+                    assert(record.entityCount() > 1 && "reviveUnprovedOutputParks: a park without its instruction");
+                    WorkInstruction replay(&arena);
+                    for (int32_t e = 1; e < record.entityCount(); ++e) {
+                        const int32_t mark = replay.elemMark();
+                        for (int32_t j = 0; j < record.elemCount(e); ++j) replay.addElement(record.elemAt(e, j));
+                        replay.commitEntity(record.category(e), record.signature(e), record.definedSet(e),
+                                            record.arity(e), mark);
+                    }
+                    replay.setMarkedGoal(record.markedGoal());
+                    replay.setGoal(record.goal());
+                    replay.setPathVariables(record.pathVariables());
+                    replay.forbidden = record.forbidden;
+                    RT_SCOPE_HERE("REVIVE_OUTPUT_PARK_REPLAY");
+                    prepareIntegrationCore2(replay, nullptr, 0, mb, StrSpan(scope), StrSpan(), true, nullptr, 0);
+                }
+            }
+        }
+
+/// @brief Park a determined compound premise of a goal's matched chain
+///        until the chain's determined atomic premises are known.
+///
+/// @details
+/// D-731,
+/// D-406's rule applied to the necessity check: there an implication inside
+/// an and waits for the and's elements with fixed arguments; here a premise
+/// the goal's head match determines, whose compiled entity is not atomic
+/// (its preparation opens subproofs or integrations), waits for the chain's
+/// other determined premises that are atomic (or have no compiled entity),
+/// positive or negated, with every argument fixed after the head match.
+/// Such a premise cannot be built by the chain's own preparations, and the
+/// chain fires for the goal only when it holds. While one of them is not
+/// known at @p validityName or an ancestor, @p premise parks in
+/// `rejectedMapSubproof` under its own canonical text (category
+/// `kJointParkCategory`, the gates as its elements, @p rootGoal as its
+/// marked goal); `reviveJointParkedPremises` prepares it under that goal
+/// once every gate is known, and its own arrival retires the park.
+///
+/// @param premise        The determined premise, `u_` prefixes removed.
+/// @param instantiated   Every premise of the chain after the head match, in
+///                       chain order (`u_` marks a fixed argument).
+/// @param instantiatedN  Their number.
+/// @param self           The position of @p premise among them.
+/// @param mb             The owning block.
+/// @param validityName   The goal's scope; one not registered yet parks
+///                       nothing.
+/// @param rootGoal       The goal the preparation serves.
+/// @return True when the premise parked; false when it is to be prepared now.
+/// @invariant Mints only the park key and its record.
+/// @see checkNecessityForEquality, premisesJointlyKnown, reviveJointParkedPremises.
+inline bool IntegrationProcessor::deferNecessityPremise(StrSpan premise, const StrSpan* instantiated,
+            int32_t instantiatedN, int32_t self, Memory& mb, StrSpan validityName, StrSpan rootGoal) {
+            const LogicalEntity* premiseEntity =
+                this->definitions.compiledEntity(extractExpressionUniversalSpan(premise));
+            if (premiseEntity == nullptr || premiseEntity->category == "atomic") return false;
+            const NameId scope = mb.nameMap.lookup(validityName);
+            if (scope == 0) return false;
+            StrSpan gates[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+            int32_t gateN = 0;
+            for (int32_t q = 0; q < instantiatedN; ++q) {
+                if (q == self) continue;
+                const StrSpan candidate = instantiated[q];
+                const StrSpan body = candidate.len > 0 && candidate.ptr[0] == '!'
+                    ? StrSpan(candidate.ptr + 1, candidate.len - 1) : candidate;
+                const LogicalEntity* entity = this->definitions.compiledEntity(extractExpressionUniversalSpan(body));
+                if (entity != nullptr && entity->category != "atomic") continue;
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argN = getArgsSpans(body, args, ExecutionParameters::MAX_ARITY);
+                bool fixed = argN > 0;
+                for (int32_t a = 0; a < argN && fixed; ++a)
+                    fixed = args[a].len >= 2 && args[a].ptr[0] == 'u' && args[a].ptr[1] == '_';
+                if (!fixed) continue;
+                assert(gateN < ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                    && "deferNecessityPremise: more gates than a key holds");
+                gates[gateN++] = candidate;
+            }
+            if (gateN == 0 || premisesJointlyKnown(gates, gateN, mb, scope)) return false;
+            const unsigned slot = gl::WorkerContext::coreId() >= 0
+                ? static_cast<unsigned>(gl::WorkerContext::coreId()) : genScratchArenas().slotCount() - 1;
+            ScratchArena& arena = genScratchArenas().forSlot(slot);
+            ScratchArena& strings = scratchArenas().forSlot(slot);
+            ScratchScope frame(arena), textFrame(strings);
+            const ScratchString parkText =
+                canonicalTemplates.canonicalAdmissionText(mb, premise, scope, strings, true);
+            WorkInstruction record(&arena);
+            const int32_t mark = record.elemMark();
+            for (int32_t g = 0; g < gateN; ++g) record.addElement(gates[g]);
+            record.commitEntity(StrSpan(ImplicationSubproofs::kJointParkCategory,
+                                    static_cast<int32_t>(std::strlen(ImplicationSubproofs::kJointParkCategory))),
+                                premise, StrSpan("", 0), 0, mark);
+            record.setMarkedGoal(rootGoal);
+            record.setGoal(rootGoal);
+            const int64_t pk = mintTemplateKey(mb.templateInterner, mb.nameMap, StrSpan(parkText), validityName);
+            ArenaIntegrationMap parks(&arena, &mb.valueInterner);
+            parks.buildFromCold(mb.overallHashMemory.rejectedMapSubproof, pk);
+            const int32_t before = parks.entries.size();
+            parks.findOrEmplaceWork(record, mb.valueInterner);
+            if (parks.entries.size() != before)
+                parks.writeToCold(mb.overallHashMemory.rejectedMapSubproof, pk);
+            return true;
         }
 
 /// @brief Integration-template preparation from spans — the span-front
         ///        core of `prepareIntegration`.
         ///
         /// @details
+        /// In compressor mode nothing is prepared: a compressor node proves
+        /// its head directly, by firing the other theorems on its premises,
+        /// with no reductio, subproof, OR branch or admission key
+        /// (D-695).
+        ///
         /// The full gated stage, in order: (1) marker-arg scan; (2)
         /// `integrationPrepared` double gate (non-minting probes at the scope
         /// AND at `"main"`) — every early return is copy-free; (2b) the
@@ -2707,7 +4296,14 @@ inline void IntegrationProcessor::prepareIntegration(StrSpan expression,
             bool typedEqualityGoal,
             bool twoChangeables,
             const IntegrationForbiddenSets* splitSets,
-            int32_t splitN) {
+            int32_t splitN,
+            StrSpan originalGoal) {
+            // A compressor node proves its head directly: it fires the other
+            // theorems on the facts its premises give and prepares no
+            // integration — no reductio, subproof, OR branch or admission key
+            // — since a later batch holds the premises as facts, not the head
+            // as a goal (D-662, D-695).
+            if (parameters.compressor_mode) return;
             // An integration trial scope, the usefulness scope and the scopes
             // below them prepare no integration: no subproof, OR branch,
             // contradiction scope or admission key opens there (D-481,
@@ -2715,6 +4311,17 @@ inline void IntegrationProcessor::prepareIntegration(StrSpan expression,
             {
                 const NameId scope = mb.nameMap.lookup(validityName);
                 if (scope != 0 && gl::ScopeSyntax::atOrBelowRestrictedScope(mb.nameMap, scope)) return;
+            }
+            // A goal already known at its scope or an ancestor is not
+            // integrated: integration could only re-prove the known fact,
+            // and its admission keys would let the known fact's existence
+            // expansion mint a second witness beside the one that made it
+            // known (D-746).
+            {
+                const NameId scopeId = mb.nameMap.lookup(validityName);
+                if (scopeId != 0 && equivalenceQueries.elementKnownAtOrAbove(expression, scopeId, mb)) {
+                    return;
+                }
             }
             if (negatedCompoundTakesReductio(expression)) {
                 implicationSubproofs.prepareNegatedCompoundContradiction(
@@ -2772,7 +4379,10 @@ inline void IntegrationProcessor::prepareIntegration(StrSpan expression,
             assert(this->definitions.compiledEntity(extractExpressionUniversalSpan(expression)) != nullptr
                 && "prepareIntegration: core expression must be compiled");
 
-            disintegrationProcessor.disintegrateExprHypothetically(expression, mb, validityName);
+            // The hypothesis-scope dry run exists only for its variable copies,
+            // which a join batch does not make (D-863).
+            if (parameters.inference_engine == InferenceEngine::hash)
+                disintegrationProcessor.disintegrateExprHypothetically(expression, mb, validityName);
 
 
             {
@@ -2991,6 +4601,9 @@ inline void IntegrationProcessor::prepareIntegration(StrSpan expression,
                 }
                 integrationBuilder.prepareIntegrationCore(StrSpan(expressionWithUnchangeables), instructions, mb,
                     expression, false, rootEntity);
+                // The original integration goal every instruction of this tree
+                // carries (D-777).
+                instructions.setGoal(originalIntegrationGoal(originalGoal, rootGoal, expression));
 
                 // In an induction step block a new integration tree starts its
                 // path list with the goal's non-anchor fixed arguments

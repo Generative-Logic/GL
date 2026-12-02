@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 """Unit tests for deleting the prover's induction scopes from processed chapters."""
 
@@ -200,6 +200,63 @@ class StripIntScopes(unittest.TestCase):
     def test_lone_int_scope_row_asserts(self):
         with self.assertRaises(AssertionError):
             strip_induction_scopes([["(G)", "main", "int scope", "(G)", INT_P]])
+
+
+# `_if_` scopes of induction hypothesis firings (D-723).
+IF_A = "main_boundary_if_(in[rec,1])(in3[rec,5,9,+])"
+IF_B = "main_boundary_if_(in[rec,1])(in3[rec,6,9,+])"
+
+
+class StripIfScopeSegments(unittest.TestCase):
+    def test_if_scope_segments_are_deleted(self):
+        self.assertEqual(strip_induction_scope_segments(IF_A), "main")
+        self.assertEqual(strip_induction_scope_segments(LEAF + "_boundary_if_(in3[it_0_lev_2_7,5,9,+])"), "main")
+        self.assertEqual(strip_induction_scope_segments(IF_A + "_boundary_" + BRANCH[len("main_boundary_"):]),
+                         BRANCH)
+
+    def test_other_payloads_stay(self):
+        subproof = "main_boundary_(implication3[if_0,9])"
+        self.assertEqual(strip_induction_scope_segments(subproof), subproof)
+        self.assertEqual(strip_induction_scope_segments(BRANCH), BRANCH)
+
+
+class StripIfScopes(unittest.TestCase):
+    def test_goal_leaving_an_if_scope_takes_its_derivation(self):
+        chapter = [
+            ["(G)", "main", "induction scope", "(G)", IF_A],
+            ["(G)", IF_A, "implication", "(H)", IF_A, "(F)", "main"],
+            ["(H)", IF_A, "implication", "(R)", "main", "(P)", "main"],
+            ["(R)", "main", "task formulation"],
+            ["(P)", "main", "task formulation"],
+            ["(F)", "main", "task formulation"],
+        ]
+        self.assertEqual(strip_induction_scopes(chapter), [
+            ["(G)", "main", "implication", "(H)", "main", "(F)", "main"],
+            ["(H)", "main", "implication", "(R)", "main", "(P)", "main"],
+            ["(R)", "main", "task formulation"],
+            ["(P)", "main", "task formulation"],
+            ["(F)", "main", "task formulation"],
+        ])
+
+    def test_sibling_firings_merge_their_duplicates(self):
+        chapter = [
+            ["(G)", "main", "implication", "(H)", IF_A, "(H)", IF_B],
+            ["(H)", IF_A, "implication", "(R)", "main", "(P)", "main"],
+            ["(R)", "main", "task formulation"],
+            ["(P)", "main", "task formulation"],
+            ["(H)", IF_B, "implication", "(R)", "main", "(Q)", "main"],
+            ["(Q)", "main", "task formulation"],
+        ]
+        self.assertEqual(strip_induction_scopes(chapter), [
+            ["(G)", "main", "implication", "(H)", "main", "(H)", "main"],
+            ["(H)", "main", "implication", "(R)", "main", "(P)", "main"],
+            ["(R)", "main", "task formulation"],
+            ["(P)", "main", "task formulation"],
+        ])
+
+    def test_lone_exit_row_from_an_if_scope_asserts(self):
+        with self.assertRaises(AssertionError):
+            strip_induction_scopes([["(G)", "main", "induction scope", "(G)", IF_A]])
 
 
 if __name__ == "__main__":

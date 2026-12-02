@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -15,7 +16,8 @@ and a commercial license — see https://generative-logic.com/license.
 > diagnosing pathological logical blocks (LBs) whose single hash burst
 > never finishes. Source-of-truth design document — every claim here
 > should match the code in `src/infra/rt_tracker.hpp` / `src/infra/rt_tracker.cpp` and the
-> `RT_SCOPE` call sites inside `performElemPhase1`, `performElem2` and `performElemPhase3`.
+> `RT_SCOPE` call sites inside `performElemPhase1`, `performElem2`, the finalize
+> `performElemPhase2` and `performElemPhase3`.
 
 ---
 
@@ -27,7 +29,8 @@ wait for the call to return to find out which LB is the offender and where
 inside it the time goes. The infrastructure here lets a human, while the
 run is still in progress, `ls .rt/` and immediately see (a) the list of
 pathological LBs, and (b) for each of them a per-section timing table that
-attributes the elapsed time to phases of `performElemPhase1`, `performElem2` and `performElemPhase3`.
+attributes the elapsed time to phases of `performElemPhase1`, `performElem2`,
+the finalize `performElemPhase2` and `performElemPhase3`.
 
 Two design choices come from that purpose:
 
@@ -37,7 +40,7 @@ Two design choices come from that purpose:
  write-to-tmp + `std::filesystem::rename` so no reader ever sees a
  partially-written file.
 - **Per-call snapshots.** Each logical-block snapshot describes **one** call of
-`performElemPhase1`, `performElem2` or `performElemPhase3`. A later call of the
+`performElemPhase1`, `performElem2`, `performElemPhase2` or `performElemPhase3`. A later call of the
 same LB overwrites that snapshot. Separately, the cross-burst aggregate retains
 exclusive section times across calls and workers, including calls too short to
 produce a snapshot; its worker-seconds are distinct from phase-barrier wall time.
@@ -65,7 +68,8 @@ Follow the [runtime investigation playbook](rt_investigation_playbook.md) for re
 The switch and `RTMeasurementParameters` entries live in
 [`parameters.hpp`](../../../GL_Quick_VS/GL_Quick/src/parameters.hpp) so they are
 selected at compile time. Releases ship the layer off; a runtime investigation
-switches it on (`1`). The checked-in trigger is `360000` seconds, so no
+switches it on (`1`). `main` carries `1` (a runtime campaign left it on;
+release preparation sets `0`). The checked-in trigger is `360000` seconds, so no
 per-call `.rt/<chain>.log` snapshot is written: the aggregate,
 `.rt/burst_phases.log` and the chain-selected `GL_RT_AUDIT_CHAIN` audit carry
 the measurements. Lower the trigger only to watch one long call live (see
@@ -95,9 +99,10 @@ build is byte-identical to one where the class never existed.
 ## Lifecycle — one call, one tracker
 
 Each phase helper (`performElemPhase1`, `performElem2`, `performElemPhase3`)
-constructs its own per-call tracker. A split processor Phase 2 measures one part
-per call; phases 1 and 3 measure one logical block. CUDA work has separate device
-and barrier timing. The destructor contributes to the cross-burst aggregate;
+and the finalize (`Phase2Executor::performElemPhase2`) constructs its own
+per-call tracker. A split Phase 2 block measures one part per call; phases
+1 and 3 and the finalize measure one logical block
+(*The finalize tree* below). The destructor contributes to the cross-burst aggregate;
 individual scope times remain local to the call. Specifically:
 
 - **Construction** records `t_start = steady_clock::now`, walks
@@ -164,13 +169,12 @@ require explicit user consent. Runtime observation does not authorize changes
 to proof behavior.
 
 Every EXIT frame ends with the `phase2.statementUpload` section (added on the
-maintainer's request, 2026-10-05): for each GPU projection of the target block
-since the previous EXIT, the rows sent to the device (`sent [index] text |
-v=scope`) and the premise-core rows the premise patterns held back
-(`withheld...`), with per-upload counts. `Phase2ProjectionArena::appendLogicalBlock`
-reports them through `hashburst_dump::recordPhase2Upload` once the upload slice
-is final; `hashburst_dump::writePhase2Uploads` writes and empties the buffer. A
-processor-route burst writes the zero-count header.
+maintainer's request, 2026-10-05). It listed, for each GPU projection of the
+target block, the rows sent to the device and the premise-core rows the premise
+patterns held back. The GPU route is removed
+([D-897](../40_decisions.md#d-897))
+and the protected dump is unchanged, so every EXIT frame writes the section's
+zero-count header.
 
 `GL_RT_AUDIT_CHAIN` selects one block for the same per-call section audit
 without the dump, a rebuild or a temporary matcher: its value is the block's
@@ -182,7 +186,12 @@ format, go to their own , which `main.py` truncates once
 per run, so no other writer holds the file. Unlike `GL_FTA_BLOWUP_TRACE` it
 starts none of the dump target's admission observers, so a dump-free run with
 it yields an uninflated section split (`.scripts/rt_audit_tree.py` renders the
-inclusive tree).
+inclusive tree). Every tracker of the selected block writes its rows: the
+phase-1 and phase-3 calls and the finalize calls (`root=PH2_FINALIZE`), so the
+rendered tree shows the finalize sections of *The finalize tree* below beside
+the phase sections. The script strips the phase roots and merges the phase
+rows by label path, but keeps `PH2_FINALIZE` as the root of its own subtree;
+its `roots:` summary names the finalize total.
 
 ---
 
@@ -204,7 +213,15 @@ Two cooperating types in `namespace gl::rt_tracker`:
  `RTTracker::openSection_(label)`, destructor calls
  `RTTracker::closeSection_(index)`. Non-copyable. Holds only a
  pointer back to its tracker and the integer section index it
- opened.
+ opened. `RTScopeHere` is the same on the thread's tracker.
+- **`RTRecordKinds`** — per-kind accumulator over a record loop
+ (`RT_RECORD_KINDS` / `RT_RECORD_KIND`). Each record calls
+ `next(label)` once where its kind is known; `RTTracker::switchSection_`
+ closes the previous record's kind section and opens the new one with
+ one shared clock read, so a record costs one read instead of two per
+ leaf scope. Kind sections are ordinary rows (hits = records of the
+ kind); scopes opened during a record nest under its kind; the
+ destructor closes the last kind.
 
 **Exclusive-time stack model.** The tracker keeps an `open_stack_`
 of section indices, one per nested `RTScope` currently alive, with
@@ -269,12 +286,26 @@ subsequent ones throttle. (Before this fix the over-trigger unit test
 passed only when a stale `.rt/` file happened to linger — masking the gap
 on MSVC and surfacing it as a hard failure on the g++/Linux build.)
 
-**Heap only at construction.** The row block and the row cache are
-allocated once per tracker (see *Section storage* above), the open stack
-is the fixed `int open_stack_[RT_MAX_OPEN_DEPTH]` array; the other
-allocations are the two `std::string` chain members (constructor-set,
-never resized again) and the in-memory `std::ostringstream` that builds
-one snapshot before the rename — nothing allocates on the per-scope path.
+**Heap per call — exempt from Rule 28.** The tracker allocates on every
+call of a home: the row block and the row cache (see *Section storage*
+above) and the two `std::string` chain members at construction; one path
+string per section and the growing aggregate rows and index in the fold
+at destruction; the string and file streams of a triggered snapshot and of
+the audit rows. Only the per-scope path (open, close, switch, iteration
+note) allocates nothing; the open stack is the fixed
+`int open_stack_[RT_MAX_OPEN_DEPTH]` array. The tracker is debug
+infrastructure, exempt from Rule 28 beside the Rule-14 hashburst dump
+(maintainer, 2026-11-21): a heap-free home stays heap-free with
+`RT_MEASUREMENT` at `0`, the release setting.
+
+**Two clock reads per scope.** A scope reads the clock once on opening
+and once on closing; the close's timestamp also feeds the trigger check
+(`refreshIfTriggered(now)`), so the check costs no read of its own.
+
+**One live tracker per thread.** The constructor asserts that no other
+tracker is live on its thread, and the destructor that the thread's live
+tracker is itself: a home never runs inside another home on one thread,
+and the `_HERE` scopes always find the home that owns the call.
 
 ## File format
 
@@ -293,7 +324,7 @@ Display threshold          : 2 % of total
 
 Section                                            | seconds | %total | hits | iter
 ---------------------------------------------------+---------+--------+------+-------
-REQGEN_BATCH3_LOCAL_X_MAIL                         |  187.32 |  76.36 |    1 |      -
+JOIN_FIRE_BLOCK                                    |  187.32 |  76.36 |    1 |      -
 FIXPOINT_LOOP                                      |   43.21 |  17.62 |    1 |      1
 PRE_FIXPOINT_MAIL_ABSORB                           |   12.45 |   5.08 |    1 |      -
 ---------------------------------------------------+---------+--------+------+-------
@@ -344,12 +375,12 @@ for all active LBs → phase 2 for all → phase 3 for all,
 [D-114](../40_decisions.md#d-114)).
 The single-LB orchestrator `performElementaryLogicalStep` (which called all three
 inline and declared the per-call tracker) became dead under the barriered driver
-and has been **removed**. Each of `performElemPhase1`, `performElem2`, and
-`performElemPhase3` owns a per-call `RT_TRACKER_DECL(body)`.
-The phase helpers (`performElemPhase1`, `performElem2`, `performElemPhase2`,
-`performElemPhase3`) bracket their work with `RT_SCOPE_HERE` (and the fixpoint
-loop with `RT_NOTE_ITERATIONS_HERE`), which resolve the active tracker from the
-thread-local `g_currentThreadTracker`.
+and has been **removed**. Each of `performElemPhase1`, `performElem2`,
+`performElemPhase2` (the finalize) and `performElemPhase3` owns a per-call
+`RT_TRACKER_DECL(body)`. The phase helpers bracket their work with `RT_SCOPE` /
+`RT_SCOPE_HERE` (and loops with `RT_NOTE_ITERATIONS_HERE`); the `_HERE` forms
+resolve the active tracker from the thread-local `g_currentThreadTracker`, so a
+function reached from a tracker home records under that home's tracker.
 
 Canonical comparison coverage includes two whole-function scopes in
 `logical_block/canonical_template_matcher.hpp`: `CANONICAL_MATCH_QUERY` surrounds `matchingCanonicalTemplates`
@@ -379,9 +410,8 @@ maintenance from calls through other entry points. Consumer figures include
 their complete nested work; filter by the containing envelope to dissect that
 envelope without attributing other callers' work to it.
 
-Phase 1 and Phase 3 record their full call trees. Processor Phase 2 records
-each `performElem2` call; CUDA execution and phase-2 finalization have separate
-timers. The aggregate sums exclusive worker elapsed time, including any wait
+Phase 1, Phase 3 and the finalize record their full call trees. Phase 2 records
+each `performElem2` call. The aggregate sums exclusive worker elapsed time, including any wait
 inside a scope; it is not operating-system CPU execution time. The per-call
 snapshot filename identifies the chain, so it is not a complete history of
 successive calls or split parts. The labelled scopes, in execution order:
@@ -390,17 +420,8 @@ successive calls or split parts. The labelled scopes, in execution order:
 |---|----------------------------------------|-------|----------|
 | 1 | `PRE_FIXPOINT_MAIL_ABSORB` | `performElemPhase1` | The working-memory / external-statement reset and pre-burst `standardProcessing` call. Class deltas survive to their consumers. |
 | — | `DOOR_CANONICALIZE` | `addExprToMemoryBlock` (nested) | The canonical door's `canonicalFormAtScope` call plus the raw-line / bridge / skip bookkeeping for a changed deposit — inside every absorb row's door call (both `standardProcessing` calls) and every direct deposit. |
-| 2 | `REQGEN_CE_MODE` | `performElem2` | The `if (ceFilteringActive)` branch — single call to `generateEncodedRequestsStatic` at stump length 0. |
-| 3 | `REQGEN_BATCH1_WORKING_MEMORY` | `performElem2` | Batch 1: `body.workingMemory` × local statements. Inside the `if (!body.workingMemory.encodedMap.empty)` guard, so the row only appears when the batch fires. |
-| 4 | `REQGEN_BATCH23_NEW_THIS_BURST` | `performElem2` | Batches 2+3 folded: `body.overallHashMemory` under the mandatory-containment terms (local delta, OR mail arrival AND local statement). Unconditional. The retired `REQGEN_BATCH2_LOCAL_DELTA` / `REQGEN_BATCH3_LOCAL_X_MAIL` labels name this region in aggregates recorded before `D-298`. |
-| 6 | `REQGEN_BATCH4_LOCAL_X_MAIL_SINGLES` | `performElem2` | Batch 4: `body.localHashMemory` × mail singles. Inside the dual `!empty` guard. |
-| 7 | `REQGEN_BATCH5_LOCAL_HASH_DELTA` | `performElem2` | Batch 5: `body.localHashMemoryDelta`. Inside the `!empty` guard. |
-| 8 | `STATIC_REQGEN_FIRE_EVAL` | `BurstSink::consume` (nested) | Request evaluation + firing (`checkLocalEncodedMemoryStatic`) for each emitted request that passes the dependency skip — the former `FIXPOINT_LOOP` work, folded into the sink when the separate evaluation pass was retired; the standalone `FIXPOINT_LOOP` label no longer exists. Nests inside whichever generation scope emitted the request. |
-| — | `STATIC_REQGEN_STUMP_SEED` | `generateEncodedRequestsStatic` (nested) | Stump preparation (name-sort + comparability) and seed emission — a stump that already completes a whole key. |
-| — | `STATIC_REQGEN_FILTER_SORT` | `generateEncodedRequestsStatic` (nested) | `filterIntEncodedStatements` over the statement universe + the name-only `stable_sort` — the fixed per-call cost the whole bucket shares. |
-| — | `STATIC_REQGEN_GROW_SEARCH` | `generateEncodedRequestsStatic` (nested) | The DFS candidate enumeration: per-node request gates, key build, growth + record owner-set probes, `baseCandidates` accumulation. For an EMPTY obligatory stump (CE mode / whole-key batches) emission happens inside this scope. `iter` = the filtered statement count. |
-| — | `STATIC_REQGEN_PAIRING_MERGE` | `generateEncodedRequestsStatic` (nested) | The PAIRING merge — every base candidate × every obligatory (mandatory) stump: scope fold, duplicate scan, `base ++ stump` name sort, `preEvaluateFromEncoded` whole-key probe, emit (dedup + arena copies). `iter` = the base-candidate count. Empty for stump length 0 and for the mandatory-containment mode, which has no merge at all. |
-| — | `MERGE_FIRING_RECORDS` | `performElemPhase2` | The post-pass `applyFiringRecords` deposit merge. |
+| 3 | `JOIN_FIRE_BLOCK` | `performElem2` | The join of one block part (`JoinFiring::fireBlock`); its interior scopes nest under it: the row build `JOIN_BUILD_ROWS` (`JOIN_ROWS_COLLECT`, `JOIN_ROWS_SORT`, `JOIN_ROWS_FLAGS`), the orders `JOIN_BUILD_ORDERS` and their sorts `JOIN_SORT_ORDER`, the rule pools `JOIN_OWN_RULES`, `JOIN_STORE_RULES`, `JOIN_NEW_LOCAL_RULES`, and the bindings `JOIN_FIRE_BINDING`. The labels `REQGEN_BATCH1_WORKING_MEMORY`, `REQGEN_BATCH23_NEW_THIS_BURST`, `REQGEN_BATCH4_LOCAL_X_MAIL_SINGLES`, `REQGEN_BATCH5_LOCAL_HASH_DELTA`, `STATIC_REQGEN_FIRE_EVAL` and the nested `STATIC_REQGEN_*` scopes belonged to the processor request search, removed ([D-898](../40_decisions.md#d-898)); aggregates of older runs still show them. |
+| — | `PH2_FINALIZE` | `performElemPhase2` | The whole finalize call, root of its own tracker; its sections are listed in *The finalize tree* below. |
 | 9 | `POST_FIXPOINT_MAIL_FLUSH` | `performElemPhase3` | The post-burst `standardProcessing` call. Outgoing mail accumulates until the single-threaded commit barrier. |
 | 10| `REACT_TO_HYPO` | `performElemPhase3` | Just the `reactToHypo(body)` call. |
 | 11| `END_OF_BURST_SANITIZE` | `performElemPhase3` | Goal sanitization, goal and OR lifecycle drains, pending subtree wipes, and ancestor-known cleanup. Hash-memory sanitization is handled by the install and equivalence-class hooks. |
@@ -412,10 +433,17 @@ The tracker is additionally homed in `performElemPhase1` and
 absorb and the phase-3 flush / sanitize record with full path attribution
 in the cross-burst aggregate. Phase 2 keeps its `performElem2` home
 untouched; the door scopes below no-op when the door runs with no tracker
-active (the phase-2 finalize, the post-join barrier seams). New labelled
-scopes, grouped by owner:
+active (the post-join barrier seams) and record under `PH2_FINALIZE` when the
+finalize reaches them. New labelled scopes, grouped by owner:
 
 - **Phase helpers:** `PH1_CLAIM_LOAD`, `PH1_MAIL_PULL`, `PH3_CLAIM_LOAD`;
+ the per-burst steps after each phase's `standardProcessing`:
+ `PH1_SHARED_KEYS_COLLECT` / `PH3_SHARED_KEYS_COLLECT`,
+ `PH1_SHARE_BATCH_BYTES` / `PH3_SHARE_BATCH_BYTES`,
+ `PH1_PACK_ORIGIN_PREFIXES` / `PH3_PACK_ORIGIN_PREFIXES`,
+ `PH1_COMPACT_IF_FRAGMENTED` / `PH3_COMPACT_IF_FRAGMENTED`,
+ `PH3_COLLECT_IGNORED_OR_ROOTS`,
+ `PH3_SAMPLE_PARKED_SOURCES`;
  under `END_OF_BURST_SANITIZE`: `SANITIZE_TOBEPROVED`,
  `DRAIN_DISPROVED_GOALS`, `DRAIN_DEAD_OR_BRANCHES`,
  `RETIRE_DUPLICATE_OR_COHORTS`, `FREEZE_RESOLVED_OR_BRANCHES`,
@@ -494,65 +522,76 @@ scopes, grouped by owner:
  `INSTALL_CANON_EXPAND` when K* is expanded instead, with
  `CANON_EXPAND_DEPS` / `CANON_EXPAND_DISINT` / `CANON_EXPAND_INSTALLS` /
  `CANON_EXPAND_REGISTER`), `INSTALL_DECOMPOSE`, the `addToHashMemory`
- targets `INSTALL_HASHMEM_OVERALL` (a status-3 install writes the
- incubator's `workingMemory` inside this scope as the second target of the
- same build — there is no separate working scope) / `INSTALL_HASHMEM_LOCAL`
- / `INSTALL_HASHMEM_DELTA`, `INSTALL_ORIGIN_ROW`
+ build `INSTALL_HASHMEM` (one scope for every pool: a status-3 install
+ enters the pool of all rules and the mailed pool, a local install the pool
+ of all rules, the local and the new local pool, each from one build —
+ there are no per-pool scopes), `INSTALL_ORIGIN_ROW`
  (status-3 D-274 row), `INSTALL_INDEX_PAIR` (the `expandedImplications`
  pair) and `INSTALL_INDEX_COMPACT` (`appendCompactExpansion`).
 - **`addToHashMemory`** (under whichever caller scope is open): `HM_MULTIPLY`
  (`multiplyImplication`; `iter` = copies), then per copy `HM_COPY` (self =
  arena setup + `idsRun` extraction) with children `HM_COPY_HISTORY` (the
  multiplied copy's origin rows), `HM_COPY_DISINT`, `HM_COPY_OWNER_MINT`
- (the three interner encodes), `HM_COPY_OWNERS` (the `copyOwners` run),
- `HM_ORIGINALS_CHAIN`, `HM_TRIGGERS` (`iter` = triggers),
+ (the three interner encodes),
+ `HM_ORIGINALS_CHAIN`, `HM_TRIGGERS` (`iter` = triggers; the overall
+ memory's triggers, run only when the install enters the pool of all
+ rules),
  `HM_ADMISSION_NORMKEYS` (`makeNormalizedKeysForAdmission`, self = the
  qualification logic; children = the four passes `ADM_PASS_ORDIS2` /
  `ADM_PASS_INPUT_SLOT` / `ADM_PASS_ORDIS` / `ADM_PASS_REGULAR`, each holding
- the marker-variant installer's `ADM_SUBKEYS` (`iter` = permutations; per
- subkey `ADM_SK_ENCODE` / `ADM_SK_NORMKEY` / `ADM_SK_WRITE_SHORT` /
- `ADM_SK_WRITE_MERGE`), `ADM_WHOLEKEY` (`iter` = permutations; per
- permutation `ADM_WK_ENCODE` / `ADM_WK_NORMKEY` / `ADM_WK_VALUE_VARIANT` /
- `ADM_WK_KEYIDS` / `ADM_WK_LMV_FIELDS` / `ADM_LMV_APPEND` /
- `ADM_WHOLEKEY_OWNER`) and `ADM_REMARGS_BATCH`), `HM_REMARGS_MINT`,
+ the marker-variant installer's `ADM_WHOLEKEY` (the variant's one sorted
+ premise ordering, `sortedPremiseOrdering`; the name is kept: children
+ `ADM_WK_ENCODE` / `ADM_WK_VALUE_VARIANT` /
+ `ADM_WK_KEYIDS` / `ADM_WK_LMV_FIELDS` (the remaining-argument and
+ original ids of the rule data) / `ADM_JOIN_RECORD` (the variant's join
+ record))),
+ `HM_REMARGS_MINT` (a multiplied copy's remaining-argument extraction,
+ `getRemainingArgs`; the first copy reads the caller's run),
  `HM_UPDATE_ADMISSION_MAP` (children `UAM_RENAME_CHAIN`,
  `UAM_PREPARE_INTEGRATION`, `UAM_ADMISSION_BLOB`, `UAM_REVISIT_ORDIS`),
- `HM_SHAPE_DETECT`, `HM_WHOLEKEY_RECORDS` (`iter` = permutations
- enumerated; per surviving permutation `HM_WK_ENCODE` (the
- `encodeExpression` twin per key element), `HM_WK_NORMKEY` (both normalized
- keys), `HM_WK_VALUE_VARIANT` (rename pairs + `replaceKeysScratch` + the
+ `HM_SHAPE_DETECT`, `HM_WHOLEKEY_RECORDS` (the copy's one sorted premise
+ ordering, `sortedPremiseOrdering`; the name is kept: `HM_WK_ENCODE` (the
+ `encodeExpression` twin per premise), `HM_WK_VALUE_VARIANT` (rename pairs
+ from `joinAtomsFromEncoded`'s variable names + `replaceKeysScratch` + the
  value-id mint), `HM_WK_LMV_FIELDS` (remaining-arg ids + the `productOf`
- scan), `HM_LMV_APPEND`, `HM_WHOLEKEY_OWNER`), `HM_REMARGS_BATCH`,
- `HM_SUBKEYS` (`iter` = permutations; per subkey `HM_SK_ENCODE` /
- `HM_SK_NORMKEY` / `HM_SK_WRITE_SHORT` / `HM_SK_WRITE_MERGE`).
+ scan), `HM_JOIN_RECORD` (the copy's join record)).
 - **Rule-index staging** (D-333): the install
- sites' labels above now time the staging twins (`HM_LMV_APPEND` /
- `ADM_LMV_APPEND` contain `LMV_SERIALIZE` + `LMV_STAGE`; `HM_REMARGS_BATCH`
- / `ADM_REMARGS_BATCH` contain `RAB_SORT_DEDUP` + `RAB_STAGE`; the
- whole-key-owner and subkey-write labels hold the stage call); the cold
+ sites' originals and premise-pattern labels (`HM_ORIGINALS_CHAIN`,
+ `HM_PREMISE_PATTERNS`) hold the stage call; the cold
  writes happen once per window in `RULE_STAGING_FLUSH` (under
  `SP_FLUSH_RULE_STAGING` after the two absorbs, `AEC_FLUSH_RULE_STAGING`
  after the apply, or the unarmed `addToHashMemory`'s own exit), one child
- per section (`FLUSH_WHOLEKEY_OWNERS`, `FLUSH_ORIGINALS`,
- `FLUSH_COPY_OWNERS`, `FLUSH_REMARGS_OWNERS`, `FLUSH_LMV`, `FLUSH_SUBKEYS`,
- `FLUSH_REMARGS`; `iter` = staged keys of the section), each containing the
+ per section (`FLUSH_ORIGINALS`, `FLUSH_PREMISE_PATTERNS`; `iter` =
+ staged keys of the section), each
+ containing the
  store's in-place rebuild: `CSR_REBUILD_EMIT` (the one emit pass over the
  intact store, `iter` = keys) and `CSR_REBUILD_WRITE` (the backward tail
  write, `iter` = pool bytes behind the first produced key). The scratch
  twin used by the unit tests carries `CSR_REBUILD_EMIT` /
  `CSR_REBUILD_REFILL`.
-- **Cold writers** (under their callers): `appendLmvIdsRecord` =
- `LMV_SERIALIZE` / `LMV_LOOKUP` / `LMV_WRITE`; `addOwnerToRun` (whole-key
- owners, copy owners, the originals chain, remaining-args edges) =
+- **Removed sections.** `HM_LMV_APPEND`, `HM_REMARGS_BATCH`,
+ `ADM_LMV_APPEND`, `ADM_REMARGS_BATCH`, `FLUSH_LMV`, `FLUSH_REMARGS`,
+ `FLUSH_REMARGS_OWNERS` and their children (`LMV_SERIALIZE`, `LMV_STAGE`,
+ `LMV_LOOKUP`, `LMV_WRITE`, `RAB_SORT_DEDUP`, `RAB_STAGE`) timed the rule
+ records of `encodedMap` and the remaining-arguments map with its owners;
+ they are gone with those maps
+ ([D-904](../40_decisions.md#d-904)).
+ `HM_WHOLEKEY_OWNER`, `HM_SUBKEYS` (with `HM_SK_ENCODE`, `HM_SK_NORMKEY`,
+ `HM_SK_WRITE_SHORT`, `HM_SK_WRITE_MERGE`), `ADM_SUBKEYS` (with
+ `ADM_SK_ENCODE`, `ADM_SK_NORMKEY`, `ADM_SK_WRITE_SHORT`,
+ `ADM_SK_WRITE_MERGE`), `ADM_WHOLEKEY_OWNER`, `FLUSH_WHOLEKEY_OWNERS`,
+ `FLUSH_SUBKEYS` and `SKM_SIGNATURE` timed the whole-key and subkey
+ indexes; they are gone with those indexes, in the same decision.
+ `HM_WK_NORMKEY` and `ADM_WK_NORMKEY` timed the normalized keys of every
+ sorted ordering; they are gone with the key builder's normalized keys.
+ `FLUSH_COPY_OWNERS` timed the copy-owner map's flush; it is gone with the
+ map, whose ownership now rides the join records. `HM_COPY_OWNERS` now
+ times only a removal's ownership release (`releaseCopyOwner`). A log
+ written before that has these rows; a later one does not.
+- **Cold writers** (under their callers): `addOwnerToRun` (the originals
+ chain) =
  `OWNER_LOOKUP` / `OWNER_MERGE` (`iter` = existing owners peeked and
- copied) / `OWNER_WRITE`. Short subkeys use `ensureEmptySubkeyRecord`
- and `stageEmptySubkeyRecord`: fixed empty records with no owner merge;
- their install calls remain under `HM_SK_WRITE_SHORT` / `ADM_SK_WRITE_SHORT`.
- `mergeSubkeySignatures` = `SKM_SIGNATURE` / `SKM_LOOKUP_PEEK` /
- `SKM_MERGE` (`iter` = existing signatures + owner pairs walked) /
- `SKM_WRITE`; `insertRemainingArgsNormKeyBatch` = `RAB_SORT_DEDUP` /
- `RAB_OWNER_EDGES` (`iter` = edges) / `RAB_MERGE_COUNT` (`iter` = existing
- records) / `RAB_WRITE` / `RAB_REVERSE_EDGES`.
+ copied) / `OWNER_WRITE`.
 - **The cold blob store** (`cold_hash_map.hpp`, under every writer):
  `CSR_MINT_KEY` (key append + index insert on a new key), `CSR_APPEND_RUN`
  (a new key's run), `CSR_REPLACE_RUN` (an existing key's run rewrite,
@@ -583,12 +622,110 @@ tracker and they would overwrite one another's `.rt/<chain>.log`. RT is therefor
 used with `disable_lb_split` (`splitCount == 1`), where each LB has exactly one
 `performElem2` call and one tracker.
 
-The arena (`TypedArena<IntEncodedExpr> exprArena`) and the request buffer
-(`std::vector<StaticRequest> reqBuf`) are now declared in `performElemPhase2`
-inside the `if (body.isActive)` gate and passed to `performElem2` (caller-owned
-so each parallel executor gets its own). Their declaration microseconds appear
-in the "unattributed" gap between section sums and total wall-clock — a
-deliberate design choice, not an omission.
+The burst's scratch lives in the per-slot scratch arenas (`scratchArenas`,
+`genScratchArenas`), released at `performElem2`'s exit; the caller-owned
+expression arena and request buffer of earlier versions are gone.
+
+### The finalize tree
+
+The finalize `Phase2Executor::performElemPhase2` — one call per logical block
+per burst, its time printed as `fin=` in the `[RT-LB]` rows of
+`.rt/burst_phases.log` — owns a tracker of its own: in the finalize pool of
+`Phase2Executor::execute` and, in a join batch's two-sweep burst, in
+`Phase2Executor::runJoinBlock`. Its root
+section `PH2_FINALIZE` covers the whole call; the root's exclusive row is the
+glue between the sections. The sections, in execution order (all under
+`PH2_FINALIZE`; `iter` where noted):
+
+- `FIN_CE_FIRING_COUNT` — a counterexample clone's head-firing count (the
+ never-fired filter's input); counterexample filtering only.
+- `FIN_DELTA_CLEARS` — the per-step delta clears before the merge
+ (`intLocalEncodedStatementsDelta`, the new local rule pool with its premise
+ patterns, the staging vectors).
+- `FIN_APPLY_FIRING_RECORDS` — the `HashRuleEvaluator::applyFiringRecords`
+ call; its exclusive row is the call's setup and the freeing of its scratch
+ containers. Children:
+ - `FIN_COLLECT_RECORDS` — walking the parts' record chains into the pointer
+ list (`iter` = records).
+ - `FIN_SORT_RECORDS` — the canonical sort, all of it in the
+ `PagedSortedOrdinals` constructor (`iter` = records sorted; `-` for a
+ chain that arrives canonical, `firingRecordsCanonical`, which no
+ production caller passes: every route sorts here).
+ - `FIN_DEPOSIT_LOOP` — the record loop (`iter` = records). An
+ `RTRecordKinds` accumulator gives each record's time to the section of
+ its kind, with one clock read per record boundary (hits = records of
+ the kind); the loop's exclusive row is the time before the first
+ record's boundary. The kinds:
+ - `FIN_STAGE_ORDIS2_DEMAND` — an ordis2 demand record staged on
+ `admissionKeysOrdis2`;
+ - `FIN_HYPOTHESIS_HEAD` — an induction hypothesis firing: the `_if_`
+ scope checks, the strong-step gate, the open `_if_` scope identity,
+ the `_if_` scope payload and mint, then the deposits;
+ - `FIN_GATED_OR_COPY_HEAD` — a gated OR copy: grounding its gate, the
+ level runs, the deposit scope with the finalize's own known-head check
+ (`StatementKnowledge::ancestorKnown` at a moved deposit scope; every
+ other head carries its producer's `alreadyKnown`), then the deposits.
+ The join's known-head drop keeps every gated OR copy
+ (`HashRuleEvaluator::knownHeadKept`), so this kind sees all of them;
+ - `FIN_PLAIN_HEAD` — every other head: the deposits only;
+ - `FIN_STAGE_MARKER` — a marker staged on `deferredIntegrationPreps`
+ and `admissionKeysAlgebra`.
+
+ The deposits of a head go into `sameIterationInternalMail`: the
+ statement (`insertInternalStatement`), the history row
+ (`addInternalMailOrigin`) and the disintegration signal
+ (`setInternalDisintegrationSignal`). A head kind's `iter` counts the
+ heads that deposited a statement (not already known). The dispatch and
+ lookup that decide a record's kind run before its boundary and count
+ with the previous record.
+- `FIN_DRAIN_ALGEBRA` — `AdmissionMemory::drainAdmissionKeysAlgebra`
+ (`iter` = staged records); its exclusive row includes the commutative-twin
+ test. Per demand text `FIN_ALGEBRA_FILE_DEMAND` (template key, `admissionMap`
+ insert, status, variables cache), `FIN_ALGEBRA_REVISIT_REJECTED`
+ (`revisitRejected2`: the parked-existence replays, whose existing
+ `PARK_DEMAND_PREFILTER`, `CANONICAL_MATCH_QUERY` and `SOURCE_REPLAY_QUEUE`
+ (`queueParkedExistence`) scopes nest inside) and `FIN_ALGEBRA_REVISIT_ORDIS`
+ (`revisitRejectedOrdis`); after the records `FIN_ALGEBRA_WAITING_INSTANCES`
+ (`buildWaitingInstances`), `FIN_ALGEBRA_FILE_MARKED_GROUPS`
+ (`fileMarkedPremiseGroups`) and `FIN_ALGEBRA_RECHECK_MARKED_GROUPS`
+ (`recheckMarkedPremiseGroups`).
+- `FIN_DRAIN_INTEGRATION` — `drainDeferredIntegrationPreps` (`iter` = staged
+ records): per record `FIN_INTEGRATION_KNOWN_CHECK`
+ (`knownVersionSettlesMarkedPremise`, D-568) and `FIN_INTEGRATION_PREPARE`
+ (`prepareIntegration`).
+- `FIN_DRAIN_ORDIS2` — `drainAdmissionKeysOrdis2` (`iter` = staged records):
+ per record `FIN_ORDIS2_NEAR_MISS` (`serveGoalNearMiss`) or
+ `FIN_ORDIS2_DEMAND_INSERT` (template key, `admissionMapOrdis2` insert) and
+ `FIN_ORDIS2_REVISIT` (`revisitRejectedOrdis2`).
+- `FIN_STAGING_CLEARS` — the post-drain clears of the three staging vectors.
+
+Every existing `RT_SCOPE_HERE` scope the steps reach (doors, admission,
+canonical-template and cold-store scopes) records under these sections. The
+aggregate puts every path whose root is exactly `PH2_FINALIZE` in its own
+*finalize tree* (`phaseOfAggPath`), apart from the phase-2 tree. The tree's wall
+is the summed elapsed time of the finalize pools, from starting a pool's threads
+to joining them (`addRtFinalizeWallSeconds`, called by `Phase2Executor::execute`
+and, for a join batch's two-sweep burst, by `Prover::executeJoinBurst`); it lies
+inside the phase-2 wall. A pool worker marks its thread
+(`setRtFinalizePoolThread`, also around `Phase2Executor::runJoinBlock`'s finalize);
+a finalize tracker folded on an unmarked thread, which has no pool and no wall,
+counts in the tree and is also summed apart, so the header line's ratio divides
+only the pool calls by the pool wall:
+
+```
+Finalize tree              : 45.20 s attributed / 30.02 s wall = 1.34x parallel (5.08 s ran outside a finalize pool, without a wall; the ratio counts the pool calls only)
+```
+
+The parenthesis appears only when some finalize time ran outside a pool; the
+wall reads `-` when no pool ran. Each aggregate row keeps the part of its time
+folded outside a pool, so a finalize row's `wall~s` is its pool time's share of
+the tree's pool time times the pool wall (the uniform estimate of the other
+trees); a row with no pool time shows `-`, and the pool rows' shares add up to
+the pool wall. `setRtFinalizePoolThread` asserts that every call changes the
+mark, and `dumpRtAggregate` asserts that finalize time in a pool comes with a
+registered pool wall. The finalize tracker allocates per call like every
+tracker (*Heap per call — exempt from Rule 28*); with `RT_MEASUREMENT` at `0`
+the finalize compiles without it and stays heap-free.
 
 ## Parent-keyed sections
 
@@ -596,11 +733,10 @@ Sections are keyed by **(label, parent)** — the parent being the section
 that was innermost-open when the label first opened under it. One label
 opened under two different enclosing scopes therefore yields two
 separately-attributed rows, rendered `PARENT > LABEL` in every table.
-This is what keeps the nested `STATIC_REQGEN_*` interior scopes from
-collapsing the per-batch attribution: `STATIC_REQGEN_PAIRING_MERGE`
-under `REQGEN_BATCH3_LOCAL_X_MAIL` and under
-`REQGEN_BATCH4_LOCAL_X_MAIL_SINGLES` stay distinct rows, and a batch's
-inclusive total is its own row plus its children's rows.
+This keeps a scope that several enclosing scopes reach from collapsing their
+attribution: `JOIN_FIRE_BINDING` under `JOIN_OWN_RULES` and under
+`JOIN_STORE_RULES` are distinct rows. A scope's inclusive total is its own row plus its
+children's rows.
 
 ## The cross-burst aggregate
 
@@ -617,7 +753,7 @@ count and the summed burst lifetimes ("burst-seconds"; bursts run in
 parallel, so the sum exceeds wall-clock); rows carry cumulative seconds,
 % of total attributed time, hits, and iteration counts.
 
-**Wall lines and the `wall~s` column.** `proveKernel` registers each iteration's barrier-to-barrier wall for all three phases (`addRtPhaseWallSeconds` — phases 1 and 3 at the post-phase-3 barrier, phase 2 at the phase-2 barrier on both routes). The header prints per phase tree `attributed / wall = N× parallel`, the sweep's effective parallelism; a CUDA batch attributes 0 s to its phase-2 tree (the device runs outside every scope), so that line reads as the device wall alone. `%ph` is a row's share of its own phase tree and `wall~s` is that share times the phase's wall — the row's estimated single-timeline contribution under uniform parallelism within the phase. The three phase walls do not cover the iteration's single-threaded seams (the post-Phase-2 heap collection, the `[RT-LB]` report, the mail commit sweep, the post-join drains including the proved-theorem drain, and the discharge barrier); no tracker row covers them either. Their total per iteration is the run log's `dt` (the `proveKernel` wall) minus the three phase walls of the same iteration (`[PHASE2-TIMING]`, `[PHASE13-TIMING]`).
+**Wall lines and the `wall~s` column.** `proveKernel` registers each iteration's barrier-to-barrier wall for all three phases (`addRtPhaseWallSeconds` — phases 1 and 3 at the post-phase-3 barrier, phase 2 at the phase-2 barrier). The header prints one line per phase tree (`Phase-1 tree`, `Phase-3 tree`, `Phase-2 tree`) as `attributed / wall = N× parallel`, the sweep's effective parallelism. A fourth line, `Finalize tree`, does the same for the finalize calls against the finalize pools' wall and names the finalize time that ran outside a pool (*The finalize tree*). `%ph` is a row's share of its own phase tree and `wall~s` is that share times the phase's wall — the row's estimated single-timeline contribution under uniform parallelism within the phase. The three phase walls do not cover the iteration's single-threaded seams (the post-Phase-2 heap collection, the `[RT-LB]` report, the mail commit sweep, the post-join drains including the proved-theorem drain, and the discharge barrier); no tracker row covers them either. Their total per iteration is the run log's `dt` (the `proveKernel` wall) minus the three phase walls of the same iteration (`[PHASE2-TIMING]`, `[PHASE13-TIMING]`). The always-on `[KERNEL-SEAMS]` line (next section but one) measures the two largest of them directly: the kernel setup before phase 1 and the post-phase-3 barrier with its steps.
 
 The aggregate is **split-safe**: at `splitCount > 1` each of an LB's N
 parts builds its own tracker and their sections sum correctly in the
@@ -641,8 +777,8 @@ one documented exception to I-59's per-call scope.
 Keep the production split configuration for the aggregate and phase-1/3
 measurements. Only phase-2 per-call files have the split-part filename
 collision described above; disabling splitting changes the measured workload.
-If the compile-time setting changes, rebuild using the normalized Windows
-`MSBuild -t:Rebuild` command in the repository build instructions. Reuse an
+If the compile-time setting changes, build using the normalized Windows
+incremental `MSBuild -t:Build` command in the repository build instructions. Reuse an
 executable whose native source and build inputs already match. The enabled
 scopes observe the existing phase paths without changing proof decisions.
 
@@ -661,7 +797,7 @@ exceeds 5 seconds writes a snapshot to `.rt/<sanitized-chain>.log`.
 The `.rt/` listing grows as slow blocks cross the threshold. Snapshot writes are throttled and require a scope boundary or explicit refresh; a long inner operation can leave a `(still running)` file stale. Its displayed elapsed time is the last observed duration, not the operation's current or final duration. Diagnostic printing and dump I/O are excluded from the runtime reference.
 
 **Drilling deeper.** Once a phase row dominates a file (e.g.
-`REQGEN_BATCH3_LOCAL_X_MAIL` at 80 % of total), add a nested set of
+`JOIN_FIRE_BLOCK` at 80 % of total), add a nested set of
 `RT_SCOPE` calls inside that phase's source block to split its
 self-time across sub-phases. Per the exclusive-time stack model the
 new inner rows show their own work and the original outer row drops to
@@ -683,27 +819,40 @@ wipes the folder; sibling `gl_quick.exe` invocations within the same
 
 ## Detailed Phase 2 timeline observations
 
-`GL_PHASE2_RT=1` enables the separate, permanent NVTX observation layer in `infra/phase2_trace.hpp` / `Phase2TraceScope`. Absent or `0` disables it; other values assert. The process setting is immutable after first use. Stack-owned scopes maintain thread-local nesting, close at existing boundaries, and add no CUDA synchronization, proof-state mutation, interner mint or capacity change. The existing `RTTracker`, aggregate and sacred dump are untouched.
+`GL_PHASE2_RT=1` enables the separate, permanent NVTX observation layer in `infra/phase2_trace.hpp` / `Phase2TraceScope`: ranges and marks for NVIDIA Nsight Systems. Absent or `0` disables it; other values assert. The process setting is immutable after first use. Stack-owned scopes maintain thread-local nesting, close at existing boundaries, and add no proof-state mutation, interner mint or capacity change. The existing `RTTracker`, aggregate and sacred dump are untouched.
 
-The batch range uses the actual executable batch argument; unit tests return before that range. `Prover::proveKernel` assigns one observation-only call number, brackets the complete Phase 2 window, and nests pass/chunk ranges. Worker/task and `performElemPhase2` finalization ranges preserve separate thread timelines. CUDA ranges cover projection upload, filter/sort, generation, ordering, owner/value evaluation, firing bounds/materialization and output columns. Growth has nested registered-host-page, counter-read/reset, request-flush, completed-level, retained-frontier, prefix preparation/selection, frontier-page, prefix-window, candidate-window and survivor-window ranges. `Phase2SealingArena` brackets the full stream, request drains and download/sealing. CUDA builds retain line information for profiler source correlation while preserving optimization.
+**An opt-in build.** The NVTX headers (`nvtx3`) are not among the build's prerequisites. MSBuild `-p:GlNvtxInclude=<directory holding nvtx3>` or `make NVTX_INCLUDE=<directory>` adds that directory and defines `GL_NVTX` (Nsight Systems ships the headers under `target-linux-x64/nvtx/include`). A build without `GL_NVTX` asserts on `GL_PHASE2_RT=1`, because it could not emit the ranges; an ordinary build therefore has no timeline layer.
 
-The permanent diagnostics stream contains `[PHASE2-IDENTITY]`, `[PHASE2-LB]`, `[PHASE2-TASK]`, `[PHASE2-GPU-TASK]`, `[PHASE2-GPU-REQUEST-KIND]` and `[PHASE2-TASK-WORK]` only when enabled. Identity is process + call + pass + chunk + task; the call's LB ordinal resolves to its full chain through the root. GPU task records include native LB identity, stump ordinal/total, stump count and request-batch span. Request-kind numbers are the `DeviceRequestBatchKind` enum; memory numbers are `DeviceHashMemoryKind`. Final task and LB work use the existing deterministic subkey count, with unthresholded `[PHASE2-LB-WORK]` totals for every active block. Prefix execution windows are annotated `GL.Phase2.LBWindow` only after every resident host frontier node maps to the same GPU LB; other windows use `GL.Phase2.MixedLBWindow`. GPU growth time can then be attributed for homogeneous windows. Nested request drains and flushes are excluded because they can process requests accumulated from earlier LBs; mixed windows and global operations also remain shared cost. The analysis publishes the measured attribution fraction. Finalization ranges retain their native LB ordinal. These records do not read proof history or select execution.
+The batch range uses the actual executable batch argument (`main.cpp`); unit tests return before that range. `Prover::proveKernel` assigns one observation-only call number and brackets the complete Phase 2 window (`GL.Phase2`); `Phase2Executor::execute` nests the pass (`GL.Phase2.Pass`), the firing pool's workers and tasks (`GL.Phase2.CpuWorker`, `GL.Phase2.CpuTask`), the finalize pool (`GL.Phase2.CpuPool`) and each `performElemPhase2` call (`GL.Phase2.Finalize`), so worker and finalize ranges keep separate thread timelines.
 
-`.scripts/phase2_timeline_report.py` consumes an exported Nsight Systems SQLite database. It reports kernel counts/durations/resource metadata, copies/bytes, CUDA API intervals and both summed durations and interval unions. GL NVTX ranges add per-call wall intervals and inclusive/exclusive host-stage totals; CUDA API correlation assigns each kernel once to its innermost launch range, even if asynchronous execution starts after that host range closes. Missing GL ranges or unmatched launches remain explicit. Host sums across worker threads can overlap; synchronous CUDA API time includes waiting for preceding kernels. Neither API totals nor warp-stall percentages may be added to device kernel duration as exclusive elapsed time.
+The permanent diagnostics stream contains `[PHASE2-IDENTITY]`, `[PHASE2-LB]` and `[PHASE2-TASK]` only when enabled. Identity is process + call + task; the call's LB ordinal resolves to its full chain through the root. `[PHASE2-LB-WORK]` gives every active block's unthresholded join work (the rows its join tried) per call. The device ranges, the GPU task and request-kind records and the window annotations of the GPU route went with it ([D-897](../40_decisions.md#d-897)).
 
-For an FTA-only Systems capture use the existing full `main.py --GPU` path with NVTX capture `FTA`, `GL_PHASE2_RT=1`, and `NSYS_NVTX_PROFILER_REGISTER_ONLY=0` because these scope labels use ASCII messages rather than registered-string handles. Nsight Compute uses `--nvtx --nvtx-include FTA/`, a measured kernel/launch selection and kernel replay. Counter measurements and timeline observations are separate runs; cache/clock controls and profiling overhead belong in the run record. Full block families and expression buckets remain unchanged. NVTX capture and hardware-counter semantics follow the [Systems guide](https://docs.nvidia.com/nsight-systems/UserGuide/) and [Compute guide](https://docs.nvidia.com/nsight-compute/ProfilingGuide/).
+`.scripts/phase2_timeline_report.py` consumes an exported Nsight Systems SQLite database. It was written for the former CUDA route: it reads the export's CUDA kernel and CUDA API tables, which a capture of the current build does not have. GL NVTX ranges give per-call wall intervals and inclusive/exclusive host-stage totals. Host sums across worker threads can overlap.
+
+For an FTA-only Systems capture use a full run of a `GL_NVTX` build with NVTX capture `FTA`, `GL_PHASE2_RT=1`, and `NSYS_NVTX_PROFILER_REGISTER_ONLY=0` because these scope labels use ASCII messages rather than registered-string handles. Timeline observations and other measurements are separate runs; profiling overhead belongs in the run record. NVTX capture semantics follow the [Systems guide](https://docs.nvidia.com/nsight-systems/UserGuide/).
+
+## Counterexample-filter census and kernel seams
+
+A permanent, always-on observation layer beside the compile-time trackers ([D-614](../40_decisions.md#d-614)). Every line goes to the run diagnostics log (, kept per run as `diagnostics_<descriptor>.log` by the queue supervisor), is written at a single-threaded seam, and is read by no prover decision (the I-44 discipline). It needs no rebuild and no environment switch, so every run, release runs included, carries it.
+
+- **`[KERNEL-SEAMS]`**, one per `Prover::proveKernel` call, every batch: `setup_seconds` (entry to the phase-1 start), `barrier_seconds` and its five steps `barrier_mail_seconds` (mail-log roll and commit sweep), `barrier_drain_seconds` (post-join drains in the seam window), `barrier_quiesce_seconds` (scratch release, steward quiesce, batch byte promotion), `barrier_discharge_seconds` (discharge fold and the per-block discharge of blocks that deactivated in the burst), `barrier_tail_seconds` (discharge hand-over, registry rewrite, head prefetch), then `kernel_seconds` and `active_logical_blocks`. The phase walls stay in `[PHASE13-TIMING]` / `[PHASE2-TIMING]`; kernel total minus setup, phases and barrier is the small remainder between the measurement points. Source: `infra/kernel_timing.hpp` (`KernelTiming`, `BarrierTiming`, `formatKernelSeamsLine`), `ProofBarrier::finish` (returns its `BarrierTiming`), `Prover::lastKernelTiming`.
+- **`[CE-CLONE]`**, one per conjecture a fact-join round handled, read or not, in conjecture order: `index`, the verdict `refuted` (before mirror flips) and `firings` (the assignments the join visited that make every premise a row, the never-fired filter's input).
+- **`[CE-PASS]`**, one per fact file: batch, pass, conjectures, facts (the join's rows without repeats), `refuted_by_filter`, `mirror_flipped`, `deferred` (mirror partners held for the second round), `skipped` (deferred partners never run because their partner was refuted; they have no `[CE-CLONE]` line), survivors, then the stage walls `load_seconds` (the join's rows, `CeFactJoin::build`), `main_seconds` (the run-log `overall`), `release_seconds` (`CeFactJoin::reset`), `mirror_seconds`, `collect_seconds`, `total_seconds`, then `joined` (the conjectures the fact join judged, D-854), `join_seconds` (the wall of its rounds, part of `main_seconds`), `unread` (the conjectures the join does not read, an expression nested in a premise or in the conclusion, kept unjudged and held out, D-855), `inline_rounds` (the rounds judged on the calling thread alone: at most one chunk of eight conjectures), and `pool_rounds` (the rounds judged with the parked fact-join pool).
+
+Tests: `test_filter.cpp` (`ce_*_line*`), `test_rt_tracker.cpp` (`kernel_seams_line_*`).
 
 ## Weaknesses
 
 ### Suspected fragility
 
-- **Per-phase trackers, per-call files.** Since the rt_investigation extension, all three phase helpers home a tracker (`performElemPhase1`, `performElem2`, `performElemPhase3`), so phase-1/3 rows record with full path attribution. The per-LB `.rt/<chain>.log` files are still per-call and one LB's three phase trackers share one filename — the aggregate is the authoritative cross-phase report. The `disable_lb_split` caveat remains for phase-2 per-LB FILES only; the aggregate and the phase-1/3 trackers are split-safe (phases 1/3 are always one call per LB).
+- **Per-phase trackers, per-call files.** Since the rt_investigation extension, all three phase helpers and the finalize home a tracker (`performElemPhase1`, `performElem2`, `performElemPhase2`, `performElemPhase3`), so phase-1/3 and finalize rows record with full path attribution. The per-LB `.rt/<chain>.log` files are still per-call and one LB's phase and finalize trackers share one filename — the aggregate is the authoritative cross-phase report. The `disable_lb_split` caveat remains for phase-2 per-LB FILES only; the aggregate and the phase-1/3 trackers are split-safe (phases 1/3 are always one call per LB).
 - **Section labels are `const char*` literals.** The tracker stores label
  pointers, not strings. A dynamic label would dangle once its source
  string goes out of scope. The `RT_SCOPE` macro takes a string literal
  exactly to make this hard to misuse, but the class accepts any
  `const char*` — a future caller could pass `someStr.c_str` and read
  freed memory at dump time.
+- **The timeline report reads only CUDA captures.** `.scripts/phase2_timeline_report.py` reads the CUDA kernel and CUDA API tables of an Nsight Systems export; a capture of the current build has none. The NVTX ranges themselves need a `GL_NVTX` build (*Detailed Phase 2 timeline observations*).
 - **`RT_MAX_SECTIONS = 4096` is a hard cap.** Adding deeply nested scopes
  (the design anticipates two or three levels deep) can in principle
  exhaust the array. The class asserts on overflow per
@@ -718,7 +867,11 @@ For an FTA-only Systems capture use the existing full `main.py --GPU` path with 
 ### Not exercised by tests
 
 - The class itself ships with positive + negative unit tests under
- `src/tests/test_rt_tracker.cpp`, and `disable_lb_split` has a
+ `src/tests/test_rt_tracker.cpp` (the finalize tree's line, wall, ratio,
+ row shares and pool accounting in the `aggregate_finalize_*` tests, the
+ record-kind accumulator in `record_kinds_attribute_each_record_to_its_kind`,
+ the time-point trigger check in `refresh_if_triggered_tests_the_given_time`),
+ and `disable_lb_split` has a
  default-false unit test in `src/tests/test_lb_split.cpp`. The
  `performElem2` call sites are exercised by hand (build with
  `RT_MEASUREMENT = 1` and `disable_lb_split: true`, lower the trigger, run
@@ -730,22 +883,14 @@ For an FTA-only Systems capture use the existing full `main.py --GPU` path with 
 
 ### Operating-system CPU accounting
 
-Selected opt-in scopes (the Phase 2 coordinator, native executor workers, projection workers and per-LB finalizers) also read current-thread user/system CPU counters and emit `GL.Phase2.ThreadCpu.*` NVTX marks before closing. Windows uses `GetThreadTimes` and `QueryThreadCycleTime`; Linux uses `getrusage(RUSAGE_THREAD)` and explicitly has no cycle count. Failed operating-system calls assert. `phase2_trace.cpp` / `readPhase2ThreadCpu` never inspects or synchronizes CUDA. Disabled observation scopes make no accounting calls.
+Selected opt-in scopes (the Phase 2 window `GL.Phase2` and the firing pool's workers `GL.Phase2.CpuWorker`) also read current-thread user/system CPU counters and emit `GL.Phase2.ThreadCpu.*` NVTX marks before closing. Windows uses `GetThreadTimes` and `QueryThreadCycleTime`; Linux uses `getrusage(RUSAGE_THREAD)` and explicitly has no cycle count. Failed operating-system calls assert. Disabled observation scopes make no accounting calls.
 
-These CPU counters exclude periods when their thread is not executing, but include the observer itself. Units are nanoseconds; actual accounting resolution is supplied by the operating system and short scopes can report zero. Windows cycles are retained as cycles and never converted to seconds. `.scripts/phase2_timeline_report.py` / `thread_cpu_summary` subtracts nested measured scopes on the same thread for exclusive totals. Different threads can execute concurrently, so worker CPU seconds are not elapsed Phase 2 seconds. CPU time in CUDA driver calls can be actual host execution while a synchronous call also waits for the device; timeline overlap remains a separate measurement.
+These CPU counters exclude periods when their thread is not executing, but include the observer itself. Units are nanoseconds; actual accounting resolution is supplied by the operating system and short scopes can report zero. Windows cycles are retained as cycles and never converted to seconds. `.scripts/phase2_timeline_report.py` / `thread_cpu_summary` subtracts nested measured scopes on the same thread for exclusive totals. Different threads can execute concurrently, so worker CPU seconds are not elapsed Phase 2 seconds; `W - C` for a scope (elapsed minus its thread's CPU seconds) is the time the thread did not execute, not every form of waiting, since an active wait still consumes CPU.
 
 
-### Reconcile calculation and waiting without double counting
+### GPU-route reconciliation and hardware counters — removed
 
-For a complete measured Phase 2 coordinator interval, let `W` be elapsed seconds, `C` its operating-system user plus system CPU seconds, `A` the union of coordinator CUDA API intervals, `G` the union of visible device activities and `O` the intersection of those API and device intervals. All intervals must be clipped to the same Phase 2 windows.
-
-The four elapsed-time cells are `O`, `A - O`, `G - O`, and `W - A - G + O`: inside a CUDA call with/without device activity, and outside CUDA calls with/without device activity. They partition elapsed time. Neither `A` nor `C` may be added to `G` as independent work.
-
-Operating-system CPU accounting also gives bounds without CPU instruction sampling. CPU execution inside CUDA calls lies between `max(0, C - (W - A))` and `min(C, A)`; outside those calls it lies between `max(0, C - A)` and `min(C, W - A)`. Apply these at a sufficiently coarse aggregation where accounting granularity is meaningful. `W - C` measures time not accounted as coordinator execution, not every form of waiting: active driver waits still consume CPU. GPU kernel duration includes memory dependencies and other execution stalls; per-warp stall metrics do not form an additive elapsed-time partition because other warps may run simultaneously.
-
-Detailed hardware counters are collected on selected launches through `main.py` using Nsight Compute with a named FTA NVTX filter. Keep the selected source/input/executable identity, matching launch ordinal, launch dimensions, replay settings, clock/cache controls and complete report. The standard fingerprint-gated shortcut can replay the exact full-run FTA boundary for a counter sample; full-pipeline certification remains a separate gate. A full counter set can be far more intrusive than timeline tracing and its runtime must not serve as a production regression result. Preserve raw metric values and units, imported CUDA/SASS source correlation and explicit coverage limits.
-
-Method references: [Microsoft thread CPU accounting](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes), [Microsoft scheduled cycle accounting](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime), [NVIDIA profiling and replay definitions](https://docs.nvidia.com/nsight-compute/ProfilingGuide/), and [NVIDIA NVTX and launch filters](https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html).
+The reconciliation of GPU runtime-call intervals with device activity and the hardware-counter method of the CUDA route went with the GPU route ([D-897](../40_decisions.md#d-897)); their last text is in the Git tag `gpu-hash-route-last`. Method references for the thread accounting above: [Microsoft thread CPU accounting](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getthreadtimes), [Microsoft scheduled cycle accounting](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime).
 
 
 ### Broad labels and stale active paths
@@ -755,4 +900,4 @@ A parent runtime scope can include multiple sequential calls; its label does not
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

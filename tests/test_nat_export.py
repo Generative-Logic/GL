@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """The concrete export must discharge its assumptions and reject assumed imports."""
@@ -45,7 +45,8 @@ class NatExportTests(unittest.TestCase):
             self.assertIn("exact GLExport.FTA.fta_zero", source)
             self.assertIn("NatModel.anchorFTA NatModel.induction NatModel.strongInduction", source)
             model = (project / "GLExport/NatModel.lean").read_text(encoding="utf-8")
-            self.assertIn("theorem strongInduction : StrongRelationalInduction domain 0 successor addition", model)
+            self.assertIn("StrongRelationalInduction domain 0 successor addition multiplication := by", model)
+            self.assertIn("intro x j product different", model)
             self.assertIn("Nat.strongRecOn", model)
             self.assertIn("import GLExport.NatResults", (project / "GLExport.lean").read_text())
 
@@ -80,7 +81,8 @@ class NatExportTests(unittest.TestCase):
     def test_global_anchor_quantification_keeps_induction_inside_its_scope(self):
         theorem = self.certificates()[-1]["theorems"][0]
         rendered = render_expression(parse_mpl(theorem["theorem"]["mpl"]), theorem["variable_types"])
-        self.assertIn("→ (RelationalInduction N zero succ → StrongRelationalInduction N zero succ add →", rendered)
+        self.assertIn("→ (RelationalInduction N zero succ → StrongRelationalInduction N zero succ add mul →",
+                      rendered)
         context = "\n".join(_context_signature("AnchorFTA"))
         self.assertNotIn("induction_N", context)
         self.assertIn("P zero", context)

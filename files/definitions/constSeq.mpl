@@ -1,3 +1,4 @@
+(constSeq[N,+,seq,n_start,n,I,c]) :=
 (&
     (interval[N,+,n_start,n,I])
     (&

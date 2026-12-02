@@ -1,28 +1,12 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "variable_copy_detector.hpp"
 #include "../compiler/expression_parser.hpp"
+#include <algorithm>
 namespace gl {
 /// @brief Detect the antisymmetry conjecture shape and name the
     ///        variable to duplicate — the fourth variable-copy trigger.
@@ -343,5 +327,310 @@ bool VariableCopyDetector::detectDefinedSetCopyVar(const std::vector<std::string
         return true;
     }
     return false;
+}
+
+    /// @brief The variables one positive atom of a conjecture holds at two
+    ///        number slots — the eighth variable-copy trigger
+    ///        (D-775).
+    ///
+    /// @details
+    /// Every premise of @p chain and then @p head is scanned; negated atoms,
+    /// the anchor premise and equalities are skipped, and an argument of the
+    /// anchor is never returned. A number slot is a slot whose configured
+    /// definition set is `(1)`; an atom without a configuration has none.
+    /// Each variable an atom holds at two number slots is returned once, in
+    /// the order of its first repeated occurrence. The caller deposits
+    /// `(=[v,v_copy])` at the innermost premise LB for every returned v.
+    ///
+    /// @param chain   Disintegrated premise chain of the conjecture, the
+    ///                anchor premise included.
+    /// @param head    The conjecture head, possibly negated.
+    /// @param coreMap Compiled operator configurations (definition sets).
+    /// @return The variables to copy; empty when no atom repeats a variable
+    ///         at number slots.
+    /// @see detectDefinedSetCopyVar, ProofGridBuilder::addTheoremToMemory.
+std::vector<std::string> VariableCopyDetector::repeatedNumberSlotCopyVariables(
+        const std::vector<std::string>& chain, const std::string& head,
+        const ce::CoreExpressionMap& coreMap) {
+    // The anchor premise's arguments: the theory constants every lemma shares.
+    std::vector<std::string> anchorArgs;
+    for (const std::string& element : chain)
+        if (element.rfind("(Anchor", 0) == 0) anchorArgs = ce::getArgs(element);
+    const auto isAnchorArg = [&anchorArgs](const std::string& argument) {
+        for (const std::string& a : anchorArgs)
+            if (a == argument) return true;
+        return false;
+    };
+    std::vector<std::string> copies;
+    const auto alreadyCopied = [&copies](const std::string& variable) {
+        for (const std::string& c : copies)
+            if (c == variable) return true;
+        return false;
+    };
+    const auto scan = [&](const std::string& atom) {
+        if (atom.empty() || atom[0] == '!' || atom.rfind("(Anchor", 0) == 0) return;
+        const std::string op = ce::extractExpression(atom);
+        if (op == "=") return;
+        const ce::CoreExpressionMap::const_iterator cfgIt = coreMap.find(op);
+        if (cfgIt == coreMap.end()) return;
+        const ce::CoreExpressionConfig& cfg = cfgIt->second;
+        const std::vector<std::string> args = ce::getArgs(atom);
+        const auto numberSlot = [&cfg](std::size_t slot) {
+            const auto it = cfg.definitionSets.find(std::to_string(slot + 1));
+            assert(it != cfg.definitionSets.end()
+                && "repeated number slot copy: every configured slot has a definition set");
+            return it->second.first == "(1)";
+        };
+        for (std::size_t k = 0; k < args.size(); ++k) {
+            const std::string& variable = args[k];
+            if (!numberSlot(k) || isAnchorArg(variable) || alreadyCopied(variable)) continue;
+            assert(variable.rfind("u_", 0) != 0
+                && "repeated number slot copy: theorem chains never carry u_ arguments");
+            for (std::size_t m = k + 1; m < args.size(); ++m) {
+                if (args[m] == variable && numberSlot(m)) {
+                    copies.push_back(variable);
+                    break;
+                }
+            }
+        }
+    };
+    for (const std::string& element : chain) scan(element);
+    scan(head);
+    return copies;
+}
+
+    /// @brief The anchor constants one atom holds both at a fixed element slot
+    ///        and at an element slot — the ninth variable-copy trigger
+    ///        (D-776).
+    ///
+    /// @details
+    /// Every premise of @p chain and then @p head is scanned; negated atoms,
+    /// the anchor premise, equalities and atoms without a configuration are
+    /// skipped. A fixed element slot is a slot typed `(1)` whose combinable
+    /// flag is off; an element slot is a slot typed `(1)` whose combinable flag
+    /// is on. An anchor argument that an atom holds at one of its fixed element
+    /// slots and also at one of its element slots is returned, in the order of
+    /// the element slots; each name is returned once. Every further element
+    /// slot of the same atom holding that constant needs a name of its own,
+    /// since rule variables bind only distinct names: its j-th occurrence
+    /// returns the constant with j - 1 `_copy` suffixes (E6's 0⁹ = 0 holds 0
+    /// at the fixed slot, the base and the result: `2` and `2_copy`)
+    /// (D-877). The caller deposits
+    /// `(=[c,c_copy])` at the innermost premise LB for every returned c.
+    ///
+    /// @param chain   Disintegrated premise chain of the conjecture, the
+    ///                anchor premise included.
+    /// @param head    The conjecture head, possibly negated.
+    /// @param coreMap Compiled operator configurations (definition sets).
+    /// @return The anchor arguments to copy; empty when no atom holds one at
+    ///         both kinds of slot.
+    /// @see repeatedNumberSlotCopyVariables, ProofGridBuilder::addTheoremToMemory.
+std::vector<std::string> VariableCopyDetector::fixedConstantCopyVariables(
+        const std::vector<std::string>& chain, const std::string& head,
+        const ce::CoreExpressionMap& coreMap) {
+    // The anchor premise's arguments: the theory constants every lemma shares.
+    std::vector<std::string> anchorArgs;
+    for (const std::string& element : chain)
+        if (element.rfind("(Anchor", 0) == 0) anchorArgs = ce::getArgs(element);
+    const auto contains = [](const std::vector<std::string>& names, const std::string& name) {
+        return std::find(names.begin(), names.end(), name) != names.end();
+    };
+    std::vector<std::string> copies;
+    const auto scan = [&](const std::string& atom) {
+        if (atom.empty() || atom[0] == '!' || atom.rfind("(Anchor", 0) == 0) return;
+        const std::string op = ce::extractExpression(atom);
+        if (op == "=") return;
+        const ce::CoreExpressionMap::const_iterator cfgIt = coreMap.find(op);
+        if (cfgIt == coreMap.end()) return;
+        const ce::CoreExpressionConfig& cfg = cfgIt->second;
+        const std::vector<std::string> args = ce::getArgs(atom);
+        const auto slotSet = [&cfg](std::size_t slot) -> const std::pair<std::string, bool>& {
+            const auto it = cfg.definitionSets.find(std::to_string(slot + 1));
+            assert(it != cfg.definitionSets.end()
+                && "fixed constant copy: every configured slot has a definition set");
+            return it->second;
+        };
+        std::vector<std::string> fixedConstants;
+        for (std::size_t k = 0; k < args.size(); ++k) {
+            const std::pair<std::string, bool>& set = slotSet(k);
+            if (set.first == "(1)" && !set.second && contains(anchorArgs, args[k])
+                && !contains(fixedConstants, args[k]))
+                fixedConstants.push_back(args[k]);
+        }
+        const auto elementSlot = [&slotSet](std::size_t slot) {
+            const std::pair<std::string, bool>& set = slotSet(slot);
+            return set.first == "(1)" && set.second;
+        };
+        for (std::size_t k = 0; k < args.size(); ++k) {
+            if (!elementSlot(k) || !contains(fixedConstants, args[k])) continue;
+            // The occurrence's own name: one `_copy` per earlier element slot
+            // of this atom that holds the same constant.
+            std::string name = args[k];
+            for (std::size_t m = 0; m < k; ++m)
+                if (elementSlot(m) && args[m] == args[k]) name += "_copy";
+            if (!contains(copies, name)) copies.push_back(name);
+        }
+    };
+    for (const std::string& element : chain) scan(element);
+    scan(head);
+    return copies;
+}
+
+/// @brief Detect a number-typing premise directly below the anchor and name
+    ///        the number to duplicate — the number-typing variable-copy
+    ///        trigger (D-768).
+    ///
+    /// @details
+    /// The premise right after the anchor premise is the positive typing
+    /// `(in[v,N])`, N the anchor's first argument (its set of numbers) and v
+    /// no anchor argument. Its premise LB is the root every lemma about an
+    /// arbitrary number v shares, and a lemma about v uses identity instances
+    /// at v (v + 0 = v, 1 · v = v): definitions and theorems state them with
+    /// two variables joined by an equality, and rule variables bind only
+    /// distinct names, so v needs a second name. The caller deposits the
+    /// dead-end axiom `(=[v,v_copy])` at that premise LB, and mail carries it
+    /// into every lemma below it, their induction and contradiction blocks
+    /// included. A typing premise further down the chain is not a root of
+    /// that kind and receives nothing.
+    ///
+    /// Both verdicts are defined results of the detection contract.
+    ///
+    /// @param chain      Disintegrated premise chain of the conjecture, the
+    ///                   anchor premise first (asserted).
+    /// @param copyVarOut On detection, the number v to duplicate; untouched
+    ///                   otherwise.
+    /// @return True iff the chain's second premise types a number v in N.
+    /// @see detectDefinedSetCopyVar — a trigger at the innermost premise LB;
+    ///      ProofGridBuilder::addTheoremToMemory — the deposit site, the
+    ///      chain walk at the typing premise.
+bool VariableCopyDetector::detectNumberTypingCopyVar(const std::vector<std::string>& chain,
+                                    std::string& copyVarOut) {
+    assert(!chain.empty() && chain[0].rfind("(Anchor", 0) == 0
+        && "number-typing copy: a theorem chain starts with its anchor premise");
+    if (chain.size() < 2) return false;
+    const std::string& typing = chain[1];
+    if (typing.empty() || typing[0] == '!' || ce::extractExpression(typing) != "in") return false;
+    const std::vector<std::string> anchorArgs = ce::getArgs(chain[0]);
+    assert(!anchorArgs.empty() && "number-typing copy: the anchor names its set of numbers first");
+    const std::vector<std::string> args = ce::getArgs(typing);
+    assert(args.size() == 2 && "number-typing copy: in takes an element and a set");
+    if (args[1] != anchorArgs[0]) return false;
+    for (const std::string& anchorArg : anchorArgs)
+        if (anchorArg == args[0]) return false;
+    copyVarOut = args[0];
+    return true;
+}
+
+    /// @brief The partners of a strong triad's variable n: the other
+    ///        induction variables typed in n's set
+    ///        (D-737).
+    ///
+    /// @details
+    /// The chain's positive typings `(in[v,S])` type n in a set S; every
+    /// other induction variable typed in the same S is a partner.
+    ///
+    /// @param chain              Disintegrated premise chain of the
+    ///                           conjecture, the anchor premise included.
+    /// @param inductionVariable  The strong triad's variable n.
+    /// @param inductionVariables Every induction variable of the conjecture,
+    ///                           n included (asserted).
+    /// @return The partners in the order of @p inductionVariables.
+    /// @see mergePartnerIntoInductionVariable.
+std::vector<std::string> VariableCopyDetector::strongPartners(const std::vector<std::string>& chain,
+                                                             const std::string& inductionVariable,
+                                                             const std::set<std::string>& inductionVariables) {
+    assert(inductionVariables.count(inductionVariable) != 0
+        && "strong partners: the strong triad's variable is an induction variable");
+    const auto typedSet = [&chain](const std::string& variable) {
+        for (const std::string& element : chain) {
+            if (element.rfind("(in[", 0) != 0) continue;
+            const std::vector<std::string> args = ce::getArgs(element);
+            if (args.size() == 2 && args[0] == variable) return args[1];
+        }
+        return std::string();
+    };
+    std::vector<std::string> partners;
+    const std::string inductionSet = typedSet(inductionVariable);
+    if (inductionSet.empty()) return partners;
+    for (const std::string& partner : inductionVariables)
+        if (partner != inductionVariable && typedSet(partner) == inductionSet) partners.push_back(partner);
+    return partners;
+}
+
+    /// @brief One element of the strong hypothesis with a partner written as
+    ///        the induction variable n
+    ///        (D-737).
+    ///
+    /// @details
+    /// Every argument occurrence of @p partner becomes `u_<n>`
+    /// (`replaceKeysToString`, token boundaries only).
+    ///
+    /// @param element           A premise or the head of the strong hypothesis.
+    /// @param partner           The partner variable.
+    /// @param inductionVariable The strong triad's variable n.
+    /// @return The element with the partner written as `u_<n>`.
+    /// @see strongPartners.
+std::string VariableCopyDetector::mergePartnerIntoInductionVariable(const std::string& element,
+                                                                   const std::string& partner,
+                                                                   const std::string& inductionVariable) {
+    assert(!partner.empty() && !inductionVariable.empty() && partner != inductionVariable
+        && "partner merge: a partner distinct from the induction variable");
+    const std::string fixed = "u_" + inductionVariable;
+    StrReplacement pair[1];
+    pair[0].key = StrSpan(partner);
+    pair[0].value = StrSpan(fixed);
+    return replaceKeysToString(StrSpan(element), pair, 1);
+}
+
+    /// @brief The induction variables whose values the base case of an
+    ///        induction on n receives two more names of
+    ///        (D-736).
+    ///
+    /// @details
+    /// A positive head whose compiled integration set holds a `Flat` or
+    /// `DisjunctFlat` rule triggers; every other induction variable that is an
+    /// argument token of the head (delimited by `[` or `,` before and `]` or
+    /// `,` after) is returned. Any other head returns no variable.
+    ///
+    /// @param head               The conjecture head, possibly negated.
+    /// @param headEntity         The compiled entity of the head's core
+    ///                           expression, or nullptr.
+    /// @param inductionVariable  The triad's variable n.
+    /// @param inductionVariables Every induction variable of the conjecture, n
+    ///                           included (asserted).
+    /// @return The variables to copy, in the order of @p inductionVariables.
+    /// @see ProofGridBuilder::recordTheoremSeeding.
+std::vector<std::string> VariableCopyDetector::baseCaseCopyVariables(const std::string& head,
+                                                                     const LogicalEntity* headEntity,
+                                                                     const std::string& inductionVariable,
+                                                                     const std::set<std::string>& inductionVariables) {
+    assert(inductionVariables.count(inductionVariable) == 1
+        && "base-case copies: the induction variable is one of the conjecture's induction variables");
+    std::vector<std::string> copies;
+    if (head.empty() || head[0] != '(' || headEntity == nullptr) return copies;
+    bool flattens = false;
+    for (const IntegrationImplication& integrationRule : headEntity->integrationImplications) {
+        if (integrationRule.kind == IntegrationRuleKind::Flat
+                || integrationRule.kind == IntegrationRuleKind::DisjunctFlat) {
+            flattens = true;
+            break;
+        }
+    }
+    if (!flattens) return copies;
+    for (const std::string& variable : inductionVariables) {
+        if (variable == inductionVariable) continue;
+        std::size_t position = 0;
+        while ((position = head.find(variable, position)) != std::string::npos) {
+            const std::size_t end = position + variable.size();
+            const char before = position > 0 ? head[position - 1] : '\0';
+            const char after = end < head.size() ? head[end] : '\0';
+            if ((before == '[' || before == ',') && (after == ']' || after == ',')) {
+                copies.push_back(variable);
+                break;
+            }
+            position = end;
+        }
+    }
+    return copies;
 }
 }

@@ -1,28 +1,12 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
+#include "infra/history_mode.hpp"
 
 #include "infra/fta_blowup_audit.hpp"
 #include "compiler.hpp"
@@ -32,7 +16,6 @@
 #include "memory_infra/hash_memory.hpp"
 #include "memory_infra/str_ops.hpp"
 #include "memory_infra/witness_names.hpp"
-#include "gpu/phase2_usage.hpp"
 #include "infra/rt_tracker.hpp"
 #include <map>
 #include <array>
@@ -189,6 +172,16 @@ namespace gl {
         /// definition before processing; excluded from equality and serialization.
         std::array<int16_t, 2> symmetricDigitSlots = {0, 0};
 
+        /// @brief An OR that is split into cases only: a joined table
+        ///        (D-807).
+        /// @details Its implication list holds the K-rules alone. The
+        /// reduced ORs and the subset-exclusion rules are not compiled for
+        /// it, and no block fires a rule of it that leaves more than one row:
+        /// its pending cases cover the rows a reduced table would list, and
+        /// the tables it was joined from keep their complete rule sets.
+        /// Serialized with the entity; not part of equality.
+        bool caseTable = false;
+
         /// @brief The entity's derived implications as compact instances over
         ///        its OWN `u_` tokens. For an or (D-309): the K-rules
         ///        `!d_0 ∧ … ∧ !d_{i-1} ∧ !d_{i+1} ∧ … → d_i` in leaf order,
@@ -278,6 +271,20 @@ namespace gl {
         std::vector<DisintegrationShot> shots;
         bool shotsPrepared = false;
 
+        /// @brief The slots of a configured definition whose relation the
+        ///        uniqueness probe found single-valued
+        ///        (D-891).
+        /// @details Zero-based argument positions typed `P(x(1)(1))`,
+        /// ascending, each recorded once by
+        /// `CompiledDefinitionRegistry::recordSingleValuedSlot` at the
+        /// prover's start (`Prover::markSingleValuedSlots`): a block holding
+        /// the definition fact and two values `in2[x,y,F]` and `in2[x,z,F]` of
+        /// the slot's relation F joined y and z in one class at `main` within
+        /// the probe's bursts. Derived per batch from that hash-burst run,
+        /// never written to the GL binary, not part of `operator<` /
+        /// `operator==`. Empty for every entity the probe did not mark.
+        std::vector<int32_t> singleValuedSlots;
+
         // 1. Default Constructor
         LogicalEntity() = default;
 
@@ -351,13 +358,13 @@ namespace gl {
     /// (D-133).
     ///
     /// @details
-    /// Every installed `LocalMemoryValue` carries exactly one justification.
+    /// Every installed rule record carries exactly one justification.
     /// The vocabulary is closed: `ruleJustificationFromString` asserts on a
     /// string outside it — a new install site must extend this enum AND the
     /// name table, never pass through silently (Rule 19). The underlying
     /// value is storage only; the only semantic comparisons are equality
     /// (the `integration` and `goalDemand` gates in
-    /// `checkLocalEncodedMemoryStatic` and its CUDA twin). `goalDemand`
+    /// `HashRuleEvaluator::fireRuleRecord`). `goalDemand`
     /// marks the two goal-driven variant kinds
     /// (D-574): the near-miss demand variant
     /// of a goal's flat integration rule and the marked-head implication its
@@ -436,129 +443,6 @@ namespace gl {
         return RuleJustification::implication;
     }
 
-    /// @brief Value record stored in `HashMemory::encodedMap` — the cached effect of
-    /// firing a single hash-engine rule.
-    ///
-    /// @details
-    /// One `LocalMemoryValue` (LMV) describes a single (premise-key → head) entry of
-    /// the hash engine. Multiple LMVs may share a key when several distinct
-    /// implications collapse onto the same normalized premise pattern (e.g. mirror
-    /// statements after `addEquality` symmetrization). The fields:
-    ///
-    /// Id form per `D-133`: every string field is an
-    /// id in the owning LB's `Memory::ruleInterner` (int32), minted at the
-    /// single-threaded install sites; the parallel hashburst only decodes
-    /// (array-index const refs, I-83-safe).
-    ///
-    /// - `valueId`          — the head expression template (what the rule produces).
-    /// - `levels`           — the set of LB levels at which the rule is admissible.
-    /// - `originalImplicationId` — the producer rule's full implication text, kept
-    ///   for provenance and origin chaining.
-    /// - `justification`    — the closed `RuleJustification` vocabulary
-    ///   (`none` on marker LMVs, `implication` on installed rules).
-    /// - `keyIds`           — the marker sub-key chain, positional. Empty on
-    ///   head-implication LMVs (only marker LMVs carry it). The NameId premise
-    ///   mirror lives in `IntNormalizedKey` and is what the unordered_map
-    ///   actually keys on.
-    /// - `remainingArgIds`  — argument names not consumed by the key match,
-    ///   decoded-lex sorted (set-iteration encode order).
-    /// - `validityId`       — the NameMap id of the scope at which this rule
-    ///   fires, minted at install (the same encode that feeds the owner
-    ///   record), so the firing path's scope-comparability check reads it
-    ///   without a per-firing lookup.
-    /// - `isMarker`         — install-time classification: the head template
-    ///   contains `"marker"`. Replaces the per-firing substring scan.
-    /// - `productOfDisintegration` — D-32 marker. True when at least one premise of
-    ///   the producing implication carries a `u_`-prefixed arg (i.e. the implication
-    ///   itself is a product of an earlier disintegration step). Set in
-    ///   `addToHashMemory`; consumed by `checkLocalEncodedMemoryStatic` to gate
-    ///   OR-disintegration on the head-firing path.
-    /// - `disintegrationAllowed` — may heads FIRED BY this rule be disintegrated
-    ///   (the rule itself is never disintegrated). Derived once at install in
-    ///   `addToHashMemory` (D-241): false for
-    ///   integration-justified installs and for or-INTRO-shaped rules (single
-    ///   premise that is a flattened leaf of an or-category head — their heads are
-    ///   integration instructions consumed flat, never case-split); true otherwise.
-    ///   Consumed by `checkLocalEncodedMemoryStatic` as the rule-intrinsic half of
-    ///   `FiringRecord::doNotDisintegrate`; the D-29 firing-context clauses can
-    ///   only further restrict.
-    ///
-    /// @see [`HashMemory`](#hashmemory) — owns the `encodedMap` keyed on
-    ///      `IntNormalizedKey`, valued as `std::vector<LocalMemoryValue>`.
-    /// @see `prover.hpp::addToHashMemory` — installs LMVs.
-    /// @see `prover.hpp::checkLocalEncodedMemoryStatic` — reads LMVs on hash hit.
-    /// @see [D-32 in 40_decisions.md](../../docs/agentic_swdd/40_decisions.md#d-32) for the
-    ///      `productOfDisintegration` rationale.
-    struct LocalMemoryValue {
-        int32_t valueId;
-        std::set<int> levels;
-        int32_t originalImplicationId;
-        RuleJustification justification;
-        std::vector<int32_t> keyIds;
-        std::vector<int32_t> remainingArgIds;
-        // The NameMap scope id, minted at install. 1 == NameMap::MAIN_ID
-        // ("main" pre-registers as id 1 — NameMap is declared later in
-        // this header, hence the literal).
-        NameId validityId;
-        // Install-time classification: head template contains "marker".
-        bool isMarker;
-        // D-32: marks LMVs whose implication is itself a "product of
-        // disintegration" — at least one premise has an arg starting
-        // with "u_". Set at install time in addToHashMemory; consumed by
-        // checkLocalEncodedMemoryStatic to gate OR-disintegration on
-        // the head-firing path. Default false (admission/marker LMVs
-        // and non-disintegration-product implications).
-        bool productOfDisintegration;
-        // May heads fired by this rule be disintegrated. Derived at
-        // install in addToHashMemory (false for integration-justified
-        // and or-intro-shaped rules); read by
-        // checkLocalEncodedMemoryStatic as the rule-intrinsic half of
-        // FiringRecord::doNotDisintegrate. Default true (marker LMVs
-        // never fire heads, so the value is never read on their path).
-        bool disintegrationAllowed;
-        // Marker LMVs installed by the ordis-only qualification route of
-        // makeNormalizedKeysForAdmission. The firing site copies the bit
-        // into StagedAdmissionValue::ordisOnly so the drained admission
-        // value carries the tag. Default false (regular installs).
-        bool ordisOnly;
-        // Single-exclusion rule family (I-184):
-        // one negated-disjunct premise, reduced (k-1)-ary or-compact head.
-        // Detected by shape at install (isSubsetExclusionInstall — the D-241
-        // re-detection discipline, so status-3 mail-recovered rules re-mark).
-        // Consumed by checkLocalEncodedMemoryStatic: a head fired by a tagged
-        // rule never carries the route-(b) open signal — it PARKS in
-        // rejectedMapOrdis; opening comes only from the compound-demand map.
-        // Default false.
-        bool subsetExclusion;
-        // Ordis2-demand marker variants (D-267):
-        // installed by the qualifying-slot route of
-        // makeNormalizedKeysForAdmission — key = the rule's other premises,
-        // including its anchor context, value = the qualifying compound
-        // premise VERBATIM (polarity kept, no marker token). When the key
-        // matches, the firing site emits a
-        // demand record (the ground missing premise) instead of a marker
-        // admission; the drain inserts it into admissionMapOrdis2 and wakes
-        // the or heads parked in rejectedMapOrdis2 under the same key.
-        // Default false.
-        bool ordis2Demand;
-
-        LocalMemoryValue()
-            : valueId(0),
-            levels(),
-            originalImplicationId(0),
-            justification(RuleJustification::none),
-            keyIds(),
-            remainingArgIds(),
-            validityId(1),
-            isMarker(false),
-            productOfDisintegration(false),
-            disintegrationAllowed(true),
-            ordisOnly(false),
-            subsetExclusion(false),
-            ordis2Demand(false) {
-        }
-    };
-
 
     /// @brief Admission-value flag bit 0: the value is recursion-owned.
     ///
@@ -611,9 +495,9 @@ namespace gl {
     /// repeated firings of the same rule under the same scope do not have to
     /// re-derive the depth budget. Each `AdmissionMapValue` carries:
     ///
-    /// - `key` and `remainingArgs` — the same shapes used inside `LocalMemoryValue`,
-    ///   so the admission record can be matched against the rule's own key during
-    ///   `checkLocalEncodedMemoryStatic`.
+    /// - `key` and `remainingArgs` — the same shapes as the rule record's data,
+    ///   so the admission record can be matched against the rule's own key when
+    ///   the rule fires (`HashRuleEvaluator::fireRuleRecord`).
     /// - `standardMaxAdmissionDepth` — the maximum recursive depth at which the rule
     ///   is allowed to fire from this anchor point. Caps blow-up.
     /// - `standardMaxSecondaryNumber` — the maximum secondary-iteration counter the
@@ -725,20 +609,14 @@ namespace gl {
     /// @brief Legacy string-form of a hash-engine normalized key.
     ///
     /// @details
-    /// Predecessor of `IntNormalizedKey`. Each `data` entry is an alternating
-    /// expression-name / variable-name string sequence; `numberExpressions` is the
-    /// count of expression segments. Read by older paths that have not yet been
-    /// migrated to the int16-only static path; new code keys hash memory on
-    /// `IntNormalizedKey` instead. The string-form key is kept primarily for
-    /// debug printing and for cross-checks during the static-mirror build-up
-    /// in `addToHashMemory`.
+    /// Each `data` entry is an alternating expression-name / variable-name
+    /// string sequence; `numberExpressions` is the count of expression
+    /// segments. Read by the compiler's normalization
+    /// (`CompilationNormalizer::makeNormalizedEncodedKey`).
     ///
     /// `operator<` and `operator==` give lexicographic ordering over
     /// `(numberExpressions, data)` so the struct can be used as a `std::map` key
     /// or a `std::set` element.
-    ///
-    /// @see [`IntNormalizedKey`](#intnormalizedkey) — NameId replacement on the
-    ///      hot path.
     struct NormalizedKey {
         // Fields (camelCase)
         int numberExpressions;
@@ -774,7 +652,12 @@ namespace gl {
     /// generation, construction flags, levels and deferred equality steps remain.
     /// Rewrite entries are value-interner triples: before, after, equality.
     /// Flags use bit 0 for algebra, bit 1 for integration, bit 2 for OR opening
-    /// and bit 3 for an inherited carrier whose replay cannot relay again.
+    /// and bit 3 for an inherited carrier whose replay cannot relay again. In
+    /// `rejectedMapIntegration` bit 4 (`kRejectedFlagDoubleMarkerOnly`) marks a
+    /// parked slot that only a double-marker demand may admit and bit 5
+    /// (`kRejectedFlagStepValueOnly`) one that only route 7 may admit, so the
+    /// replay check asks the same routes as the split
+    /// (D-726).
     struct RejectedMapValue {
         int32_t sourceExpression = 0;
         int iteration = 0;
@@ -783,6 +666,25 @@ namespace gl {
         std::set<int> levels;
         int32_t integrationDepth = 0;
     };
+
+    /// Park flag of `rejectedMapIntegration`: the parked slot's source has one
+    /// algebra-witness input and a constituent that a visible double-marker key
+    /// can catch (`AdmissionMemory::doubleMarkerKeyCanCatch`), so only route 5
+    /// may admit it (I-302); the split sets it and the replay check reads it.
+    /// A park rewrite drops it when the rewrite replaces the only algebra
+    /// witness of the park key by an ordinary value
+    /// (D-726).
+    constexpr int32_t kRejectedFlagDoubleMarkerOnly = 16;
+
+    /// Park flag of `rejectedMapIntegration`: the parked slot's source has one
+    /// algebra-witness input, the index of an `in2` constituent with the slot
+    /// at the value position, in a weak step block of a batch with
+    /// single-valued slots, so only route 7 may admit it
+    /// (D-887); the split sets it and the replay
+    /// check reads it. A park rewrite drops it with
+    /// `kRejectedFlagDoubleMarkerOnly` when the rewrite replaces the only
+    /// algebra witness of the park key by an ordinary value.
+    constexpr int32_t kRejectedFlagStepValueOnly = 32;
 
     /// @brief One PARKED or-cohort record — the `rejectedMapOrdis` value.
     ///
@@ -908,17 +810,14 @@ namespace gl {
     ///        instance — the packed `(originalImplicationId, validityId)` pair.
     ///
     /// @details
-    /// Every entry of the three request-generation indexes
-    /// (`normalizedEncodedKeys`, `normalizedEncodedSubkeys`,
-    /// `remainingArgsOwners`) and of the `originals` chain map carries the
-    /// full list of the rules that installed it: a key, a subkey, a
-    /// remaining-args edge or a chain is shared by every rule whose premise
-    /// permutation normalises to it, so removing one rule deletes exactly
-    /// that rule's owner, and an entry whose owner list runs empty is
-    /// deleted. The high half is the `ruleInterner` id of the expanded
-    /// implication text (the LMV's `originalImplicationId`), the low half the
-    /// NameMap id of the install scope (the LMV's `validityId`) — the same
-    /// pair the `encodedMap` drop predicate matches.
+    /// Every entry of the `originals` chain map carries the full list of the
+    /// rules that installed it: a chain is shared by every rule that installs
+    /// it, so removing one rule deletes exactly that rule's owner, and an
+    /// entry whose owner list runs empty is deleted. A join rule record
+    /// carries the owner of its copy. The high half is the `ruleInterner` id
+    /// of the expanded implication text (the record data's
+    /// `originalImplicationId`), the low half the NameMap id of the install
+    /// scope (its `validityId`).
     using RuleOwner = int64_t;
 
     /// @brief Pack a rule owner from its two halves.
@@ -940,8 +839,7 @@ namespace gl {
 
     /// @brief One owner record of an owner run — the blob form of `RuleOwner`.
     ///
-    /// @details An owner run (the value run of `normalizedEncodedKeys`,
-    ///          `originals` and `remainingArgsOwners`) is kept sorted
+    /// @details An owner run (the value run of `originals`) is kept sorted
     ///          ascending by the packed value and duplicate-free
     ///          (`addOwnerToRun`), so the run bytes are a pure function of
     ///          the owner set (I-98). Eight bytes per record.
@@ -956,13 +854,13 @@ namespace gl {
     ///
     /// @details
     /// `addToHashMemory` / `makeNormalizedKeysForAdmission` /
-    /// `installAdmissionMarkerVariants` enumerate a rule's whole keys,
-    /// subkeys, remaining-args edges and chain exactly once per code path;
+    /// `installAdmissionMarkerVariants` enumerate a rule's copies, chain and
+    /// premise patterns exactly once per code path;
     /// the policy decides what each visited entry receives: under `Install`
-    /// the owner is added (and the LMV records, admission keys and triggers
+    /// the owner is added (and the join records, admission keys and triggers
     /// are written); under `Remove` the owner is deleted from every visited
-    /// entry and nothing else is touched (the LMVs go through the batched
-    /// `encodedMap` compaction, admission state stays). Re-enumerating under
+    /// entry and the join records of a copy that lost its last rule are
+    /// killed; admission state stays. Re-enumerating under
     /// `Remove` is exact because the enumeration is a pure function of the
     /// rule text, the operator config and the compiled registry; the
     /// owner-presence asserts in the removal doors are the tripwire.
@@ -974,28 +872,39 @@ namespace gl {
     /// deletes an owner only on its first visit of an entry — `visited`
     /// records every (container tag, owner, key bytes) the removal touched.
     struct Memory;
+    class TheoremStore;
+
 
     struct RuleIndexOp {
-        enum class Kind : uint8_t { Install, Remove };
+        /// `Arrival` (D-663): a closed theorem the block's
+        /// stream store already holds — the install's per-block effects run
+        /// (history rows, the rule-interner mints, the premise encodes, unary
+        /// memory, admission triggers and demands), no index entry is written.
+        enum class Kind : uint8_t { Install, Remove, Arrival };
         Kind kind = Kind::Install;
+        /// Refill an existing source index without repeating arrival effects or history.
+        bool indexOnly = false;
+        /// A withdrawn theorem still registers its arrival and history, but
+        /// creates no unary support, triggers, admission demands or index entries.
+        bool registrationOnly = false;
         /// Remove only: the per-removal visited-entry set (scratch-arena
         /// backed, owned by the caller). Keys are one container-tag byte,
         /// the owner's eight bytes, then the entry's key bytes.
         ColdHashSet<BytesKeyStore>* visited = nullptr;
-        /// Remove only: the apply's staged LMV drop set (scratch-arena
-        /// backed, owned by the caller). The enumeration mints every copy's
-        /// owner pair here — the copies are the install's own multiplication
-        /// (`multiplyImplication`), so a rule that multiplied into several
-        /// texts stages every text's LMVs and a rule whose multiplication
-        /// emitted no copy (the trivial-head skip) stages nothing, exactly as
-        /// it installed nothing.
-        ColdHashSet<PodKeyStore<int64_t>>* dropSet = nullptr;
 
         bool isRemove() const { return kind == Kind::Remove; }
 
+        /// @brief Whether this op is a store arrival: per-block effects only.
+        ///
+        /// @details
+        /// The enumeration of an arrival runs the install's copies; every
+        /// index write is skipped, because the stream's theorem store holds
+        /// the same entries once (D-663).
+        /// @return True iff the kind is `Arrival`.
+        bool isArrival() const { return kind == Kind::Arrival; }
+
         /// @brief The container tags of the visited set.
-        enum Tag : char { WholeKey = 'w', Subkey = 's', Edge = 'e', Chain = 'c',
-                          PremisePattern = 'p' };
+        enum Tag : char { Chain = 'c', PremisePattern = 'p' };
 
         /// @brief Whether this is the removal's first visit of an entry by
         ///        this owner — records the visit.
@@ -1025,25 +934,66 @@ namespace gl {
         }
     };
 
-    /// @brief Which `HashMemory` instances a rule install reached: a LOCAL
-    ///        derivation (status 0/1) goes to `overallHashMemory` +
-    ///        `localHashMemory` + `localHashMemoryDelta`, an EXTERNAL
-    ///        (mail-recovered, status 3) rule to `overallHashMemory` +
-    ///        `workingMemory`; an INTEGRATION rule (an integration compact's
-    ///        expansion) to the local triple through the integration route
-    ///        (justification `integration`).
+    /// @brief Which rule pools a rule install reached: a LOCAL derivation
+    ///        (status 0/1) enters the pool of all rules, the local and the
+    ///        new local pool, an EXTERNAL (mail-recovered, status 3) rule the
+    ///        pool of all rules and the mailed pool; an INTEGRATION rule (an
+    ///        integration compact's expansion) the local triple through the
+    ///        integration route (justification `integration`).
     ///
-    /// @details The two transient instances (`localHashMemoryDelta`,
-    ///          `workingMemory`) are emptied per burst, so a later removal
-    ///          probes them for the rule instead of trusting the kind; the
-    ///          kind decides the persistent pair and, for an integration
+    /// @details The two transient pools (new local, mailed) are emptied per
+    ///          burst, so a later removal probes them for the rule instead of
+    ///          trusting the kind; the kind decides the persistent pair and,
+    ///          for an integration
     ///          rule, the removal route
     ///          (D-503). `IntegrationFlat` is an integration rule installed
     ///          as a root goal's flat variant: the same route, plus the
     ///          near-miss demand variants of its premises, which its removal
     ///          and its canonical re-installation carry the same way
-    ///          (D-574).
-    enum class RuleInstallKind : uint8_t { Local = 0, External = 1, Integration = 2, IntegrationFlat = 3 };
+    ///          (D-574). `StrongCopyLocal` and `StrongCopyExternal` are a
+    ///          strong step block's copy of a demand-built rule with one
+    ///          variable fixed to the induction variable, installed like a
+    ///          local or external rule but without multiplied copies, which
+    ///          its removal replays the same way
+    ///          (D-628). `StoreArrival` is an external rule of a closed
+    ///          theorem the block's stream store holds: the block holds no
+    ///          index entry of it, and it is never removed — a closed
+    ///          compact has no argument a class can change
+    ///          (D-663). Values 7 and 8 are retired.
+    enum class RuleInstallKind : uint8_t {
+        Local = 0, External = 1, Integration = 2, IntegrationFlat = 3,
+        StrongCopyLocal = 4, StrongCopyExternal = 5, StoreArrival = 6
+    };
+
+    /// @brief Whether an install kind is one of the two strong-step copy kinds.
+    ///
+    /// @details
+    /// A strong step block's copy of a demand-built rule is installed and
+    /// removed without multiplied copies; every other statement kind
+    /// multiplies (D-628).
+    ///
+    /// @param kind A carrier record's install kind.
+    /// @return `true` iff @p kind is `StrongCopyLocal` or `StrongCopyExternal`.
+    /// @invariant Pure.
+    /// @see RuleInstallKind, CompactRuleProcessor::removeCompactExpansion.
+    inline bool isStrongCopyInstallKind(RuleInstallKind kind) {
+        return kind == RuleInstallKind::StrongCopyLocal || kind == RuleInstallKind::StrongCopyExternal;
+    }
+
+    /// @brief Whether a rule of an install kind was installed with its
+    ///        multiplied copies.
+    ///
+    /// @details
+    /// A strong-step copy (D-628) is installed as written; every other kind
+    /// multiplies. A removal or a refill replays the install the same way.
+    ///
+    /// @param kind A carrier record's install kind.
+    /// @return `false` iff @p kind is a strong-step copy kind.
+    /// @invariant Pure.
+    /// @see isStrongCopyInstallKind.
+    inline bool installKindMultiplies(RuleInstallKind kind) {
+        return !isStrongCopyInstallKind(kind);
+    }
 
     /// @brief Whether an install kind is one of the two integration kinds.
     ///
@@ -1059,6 +1009,26 @@ namespace gl {
     /// @see RuleInstallKind, CompactRuleProcessor::carrierKinds.
     inline bool isIntegrationInstallKind(RuleInstallKind kind) {
         return kind == RuleInstallKind::Integration || kind == RuleInstallKind::IntegrationFlat;
+    }
+
+    /// @brief Whether an install kind reached the block's local pair (the
+    ///        persistent local rule pool and its per-burst new local pool).
+    ///
+    /// @details
+    /// A local derivation's rule (`Local`, `StrongCopyLocal`) went to the
+    /// local pair; an external one (`External`, `StrongCopyExternal`) to the
+    /// per-burst mailed pool (D-176). Integration kinds take their own
+    /// route and are not asked here.
+    ///
+    /// @param kind A carrier record's install kind (not an integration kind,
+    ///             not a store arrival; asserted).
+    /// @return `true` for the two local kinds.
+    /// @invariant Pure.
+    /// @see CompactRuleProcessor::removeCompactExpansion.
+    inline bool installKindIsLocal(RuleInstallKind kind) {
+        assert(!isIntegrationInstallKind(kind) && kind != RuleInstallKind::StoreArrival
+            && "installKindIsLocal: an integration rule or a store arrival takes its own route");
+        return kind == RuleInstallKind::Local || kind == RuleInstallKind::StrongCopyLocal;
     }
 
     /// @brief One record of the carrier index `Memory::compactExpansions`:
@@ -1114,160 +1084,12 @@ namespace gl {
         }
     };
 
-    /// @brief Record value of the subkey map `normalizedEncodedSubkeys` — the
-    /// u_-signature record the request generator's growth probe reads
-    /// (`subkeyUSatisfied`, D-120) plus the subkey's owner list.
-    ///
-    /// @details The whole-key index `normalizedEncodedKeys` carries an owner
-    /// run per key (`RuleOwnerRec`); this struct exists for the subkey map
-    /// only. A subkey below `kSubkeyUCheckMinElements` premises holds the
-    /// empty record (`ensureEmptySubkeyRecord`: no loose flag, signatures,
-    /// or owners); from three premises on it holds the owners'
-    /// distinct u_ signatures (`mergeSubkeySignatures`) and the owners, each
-    /// with the index of its signature. Short subkeys survive rule removal.
-    /// Neither map is scope-wiped.
-    ///
-    /// The u_ signature: the two maps are built with `ignoreU=false`, which
-    /// erases the literal values of a rule's unchangeable (`u_`) arguments —
-    /// only the repetition pattern survives — so a structurally matched
-    /// candidate may still be doomed by a u_ literal it can never satisfy.
-    /// Every subkey owner insert records its signature here:
-    /// - `uSignatures` — one signature per owner that *has* u_ args: the list of
-    ///   `(linear-arg-slot, required id)` pairs for that owner's unchangeable
-    ///   args, where the required id is the owner's `argFullId`
-    ///   (== `NameMap::encode(arg[1])`), exactly what the firing gate compares
-    ///   against the request's `argFullId`. Deduped across owners (a set).
-    /// - `hasLooseOwner` — set when some owner has *zero* u_ args (a
-    ///   fully-changeable prefix). Such an owner can always potentially fire, so
-    ///   the check is skipped (`ownerSetUSatisfied` short-circuits to keep).
-    /// Membership probes key on the outer map (`lookup`), never on this value.
-    struct OwnerSet {
-        bool hasLooseOwner = false;
-        std::set<std::vector<std::pair<int32_t, NameId>>> uSignatures;
-        /// The subkey's (owner, signature index) pairs, sorted ascending by
-        /// owner then index, duplicate-free; the index points into
-        /// `uSignatures` (set iteration order), -1 for a loose contribution
-        /// (a prefix without u_ arguments). One rule may hold several pairs:
-        /// it reaches the same subkey through several premise prefixes of
-        /// its permutations, and those prefixes can carry different u_
-        /// literals. Removing an owner drops all its pairs, drops a
-        /// signature no surviving pair references, and clears the loose byte
-        /// when no loose pair survives.
-        std::vector<std::pair<RuleOwner, int32_t>> owners;
-    };
-
-    /// @brief Zero-copy read view over an `OwnerSet`'s canonical blob bytes — the
-    ///        no-decode peek the subkey growth probe uses instead of
-    ///        materializing the `OwnerSet`.
-    ///
-    /// @details
-    /// Field readers straight off the `Codec<OwnerSet>` layout: byte 0
-    /// `hasLooseOwner`, then the u_ signatures (int32 count, per signature an
-    /// int32 pair count and `(int32 slot, int32 id)` pairs), then the owner
-    /// records. The probe reads these fields in place; nothing decodes.
-    ///
-    /// @invariant Layout-coupled to `Codec<OwnerSet>` — the two are edited
-    ///            together.
-    /// @see `OwnerSet`, `Codec<OwnerSet>`, `TypedCold::peekRecordBytes`.
-    struct OwnerSetBlob {
-        const char* p = nullptr;   ///< The single blob's bytes (codec layout).
-        int32_t len = 0;           ///< The blob's byte length.
-
-        /// @brief Read a little-endian `int32_t` at byte pointer `q`.
-        /// @param q Source pointer (>= 4 readable bytes).
-        /// @return The decoded value.
-        static int32_t rdI32(const char* q) {
-            int32_t v; std::memcpy(&v, q, sizeof(int32_t)); return v;
-        }
-        /// @brief Whether some owner is u_-loose (the prune keep fast path).
-        /// @return `hasLooseOwner` (byte 0).
-        bool hasLooseOwner() const { return p[0] != 0; }
-
-        /// @brief Byte offset of the `uSignatures` section (just past the
-        ///        loose byte).
-        /// @return The offset into the blob (`1`).
-        int32_t uSigOffset() const { return 1; }
-
-        /// @brief Number of u_ signatures.
-        /// @return The `uSignatures` count (int32 at `uSigOffset()`).
-        int32_t uSigCount() const { return rdI32(p + uSigOffset()); }
-
-        /// @brief Byte offset of the FIRST signature (just past the sig count).
-        /// @return `uSigOffset() + 4`.
-        int32_t firstSigOffset() const { return uSigOffset() + 4; }
-
-        /// @brief Pair count of the signature whose record starts at byte @p off.
-        /// @param off Byte offset of a signature record (its leading int32).
-        /// @return The signature's `(int32,int32)` pair count.
-        int32_t sigPairCount(int32_t off) const { return rdI32(p + off); }
-
-        /// @brief Total byte length of the signature record at @p off
-        ///        (the int32 pair-count header plus each 8-byte pair).
-        /// @param off Byte offset of a signature record.
-        /// @return `4 + 8 * sigPairCount(off)` — the offset delta to the next sig.
-        int32_t sigBytes(int32_t off) const { return 4 + 8 * sigPairCount(off); }
-
-        /// @brief First component of pair @p i of the signature at @p off.
-        /// @param off Byte offset of a signature record.
-        /// @param i   Pair index in `[0, sigPairCount(off))`.
-        /// @return The pair's `first` (the argument slot).
-        int32_t sigPairFirstAt(int32_t off, int32_t i) const {
-            return rdI32(p + off + 4 + 8 * i);
-        }
-
-        /// @brief Second component of pair @p i of the signature at @p off.
-        /// @param off Byte offset of a signature record.
-        /// @param i   Pair index in `[0, sigPairCount(off))`.
-        /// @return The pair's `second` (the raw name id).
-        NameId sigPairSecondAt(int32_t off, int32_t i) const {
-            return rdI32(p + off + 4 + 8 * i + 4);
-        }
-
-        /// @brief Bytes of one owner record in the owner section: the packed
-        ///        `RuleOwner` (8) followed by its signature index (4).
-        static constexpr int32_t kOwnerRecBytes = 12;
-
-        /// @brief Byte offset of the owner section — just past the last
-        ///        signature (a walk over the signature records).
-        /// @return The offset of the owner-count `int32`.
-        int32_t ownersOffset() const {
-            int32_t off = firstSigOffset();
-            const int32_t sc = uSigCount();
-            for (int32_t s = 0; s < sc; ++s) off += sigBytes(off);
-            return off;
-        }
-
-        /// @brief Number of owners in the section starting at @p ownersOff.
-        /// @param ownersOff `ownersOffset()` (passed in so a caller walks the
-        ///                  signatures once).
-        /// @return The owner count.
-        int32_t ownerCount(int32_t ownersOff) const { return rdI32(p + ownersOff); }
-
-        /// @brief The packed owner of record @p i.
-        /// @param ownersOff `ownersOffset()`.
-        /// @param i         Owner index in `[0, ownerCount(ownersOff))`.
-        /// @return The packed `RuleOwner`.
-        RuleOwner ownerAt(int32_t ownersOff, int32_t i) const {
-            RuleOwner o;
-            std::memcpy(&o, p + ownersOff + 4 + kOwnerRecBytes * i, sizeof(RuleOwner));
-            return o;
-        }
-
-        /// @brief The signature index of owner record @p i (-1 = loose).
-        /// @param ownersOff `ownersOffset()`.
-        /// @param i         Owner index in `[0, ownerCount(ownersOff))`.
-        /// @return The index into the signature list, or -1.
-        int32_t ownerSigIndexAt(int32_t ownersOff, int32_t i) const {
-            return rdI32(p + ownersOff + 4 + kOwnerRecBytes * i + 8);
-        }
-    };
-
     /// @brief One staged algebra-`admissionMap` write recorded during a
     ///        hashburst and replayed after the fixpoint loop by
     ///        `prover.hpp::drainAdmissionKeysAlgebra`.
     ///
     /// @details
-    /// `checkLocalEncodedMemoryStatic`'s marker branch discovers, per marker
+    /// The marker branch of `HashRuleEvaluator::fireRuleRecord` discovers, per marker
     /// disintegration, an `admissionMap` entry to insert together with its
     /// companion `admissionStatusMap` / `varsInAdmissionMapKeys` writes and a
     /// `revisitRejected2` revival. Rather than mutate those algebra containers
@@ -1280,7 +1102,7 @@ namespace gl {
     /// @invariant Records are appended in firing order and drained in that same
     ///            order — the per-record interner-touch sequence is frozen.
     /// @see `prover.hpp::drainAdmissionKeysAlgebra` — the sole consumer.
-    /// @see `memory.cpp::checkLocalEncodedMemoryStatic` — the sole producer.
+    /// @see `HashRuleEvaluator::fireRuleRecord` — the sole producer.
     /// @brief Sealed-page twin of `ExpressionWithValidity` — the
     ///        (expression, validity) pair as it rides inside the staging
     ///        records across the pool join.
@@ -1307,7 +1129,7 @@ namespace gl {
     ///        drain (D-267).
     ///
     /// @details
-    /// Produced by `checkLocalEncodedMemoryStatic`'s demand branch (an
+    /// Produced by the demand branch of `HashRuleEvaluator::fireRuleRecord` (an
     /// `ordis2Demand`-tagged LMV fired): `expression` is the fully-GROUND
     /// missing premise (the back-substituted verbatim value, polarity kept,
     /// I-175), `validityName` the firing scope, `sourceImplId` the demanding
@@ -1319,7 +1141,7 @@ namespace gl {
     /// @invariant Records are appended in canonical firing order
     ///            (`applyFiringRecords`) and drained in that same order.
     /// @see `prover.hpp::drainAdmissionKeysOrdis2` — the sole consumer.
-    /// @see `memory.cpp::checkLocalEncodedMemoryStatic` — the producer.
+    /// @see `HashRuleEvaluator::fireRuleRecord` — the producer.
     struct Ordis2DemandRecord {
         SealedString expression;
         SealedString validityName;
@@ -1339,8 +1161,8 @@ namespace gl {
     /// @details
     /// Integration-side analog of `AdmissionKeyAlgebraRecord`. The only
     /// `admissionMapIntegration` write that runs *inside* the hashburst is the
-    /// `prepareIntegration` seed registration in `checkLocalEncodedMemoryStatic`'s
-    /// marker branch (which writes `admissionMapIntegration` and the
+    /// `prepareIntegration` seed registration in the marker branch of
+    /// `HashRuleEvaluator::fireRuleRecord` (which writes `admissionMapIntegration` and the
     /// `varsInAdmissionMapIntegrationKeys` cache via `prepareIntegrationCore2`).
     /// Rather than register inline mid-burst, the call's inputs are staged as one
     /// of these records on `Memory::deferredIntegrationPreps` and replayed once,
@@ -1352,7 +1174,7 @@ namespace gl {
     /// @invariant Records are appended in firing order and drained in that same
     ///            order.
     /// @see `prover.hpp::drainDeferredIntegrationPreps` — the sole consumer.
-    /// @see `memory.cpp::checkLocalEncodedMemoryStatic` — the sole producer.
+    /// @see `HashRuleEvaluator::fireRuleRecord` — the sole producer.
     struct DeferredIntegrationPrep {
         // Sealed views (D-164); the drain
         // materializes at the prepareIntegration boundary. Args are the
@@ -1360,16 +1182,37 @@ namespace gl {
         SealedString expression;
         SealedSpan<SealedString> unchangeableArgsSorted;
         SealedString validityName;
+        // The fired copy's rule-interner id in the block (a store rule's copy
+        // by its block id): the drain prepares the missing premise under the
+        // goal the copy's integration rule serves, as a root when no
+        // integration rule owns the copy
+        // (D-777).
+        int32_t ruleCopyId = 0;
+    };
+
+    /// @brief One permission a catch gate rule fired in a hashburst, staged
+    ///        for `AdmissionMemory::drainCatchPermissions`
+    ///        (D-880).
+    ///
+    /// @details
+    /// `expression` is the rule's instantiated head (the witness premise with
+    /// `marker` in the witness's place: the index and the value it shoots),
+    /// `validityName` the firing scope, `ruleId` the gate rule's identity in
+    /// the block's rule interner. Sealed views like the sibling staging
+    /// records; the drain mints at its seam.
+    struct CatchPermissionRecord {
+        SealedString expression;
+        SealedString validityName;
+        int32_t ruleId = 0;
     };
 
     /// @brief One captured rule-firing from a hashburst — the deposit side of
-    ///        `checkLocalEncodedMemoryStatic`, recorded instead of applied
+    ///        `HashRuleEvaluator::fireRuleRecord`, recorded instead of applied
     ///        inline so a whole burst's deposits can be sorted into a canonical
     ///        order before they touch the LB's containers.
     ///
     /// @details
-    /// The static request-evaluation pass (the FIXPOINT_LOOP in
-    /// `prover.cpp::performElem2`) historically mutated
+    /// The burst's firing (`Phase2Executor::performElem2`) historically mutated
     /// `sameIterationInternalMail` and the two staging vectors
     /// (`admissionKeysAlgebra`, `deferredIntegrationPreps`) directly, in
     /// request-generation order. That order is not partition-independent once an
@@ -1391,7 +1234,7 @@ namespace gl {
     /// admission firing (`isMarker == true`); the per-kind fields are only
     /// meaningful for the matching kind.
     ///
-    /// @see `memory.cpp::checkLocalEncodedMemoryStatic` — the producer.
+    /// @see `HashRuleEvaluator::fireRuleRecord` — the producer.
     /// @see `prover.hpp::applyFiringRecords` — the consumer (sort + apply).
     /// @see D-117.
     struct FiringRecord {
@@ -1416,6 +1259,9 @@ namespace gl {
         // productsOfRecursionIds enrollment;
         // D-356).
         bool recursionHead = false;
+        // The head is already known at the hit's scope or an ancestor scope
+        // (the Site F scan): the deposit adds no statement and no
+        // disintegration signal, only the history line (I-56).
         bool alreadyKnown = false;
         // Witness-generation stamp: max iteration across the firing's
         // premises, plus one (D-233). The mint
@@ -1425,6 +1271,11 @@ namespace gl {
         // the comparator already orders through originDeps, so no two
         // distinct records can differ in it alone.
         int32_t iteration = -1;
+        // The chunk of the join's enumeration that fired the record
+        // (JoinFiring::fireBlock); 0 outside the join's enumeration.
+        // The finalize of a block the join stopped early takes the records
+        // up to the stop line's chunk (HashRuleEvaluator::applyFiringRecords).
+        int32_t joinChunk = 0;
 
         // --- marker firing (isMarker == true) ---
         // Sorted lex (decoded byte order), deduplicated — the former
@@ -1441,6 +1292,11 @@ namespace gl {
         // checks this bit FIRST; the head and marker per-kind fields stay
         // empty on this kind.
         bool isOrdis2Demand = false;
+        // Also set on a marker firing: the fired copy's rule-interner id in
+        // the block (a store rule's copy by its block id), which orders
+        // content-equal markers by decoded rule text and hands the deferred
+        // preparation the goal the copy's integration rule serves
+        // (D-777). 0 on a head firing.
         int32_t demandSourceImplId = 0;
         // A demand fired by a near-miss variant of a goal's flat
         // integration rule (justification `goalDemand`): the ground missing
@@ -1558,12 +1414,13 @@ namespace gl {
     /// record, per scope, which structured request bodies have been admitted and
     /// which sibling expressions still gate them. The `data` vector holds the
     /// per-element `LogicalEntity` description; `markedGoal` is the consequent the
-    /// instruction is steering toward. Together they form a stable, deduplicated
-    /// description of an integration request.
+    /// instruction is steering toward; `goal` is the original integration goal
+    /// the instruction serves (D-777). Together
+    /// they form a stable, deduplicated description of an integration request.
     ///
-    /// `operator<` orders lexicographically over `(data, markedGoal)`; both
-    /// underlying types provide their own ordering, so the comparison is
-    /// well-defined and stable.
+    /// `operator<` orders lexicographically over `(data, markedGoal, goal,
+    /// pathVariables, forbidden)`; every underlying type provides its own
+    /// ordering, so the comparison is well-defined and stable.
     ///
     /// @see [`LogicalEntity`](#logicalentity) — the element type.
     /// @see [`HashMemory::admissionMapIntegration`](#hashmemory) — owns this map.
@@ -1571,6 +1428,9 @@ namespace gl {
         // Members
         std::vector<LogicalEntity> data;
         std::string markedGoal;
+        // The original integration goal the instruction serves
+        // (D-777).
+        std::string goal;
         // The path list `[name,...]` (D-529); empty
         // outside induction step blocks.
         std::string pathVariables;
@@ -1580,30 +1440,32 @@ namespace gl {
 
         // 1. Default Constructor
         Instruction()
-            : data(), markedGoal(), pathVariables(), forbidden() {
+            : data(), markedGoal(), goal(), pathVariables(), forbidden() {
         }
 
-        // 2. Parameterized Constructor
-        Instruction(std::vector<LogicalEntity> insts, std::string goal)
-            : data(std::move(insts)), markedGoal(std::move(goal)), pathVariables(), forbidden() {
+        // 2. Parameterized Constructor: the marked goal is its own original goal.
+        Instruction(std::vector<LogicalEntity> insts, std::string marked)
+            : data(std::move(insts)), markedGoal(marked), goal(std::move(marked)), pathVariables(), forbidden() {
         }
 
         // 3. Operator < (Required for std::map key)
         // Uses lexicographical comparison: first compares instructions, then
-        // markedGoal, then the path list, then the forbidden sets.
+        // markedGoal, then the original goal, then the path list, then the
+        // forbidden sets.
         bool operator<(const Instruction& rhs) const {
             if (data != rhs.data) {
                 return data < rhs.data;
                 // This works because std::vector and LogicalEntity already implement operator<
             }
             if (markedGoal != rhs.markedGoal) return markedGoal < rhs.markedGoal;
+            if (goal != rhs.goal) return goal < rhs.goal;
             if (pathVariables != rhs.pathVariables) return pathVariables < rhs.pathVariables;
             return compareForbiddenSets(forbidden, rhs.forbidden) < 0;
         }
 
         // 4. Equality Operator
         bool operator==(const Instruction& rhs) const {
-            return data == rhs.data && markedGoal == rhs.markedGoal
+            return data == rhs.data && markedGoal == rhs.markedGoal && goal == rhs.goal
                 && pathVariables == rhs.pathVariables
                 && compareForbiddenSets(forbidden, rhs.forbidden) == 0;
         }
@@ -1748,21 +1610,6 @@ namespace gl {
             names->resetToFresh();
             subs->resetToFresh();
             initMetadata();
-        }
-
-        /// @brief Deep copy for the CE clone path (`cloneFactsTemplate`) —
-        ///        tables re-interned in id order onto THIS LB's manager,
-        ///        metadata copied; every id matches the source.
-        ///
-        /// @param other The template's NameMap.
-        void copyFrom(const NameMap& other) {
-            assert(names != nullptr && other.names != nullptr);
-            assert(nodes != nullptr && other.nodes != nullptr);
-            names->resetToFresh();
-            subs->resetToFresh();
-            names->copyFrom(*other.names);
-            subs->copyFrom(*other.subs);
-            *nodes = *other.nodes;   // PagedVector deep copy (clears then copies)
         }
 
         /// Encode a validity name into a stable id, registering metadata on first sight.
@@ -2208,10 +2055,8 @@ namespace gl {
         /// `q` with `q != id` means `q` is a STRICT ancestor of `id`. This is the
         /// single site that walks the forest for a verdict. Linear in the
         /// ancestor-chain length (validity nesting depth — small in practice).
-        /// A pure read of `validityNodes`: the parallel phase-2 request
-        /// generation calls it (`comparable` in the grow search, the frozen
-        /// or-branch walk in `filterIntEncodedStatements`) — legal because no
-        /// NameMap mint runs during phase 2 (I-83).
+        /// A pure read of `validityNodes`: phase 2 may call it in parallel —
+        /// legal because no NameMap mint runs during phase 2 (I-83).
         ///
         /// @param id A minted validity id; `0 <= id < stackSize()`.
         /// @param q  The id to search for.
@@ -2588,73 +2433,6 @@ namespace gl {
         }
     };
 
-    /// IntNormalizedKey — NameId array encoding of a normalized key.
-    ///
-    /// Data layout (repeats for each expression, up to numberExpressions):
-    ///
-    ///   data[i+0] = expressionID    (NameMap ID of expression name)
-    ///   data[i+1] = negation        (1 = negated, 0 = not negated)
-    ///   then for each variable of the expression (arity times):
-    ///     data[j+0] = varID
-    ///     data[j+1] = changeableStatus  (1 = unchangeable, 0 = changeable)
-    ///
-    ///   If changeableStatus == 1 (unchangeable): varID is a NameMap ID of the
-    ///     actual variable name — preserved literally, not normalized.
-    ///   If changeableStatus == 0 (changeable): varID is a sequential normalization
-    ///     ID (1, 2, 3, ...) assigned by first-appearance order within the key.
-    ///
-    /// Next expression follows immediately after the last variable pair.
-    struct IntNormalizedKey {
-        int32_t numberExpressions;
-        int32_t length;
-        const NameId* data;  // non-owning pointer — references gen scratch arena byte-bump storage
-
-        IntNormalizedKey() : numberExpressions(0), length(0), data(nullptr) {}
-
-        IntNormalizedKey(int32_t numExpr, const NameId* arr, int32_t len)
-            : numberExpressions(numExpr), length(len), data(arr) {}
-
-        bool operator==(const IntNormalizedKey& rhs) const {
-            if (numberExpressions != rhs.numberExpressions) return false;
-            if (length != rhs.length) return false;
-            return std::memcmp(data, rhs.data, length * sizeof(NameId)) == 0;
-        }
-
-        bool operator<(const IntNormalizedKey& rhs) const {
-            if (numberExpressions != rhs.numberExpressions) return numberExpressions < rhs.numberExpressions;
-            if (length != rhs.length) return length < rhs.length;
-            for (int32_t i = 0; i < length; ++i) {
-                if (data[i] != rhs.data[i]) return data[i] < rhs.data[i];
-            }
-            return false;
-        }
-    };
-
-    /// @brief FNV-1a 64-bit hasher for `IntNormalizedKey`, suitable for
-    /// `std::unordered_map` / `std::unordered_set`.
-    ///
-    /// @details
-    /// FNV offset basis 14695981039346656037 / FNV prime 1099511628211, applied
-    /// per-byte over `numberExpressions` first, then over each `NameId` of `data`.
-    /// Determinism is essential: the same key produced on two different LBs (or
-    /// across two threads in the parallel hash burst) must hash identically so the
-    /// dedupe in `addToHashMemory` and the lookup in `checkLocalEncodedMemoryStatic`
-    /// agree.
-    ///
-    /// @see [`IntNormalizedKey`](#intnormalizedkey) — the type being hashed.
-    struct IntNormalizedKeyHash {
-        std::size_t operator()(const IntNormalizedKey& k) const {
-            std::size_t h = 14695981039346656037ULL;
-            h ^= static_cast<std::size_t>(k.numberExpressions);
-            h *= 1099511628211ULL;
-            for (int32_t i = 0; i < k.length; ++i) {
-                h ^= static_cast<std::size_t>(static_cast<uint32_t>(k.data[i]));
-                h *= 1099511628211ULL;
-            }
-            return h;
-        }
-    };
-
     // IntEncodedExpr lives in memory_infra/int_encoded_expr.hpp (pulled in
     // through memory_infra/lb_memory.hpp above) — it is the statified
     // containers' element type and belongs to the static-memory hierarchy.
@@ -2726,195 +2504,8 @@ namespace gl {
     // per-LB statified aggregate belongs to the static-memory hierarchy
     // alongside its managers, containers, and the deload serializer.
 
-    /// @brief Whether a structurally-matched (sub)key could still fire some
-    ///        owner once its u_ (unchangeable) argument literals are checked
-    ///        against the request — the per-site predicate of the
-    ///        request-generation u_ literal prune (D-120).
-    ///
-    /// @details The two `normalizedEncoded*` fast-rejection maps are built with
-    /// `ignoreU=false`, which normalizes every argument to a positional id and
-    /// thereby erases the literal values of a rule's unchangeable args — only the
-    /// repetition pattern survives. A growing request can therefore match a
-    /// (sub)key structurally yet be doomed by a u_ literal it can never satisfy,
-    /// a mismatch the firing gate (`checkLocalEncodedMemoryStatic`) would only
-    /// catch later. This predicate brings that check forward using the per-owner
-    /// `OwnerSet::uSignatures` recorded at insert by `recordUSignature`.
-    ///
-    /// Returns `true` (keep the request) when:
-    /// - `entry.hasLooseOwner` — some owner has no u_ constraint and can always
-    ///   potentially fire (the "0 u_, nothing to check" fast path), OR
-    /// - `entry.uSignatures` is empty — no recorded u_ constraint, so there is no
-    ///   basis to prune, OR
-    /// - the request satisfies at least one signature: every `(slot, id)` pair of
-    ///   that signature equals the request's flattened `argFullId` at `slot`.
-    /// Returns `false` (prune) only when no owner's u_ literals can be satisfied.
-    ///
-    /// Soundness (I-79): request premises and stored
-    /// (sub)keys are both name-sorted, so the linear arg slots align; a request
-    /// that can fire some owner satisfies that owner's stored signature; the only
-    /// outcome of a signature match is *keep*. Hence `false` is returned only for
-    /// requests that could not have fired. The firing gate enforces the exact
-    /// condition independently, so this is a runtime prune, never a soundness gate.
-    ///
-    /// The request's `argFullId` is read but never `encode`d, so this is safe on
-    /// the read-only shared LB the LB-split executors run in parallel.
-    ///
-    /// @param entry The matched owner-set value (carries the cached signatures).
-    /// @param exprs The request's premise pointers, in name-sorted order — the
-    ///              same order the matched key was built from.
-    /// @param count Length of `exprs`.
-    /// @return `true` to keep the request, `false` to prune it.
-    /// @see `recordUSignature` — the insert-side producer of the signatures.
-    inline bool ownerSetUSatisfied(const OwnerSet& entry,
-                                   const IntEncodedExpr* const* exprs,
-                                   NameId count) {
-        if (entry.hasLooseOwner || entry.uSignatures.empty()) return true;
-
-        NameId reqArgs[ExecutionParameters::MAX_KEY_SLOTS];
-        int32_t n = 0;
-        for (NameId i = 0; i < count; ++i) {
-            const IntEncodedExpr& e = *exprs[i];
-            for (int32_t j = 0; j < e.arity; ++j) {
-                assert(n < ExecutionParameters::MAX_KEY_SLOTS);
-                reqArgs[n++] = e.argFullId[j];
-            }
-        }
-
-        for (const std::vector<std::pair<int32_t, NameId>>& sig : entry.uSignatures) {
-            bool ok = true;
-            for (const std::pair<int32_t, NameId>& sl : sig) {
-                if (sl.first >= n || reqArgs[sl.first] != sl.second) { ok = false; break; }
-            }
-            if (ok) return true;
-        }
-        return false;
-    }
-
-    /// @brief u_-literal prune read from an `OwnerSet`'s blob bytes — the
-    ///        no-decode twin of `ownerSetUSatisfied(const OwnerSet&)`.
-    ///
-    /// @details
-    /// Identical verdict to the value overload
-    /// ([D-120](docs/agentic_swdd/40_decisions.md#d-120),
-    /// [I-79](docs/agentic_swdd/30_invariants.md#i-79)): keep when the owner set
-    /// is loose (the `hasLooseOwner` byte, read first) or has no recorded
-    /// signature; otherwise keep iff the request's flattened `argFullId` satisfies
-    /// some signature. Walks the signatures straight off the blob — no allocation,
-    /// no decode — advancing the cursor past every pair of each signature so the
-    /// next signature is correctly positioned even after an early `ok = false`.
-    ///
-    /// @param entry The matched (sub)key's owner-set blob view.
-    /// @param exprs The request's premise pointers, in name-sorted order.
-    /// @param count Length of `exprs`.
-    /// @return `true` to keep the request, `false` to prune it.
-    /// @see `ownerSetUSatisfied(const OwnerSet&, ...)`, `OwnerSetBlob`.
-    inline bool ownerSetUSatisfied(const OwnerSetBlob& entry,
-                                   const IntEncodedExpr* const* exprs,
-                                   NameId count) {
-        if (entry.hasLooseOwner()) return true;
-        const char* cur = entry.p + entry.uSigOffset();
-        const int32_t sc = OwnerSetBlob::rdI32(cur); cur += sizeof(int32_t);
-        if (sc == 0) return true;
-
-        NameId reqArgs[ExecutionParameters::MAX_KEY_SLOTS];
-        int32_t n = 0;
-        for (NameId i = 0; i < count; ++i) {
-            const IntEncodedExpr& e = *exprs[i];
-            for (int32_t j = 0; j < e.arity; ++j) {
-                assert(n < ExecutionParameters::MAX_KEY_SLOTS);
-                reqArgs[n++] = e.argFullId[j];
-            }
-        }
-
-        for (int32_t s = 0; s < sc; ++s) {
-            const int32_t pairCount = OwnerSetBlob::rdI32(cur);
-            cur += sizeof(int32_t);
-            bool ok = true;
-            for (int32_t k = 0; k < pairCount; ++k) {
-                const int32_t slot = OwnerSetBlob::rdI32(cur);
-                cur += sizeof(int32_t);
-                const NameId id = OwnerSetBlob::rdI32(cur);
-                cur += sizeof(int32_t);
-                if (ok && (slot >= n || reqArgs[slot] != id)) ok = false;
-            }
-            if (ok) return true;
-        }
-        return false;
-    }
-
     // encodeExpression is defined after EncodedExpression (forward reference).
 
-
-    /// @brief Largest number of statement views one mandatory term may name.
-    ///
-    /// @details
-    /// A term is an AND-group: the request must contain a statement from EVERY
-    /// view the term names. Two is the widest group the request generator uses
-    /// (the mail term — a local statement AND a mail arrival).
-    ///
-    /// @see [`MandatoryTerm`](#mandatoryterm) — the term itself.
-    static constexpr NameId kMaxTermViews = 2;
-
-    /// @brief Largest number of mandatory terms one request-generator call may
-    ///        carry.
-    ///
-    /// @details
-    /// Terms are OR-ed: a request is accepted when it satisfies at least one of
-    /// them. Two is the widest disjunction the request generator uses (the fresh
-    /// local-delta term OR the mail term).
-    ///
-    /// @see [`MandatoryTerm`](#mandatoryterm) — the term itself.
-    static constexpr NameId kMaxMandatoryTerms = 2;
-
-    /// @brief One AND-group of statement views a generated request may satisfy
-    ///        to prove it carries something new this burst.
-    ///
-    /// @details
-    /// The mandatory-containment control is a disjunction of conjunctions: the
-    /// generator receives a list of terms, and a grown candidate is emitted only
-    /// when it satisfies at least ONE term. A term is satisfied when the
-    /// candidate contains at least one statement from EVERY view the term names.
-    ///
-    /// An empty term list means no containment requirement at all — the
-    /// counter-example filter, where every whole key is a request.
-    ///
-    /// The views are the same statement containers the obligatory-stump modes
-    /// pass as stump sources (`intLocalEncodedStatementsDelta`,
-    /// `intLocalEncodedStatements`, `intExternalStatements`), so a term names
-    /// exactly the mandatory ingredient its retired stump used to attach.
-    ///
-    /// Plain value type; no ordering or hashing, because the generator walks the
-    /// term array sequentially and turns membership into one bit per view.
-    ///
-    /// @see `memory.cpp::generateEncodedRequestsStatic` — the consumer.
-    struct MandatoryTerm {
-        IntStmtView views[kMaxTermViews];
-        NameId viewCount;
-    };
-
-    /// @brief Fully-static request — no string data, no heap allocations.
-    ///
-    /// @details
-    /// One element of the per-LB request stream consumed by the static pipeline.
-    /// Each request bundles up to `ExecutionParameters::MAX_EXPRESSIONS` pointers
-    /// into the per-slot gen scratch arena (so the pointers stay stable for the
-    /// whole task), the count of those pointers, the maximum iteration
-    /// counter across the bundle, and the precomputed `IntNormalizedKey` used to
-    /// look the request up in the hash memory.
-    ///
-    /// Pointer stability matters: requests are emplaced into a contiguous
-    /// `StaticRequest*` output buffer; if the underlying arena were a
-    /// `std::vector<IntEncodedExpr>`, every push could reallocate and invalidate
-    /// the pointers. The arena is append-only with stable interior pointers, so
-    /// pointer-based identity holds through emission.
-    ///
-    /// @see [`StaticRequestEmitter`](#staticrequestemitter) — produces these.
-    struct StaticRequest {
-        const IntEncodedExpr* intExprs[ExecutionParameters::MAX_EXPRESSIONS]; // ptrs into arena
-        int32_t count;
-        int32_t maxIteration;
-        IntNormalizedKey normalizedKey;
-    };
 
     /// @brief Pack `(originalId, validityId)` into a single `int64_t` for fast
     /// `std::unordered_set` / `std::map` lookup.
@@ -3617,6 +3208,12 @@ namespace gl {
         intScope,                            // "int scope" — raw-graph only: a
                                              // statement of a finished int scope,
                                              // promoted to the scope's parent
+        helperFormulation,                   // "helper formulation" — a guarded
+                                             // supporting helper, true by the
+                                             // definition of its negated conjunction
+        tableJoin,                           // "table join" — the joined table
+                                             // of finite table facts that share
+                                             // arguments (D-807)
         COUNT                                // sentinel — table size only
     };
 
@@ -3669,6 +3266,8 @@ namespace gl {
             "contraposition",
             "induction scope",
             "int scope",
+            "helper formulation",
+            "table join",
         };
         static_assert(sizeof(NAMES) / sizeof(NAMES[0])
             == static_cast<std::size_t>(OriginTag::COUNT),
@@ -4141,6 +3740,8 @@ namespace gl {
     inline void addOriginId(IdOriginMap& map, int64_t key, const IdOrigin& origin,
         int maxOrigins)
     {
+        assert(gl::history_mode::enabled()
+            && "addOriginId: a history write while the batch proves without history");
         auto& vec = map[key];
         if (vec.size() < static_cast<size_t>(maxOrigins)) {
             if (std::find(vec.begin(), vec.end(), origin) == vec.end()) {
@@ -4182,6 +3783,8 @@ namespace gl {
     inline void addOriginId(IdOriginMap& map, int64_t key, uint8_t tag,
         const int64_t* deps, int32_t depN, int maxOrigins)
     {
+        assert(gl::history_mode::enabled()
+            && "addOriginId: a history write while the batch proves without history");
         auto& vec = map[key];
         const OriginTag otag = static_cast<OriginTag>(tag);
         const auto matches = [&](const IdOrigin& o) {
@@ -4289,6 +3892,8 @@ namespace gl {
         const std::pair<std::string, std::vector<ExpressionWithValidity>>& origin,
         int maxOrigins)
     {
+        assert(gl::history_mode::enabled()
+            && "addOriginEncoded: a history write while the batch proves without history");
         // Key-first (user byte-identity waiver): mint the origin KEY, resolve
         // the tag via the span twin (interns nothing), then mint the EWV
         // antecedents positionally — no IdOrigin materialized.
@@ -4336,6 +3941,8 @@ namespace gl {
         const StrSpan& evO, const StrSpan& evV,
         OriginTag tag, const OriginDep* deps, int depN, int maxOrigins)
     {
+        assert(gl::history_mode::enabled()
+            && "addOriginEncoded: a history write while the batch proves without history");
         // Key-first (user byte-identity waiver): mint the origin KEY, then the
         // dependency ids positionally into a stack buffer — no IdOrigin built.
         const int64_t key = mintOriginKey(oi, evO, evV);
@@ -5109,6 +4716,9 @@ namespace gl {
     struct IntInstruction {
         std::vector<IntLogicalEntity> data;
         int32_t markedGoal;
+        /// @brief Value-interner id of the original integration goal the
+        ///        instruction serves (D-777).
+        int32_t goal;
         /// @brief Value-interner id of the instruction's path list
         ///        `[name,...]` (sorted, duplicate-free, canonical), or 0 for
         ///        the empty list (D-529).
@@ -5118,7 +4728,7 @@ namespace gl {
         ///        (D-579).
         IntegrationForbiddenSets forbidden;
 
-        IntInstruction() : data(), markedGoal(0), pathVariables(0), forbidden() {}
+        IntInstruction() : data(), markedGoal(0), goal(0), pathVariables(0), forbidden() {}
     };
 
     /// @brief Encode a working LogicalEntity into the stored id form.
@@ -5163,6 +4773,7 @@ namespace gl {
         out.data.reserve(instr.data.size());
         for (const LogicalEntity& le : instr.data) out.data.push_back(encodeLogicalEntity(le, vi));
         out.markedGoal = vi.encode(instr.markedGoal);
+        out.goal = vi.encode(instr.goal);
         out.pathVariables = instr.pathVariables.empty() ? 0 : vi.encode(instr.pathVariables);
         out.forbidden = instr.forbidden;
         return out;
@@ -5178,6 +4789,7 @@ namespace gl {
         out.data.reserve(ii.data.size());
         for (const IntLogicalEntity& ile : ii.data) out.data.push_back(decodeLogicalEntity(ile, vi));
         out.markedGoal = vi.decode(ii.markedGoal);
+        out.goal = vi.decode(ii.goal);
         if (ii.pathVariables != 0) out.pathVariables = vi.decode(ii.pathVariables);
         out.forbidden = ii.forbidden;
         return out;
@@ -5245,6 +4857,7 @@ namespace gl {
         PagedVector<WorkLogicalEntity> data;       ///< entity records (page tier)
         PagedVector<int32_t> elemCol;              ///< flattened element-id runs (page tier)
         int32_t markedGoalId = 0;                  ///< interner id of markedGoal (0 = unset)
+        int32_t goalId = 0;                        ///< interner id of the original integration goal (0 = unset)
         int32_t pathVariablesId = 0;               ///< interner id of the path list (0 = empty)
         IntegrationForbiddenSets forbidden;        ///< forbidden sets of a premise-bound copy (empty = unsplit)
 
@@ -5281,6 +4894,21 @@ namespace gl {
         /// @brief Record the instruction's marked goal.
         /// @param goal The goal expression bytes.
         void setMarkedGoal(const StrSpan& goal) { markedGoalId = strings.mint(goal); }
+
+        /// @brief Record the original integration goal the instruction serves.
+        ///
+        /// @details The goal whose integration this instruction belongs to
+        /// (D-777): a fresh preparation records
+        /// its own marked goal unless it serves another goal (a
+        /// necessity-check premise, a premise that a marker firing of an
+        /// integration rule queued), and every copy of an instruction carries
+        /// the field over. The weak-step shared-input connection reads it
+        /// (`AdmissionMemory::sharedInputRefuses`).
+        ///
+        /// @param goal The original goal's expression bytes.
+        /// @return Void.
+        /// @see goal, setMarkedGoal.
+        void setGoal(const StrSpan& goal) { goalId = strings.mint(goal); }
 
         /// @brief Record the instruction's path list (D-529).
         ///
@@ -5328,6 +4956,17 @@ namespace gl {
         /// @return The goal span; empty when @ref setMarkedGoal was never called.
         StrSpan markedGoal() const {
             return markedGoalId == 0 ? StrSpan() : strings.keyAt(markedGoalId);
+        }
+
+        /// @brief Decode the original integration goal (empty span when unset).
+        ///
+        /// @details The span points into this instruction's own string store
+        /// (D-777).
+        ///
+        /// @return The goal span; empty when @ref setGoal was never called.
+        /// @see setGoal, markedGoal.
+        StrSpan goal() const {
+            return goalId == 0 ? StrSpan() : strings.keyAt(goalId);
         }
 
         /// @brief Materialize entity @p i as an owned heap `LogicalEntity` — the
@@ -5449,6 +5088,22 @@ namespace gl {
             return replaceKeysScratch(strings, parent_->signature(entity, strings), &replacement_, 1);
         }
 
+        /// @brief Read an entity's signature in the nearest concrete instruction,
+        ///        before the substitutions of the views between it and this one.
+        ///
+        /// @details A materialized view reads its own table; an unmaterialized
+        /// child reads its parent's. A substitution replaces text only where the
+        /// previous byte is `[` or `,` (`replaceKeysScratch`), so the text up to
+        /// and including the first `[` or `,` is the same in this concrete
+        /// signature and in the instantiated `signature(entity, strings)`.
+        /// Nothing is allocated.
+        /// @param entity Zero-based entity index.
+        /// @return Signature span owned by the nearest concrete instruction.
+        /// @see signature, DisintegrationProcessor::disintegrateExprCoreView.
+        StrSpan concreteSignature(int32_t entity) const {
+            return concrete_ ? concrete_->signature(entity) : parent_->concreteSignature(entity);
+        }
+
         /// @brief Instantiate one element through the ordered parent substitutions.
         /// @details Substitutions are applied in the same outer-to-inner order as
         /// the concrete instruction copies.
@@ -5468,6 +5123,15 @@ namespace gl {
             return concrete_ ? concrete_->markedGoal() : parent_->markedGoal();
         }
 
+        /// @brief Read the instruction's unchanged original integration goal.
+        /// @details Witness-path instruction copies preserve this field
+        /// verbatim (D-777).
+        /// @return Goal span, or the ordinary empty unset value.
+        /// @see WorkInstruction::goal.
+        StrSpan goal() const {
+            return concrete_ ? concrete_->goal() : parent_->goal();
+        }
+
         /// @brief Obtain concrete storage for an instruction consumer.
         /// @details Root views reuse their caller-owned table. A child copies its
         /// effective fields once in original entity/element order; later writes
@@ -5485,6 +5149,7 @@ namespace gl {
                     definedSet(entity), arity(entity), start);
             }
             owned_.setMarkedGoal(markedGoal());
+            if (!goal().empty()) owned_.setGoal(goal());
             concrete_ = &owned_;
             return *concrete_;
         }
@@ -5528,6 +5193,7 @@ namespace gl {
             out.data.push_back(std::move(ile));
         }
         out.markedGoal = vi.encode(wi.markedGoal());
+        out.goal = vi.encode(wi.goal());
         out.pathVariables = wi.pathVariablesId == 0 ? 0 : vi.encode(wi.pathVariables());
         out.forbidden = wi.forbidden;
         return out;
@@ -5560,6 +5226,7 @@ namespace gl {
                             vi.decodeView(ile.definedSet), ile.arity, start);
         }
         wi.setMarkedGoal(vi.decodeView(ii.markedGoal));
+        wi.setGoal(vi.decodeView(ii.goal));
         if (ii.pathVariables != 0) wi.setPathVariables(vi.decodeView(ii.pathVariables));
         wi.forbidden = ii.forbidden;
     }
@@ -5636,6 +5303,7 @@ namespace gl {
         eraseMatching(expression, eraseMatching);
 
         dst.setMarkedGoal(src.markedGoal());
+        dst.setGoal(src.goal());
         dst.setPathVariables(src.pathVariables());
         dst.forbidden = src.forbidden;
         for (int32_t i = 0; i < n; ++i) {
@@ -5672,7 +5340,7 @@ namespace gl {
     /// @brief Stateful decoded-order comparator for stored instructions.
     ///
     /// @details Replicates the historical orders exactly:
-    /// `Instruction::(data, markedGoal, pathVariables, forbidden)` with
+    /// `Instruction::(data, markedGoal, goal, pathVariables, forbidden)` with
     /// `LogicalEntity::(category, signature, elements, arity, definedSet)`
     /// per element and vector size as the lexicographic tiebreak — on
     /// decoded strings, never raw id order
@@ -5705,6 +5373,7 @@ namespace gl {
             }
             if (a.data.size() != b.data.size()) return a.data.size() < b.data.size();
             if (a.markedGoal != b.markedGoal) return valueIdLess(a.markedGoal, b.markedGoal, *vi);
+            if (a.goal != b.goal) return valueIdLess(a.goal, b.goal, *vi);
             if (a.pathVariables != b.pathVariables)
                 return pathVariablesLess(a.pathVariables, b.pathVariables, *vi);
             return compareForbiddenSets(a.forbidden, b.forbidden) < 0;
@@ -5919,220 +5588,38 @@ namespace gl {
         validityOut = nm.decodeView(sk.validity);
     }
 
-    /// @brief Dedupe + emit for all `generateEncodedRequests*` variants.
+
+    /// @brief One phase-2 part's place among the parts of its LB.
     ///
     /// @details
-    /// The static request pipeline produces a stream of `StaticRequest` values
-    /// destined for the hash memory lookup. Many of those requests turn out to
-    /// duplicate previously emitted ones (same expressions in same order under
-    /// the same scope). The emitter keeps a `seen` set of `RequestKey` (the
-    /// packed `(originalId, validityId)` tuple per expression) and rejects
-    /// duplicates before they ever reach the output buffer.
+    /// The join splits a straggler LB into parts that claim chunks of its
+    /// numbered work from one shared counter (`JoinFiring::fireBlock`).
+    /// `ordinal` is the part's place among the `total` parts; the join packs
+    /// it into the doom line.
     ///
-    /// `emit` flow:
-    /// 1. Build a `RequestKey` from the input expressions' packed IDs.
-    /// 2. Insert into `seen`. If the entry already existed, return early.
-    /// 3. Otherwise copy each `IntEncodedExpr` into the per-thread arena and
-    ///    record pointers into the output buffer slot.
-    /// 4. Compute and store `maxIteration` across the bundle.
-    /// 5. Increment `outCount`.
+    /// A default-constructed value means *no split*: ordinal 0 of no parts.
     ///
-    /// The arena copy is what guarantees pointer stability across the rest of
-    /// the request stream — without it, the input expression pointers might
-    /// dangle when the caller's container reallocates.
-    ///
-    /// @see [`StaticRequest`](#staticrequest) — output element type.
-    template <typename Consumer>
-    struct StaticRequestEmitter {
-        struct RequestKey {
-            int64_t packed[ExecutionParameters::MAX_EXPRESSIONS];
-            NameId count;
-            bool operator<(const RequestKey& rhs) const {
-                if (count != rhs.count) return count < rhs.count;
-                return std::memcmp(packed, rhs.packed, count * sizeof(int64_t)) < 0;
-            }
-        };
-        // Per-batch dedup: the emitted-request key set on this slot's gen
-        // scratch arena (the interner pattern -- ColdHashSet keyed by the packed
-        // bytes), so no per-emit heap node. Owns its throwaway dirty flag,
-        // declared before `seen` so the member init can take its address;
-        // scratch never deloads, so the flag is never read.
-        DirtyState seenDirty = DirtyState::Clean;
-        ColdHashSet<BytesKeyStore> seen;
-        // The IntEncodedExpr copies + the dedup set both ride this slot's gen
-        // scratch arena (no TypedArena operator-new): the copies on the
-        // byte-bump tier, persistent per task (a StaticRequest points at them
-        // through consume), freed by the per-task releaseAll. They sit below
-        // the per-request combinedLevels mark in checkLocalEncodedMemoryStatic,
-        // so that function's popTo never touches them.
-        ScratchArena& genArena;
-        Consumer& consumer;
-
-        StaticRequestEmitter(ScratchArena& gen, Consumer& c)
-            : seen(&gen, &seenDirty), genArena(gen), consumer(c) {}
-
-        // Dedupe, build one arena-stable StaticRequest, and hand it to the
-        // consumer (which either stores it or checks it inline). Returns the
-        // consumer's keep-going verdict so the generator loops can break on a
-        // false: false = stop generating (cap reached / early-exit), true =
-        // keep going. `consumer.canAccept()` is checked first (the pre-stream
-        // `outCount >= maxOut` cap guard), then dedup, then build, then
-        // `consumer.consume(req)`.
-        bool emit(const IntEncodedExpr* const* exprs, NameId count,
-                  const IntNormalizedKey& nk) {
-            if (!consumer.canAccept()) return false;
-            RequestKey dk;
-            dk.count = count;
-            for (NameId i = 0; i < count; ++i)
-                dk.packed[i] = packStatementKey(exprs[i]->originalId, exprs[i]->validityId);
-            // Dedup on the packed bytes: count int32s uniquely encode
-            // (count, packed) -- distinct counts give distinct byte lengths.
-            // intern copies the bytes into the cold key column; an unchanged
-            // count() means the key was already present, so skip (the std::set
-            // insert().second == false twin). No heap.
-            const StrSpan dkSpan(reinterpret_cast<const char*>(dk.packed),
-                                 static_cast<int32_t>(count * sizeof(int64_t)));
-            const int32_t beforeCount = seen.count();
-            seen.intern(dkSpan);
-            if (seen.count() == beforeCount) return true;
-
-            StaticRequest req{};
-            req.count = count;
-            req.maxIteration = -1;
-            for (NameId i = 0; i < count; ++i) {
-                IntEncodedExpr* copy = reinterpret_cast<IntEncodedExpr*>(
-                    genArena.resolve(genArena.alloc(
-                        static_cast<int32_t>(sizeof(IntEncodedExpr)),
-                        static_cast<int32_t>(alignof(IntEncodedExpr)))));
-                *copy = *exprs[i];
-                req.intExprs[i] = copy;
-                if (copy->maxIteration > req.maxIteration)
-                    req.maxIteration = copy->maxIteration;
-            }
-            req.normalizedKey = nk;
-            return consumer.consume(req);
-        }
-    };
-
-
-    /// @brief One stump of the LB split's second (expression) dimension.
-    ///
-    /// @details
-    /// A straggler's producer returns a list of these for `proveKernel` to deal
-    /// into expression buckets. Every request a bucket generates contains one
-    /// stump: the request generator attaches the stump's expressions to each
-    /// growing candidate for the owner-set probes and materialises the union
-    /// into a `BaseCandidate` only where the record probe passes.
-    ///
-    /// A regular stump is both probed on its own and used as a depth-first-search
-    /// seed. A terminal stump preserves a recordable candidate from a shallower
-    /// producer level that was replaced by its children: it is probed on its own
-    /// against the request batch's actual hash memory, then stops. Its children
-    /// remain in the producer frontier and cover every larger base candidate.
-    ///
-    /// `allIdx[0..count)` are indices into `Memory::intEncodedStatements` — not
-    /// into any filtered list, whose contents differ per request batch — held in
-    /// the generator's own candidate order: ascending decoded name, ties broken
-    /// by ascending statement index. The expressions carry their own scope, so
-    /// no validity id is stored; the consumer folds them with `deeperOf`.
-    ///
-    /// Trivially copyable: it rides the producing task's `SealedPageSet` record
-    /// chain and is read back after the pool join
-    /// ([I-135](../../docs/agentic_swdd/30_invariants.md#i-135)).
-    ///
-    /// @see `HashRequestGenerator::produceExpressionStumps` — the producer.
-    /// @see `HashRequestGenerator::generateEncodedRequestsStatic` — the consumer.
-    struct ExpressionStump {
-        NameId allIdx[ExecutionParameters::MAX_EXPRESSIONS];
-        NameId count;
-        uint8_t terminalOnly;
-    };
-
-    /// @brief What one phase-2 sub-part knows about the LB's stump split.
-    ///
-    /// @details
-    /// `stumps[0..count)` is this sub-part's **bucket**: the search runs once per
-    /// stump in it, and every request the sub-part emits contains one of them.
-    ///
-    /// A bucket, rather than a single stump, is what bounds the fan-out. A
-    /// rule-part returns one stump per expression surviving its request filter —
-    /// hundreds — and one sub-part per stump multiplied against the rule dimension
-    /// into thousands of parts, each paying the same fixed setup: the statement
-    /// filter and the obligatory-stump builders, rebuilt from scratch, five
-    /// batches over. Dealing the stumps into `total` buckets pays that setup once
-    /// per bucket. It also lets the emitter's dedup collapse a request that two
-    /// stumps of the same bucket both reach, which two separate sub-parts would
-    /// each have fired.
-    ///
-    /// `ordinal` and `total` place the sub-part among its siblings. Besides sizing
-    /// the deal they do one job: the generator's seed phase emits requests that are
-    /// nothing but the obligatory stump, which contain no split stump at all and
-    /// would otherwise be emitted once per sub-part. They are dealt out by
-    /// obligatory-stump index, so each is emitted exactly once.
-    ///
-    /// A default-constructed value means *no stump split*: the generator is then
-    /// line-for-line the unsplit one.
-    ///
-    /// @invariant `(count == 0) == (stumps == nullptr)`.
-    /// @invariant `count > 0` implies `total >= 1` and `0 <= ordinal < total`.
-    /// @see `HashRequestGenerator::produceExpressionStumps`,
-    ///      `HashRequestGenerator::generateEncodedRequestsStatic`.
+    /// @invariant `total == 0` implies `ordinal == 0`; `total > 0` implies
+    ///            `0 <= ordinal < total`.
+    /// @see `Phase2Executor::performElem2`, `JoinFiring::fireBlock`.
     struct SplitStumpRef {
-        const ExpressionStump* stumps = nullptr;
-        NameId count = 0;
         NameId ordinal = 0;
         NameId total = 0;
     };
 
 
-    /// @brief FNV-1a 64-bit hasher for `std::set<NameId>`, used as the key type
-    /// in `HashMemory::remainingArgsNormalizedEncodedMap`.
-    ///
-    /// @details
-    /// `std::set` orders its elements, so iteration is deterministic; combined
-    /// with the same FNV constants used elsewhere in the file, the hash value
-    /// is stable across LBs and across threads. That stability is what allows
-    /// the `remainingArgs`-keyed dispatch in `checkLocalEncodedMemoryStatic` to
-    /// agree with the inserts performed in `addToHashMemory`.
-    ///
-    /// @see [`HashMemory::remainingArgsNormalizedEncodedMap`](#hashmemory) — the
-    ///      consumer.
-    struct SetInt16Hash {
-        std::size_t operator()(const std::set<NameId>& s) const {
-            std::size_t h = 14695981039346656037ULL;
-            for (NameId v : s) {
-                h ^= static_cast<std::size_t>(static_cast<uint32_t>(v));
-                h *= 1099511628211ULL;
-            }
-            return h;
-        }
-    };
-
-    // The HashMemory deload-base constants live in memory_infra/hash_memory.hpp
-    // now that LbMemory holds the four instances and enumerates them through its
+    // The HashMemory deload-base constant lives in memory_infra/hash_memory.hpp
+    // now that LbMemory holds the overall instance and enumerates it through its
     // own visitContainers (D-147).
 
     /// @brief Central rule store of one *logic block* (LB) — the hash engine's
     /// per-LB state.
     ///
     /// @details
-    /// A `Memory` instance owns four `HashMemory` slots (`overallHashMemory`,
-    /// `localHashMemory`, `localHashMemoryDelta`, `workingMemory`); together they
-    /// index every
-    /// rule the prover can fire from this LB. The members fall into three
-    /// groups:
-    ///
-    /// **Hot-path indices (NameId-keyed)**
-    /// - `encodedMap` — primary index. Maps a normalized premise key to the
-    ///   stack of `LocalMemoryValue`s that can fire from it.
-    /// - `remainingArgsNormalizedEncodedMap` — secondary index by the set of
-    ///   carried arg ids; lets `checkLocalEncodedMemoryStatic` skip rules
-    ///   whose remaining-args set has no overlap with the candidate.
-    /// - `normalizedEncodedKeys`, `normalizedEncodedSubkeys` —
-    ///   bloom-filter-style fast-rejection sets, one keyed at whole-key length
-    ///   and one at every growable subkey length.
-    /// - `maxKeyLength` — saturating upper bound used to short-circuit lookup
-    ///   loops when the candidate exceeds anything stored.
+    /// A `Memory` instance owns one `HashMemory` (`overallHashMemory`), which
+    /// indexes every rule the prover can fire from this LB; the pools of its
+    /// join rule store and the local and new local premise patterns of
+    /// `LbMemory` complete it. The members:
     ///
     /// **Path-independent shared state**
     /// - `originals` — the set of original expression strings ever installed,
@@ -6142,24 +5629,16 @@ namespace gl {
     /// - `admissionSetIntegration`, `triggersForAdmissionSetIntegration` —
     ///   integration-side admission control.
     /// - `rejectedMap`, `rejectedMapIntegration` — disintegration- and
-    ///   integration-side rejection caches respectively. The integration side
-    ///   has an extra `varsInRejectedMapIntegrationKeys` cache: a
-    ///   monotonically-growing set of non-marker args appearing anywhere in
-    ///   `rejectedMapIntegration` keys, used by
-    ///   `applyEquivalenceClassToRejectedMapIntegration` to short-circuit
-    ///   when a class has no key overlap (was the hot spot on Gauss
-    ///   batches with ~10⁵ rmi entries × ~10⁶ class calls).
+    ///   integration-side rejection caches respectively.
     /// - `admissionStatusMap` — per-key admission verdict cache.
     /// - `productsOfRecursionIds` — NameId ids of expressions known to be
     ///   products of a recursion block; consulted for OR-disintegration
     ///   gating.
-    /// - `revisitInProgress` — re-entrant guard.
     ///
     /// `clear()` wipes every slot; called when a `HashMemory` is reset for
     /// reuse or torn down.
     ///
-    /// @see [`Memory`](#memory) — owns three `HashMemory` slots.
-    /// @see [`LocalMemoryValue`](#localmemoryvalue) — value type of `encodedMap`.
+    /// @see [`Memory`](#memory) — owns its `HashMemory` (`overallHashMemory`).
     /// @see [I-22](../../docs/agentic_swdd/30_invariants.md#i-22),
     ///      [I-30](../../docs/agentic_swdd/30_invariants.md#i-30) — invariants on the
     ///      `rejectedMapIntegration` lifecycle.
@@ -6365,8 +5844,7 @@ namespace gl {
     /// `fullyDisintegrated` is OR-only by contract: no caller clears it
     /// through this door. The only row-clearing writers are whole-entry
     /// erases (`Memory::wipeSubtree`, `eradicateImplicationFromLB`,
-    /// `resetResentExpressionRegistries`, `resetParkedOrStatementRegistries`)
-    /// and the CE teardown's full reset in `releaseCEBatchMemory`.
+    /// `resetResentExpressionRegistries`, `resetParkedOrStatementRegistries`).
     ///
     /// @param registry           The packed-key registry to write
     ///                           (`Memory::intKnownStatements`).
@@ -7127,7 +6605,7 @@ namespace gl {
     std::string buildLbChainString(const Memory& body);
 
     inline IntEncodedExpr encodeExpression(const EncodedExpression& ee, NameMap& nm) {
-        IntEncodedExpr ie;
+        IntEncodedExpr ie{};   // every array and pad member zero
         ie.nameId = nm.encode(ee.name);
         ie.negation = ee.negation ? 1 : 0;
         assert(ee.arguments.size()
@@ -7139,11 +6617,6 @@ namespace gl {
         ie.isHypo = (ee.validityName.find("_hypo_") != std::string::npos) ? 1 : 0;
         ie.isAnchor = (ee.name.rfind("Anchor", 0) == 0) ? 1 : 0;
 
-        std::memset(ie.argId, 0, sizeof(ie.argId));
-        std::memset(ie.argUnchangeable, 0, sizeof(ie.argUnchangeable));
-        std::memset(ie.argIteration, 0, sizeof(ie.argIteration));
-        std::memset(ie.argLevPlus1, 0, sizeof(ie.argLevPlus1));
-        std::memset(ie.argFullId, 0, sizeof(ie.argFullId));
 
         for (NameId i = 0; i < ie.arity; ++i) {
             const std::vector<std::string>& arg = ee.arguments[static_cast<std::size_t>(i)];
@@ -7204,7 +6677,7 @@ namespace gl {
     inline IntEncodedExpr encodeExpression(const StrSpan& original,
                                            const StrSpan& validity,
                                            NameMap& nm) {
-        IntEncodedExpr ie;
+        IntEncodedExpr ie{};   // every array and pad member zero
 
         const std::string_view orig(original.ptr,
                                     static_cast<std::size_t>(original.len));
@@ -7233,11 +6706,6 @@ namespace gl {
         ie.isAnchor =
             (nameSpan.len >= 6 && std::memcmp(nameSpan.ptr, "Anchor", 6) == 0) ? 1 : 0;
 
-        std::memset(ie.argId, 0, sizeof(ie.argId));
-        std::memset(ie.argUnchangeable, 0, sizeof(ie.argUnchangeable));
-        std::memset(ie.argIteration, 0, sizeof(ie.argIteration));
-        std::memset(ie.argLevPlus1, 0, sizeof(ie.argLevPlus1));
-        std::memset(ie.argFullId, 0, sizeof(ie.argFullId));
 
         StrSpan argSpans[ExecutionParameters::MAX_ARITY];
         const int32_t argN = getArgsSpans(original, argSpans,
@@ -7296,9 +6764,8 @@ namespace gl {
     ///
     /// @details
     /// The rule install derives many normalized keys from one premise run:
-    /// every whole-key permutation, every prefix of every permutation (the
-    /// subkeys) and every admission derivative key read the same premise
-    /// texts. `encodeExpression` is a pure function of the text and the
+    /// every sorted ordering of the premises and every admission derivative
+    /// key read the same premise texts. `encodeExpression` is a pure function of the text and the
     /// NameMap's ids, so its row for a premise is the same at every one of
     /// those sites; the memo computes it on the FIRST read and hands the
     /// stored row back afterwards. The fill is lazy on purpose: a premise is
@@ -7422,213 +6889,6 @@ namespace gl {
         assert(static_cast<int32_t>(ee.negation ? 1 : 0) == ie.negation);
         assert(static_cast<int32_t>(ee.maxIterationNumber) == ie.maxIteration);
         return ee;
-    }
-
-    /// @brief Record one owner's u_ (unchangeable) argument signature into a
-    ///        fast-rejection (sub)key's owner-set — the insert-side producer for
-    ///        the request-generation u_ literal prune (D-120).
-    ///
-    /// @details Called at every owner insert into the subkey map (the whole-key
-    /// record carries no signature), with the
-    /// `EncodedExpression` list the (sub)key was built from. It walks that list in
-    /// arg order (mirroring how `encodeExpression` / `makeIntNormalizedKey` lay
-    /// out arguments) and, for each unchangeable arg (`arg[0] == "True"`), appends
-    /// `(linear-arg-slot, NameMap::encode(arg[1]))` to the owner's signature. The
-    /// recorded id is the owner's `argFullId` (`encode(arg[1])` — see
-    /// `encodeExpression`), exactly the value the firing gate matches against the
-    /// request's `argFullId`, so `ownerSetUSatisfied` performs the firing gate's
-    /// necessary condition early.
-    ///
-    /// An owner with no unchangeable args sets `OwnerSet::hasLooseOwner` — it can
-    /// always potentially fire, so the check is skipped for the whole key.
-    /// Non-empty signatures are inserted into the deduped `OwnerSet::uSignatures`.
-    ///
-    /// The literal id is read with the non-minting `NameMap::lookup`, never
-    /// `encode`: minting a fresh id here would change the LB's id-assignment
-    /// order and break byte-identicality. At the head-rule insert sites
-    /// (`addToHashMemory`) every `arg[1]` is already interned by the preceding
-    /// `ignoreU=true` key build, so `lookup` returns the real id and the full
-    /// signature is recorded. At a marker-subkey insert
-    /// (`makeNormalizedKeysForAdmission`) a `u_` literal may not be interned yet;
-    /// `lookup` then returns the slot-0 sentinel `0`, and the key is flagged
-    /// loose rather than recording an incomplete signature — a sound
-    /// over-approximation (the request is kept, never wrongly pruned;
-    /// I-79). The literal is interned later in the same
-    /// install, so the same owner's *full-key* signature (recorded after that
-    /// build) still carries the real ids.
-    ///
-    /// @param os      The (sub)key's owner-set being populated.
-    /// @param encList The premise list the (sub)key was built from, in the same
-    ///                permutation order as the key bytes.
-    /// @param nm      The owning LB's NameMap, read via `lookup` only (no mint).
-    /// @see `ownerSetUSatisfied` — the request-generation consumer.
-    /// @see `OwnerSet::uSignatures`, `OwnerSet::hasLooseOwner`.
-    inline void recordUSignature(OwnerSet& os,
-                                 const std::vector<EncodedExpression>& encList,
-                                 const NameMap& nm) {
-        std::vector<std::pair<int32_t, NameId>> sig;
-        int32_t slot = 0;
-        bool hasUArg = false;
-        bool unknownLiteral = false;
-        for (const EncodedExpression& expr : encList) {
-            const std::vector<std::vector<std::string>>& args = expr.arguments;
-            const int32_t arity = static_cast<int32_t>(std::min(args.size(),
-                static_cast<std::size_t>(ExecutionParameters::MAX_ARITY)));
-            for (int32_t j = 0; j < arity; ++j) {
-                const std::vector<std::string>& arg = args[static_cast<std::size_t>(j)];
-                if (arg.size() >= 2 && arg[0] == "True") {
-                    hasUArg = true;
-                    const NameId id = nm.lookup(arg[1]);   // non-minting
-                    if (id == 0) unknownLiteral = true;     // literal not yet interned
-                    else sig.emplace_back(slot, id);
-                }
-                ++slot;
-            }
-        }
-        // No u_ args (genuinely loose), or a u_ literal not yet interned (can't
-        // soundly represent the owner's constraint) -> flag the key loose so
-        // ownerSetUSatisfied skips it. Otherwise record the full signature.
-        if (!hasUArg || unknownLiteral) os.hasLooseOwner = true;
-        else os.uSignatures.insert(std::move(sig));
-    }
-
-    /// @brief IntEncodedExpr overload of @ref recordUSignature — the u_ signature
-    ///        from pre-encoded premises (no heap EncodedExpression, so no
-    ///        parseArgument). `argFullId` is the raw (non-u_) name id;
-    ///        `argUnchangeable` the True/False flag.
-    ///
-    /// @details The raw name is always interned (encodeExpression minted
-    /// `argFullId`), so the string overload's `unknownLiteral -> loose owner`
-    /// fallback — a non-minting lookup that missed — cannot fire; in the
-    /// admission-install paths the raw names are interned before this runs, so
-    /// the two agree. (Empirically validated by the full-pipeline byte gate.)
-    ///
-    /// Heap-free: the `(slot, argFullId)` pairs are built on the per-slot
-    /// `genScratchArenas` byte-bump tier and the signature vector is
-    /// range-constructed INSIDE the set node via
-    /// `os.uSignatures.emplace(first, last)` — the sink container's heap, owned
-    /// by the still-heap caller's `OwnerSet`, is grown; no function-local
-    /// `std::vector` is materialized. It is defined out-of-line (memory.cpp)
-    /// because it reaches the scratch registry (`genScratchArenas()`) and the
-    /// worker-slot id (`WorkerContext::coreId()`), neither of which
-    /// an inline header body can see — the `encodePush(StrSpan)` precedent.
-    /// Single-threaded install site (mergeOwnerRecord, I-83), so the arena
-    /// reach via `WorkerContext::coreId()` (workers publish it; -1 -> reserved last
-    /// slot) is valid.
-    ///
-    /// @param os      The owner set to record into.
-    /// @param encList The pre-encoded premise expressions.
-    /// @param count   Their number.
-    /// @see recordUSignature(OwnerSet&, const std::vector<EncodedExpression>&,
-    ///      const NameMap&) — the string twin (retained oracle).
-    void recordUSignature(OwnerSet& os,
-                          const IntEncodedExpr* encList, NameId count);
-
-    /// @brief Produce the u_ signature run of a set of pre-encoded premises into
-    ///        a caller buffer — the sig-producer twin of the `IntEncodedExpr`
-    ///        @ref recordUSignature, with no `OwnerSet` and no `std::set`.
-    ///
-    /// @details
-    /// Byte-identical to the `(slot, argFullId)` pair sequence @ref recordUSignature
-    /// builds before it range-constructs the signature vector: `slot` counts EVERY
-    /// argument slot (matched or not) across all premises in order, and a pair is
-    /// emitted only for a `u_`-marked slot (`argUnchangeable[j] != 0`), carrying the
-    /// raw name id (`argFullId[j]`). The run is therefore slot-ascending, exactly
-    /// the order the signature vector holds. @p hasUArg reports whether any pair was
-    /// emitted — the same flag that drives `os.hasLooseOwner` in the oracle
-    /// (`!hasUArg` -> loose). Pure fill into @p out (a caller-owned run on the
-    /// arena / stack), so it reaches no interner and no arena itself: 0% heap.
-    ///
-    /// @param encList  The pre-encoded premise expressions.
-    /// @param count    Their number.
-    /// @param out      Caller-owned pair buffer of capacity @p cap; filled `[0, n)`.
-    /// @param cap      Capacity of @p out (the caller's `count * MAX_ARITY`
-    ///                 derivation); a loud Rule-19 assert fires on overflow.
-    /// @param hasUArg  [out] `true` iff at least one pair was emitted.
-    /// @return The number of pairs written (`n <= cap`).
-    /// @see recordUSignature(OwnerSet&, const IntEncodedExpr*, NameId) — the
-    ///      retained oracle; mergeSubkeySignatures — the consumer.
-    inline int32_t buildUSignatureRunInto(const IntEncodedExpr* encList,
-                                          NameId count,
-                                          std::pair<int32_t, NameId>* out,
-                                          int32_t cap, bool& hasUArg) {
-        int32_t n = 0;
-        int32_t slot = 0;
-        hasUArg = false;
-        for (NameId e = 0; e < count; ++e) {
-            const IntEncodedExpr& expr = encList[e];
-            const int32_t arity = std::min<int32_t>(expr.arity,
-                static_cast<int32_t>(ExecutionParameters::MAX_ARITY));
-            for (int32_t j = 0; j < arity; ++j) {
-                if (expr.argUnchangeable[j] != 0) {
-                    hasUArg = true;
-                    assert(n < cap
-                        && "buildUSignatureRunInto: signature run exceeds cap");
-                    out[n].first = slot;
-                    out[n].second = expr.argFullId[j];
-                    ++n;
-                }
-                ++slot;
-            }
-        }
-        return n;
-    }
-
-    /// @brief Heap oracle of one subkey install with its owner — the
-    ///        differential twin of `mergeSubkeySignatures` (test-side, never
-    ///        on the pipeline).
-    ///
-    /// @details
-    /// Records the owner's u_ signature exactly as `recordUSignature` does
-    /// (a loose owner sets the loose byte, a u_-bearing owner inserts its
-    /// signature into the sorted set), then attaches `(owner, sigIndex)` to
-    /// `os.owners` — sorted ascending by owner, duplicate-free — where
-    /// `sigIndex` is the position of the owner's signature in the sorted
-    /// signature set after the insert, or -1 for a loose owner. When the
-    /// insert created a new signature at position `p`, every existing owner
-    /// whose index is `>= p` moves up by one, so the indexes stay the set's
-    /// iteration positions. A zero-count input constructs a loose contribution
-    /// for owner-record tests; production short subkeys instead use the
-    /// empty frame installed by `ensureEmptySubkeyRecord`.
-    ///
-    /// @param os      The record under construction.
-    /// @param encList The subkey's pre-encoded premises (`nullptr` allowed
-    ///                when @p count is 0).
-    /// @param count   Their number (0 = a loose owner contribution in the oracle).
-    /// @param owner   The installing rule's packed owner.
-    /// @see `recordUSignature`, `Codec<OwnerSet>`, `mergeSubkeySignatures`,
-    ///      `ensureEmptySubkeyRecord`.
-    inline void recordSubkeyOwner(OwnerSet& os,
-                                  const IntEncodedExpr* encList, NameId count,
-                                  RuleOwner owner) {
-        using Sig = std::vector<std::pair<int32_t, NameId>>;
-        int32_t sigIndex = -1;
-        if (count > 0) {
-            std::pair<int32_t, NameId> run[
-                ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
-                * ExecutionParameters::MAX_ARITY];
-            bool hasUArg = false;
-            const int32_t n = buildUSignatureRunInto(encList, count, run,
-                static_cast<int32_t>(sizeof(run) / sizeof(run[0])), hasUArg);
-            if (hasUArg) {
-                const auto ins = os.uSignatures.insert(Sig(run, run + n));
-                sigIndex = static_cast<int32_t>(
-                    std::distance(os.uSignatures.begin(), ins.first));
-                if (ins.second) {
-                    for (std::pair<RuleOwner, int32_t>& ow : os.owners)
-                        if (ow.second >= sigIndex) ++ow.second;
-                }
-            }
-        }
-        if (sigIndex < 0) os.hasLooseOwner = true;
-        // One rule may hold several signatures on one subkey (different
-        // premise prefixes of its permutations carry different u_ literals):
-        // the list is a set of (owner, signature index) pairs, sorted by owner
-        // then index; a repeated pair is a no-op.
-        const std::pair<RuleOwner, int32_t> pair(owner, sigIndex);
-        auto it = std::lower_bound(os.owners.begin(), os.owners.end(), pair);
-        if (it != os.owners.end() && *it == pair) return;
-        os.owners.insert(it, pair);
     }
 
     /// @brief Inter-LB message bag — statements + implications + origin map
@@ -8075,6 +7335,8 @@ namespace gl {
     /// @param maxOrigins Cap.
     inline void addMailOriginRecord(TypedColdBlobMap<int64_t, IntMailOrigin>& col,
         int64_t key, const IntMailOrigin& record, int maxOrigins) {
+        assert(gl::history_mode::enabled()
+            && "addMailOriginRecord: a history write while the batch proves without history");
         char newBlob[ExecutionParameters::kMaxOriginBlobBytes];
         const int32_t newLen = serializeMailOriginTo(
             newBlob, ExecutionParameters::kMaxOriginBlobBytes, record);
@@ -8137,6 +7399,8 @@ namespace gl {
     inline void addMailOriginRecord(TypedColdBlobMap<int64_t, IntMailOrigin>& col,
         int64_t key, uint8_t tag, const int64_t* deps, int32_t depN,
         int maxOrigins) {
+        assert(gl::history_mode::enabled()
+            && "addMailOriginRecord: a history write while the batch proves without history");
         char newBlob[ExecutionParameters::kMaxOriginBlobBytes];
         const int32_t newLen = serializeMailOriginTo(
             newBlob, ExecutionParameters::kMaxOriginBlobBytes, tag, deps, depN);
@@ -8598,7 +7862,7 @@ namespace gl {
     /// Mirrors the `serializeSpecialTokenScan` byte layout one-for-one —
     /// `[i32 nInt][(i32 len, bytes) x nInt][i32 nIt][(i32 len, bytes) x nIt]`,
     /// little-endian `memcpy` reads — exactly as `EquivalenceClassView`
-    /// mirrors `serializeEquivalenceClass` and `OwnerSetBlob` its codec.
+    /// mirrors `serializeEquivalenceClass`.
     /// The token sections are walked by a SEQUENTIAL `TokenCursor` (not an
     /// indexed `tokenAt(i)`) because the consumer
     /// (`prover.hpp::filterIterationsCore`) visits tokens in order with an
@@ -9283,8 +8547,8 @@ namespace gl {
     ///
     /// @details
     /// Mirrors the `serializeEquivalenceClass` byte layout one-for-one (keep the
-    /// two in sync — a layout change there changes the offsets here), exactly as
-    /// `OwnerSetBlob` mirrors `Codec<OwnerSet>`. The view wraps the `(p, len)` of
+    /// two in sync — a layout change there changes the offsets here). The view
+    /// wraps the `(p, len)` of
     /// a single class's blob — obtained from the `equivalenceClassesMap` blob map
     /// via `TypedCold::peekBlobContiguous` / `peekBlobAt` — and reads members /
     /// per-pair levels / origin history straight off the arena, never
@@ -9302,13 +8566,13 @@ namespace gl {
     /// Every read is a little-endian `memcpy` (every GL target is x64 LE, the
     /// deload-format assumption). Read-only and burst-safe
     /// ([I-83](docs/agentic_swdd/30_invariants.md#i-83)); the pointer stays valid
-    /// only while the owning LB is resident and the blob run is not mutated (the
-    /// same contract as `OwnerSetBlob`) — the view is a parameter-only value, never
-    /// stored across a class-map mutation.
+    /// only while the owning LB is resident and the blob run is not mutated —
+    /// the view is a parameter-only value, never stored across a class-map
+    /// mutation.
     ///
     /// @invariant Layout-coupled to `serializeEquivalenceClass` — edited together.
-    /// @see serializeEquivalenceClass, OwnerSetBlob,
-    ///      TypedCold::peekBlobContiguous, EquivalenceClass.
+    /// @see serializeEquivalenceClass, TypedCold::peekBlobContiguous,
+    ///      EquivalenceClass.
     struct EquivalenceClassView {
         const char* p = nullptr;   ///< The class blob's bytes (serialize layout).
         int32_t len = 0;           ///< The blob's byte length.
@@ -9687,10 +8951,11 @@ namespace gl {
         ///        (D-575).
         DisintPairChannel hypothesisDemands;
         /// @brief The forced witnesses of a strong step block whose
-        ///        definition set is `(1)`, with the scope that minted them.
-        ///        The statement door files each one's successor demand after
-        ///        the products are in
-        ///        (D-571).
+        ///        definition set is `(1)` and which index a structure of the
+        ///        expansion (an element of a forced witness typed `P(...)`
+        ///        names them), with the scope that minted them. The statement
+        ///        door files each one's successor demand after the products
+        ///        are in (D-571, D-739).
         DisintPairChannel successorDemands;
 
         /// @brief Bind all seven channels to @p a.
@@ -9902,6 +9167,8 @@ namespace gl {
         /// @param cap  The per-key cap (`max_origin_per_expr` / compressor twin).
         void addOriginId(int64_t key, uint8_t tag,
                          const int64_t* deps, int32_t depN, int cap) {
+            assert(gl::history_mode::enabled()
+                && "EquivalenceClass::addOriginId: a history write while the batch proves without history");
             int32_t count = 0;
             bool present = false;
             for (int32_t i = 0; i < lineKey.size(); ++i) {
@@ -9934,6 +9201,8 @@ namespace gl {
         void addOriginEnc(ValueInterner& oi, const ExpressionWithValidity& ev,
             const std::pair<std::string, std::vector<ExpressionWithValidity> >& origin,
             int cap) {
+            assert(gl::history_mode::enabled()
+                && "EquivalenceClass::addOriginEnc: a history write while the batch proves without history");
             // Already key-first: mint the KEY, resolve the tag via the span twin
             // (interns nothing), then mint the EWV antecedents positionally into
             // a stack buffer — no IdOrigin materialized.
@@ -9970,6 +9239,8 @@ namespace gl {
         void addOriginEnc(ValueInterner& oi, const StrSpan& evO,
             const StrSpan& evV, OriginTag tag, const OriginDep* deps, int depN,
             int cap) {
+            assert(gl::history_mode::enabled()
+                && "EquivalenceClass::addOriginEnc: a history write while the batch proves without history");
             // Key-first (already the twin's order): mint the KEY, then the deps
             // positionally into a stack buffer — no IdOrigin materialized.
             const int64_t key = mintOriginKey(oi, evO, evV);
@@ -10183,6 +9454,41 @@ namespace gl {
                     std::chrono::steady_clock::now() - auditStart).count();
             }
 
+        }
+
+        /// @brief Whether a class view's origin lines equal this
+        ///        accumulator's, line for line in order.
+        ///
+        /// @details Compares each line's key, tag and dependency run in the
+        /// view's stored order against the accumulator's line order. Equal
+        /// lines make `mergeOriginsBBase(view, cap)` an identity: it seeds
+        /// the view's lines verbatim (the accumulator's own lines) and then
+        /// finds every accumulator line already present, so nothing is
+        /// appended, whatever the cap. A different line order across keys
+        /// answers false although the serialized classes may agree; the
+        /// merge then runs and gives its usual result.
+        /// @param view The class view.
+        /// @return True when both hold the same lines in the same order.
+        /// @see mergeOriginsBBase.
+        bool originLinesEqual(const EquivalenceClassView& view) const {
+            int32_t line = 0;
+            bool equal = true;
+            view.forEachOriginLine([&](int64_t key, OriginTag tag, const char* depBytes, int32_t depN) {
+                if (!equal) return;
+                if (line >= lineKey.size() || lineKey[line] != key
+                    || lineTag[line] != static_cast<uint8_t>(tag) || lineDepLen[line] != depN) {
+                    equal = false;
+                    return;
+                }
+                const int32_t start = lineDepStart[line];
+                for (int32_t d = 0; d < depN; ++d)
+                    if (depPool[start + d] != EquivalenceClassView::rdI64(depBytes + 8 * d)) {
+                        equal = false;
+                        return;
+                    }
+                ++line;
+            });
+            return equal && line == lineKey.size();
         }
 
         /// @brief Level-merge from a classB view — the `newLevels =
@@ -10666,41 +9972,6 @@ namespace gl {
         return total;
     }
 
-    /// @brief Build a `Codec<NormKey>` byte key from raw int fields into a caller
-    ///        stack buffer — the owning-`NormKey`-free key encoder.
-    ///
-    /// @details
-    /// Byte-exact to `Codec<NormKey>::encode` (`NameId numberExpressions ++ NameId
-    /// length ++ length x NameId data`, fixed-width little-endian), but written
-    /// straight into @p out from a `(numberExpressions, data, len)` triple, so no
-    /// owning `NormKey` (`std::vector<NameId> data`) is materialized. The write
-    /// doors below probe / write the cold map with `StrSpan(out, n)` directly.
-    /// The total (`sizeof(NameId)*(len+2)` bytes) is asserted against @p cap
-    /// first — the Rule-19 widen-on-STOP tripwire naming `kMaxNormKeyBytes`.
-    ///
-    /// @param numberExpressions The key's leading expression-count field.
-    /// @param data The key's `NameId` payload.
-    /// @param len  The payload length (`data` has @p len elements).
-    /// @param out  Caller stack buffer receiving the key bytes.
-    /// @param cap  Capacity of @p out (== `kMaxNormKeyBytes` at callers).
-    /// @return The key length written (`== sizeof(NameId)*(len+2)`).
-    /// @see Codec<NormKey>::encode — the byte-layout owner + the twin oracle;
-    ///      mergeOwnerRecord (the raw-key overload), appendLmvIdsRecord.
-    inline int32_t encodeNormKeyInto(int32_t numberExpressions,
-        const NameId* data, int32_t len, char* out, int32_t cap) {
-        const int32_t total = static_cast<int32_t>(sizeof(NameId)) * (len + 2);
-        assert(total <= cap
-            && "encodeNormKeyInto: key exceeds kMaxNormKeyBytes");
-        assert(len == 0 || data != nullptr);
-        const int32_t length = len;
-        std::memcpy(out, &numberExpressions, sizeof(NameId));
-        std::memcpy(out + sizeof(NameId), &length, sizeof(NameId));
-        for (int32_t i = 0; i < len; ++i)
-            std::memcpy(out + sizeof(NameId) * (static_cast<std::size_t>(i) + 2),
-                        &data[i], sizeof(NameId));
-        return total;
-    }
-
     /// @brief Build a `Codec<IdVecKey>` byte key from a raw id run into a caller
     ///        stack buffer — the owning-`IdVecKey`-free key encoder.
     ///
@@ -10719,8 +9990,7 @@ namespace gl {
     /// @param out Caller stack buffer receiving the key bytes.
     /// @param cap Capacity of @p out.
     /// @return The key length written (`== 4*(n+1)`).
-    /// @see Codec<IdVecKey>::encode — the byte-layout owner + the twin oracle;
-    ///      encodeNormKeyInto.
+    /// @see Codec<IdVecKey>::encode — the byte-layout owner + the twin oracle.
     inline int32_t encodeIdVecKeyInto(const int32_t* ids, int32_t n,
         char* out, int32_t cap) {
         const int32_t total = static_cast<int32_t>(sizeof(int32_t)) * (n + 1);
@@ -10768,7 +10038,7 @@ namespace gl {
     ///            under the same strict total order (unique sorted sequence —
     ///            the `applyFiringRecords` determinism argument, I-84).
     /// @see `ExecutionParameters::kFiringRecordSortChunk` — the default chunk
-    ///      size (one block of `int32` slots); `applyFiringRecords` — the
+    ///      size (one block of `int32` slots, a working-set choice); `applyFiringRecords` — the
     ///      in-tree precedent this generalizes.
     template <typename Less>
     class ChunkSortedOrdinals {
@@ -10855,73 +10125,15 @@ namespace gl {
         int32_t* at_ = nullptr;     ///< Per-chunk merge cursors.
     };
 
-    /// @brief Append one `LocalMemoryValue` record to a NormKey-keyed encodedMap
-    ///        run, serialized DIRECTLY from raw id fields — no owning
-    ///        `LocalMemoryValue` and no owning `NormKey`.
+    /// @brief Serialize one rule record's data blob (the LMV layout) onto
+    ///        @p gArena: the data of a join rule record (`appendJoinRule`).
     ///
     /// @details
-    /// The id-run door for the `encodedMap` marker AND head inserts: it builds
-    /// the `Codec<NormKey>` key bytes (`encodeNormKeyInto`) and the
-    /// `Codec<LocalMemoryValue>` record blob straight from the caller's id runs
-    /// into @p gArena, then appends at the key's run-end through the raw
-    /// `inner().appendBlobToRun` / one-blob `inner().assignRun` doors —
-    /// byte-identical to `encodedMap.appendRecord(NormKey{...}, LocalMemoryValue{...})`.
-    /// The trailing params default to the MARKER install's field set
-    /// (`levels` empty, `justification` none, `productOfDisintegration` false,
-    /// `disintegrationAllowed` true, `ordisOnly` false, `subsetExclusion`
-    /// false — the `LocalMemoryValue` defaults), so the regular marker call
-    /// site stays byte-identical; the `addToHashMemory` HEAD install passes
-    /// the real involved-level run, justification, the two disintegration
-    /// flags, and the shape-detected `subsetExclusion` tag, and the
-    /// ordis-route marker install passes `ordisOnly` true. The
-    /// blob layout mirrors `Codec<LocalMemoryValue>::serialize` field-for-field:
-    /// `valueId`, `originalImplicationId`, `justification`(int32),
-    /// `validityId`(NameId, int32), `isMarker`(uint8),
-    /// `productOfDisintegration`(uint8), `disintegrationAllowed`(uint8),
-    /// `ordisOnly`(uint8), `subsetExclusion`(uint8), `ordis2Demand`(uint8),
-    /// `levelN` levels (int32 count + int32 each, ascending), `keyN` + key ids,
-    /// `remN` + rem ids.
-    ///
-    /// @param map              The NormKey-keyed encodedMap.
-    /// @param numberExpressions The key's leading count field.
-    /// @param nkData           The key's int16 payload.
-    /// @param nkLen            The payload length.
-    /// @param valueId          The LMV `valueId`.
-    /// @param isMarker         The LMV `isMarker` flag.
-    /// @param keyIds           The LMV `keyIds` run.
-    /// @param keyN             The `keyIds` count.
-    /// @param remIds           The LMV `remainingArgIds` run.
-    /// @param remN             The `remainingArgIds` count.
-    /// @param originalImplId   The LMV `originalImplicationId`.
-    /// @param validityId       The LMV `validityId`.
-    /// @param gArena           Per-slot gen-scratch arena for the key/blob bytes.
-    /// @param levels           The LMV `levels` run (ascending-unique); default
-    ///                         empty (marker install).
-    /// @param levelN           The `levels` count; default 0.
-    /// @param justification    The LMV `justification`; default `none` (marker).
-    /// @param productOf        The LMV `productOfDisintegration`; default false.
-    /// @param disintegrationAllowed The LMV `disintegrationAllowed`; default
-    ///                         true (marker install — never read on that path).
-    /// @param ordisOnly        The LMV `ordisOnly` tag; default false (regular
-    ///                         installs), true only for the ordis-route marker.
-    /// @param subsetExclusion  The LMV `subsetExclusion` tag; default false,
-    ///                         true only for the shape-detected
-    ///                         single-exclusion HEAD install.
-    /// @param ordis2Demand     The LMV `ordis2Demand` tag; default false,
-    ///                         true only for the qualifying-slot marker
-    ///                         variant install.
-    /// @see Codec<LocalMemoryValue>::serialize / Codec<NormKey>::encode — the
-    ///      byte-layout owners + the twin oracle; encodeNormKeyInto.
-    /// @brief Serialize one LMV record onto @p gArena in the
-    ///        `Codec<LocalMemoryValue>` layout — the shared body of the cold
-    ///        door `appendLmvIdsRecord` and its staging twin
-    ///        `stageLmvIdsRecord`.
-    ///
-    /// @details
-    /// Field-for-field the blob `Codec<LocalMemoryValue>::serialize` writes:
-    /// `valueId`, `originalImplicationId`, `justification`, `validityId`, the
-    /// six flag bytes, then the level / key-id / remaining-arg-id runs, each
-    /// count-prefixed. The bytes live on @p gArena's byte-bump tier from the
+    /// Layout: `valueId`, `originalImplicationId`, `justification` (int32
+    /// each), `validityId` (NameId), the six flag bytes (`isMarker`,
+    /// `productOfDisintegration`, `disintegrationAllowed`, `ordisOnly`,
+    /// `subsetExclusion`, `ordis2Demand`), then the level / key-id /
+    /// remaining-arg-id runs, each count-prefixed; `LmvBlobView` reads it. The bytes live on @p gArena's byte-bump tier from the
     /// arena's current cursor; the caller owns the mark / pop window.
     ///
     /// @param gArena          The per-slot gen-scratch arena the blob rides.
@@ -10943,9 +10155,7 @@ namespace gl {
     /// @param ordis2Demand    The LMV `ordis2Demand` tag.
     /// @param blobLen         Out: the blob's byte length.
     /// @return The blob's first byte on @p gArena.
-    /// @invariant Byte-identical to `Codec<LocalMemoryValue>::serialize` of the
-    ///            same record (the twin oracle).
-    /// @see appendLmvIdsRecord, stageLmvIdsRecord, Codec<LocalMemoryValue>.
+    /// @see appendJoinRule, LmvBlobView.
     inline char* serializeLmvIdsBlob(ScratchArena& gArena,
         int32_t valueId, bool isMarker,
         const int32_t* keyIds, int32_t keyN,
@@ -10989,130 +10199,6 @@ namespace gl {
         assert(at == blobLen
             && "serializeLmvIdsBlob: blob fill diverged from the layout");
         return b;
-    }
-
-    inline void appendLmvIdsRecord(
-        TypedColdBlobMap<NormKey, LocalMemoryValue>& map,
-        int32_t numberExpressions, const NameId* nkData, int32_t nkLen,
-        int32_t valueId, bool isMarker,
-        const int32_t* keyIds, int32_t keyN,
-        const int32_t* remIds, int32_t remN,
-        int32_t originalImplId, NameId validityId, ScratchArena& gArena,
-        const int* levels = nullptr, int32_t levelN = 0,
-        RuleJustification justification = RuleJustification::none,
-        bool productOf = false,
-        bool disintegrationAllowed = true,
-        bool ordisOnly = false,
-        bool subsetExclusion = false,
-        bool ordis2Demand = false) {
-        const ArenaOffset mark = gArena.cursor();
-
-        // 1. NormKey key bytes on the stack; 2. the Codec<LocalMemoryValue>
-        //    blob on the arena (the shared serializer). The trailing params
-        //    default to the marker install; the head install passes real values.
-        char keyBuf[ExecutionParameters::kMaxNormKeyBytes];
-        int32_t kn = 0;
-        int32_t blobLen = 0;
-        char* b = nullptr;
-        {
-        RT_SCOPE_HERE("LMV_SERIALIZE");
-        kn = encodeNormKeyInto(numberExpressions, nkData, nkLen,
-            keyBuf, ExecutionParameters::kMaxNormKeyBytes);
-        b = serializeLmvIdsBlob(gArena, valueId, isMarker, keyIds, keyN,
-            remIds, remN, originalImplId, validityId, levels, levelN,
-            justification, productOf, disintegrationAllowed, ordisOnly,
-            subsetExclusion, ordis2Demand, blobLen);
-        } // RT_SCOPE LMV_SERIALIZE
-        const StrSpan keyView(keyBuf, kn);
-
-        // 3. Append at the key's run-end (the typed appendRecord idiom).
-        int32_t id = 0;
-        {
-            RT_SCOPE_HERE("LMV_LOOKUP");
-            id = map.inner().lookup(keyView);
-        }
-        {
-            RT_SCOPE_HERE("LMV_WRITE");
-            if (id != 0) {
-                map.inner().appendBlobToRun(id, b, blobLen);
-            } else {
-                const int32_t len = blobLen;
-                map.inner().assignRun(keyView, b, &len, 1);
-            }
-        }
-        gArena.popTo(mark);
-    }
-
-    /// @brief Stage one LMV record for the key's run — the staging twin of
-    ///        `appendLmvIdsRecord` (D-333).
-    ///
-    /// @details
-    /// Builds the same key bytes and the same `Codec<LocalMemoryValue>` blob
-    /// (`serializeLmvIdsBlob`) and stages the blob under the key in the LMV
-    /// section; the flush appends the section's blobs to the key's run in
-    /// staging order, which is the order `appendLmvIdsRecord` would have
-    /// appended them (an LMV run is arrival-ordered). Same parameters and
-    /// defaults as the cold door.
-    ///
-    /// @param section          The LMV staging section (the slot staging's `lmv`).
-    /// @param numberExpressions The key's leading count field.
-    /// @param nkData           The key's int16 payload.
-    /// @param nkLen            The payload length.
-    /// @param valueId          The LMV `valueId`.
-    /// @param isMarker         The LMV `isMarker` flag.
-    /// @param keyIds           The LMV `keyIds` run.
-    /// @param keyN             The `keyIds` count.
-    /// @param remIds           The LMV `remainingArgIds` run.
-    /// @param remN             The `remainingArgIds` count.
-    /// @param originalImplId   The LMV `originalImplicationId`.
-    /// @param validityId       The LMV `validityId`.
-    /// @param gArena           Per-slot gen-scratch arena for the transient blob.
-    /// @param levels           The LMV `levels` run (ascending-unique).
-    /// @param levelN           The `levels` count.
-    /// @param justification    The LMV `justification`.
-    /// @param productOf        The LMV `productOfDisintegration`.
-    /// @param disintegrationAllowed The LMV `disintegrationAllowed`.
-    /// @param ordisOnly        The LMV `ordisOnly` tag.
-    /// @param subsetExclusion  The LMV `subsetExclusion` tag.
-    /// @param ordis2Demand     The LMV `ordis2Demand` tag.
-    /// @return Nothing.
-    /// @invariant After the flush the key's run is byte-identical to the run
-    ///            the same sequence of `appendLmvIdsRecord` calls produces.
-    /// @see appendLmvIdsRecord, serializeLmvIdsBlob,
-    ///      HashRuleIndex::flushRuleIndexStaging.
-    inline void stageLmvIdsRecord(
-        RuleIndexStagingSection& section,
-        int32_t numberExpressions, const NameId* nkData, int32_t nkLen,
-        int32_t valueId, bool isMarker,
-        const int32_t* keyIds, int32_t keyN,
-        const int32_t* remIds, int32_t remN,
-        int32_t originalImplId, NameId validityId, ScratchArena& gArena,
-        const int* levels = nullptr, int32_t levelN = 0,
-        RuleJustification justification = RuleJustification::none,
-        bool productOf = false,
-        bool disintegrationAllowed = true,
-        bool ordisOnly = false,
-        bool subsetExclusion = false,
-        bool ordis2Demand = false) {
-        const ArenaOffset mark = gArena.cursor();
-        char keyBuf[ExecutionParameters::kMaxNormKeyBytes];
-        int32_t kn = 0;
-        int32_t blobLen = 0;
-        char* b = nullptr;
-        {
-        RT_SCOPE_HERE("LMV_SERIALIZE");
-        kn = encodeNormKeyInto(numberExpressions, nkData, nkLen,
-            keyBuf, ExecutionParameters::kMaxNormKeyBytes);
-        b = serializeLmvIdsBlob(gArena, valueId, isMarker, keyIds, keyN,
-            remIds, remN, originalImplId, validityId, levels, levelN,
-            justification, productOf, disintegrationAllowed, ordisOnly,
-            subsetExclusion, ordis2Demand, blobLen);
-        } // RT_SCOPE LMV_SERIALIZE
-        {
-            RT_SCOPE_HERE("LMV_STAGE");
-            section.stage(StrSpan(keyBuf, kn), 0, b, blobLen, 0);
-        }
-        gArena.popTo(mark);
     }
 
     /// @brief Scratch-arena twin of `encodeEqClassKeyFromView` — build the
@@ -11695,6 +10781,8 @@ namespace gl {
         TypedColdBlobMap<int64_t, IdOrigin>& exprOriginMap, int64_t key,
         const MergeClassAccum::LineView& classLines, int cap,
         ScratchArena& arena) {
+        assert(gl::history_mode::enabled()
+            && "exprOriginRunReplace: a history write while the batch proves without history");
         ScratchScope lineScope(arena);
         assert(classLines.size() <= cap
             && "exprOriginRunReplace: class origin lines exceed the per-key cap "
@@ -11805,6 +10893,8 @@ namespace gl {
     inline void addOriginId(TypedColdBlobMap<int64_t, IdOrigin>& map, int64_t key,
         const IdOrigin& origin, int maxOrigins)
     {
+        assert(gl::history_mode::enabled()
+            && "addOriginId: a history write while the batch proves without history");
         char newBlob[ExecutionParameters::kMaxOriginBlobBytes];
         const int32_t newLen = serializeOriginTo(
             newBlob, ExecutionParameters::kMaxOriginBlobBytes, origin);
@@ -11867,6 +10957,8 @@ namespace gl {
     inline void addOriginId(TypedColdBlobMap<int64_t, IdOrigin>& map, int64_t key,
         uint8_t tag, const int64_t* deps, int32_t depN, int maxOrigins)
     {
+        assert(gl::history_mode::enabled()
+            && "addOriginId: a history write while the batch proves without history");
         char newBlob[ExecutionParameters::kMaxOriginBlobBytes];
         const int32_t newLen = serializeOriginTo(
             newBlob, ExecutionParameters::kMaxOriginBlobBytes, tag, deps, depN);
@@ -11916,6 +11008,8 @@ namespace gl {
         const std::pair<std::string, std::vector<ExpressionWithValidity>>& origin,
         int maxOrigins)
     {
+        assert(gl::history_mode::enabled()
+            && "addOriginEncoded: a history write while the batch proves without history");
         // Key-first (user byte-identity waiver): mint the origin KEY, resolve
         // the tag via the span twin (interns nothing), then mint the EWV
         // antecedents positionally — no IdOrigin materialized.
@@ -11948,6 +11042,8 @@ namespace gl {
         const std::pair<std::string, std::vector<ExpressionWithValidity>>& origin,
         int maxOrigins)
     {
+        assert(gl::history_mode::enabled()
+            && "addOriginEncoded: a history write while the batch proves without history");
         // Key-first (user byte-identity waiver): mint the origin KEY, resolve
         // the tag via the span twin (interns nothing), then mint the EWV
         // antecedents positionally — no IdOrigin materialized.
@@ -11994,6 +11090,8 @@ namespace gl {
         ValueInterner& oi, const StrSpan& original, const StrSpan& validityName,
         OriginTag tag, const OriginDep* deps, int depN, int maxOrigins)
     {
+        assert(gl::history_mode::enabled()
+            && "addOriginEncoded: a history write while the batch proves without history");
         // Key-first (user byte-identity waiver): mint the origin KEY, then the
         // dependency ids positionally into a stack buffer — no IdOrigin built.
         const int64_t key = mintOriginKey(oi, original, validityName);
@@ -12391,210 +11489,11 @@ namespace gl {
     //  container migrates onto the typed cold facade (commits 1-6).
     // ====================================================================
 
-    /// @brief Record codec for `LocalMemoryValue` — the `encodedMap` blob value.
+    /// @brief Zero-decode reader over one rule data blob (`serializeLmvIdsBlob`),
+    ///        no record materialized.
     ///
     /// @details
-    /// Layout: `valueId`, `originalImplicationId`, `justification` (int32 each),
-    /// `validityId` (NameId, int32), `isMarker`, `productOfDisintegration`,
-    /// `disintegrationAllowed`, `ordisOnly`, `subsetExclusion`,
-    /// `ordis2Demand` (uint8 each), then `levels` (int32 count + int32 each,
-    /// ascending set order), `keyIds`
-    /// and `remainingArgIds` (int32 count + int32 each, positional order).
-    ///
-    /// @see `LocalMemoryValue`, `Codec`.
-    template <>
-    struct Codec<LocalMemoryValue> {
-        /// @brief Serialize a value to its canonical blob.
-        ///
-        /// @param v The value.
-        /// @return The byte blob.
-        static std::vector<char> serialize(const LocalMemoryValue& v) {
-            std::vector<char> out;
-            const auto put = [&out](const auto& x) {
-                const char* p = reinterpret_cast<const char*>(&x);
-                out.insert(out.end(), p, p + sizeof(x));
-            };
-            put(v.valueId);
-            put(v.originalImplicationId);
-            put(static_cast<int32_t>(v.justification));
-            put(v.validityId);
-            put(static_cast<uint8_t>(v.isMarker ? 1 : 0));
-            put(static_cast<uint8_t>(v.productOfDisintegration ? 1 : 0));
-            put(static_cast<uint8_t>(v.disintegrationAllowed ? 1 : 0));
-            put(static_cast<uint8_t>(v.ordisOnly ? 1 : 0));
-            put(static_cast<uint8_t>(v.subsetExclusion ? 1 : 0));
-            put(static_cast<uint8_t>(v.ordis2Demand ? 1 : 0));
-            put(static_cast<int32_t>(v.levels.size()));
-            for (const int lev : v.levels) put(static_cast<int32_t>(lev));
-            put(static_cast<int32_t>(v.keyIds.size()));
-            for (const int32_t id : v.keyIds) put(id);
-            put(static_cast<int32_t>(v.remainingArgIds.size()));
-            for (const int32_t id : v.remainingArgIds) put(id);
-            return out;
-        }
-
-        /// @brief Deserialize a value from its blob.
-        ///
-        /// @param data Blob bytes.
-        /// @param n    Blob length.
-        /// @return The decoded value.
-        static LocalMemoryValue deserialize(const char* data, int32_t n) {
-            LocalMemoryValue v;
-            const char* cur = data;
-            const char* const end = data + n;
-            const auto get = [&cur, end](auto& x) {
-                assert(cur + sizeof(x) <= end
-                    && "Codec<LocalMemoryValue>: blob shorter than the layout");
-                std::memcpy(&x, cur, sizeof(x));
-                cur += sizeof(x);
-            };
-            get(v.valueId);
-            get(v.originalImplicationId);
-            int32_t just = 0; get(just);
-            v.justification = static_cast<RuleJustification>(just);
-            get(v.validityId);
-            uint8_t marker = 0; get(marker); v.isMarker = (marker != 0);
-            uint8_t pod = 0; get(pod); v.productOfDisintegration = (pod != 0);
-            uint8_t da = 0; get(da); v.disintegrationAllowed = (da != 0);
-            uint8_t ordis = 0; get(ordis); v.ordisOnly = (ordis != 0);
-            uint8_t sx = 0; get(sx); v.subsetExclusion = (sx != 0);
-            uint8_t o2d = 0; get(o2d); v.ordis2Demand = (o2d != 0);
-            int32_t lc = 0; get(lc);
-            for (int32_t i = 0; i < lc; ++i) {
-                int32_t lev = 0; get(lev); v.levels.insert(static_cast<int>(lev));
-            }
-            int32_t kc = 0; get(kc);
-            v.keyIds.resize(static_cast<std::size_t>(kc));
-            for (int32_t i = 0; i < kc; ++i)
-                get(v.keyIds[static_cast<std::size_t>(i)]);
-            int32_t rc = 0; get(rc);
-            v.remainingArgIds.resize(static_cast<std::size_t>(rc));
-            for (int32_t i = 0; i < rc; ++i)
-                get(v.remainingArgIds[static_cast<std::size_t>(i)]);
-            assert(cur == end
-                && "Codec<LocalMemoryValue>: blob longer than the layout");
-            return v;
-        }
-    };
-
-    /// @brief Peek a serialized `LocalMemoryValue` blob's `validityId` — a
-    ///        fixed-offset read, no record decode.
-    ///
-    /// @details
-    /// `Codec<LocalMemoryValue>` writes a fixed 21-byte prefix — `valueId`
-    /// (int32 @0), `originalImplicationId` (int32 @4), `justification`
-    /// (int32 @8), `validityId` (NameId @12), `isMarker` (uint8 @16),
-    /// `productOfDisintegration` (uint8 @17), `disintegrationAllowed`
-    /// (uint8 @18), `ordisOnly` (uint8 @19), `subsetExclusion` (uint8 @20),
-    /// `ordis2Demand` (uint8 @21) — before the variable
-    /// `levels` / `keyIds` / `remainingArgIds` sections, so the scope id is
-    /// always the four bytes at offset 12. `Memory::wipeSubtree`'s
-    /// `encodedMap` sweep reads it through this peek to test closed-scope
-    /// membership without decoding (and re-encoding) any record.
-    ///
-    /// Layout-coupled to `Codec<LocalMemoryValue>`: the two are edited
-    /// together — any prefix change there must update the offset (and the
-    /// length assert) here, exactly as `OwnerSetBlob` mirrors
-    /// `Codec<OwnerSet>`.
-    ///
-    /// @param p   The blob's bytes (a `peekRecordBytes` span).
-    /// @param len The blob's byte length; asserted `>= 22` (the fixed
-    ///            prefix — every serialized LMV carries it).
-    /// @return The record's `validityId`.
-    /// @invariant `I-139` — the wipe consumes this peek
-    ///            through its bitmap membership lambda.
-    /// @see `Codec<LocalMemoryValue>`, `wipeEncodedMapForClosed`,
-    ///      `OwnerSetBlob`.
-    inline NameId lmvBlobValidityId(const char* p, int32_t len) {
-        assert(len >= 22
-            && "lmvBlobValidityId: blob shorter than the fixed LMV prefix");
-        NameId v;
-        std::memcpy(&v, p + 12, sizeof(v));
-        return v;
-    }
-
-    /// @brief Read the element count of a serialized `Int16SetKey` — the
-    ///        `int16` at offset 0.
-    ///
-    /// @details
-    /// `Codec<Int16SetKey>` writes `NameId count ++ count×NameId ids`, the ids
-    /// ascending (the `std::set<NameId>` iteration order). This zero-decode
-    /// peek reads the count straight off `raMap.keyAt(id)`'s raw bytes, the
-    /// firing-check candidate scan's lever (no per-candidate heap
-    /// `Int16SetKey` decode). Layout-coupled to `Codec<Int16SetKey>`: the two
-    /// are edited together, exactly as `lmvBlobValidityId` mirrors
-    /// `Codec<LocalMemoryValue>`.
-    ///
-    /// @param k The raw key bytes (a `keyAt(id)` span).
-    /// @return The number of ids in the set.
-    /// @invariant Asserts `k.len >= sizeof(NameId) && k.len % sizeof(NameId) == 0`
-    ///            — a malformed key is a bug surfaced at its origin (Rule 19).
-    /// @see `Codec<Int16SetKey>`, `int16SetKeyIdAt`, `int16SetKeyLexCompare`.
-    inline NameId int16SetKeyCount(StrSpan k) {
-        assert(k.len >= static_cast<int32_t>(sizeof(NameId))
-            && (k.len % static_cast<int32_t>(sizeof(NameId))) == 0
-            && "int16SetKeyCount: malformed Int16SetKey blob");
-        NameId v;
-        std::memcpy(&v, k.ptr, sizeof(v));
-        return v;
-    }
-
-    /// @brief Read id @p i of a serialized `Int16SetKey` — the `NameId` at
-    ///        offset `sizeof(NameId) * (i + 1)`.
-    ///
-    /// @details
-    /// The ids follow the count in ascending positional order (the
-    /// `std::set<NameId>` iteration order); this reads the i-th one
-    /// zero-decode. Layout-coupled to `Codec<Int16SetKey>`.
-    ///
-    /// @param k The raw key bytes (a `keyAt(id)` span).
-    /// @param i The id index.
-    /// @return The `NameId` id at position @p i.
-    /// @invariant Asserts `0 <= i < int16SetKeyCount(k)` (Rule 19).
-    /// @see `int16SetKeyCount`, `int16SetKeyLexCompare`.
-    inline NameId int16SetKeyIdAt(StrSpan k, int32_t i) {
-        assert(i >= 0 && i < int16SetKeyCount(k)
-            && "int16SetKeyIdAt: index out of range");
-        NameId v;
-        std::memcpy(&v, k.ptr
-            + static_cast<int32_t>(sizeof(NameId)) * (i + 1), sizeof(v));
-        return v;
-    }
-
-    /// @brief Lexicographic compare of two serialized `Int16SetKey`s — the
-    ///        byte-for-byte twin of `std::set<NameId>::operator<`.
-    ///
-    /// @details
-    /// Compares element-by-element as SIGNED `NameId` (matching the
-    /// `std::set<NameId>` default `std::less<NameId>`), shorter-is-prefix-is-
-    /// less. This is NOT the count-prefixed `Int16SetKey` byte order — a raw
-    /// byte-lex compare would order on the `NameId count` field FIRST, a
-    /// DIFFERENT order — so the firing-check candidate enumeration order (R1,
-    /// deload-observable through the firing records) is preserved only by this
-    /// signed-element lex, never by a byte compare.
-    ///
-    /// @param a First key's raw bytes.
-    /// @param b Second key's raw bytes.
-    /// @return `-1` when @p a `<` @p b, `+1` when `>`, `0` when equal.
-    /// @see `int16SetKeyCount`, `int16SetKeyIdAt`, `Codec<Int16SetKey>`.
-    inline int int16SetKeyLexCompare(StrSpan a, StrSpan b) {
-        const NameId na = int16SetKeyCount(a);
-        const NameId nb = int16SetKeyCount(b);
-        const NameId m = na < nb ? na : nb;
-        for (NameId k = 0; k < m; ++k) {
-            const NameId ia = int16SetKeyIdAt(a, k);
-            const NameId ib = int16SetKeyIdAt(b, k);
-            if (ia != ib) return ia < ib ? -1 : 1;
-        }
-        return na < nb ? -1 : (na > nb ? 1 : 0);
-    }
-
-    /// @brief Zero-decode reader over one serialized `LocalMemoryValue` blob
-    ///        — extends the `lmvBlobValidityId` fixed-prefix peek to the
-    ///        variable sections, no record materialized.
-    ///
-    /// @details
-    /// `Codec<LocalMemoryValue>` writes a fixed 21-byte prefix — `valueId`
+    /// `serializeLmvIdsBlob` writes a fixed 22-byte prefix — `valueId`
     /// (int32 @0), `originalImplicationId` (int32 @4), `justification`
     /// (int32 @8), `validityId` (NameId @12), `isMarker` (uint8 @16),
     /// `productOfDisintegration` (uint8 @17), `disintegrationAllowed`
@@ -12610,17 +11509,14 @@ namespace gl {
     /// (the length is part of the comparison). `eradicateImplicationFromLB`
     /// keys its erased-chain set AND its originals-orphan scan on it.
     ///
-    /// Layout-coupled to `Codec<LocalMemoryValue>`: the two are edited
-    /// together — any layout change there must update the offsets (and the
-    /// framing assert) here, exactly as `lmvBlobValidityId` and
-    /// `OwnerSetBlob` mirror their codecs.
+    /// Layout-coupled to `serializeLmvIdsBlob`: the two are edited together —
+    /// any layout change there must update the offsets (and the framing
+    /// assert) here.
     ///
     /// @invariant Construction asserts the exact frame
     ///            `len == 34 + 4*(levelCount + keyIdCount + remainingCount)`
-    ///            — the view twin of the codec's `cur == end` asserts
     ///            (Rule 19).
-    /// @see `Codec<LocalMemoryValue>`, `lmvBlobValidityId`,
-    ///      `wipeEncodedMapForClosed`, `eradicateImplicationFromLB`.
+    /// @see `serializeLmvIdsBlob`.
     struct LmvBlobView {
         const char* p;
         int32_t len;
@@ -12666,7 +11562,7 @@ namespace gl {
         /// @return The int32 at offset 4.
         int32_t originalImplicationId() const { return readI32(4); }
 
-        /// @brief The record's `validityId` (== `lmvBlobValidityId`).
+        /// @brief The record's `validityId`.
         /// @return The NameId at offset 12.
         NameId validityId() const {
             NameId v;
@@ -12796,367 +11692,11 @@ namespace gl {
         }
     };
 
-    /// @brief Closed-scope sweep of a `HashMemory` `encodedMap` — the
-    ///        verbatim two-pass blob splice behind `Memory::wipeSubtree`'s
-    ///        step 10a.
-    ///
-    /// @details
-    /// Pass 1 walks every key id in ascending order, byte-peeks each record
-    /// (`peekRecordBytes` — zero decode) and keeps the blobs whose
-    /// `lmvBlobValidityId` is NOT in the closed bitmap, copying the kept
-    /// blob bytes AND the surviving keys' bytes VERBATIM onto `gArena`'s
-    /// byte-bump tier. The copy-before-reset is load-bearing: the peeked
-    /// spans alias the live cold pool, and `resetToFresh` frees those
-    /// pages. Pass 2 resets the map and re-installs each surviving key in
-    /// ascending old-id order through the raw engine doors — an `M == 0`
-    /// `assignRun` (opens an empty run) followed by one `appendBlobToRun`
-    /// per kept blob in original j order.
-    ///
-    /// Byte contract (vs the former decode-erase-reencode rebuild):
-    /// survivor key order = ascending old id = the old survivors-vector
-    /// order; per-key blob order = old j order minus dropped; blob bytes
-    /// verbatim == the old re-serialize because `Codec<LocalMemoryValue>`
-    /// round-trips canonical blobs losslessly; the `M == 0` open + per-blob
-    /// append is documented byte-identical to the one-shot `assignRun`; the
-    /// scope verdict equals the old decoded-name predicate
-    /// (`I-139`).
-    ///
-    /// All scratch rides `gArena` under a `cursor()` / `popTo` frame (the
-    /// metadata `PagedVector`s are destructor-freed page tier — I-124).
-    ///
-    /// @param closedBits    The wipe's closed-id bitmap (bit `id` set for
-    ///                      closed validity ids).
-    /// @param nameHighWater The NameMap id ceiling backing `closedBits`;
-    ///                      the membership lambda ASSERTS every stored vid
-    ///                      inside `[1, nameHighWater]` — a decode-heritage
-    ///                      read where out-of-range means corruption, never
-    ///                      legal input (the retired per-record `decode`
-    ///                      range-asserted the same way).
-    /// @param m             The `encodedMap` to sweep (any of the three
-    ///                      `HashMemory` instances').
-    /// @param gArena        The per-slot gen-scratch arena for the
-    ///                      pass-1 copies and metadata columns.
-    /// @invariant `I-139`; [I-103](../../docs/agentic_swdd/30_invariants.md#i-103)
-    ///            — the rebuilt map's deload bytes stay a pure function of
-    ///            surviving content.
-    /// @see `lmvBlobValidityId`, `Memory::wipeSubtree`,
-    ///      `HashMap::assignRun`, `HashMap::appendBlobToRun`.
-    inline void wipeEncodedMapForClosed(
-        TypedColdBlobMap<NormKey, LocalMemoryValue>& m,
-        const uint64_t* closedBits, int32_t nameHighWater,
-        ScratchArena& gArena) {
-        struct KeyRec {
-            ArenaOffset keyOff; int32_t keyLen;
-            int32_t firstBlob; int32_t blobCount;
-        };
-        struct BlobRec { ArenaOffset off; int32_t len; };
-        const auto closed = [&](int32_t v) -> bool {
-            // Decode-heritage read: a stored LMV validityId is a minted
-            // NameMap id — out-of-range is impossible by contract and must
-            // abort HERE, at the bitmap edge (the retired decode() of the
-            // vid range-asserted the same corruption; a tolerant guard
-            // would classify it as "not closed" silently).
-            assert(v >= 1 && v <= nameHighWater
-                && "wipeEncodedMapForClosed: stored validityId outside the "
-                   "minted NameMap range");
-            // v is a guaranteed-in-range positive NameId — no uint16 wrap
-            // (a wrap would alias validity ids >= 65536 into the wrong bit).
-            return ((closedBits[v >> 6] >> (v & 63)) & 1ull) != 0;
-        };
-
-        const ArenaOffset mark = gArena.cursor();
-        {
-            DirtyState keysDirty = DirtyState::Clean;
-            DirtyState blobsDirty = DirtyState::Clean;
-            PagedVector<KeyRec> keyRecs(&gArena, &keysDirty);
-            PagedVector<BlobRec> blobRecs(&gArena, &blobsDirty);
-
-            // Pass 1 — collect survivors (bytes copied out BEFORE the
-            // reset frees the pages the peeks alias).
-            const int32_t n = m.count();
-            for (int32_t id = 1; id <= n; ++id) {
-                const int32_t firstBlob = blobRecs.size();
-                const int32_t rl = m.runLen(id);
-                for (int32_t j = 0; j < rl; ++j) {
-                    int32_t bl = 0;
-                    const char* bp = m.peekRecordBytes(id, j, bl, gArena);
-                    if (closed(lmvBlobValidityId(bp, bl))) continue;
-                    const ArenaOffset off = gArena.alloc(bl, 1);
-                    std::memcpy(gArena.resolve(off), bp,
-                                static_cast<std::size_t>(bl));
-                    blobRecs.push_back(BlobRec{ off, bl });
-                }
-                const int32_t kept = blobRecs.size() - firstBlob;
-                if (kept >= 1) {
-                    const StrSpan ks = m.inner().decode(id);
-                    const ArenaOffset koff = gArena.alloc(ks.len, 1);
-                    std::memcpy(gArena.resolve(koff), ks.ptr,
-                                static_cast<std::size_t>(ks.len));
-                    keyRecs.push_back(KeyRec{ koff, ks.len,
-                                              firstBlob, kept });
-                }
-            }
-
-            // Pass 2 — rebuild through the raw doors.
-            m.resetToFresh();
-            for (int32_t ki = 0; ki < keyRecs.size(); ++ki) {
-                const KeyRec kr = keyRecs[ki];
-                const int32_t nid = m.inner().assignRun(
-                    StrSpan(gArena.resolve(kr.keyOff), kr.keyLen),
-                    nullptr, nullptr, 0);
-                for (int32_t j = 0; j < kr.blobCount; ++j) {
-                    const BlobRec br = blobRecs[kr.firstBlob + j];
-                    m.inner().appendBlobToRun(nid, gArena.resolve(br.off),
-                                              br.len);
-                }
-            }
-        }
-        gArena.popTo(mark);
-    }
-
-    /// @brief Implication-eradication sweep of a `HashMemory` `encodedMap` —
-    ///        the verbatim two-pass blob splice behind
-    ///        `eradicateImplicationFromLB`'s step 3, with a chain-collection
-    ///        side channel.
-    ///
-    /// @details
-    /// The `wipeEncodedMapForClosed` pattern with a different predicate:
-    /// pass 1 walks every key id ascending, byte-peeks each record
-    /// (`peekRecordBytes` — zero decode) and DROPS the blobs whose
-    /// `originalImplicationId == implRuleId && validityId == implVid`
-    /// (the rules derived from the implication during disintegration),
-    /// copying every kept blob's bytes AND the surviving keys' bytes
-    /// VERBATIM onto `gArena`'s byte-bump tier. Each DROPPED blob with a
-    /// non-empty keyIds run mints its raw keyIds bytes into
-    /// @p erasedChains (mint copies the bytes into the set's own pool —
-    /// taken in pass 1, while the source map is still resident; the
-    /// copy-before-reset doctrine). Pass 2 resets the map and re-installs
-    /// each surviving key in ascending old-id order through the raw engine
-    /// doors — an `M == 0` `assignRun` followed by one `appendBlobToRun`
-    /// per kept blob in original j order.
-    ///
-    /// Byte contract (the `wipeEncodedMapForClosed` points plus the
-    /// chain-set argument):
-    /// 1. survivor KEY order = ascending old id = the old `survivors`
-    ///    vector order → identical key facet bytes;
-    /// 2. survivor BLOB order per key = old j order minus dropped = the
-    ///    old `lmvs.erase` result;
-    /// 3. blob bytes VERBATIM == the old decode-then-re-serialize (the LMV
-    ///    codec round-trips canonical blobs losslessly);
-    /// 4. `M == 0` `assignRun` + per-blob `appendBlobToRun` == the one-shot
-    ///    `assignRun`;
-    /// 5. chain-set content == the old `std::set<std::vector<int32_t>>`
-    ///    content: byte-key equality == vector equality (the `LmvBlobView`
-    ///    keyIds lever — fixed-width run, length in the key), and `mint`
-    ///    dedups exactly as `std::set::insert`.
-    ///
-    /// @param m            The `encodedMap` to sweep (any of the three
-    ///                     `HashMemory` instances').
-    /// @param implRuleId   The implication's `ruleInterner` id (nonzero —
-    ///                     the caller pre-guards, preserving the historical
-    ///                     whole-map skip on a never-installed implication).
-    /// @param implVid      The implication's scope `NameMap` id (nonzero).
-    /// @param gArena       The per-slot gen-scratch arena for the pass-1
-    ///                     copies and metadata columns.
-    /// @param erasedChains The chain-collection side channel (raw keyIds
-    ///                     run bytes; page tier on the same arena).
-    /// @invariant [I-103](../../docs/agentic_swdd/30_invariants.md#i-103) —
-    ///            the rebuilt map's deload bytes stay a pure function of
-    ///            surviving content.
-    /// @see `wipeEncodedMapForClosed` — the pattern sibling; `LmvBlobView`;
-    ///      `eradicateImplicationFromLB` — the sole caller.
-    /// @brief Drop every `encodedMap` record a predicate rejects, in one
-    ///        two-pass splice — the batched LMV compaction.
-    ///
-    /// @details
-    /// Pass 1 walks every key's run, keeps the records @p drop rejects (bytes
-    /// copied onto @p gArena before the reset frees the pages the peeks
-    /// alias) and records the keys that keep at least one record; pass 2
-    /// resets the map and rebuilds it from the survivors through the raw run
-    /// doors (a key whose run emptied vanishes). Survivor order is preserved,
-    /// so the rebuilt map's ids and deload bytes are a deterministic function
-    /// of the surviving content. O(records) with one rebuild — run once per
-    /// instance per apply over the SET of rules leaving (the drop set), never
-    /// per rule. Zero heap. Single-threaded seam only (I-83).
-    ///
-    /// @tparam Drop A callable `bool(const LmvBlobView&)` — `true` drops the record.
-    /// @param m      The rule registry of one `HashMemory` instance.
-    /// @param drop   The drop predicate over the zero-decode record view.
-    /// @param gArena Per-slot gen-scratch arena (framed inside).
-    /// @see `eradicateEncodedMapForImpl` (the single-rule wrapper), `LmvBlobView`.
-    template <typename Drop>
-    inline void eradicateEncodedMapWhere(
-        TypedColdBlobMap<NormKey, LocalMemoryValue>& m,
-        Drop&& drop,
-        ScratchArena& gArena) {
-        struct KeyRec {
-            ArenaOffset keyOff; int32_t keyLen;
-            int32_t firstBlob; int32_t blobCount;
-        };
-        struct BlobRec { ArenaOffset off; int32_t len; };
-
-        const ArenaOffset mark = gArena.cursor();
-        {
-            DirtyState keysDirty = DirtyState::Clean;
-            DirtyState blobsDirty = DirtyState::Clean;
-            PagedVector<KeyRec> keyRecs(&gArena, &keysDirty);
-            PagedVector<BlobRec> blobRecs(&gArena, &blobsDirty);
-
-            // Pass 1 — collect survivors (bytes copied out BEFORE the reset
-            // frees the pages the peeks alias).
-            const int32_t n = m.count();
-            for (int32_t id = 1; id <= n; ++id) {
-                const int32_t firstBlob = blobRecs.size();
-                const int32_t rl = m.runLen(id);
-                for (int32_t j = 0; j < rl; ++j) {
-                    int32_t bl = 0;
-                    const char* bp = m.peekRecordBytes(id, j, bl, gArena);
-                    const LmvBlobView view(bp, bl);
-                    if (drop(view)) continue;
-                    const ArenaOffset off = gArena.alloc(bl, 1);
-                    std::memcpy(gArena.resolve(off), bp,
-                                static_cast<std::size_t>(bl));
-                    blobRecs.push_back(BlobRec{ off, bl });
-                }
-                const int32_t kept = blobRecs.size() - firstBlob;
-                if (kept >= 1) {
-                    const StrSpan ks = m.inner().decode(id);
-                    const ArenaOffset koff = gArena.alloc(ks.len, 1);
-                    std::memcpy(gArena.resolve(koff), ks.ptr,
-                                static_cast<std::size_t>(ks.len));
-                    keyRecs.push_back(KeyRec{ koff, ks.len,
-                                              firstBlob, kept });
-                }
-            }
-
-            // Pass 2 — rebuild through the raw doors.
-            m.resetToFresh();
-            for (int32_t ki = 0; ki < keyRecs.size(); ++ki) {
-                const KeyRec kr = keyRecs[ki];
-                const int32_t nid = m.inner().assignRun(
-                    StrSpan(gArena.resolve(kr.keyOff), kr.keyLen),
-                    nullptr, nullptr, 0);
-                for (int32_t j = 0; j < kr.blobCount; ++j) {
-                    const BlobRec br = blobRecs[kr.firstBlob + j];
-                    m.inner().appendBlobToRun(nid, gArena.resolve(br.off),
-                                              br.len);
-                }
-            }
-        }
-        gArena.popTo(mark);
-    }
-
-    /// @brief Drop every `encodedMap` record of ONE rule `(implRuleId, implVid)`,
-    ///        minting the dropped marker records' key chains into
-    ///        @p erasedChains — the single-rule wrapper of
-    ///        `eradicateEncodedMapWhere`.
-    ///
-    /// @param m            The rule registry of one `HashMemory` instance.
-    /// @param implRuleId   The rule's `originalImplicationId`.
-    /// @param implVid      The rule's install scope id.
-    /// @param gArena       Per-slot gen-scratch arena.
-    /// @param erasedChains Receives the `keyIds` bytes of every dropped marker record.
-    /// @see `eradicateEncodedMapWhere`.
-    inline void eradicateEncodedMapForImpl(
-        TypedColdBlobMap<NormKey, LocalMemoryValue>& m,
-        int32_t implRuleId, NameId implVid,
-        ScratchArena& gArena,
-        ColdHashSet<BytesKeyStore>& erasedChains) {
-        eradicateEncodedMapWhere(m, [&](const LmvBlobView& view) {
-            if (view.originalImplicationId() != implRuleId
-                || view.validityId() != implVid) {
-                return false;
-            }
-            if (view.keyIdCount() > 0) {
-                erasedChains.mint(StrSpan(view.keyIdsBytes(),
-                                          view.keyIdsByteLen()));
-            }
-            return true;
-        }, gArena);
-    }
-
-    /// @brief Record codec for `OwnerSet` — the subkey map's record value.
-    ///
-    /// @details
-    /// Layout: `hasLooseOwner` (uint8), `uSignatures` (int32 count, then per signature an
-    /// int32 pair-count + each `(int32, int32)` pair — both the outer set and the
-    /// inner vectors emit in their canonical order).
-    ///
-    /// @see `OwnerSet`, `Codec`.
-    template <>
-    struct Codec<OwnerSet> {
-        /// @brief Serialize an owner set to its canonical blob.
-        ///
-        /// @param v The owner set.
-        /// @return The byte blob.
-        static std::vector<char> serialize(const OwnerSet& v) {
-            std::vector<char> out;
-            const auto put = [&out](const auto& x) {
-                const char* p = reinterpret_cast<const char*>(&x);
-                out.insert(out.end(), p, p + sizeof(x));
-            };
-            put(static_cast<uint8_t>(v.hasLooseOwner ? 1 : 0));
-            put(static_cast<int32_t>(v.uSignatures.size()));
-            for (const std::vector<std::pair<int32_t, NameId>>& sig
-                     : v.uSignatures) {
-                put(static_cast<int32_t>(sig.size()));
-                for (const std::pair<int32_t, NameId>& pr : sig) {
-                    put(pr.first);
-                    put(pr.second);
-                }
-            }
-            put(static_cast<int32_t>(v.owners.size()));
-            for (const std::pair<RuleOwner, int32_t>& ow : v.owners) {
-                put(ow.first);
-                put(ow.second);
-            }
-            return out;
-        }
-
-        /// @brief Deserialize an owner set from its blob.
-        ///
-        /// @param data Blob bytes.
-        /// @param n    Blob length.
-        /// @return The decoded owner set.
-        static OwnerSet deserialize(const char* data, int32_t n) {
-            OwnerSet v;
-            const char* cur = data;
-            const char* const end = data + n;
-            const auto get = [&cur, end](auto& x) {
-                assert(cur + sizeof(x) <= end
-                    && "Codec<OwnerSet>: blob shorter than the layout");
-                std::memcpy(&x, cur, sizeof(x));
-                cur += sizeof(x);
-            };
-            uint8_t loose = 0; get(loose); v.hasLooseOwner = (loose != 0);
-            int32_t sc = 0; get(sc);
-            for (int32_t i = 0; i < sc; ++i) {
-                int32_t pairCount = 0; get(pairCount);
-                std::vector<std::pair<int32_t, NameId>> sig;
-                sig.reserve(static_cast<std::size_t>(pairCount));
-                for (int32_t j = 0; j < pairCount; ++j) {
-                    int32_t a = 0; NameId b = 0; get(a); get(b);
-                    sig.emplace_back(a, b);
-                }
-                v.uSignatures.insert(std::move(sig));
-            }
-            int32_t oc = 0; get(oc);
-            v.owners.reserve(static_cast<std::size_t>(oc));
-            for (int32_t i = 0; i < oc; ++i) {
-                RuleOwner ow = 0; int32_t si = 0; get(ow); get(si);
-                v.owners.emplace_back(ow, si);
-            }
-            assert(cur == end
-                && "Codec<OwnerSet>: blob longer than the layout");
-            return v;
-        }
-    };
-
     /// @brief Blob codec of one owner record — eight bytes, the packed
     ///        `RuleOwner` verbatim.
     ///
-    /// @details The value codec of the owner-run maps (`normalizedEncodedKeys`,
-    ///          `originals`, `remainingArgsOwners`). The production writer
+    /// @details The value codec of the owner-run map (`originals`). The
+    ///          production writer
     ///          `addOwnerToRun` emits the same bytes through the raw run
     ///          door; this codec is the typed door and the test oracle.
     template <>
@@ -13501,6 +12041,174 @@ namespace gl {
         return StrSpan(out, len);
     }
 
+    /// @brief Write a key's blob run as its stored records with one new
+    ///        record spliced in, through ONE generated whole-run assignment.
+    ///
+    /// @details
+    /// The shared write step of the blob-sorted splices
+    /// (`insertAdmissionBlobSorted`, `insertRejectedBlobSorted`,
+    /// `insertRejectedOrdisBlobSorted`, `insertAdmissionOrdis2BlobSorted`,
+    /// `insertRejectedIntegrationBlobSorted`). Each caller has copied the
+    /// key's stored records off the map (they must not alias the map's pool,
+    /// which the write restructures), found the new record's sorted position
+    /// `pos` and whether it duplicates the stored record there. This step
+    /// emits the final run, stored records `[0, pos)`, the new record unless it
+    /// is a duplicate, stored records `[pos, storedCount)`, into
+    /// `HashMap::assignRunGenerated` (D-208): a brand-new key opens its run at
+    /// the pool end, an existing key's run is replaced with one byte-tail and
+    /// one blob-tail move whatever the run's length. A duplicate rewrites the
+    /// identical run, so a caller that writes on a duplicate keeps its write
+    /// and its `DirtyState` escalation. The run columns (run starts, blob
+    /// starts, pool bytes, shared-pool ids) equal a contiguous `assignRun` of
+    /// the same record sequence (D-208), so the bytes do not depend on the run's
+    /// size. Refilling an emptied run blob by blob through `appendBlobToRun`
+    /// would give the same bytes but move the store's tail once per record,
+    /// quadratic in a long run. Single-threaded write side only (I-83).
+    ///
+    /// @tparam InnerMap A `HashMap` over a `BlobCsrValueStore` (a
+    ///                  `TypedColdBlobMap::inner()`).
+    /// @tparam KeyView  The inner map's key view type.
+    /// @tparam StoredAt Callable `StrSpan(int32_t j)` returning the preserved
+    ///                  copy of stored record `j`.
+    /// @param inner       The map to write.
+    /// @param key         The key whose run is written (minted when new).
+    /// @param storedCount The number of stored records copied by the caller;
+    ///                    `>= 0`, 0 for a key not yet stored.
+    /// @param storedAt    The stored-record accessor; called for
+    ///                    `0 <= j < storedCount` and replayed while writing.
+    /// @param newBlob     The new record's bytes; read only when it is written.
+    /// @param newLen      The new record's byte length; `>= 0`.
+    /// @param pos         The new record's sorted position; `0..storedCount`.
+    /// @param duplicate   Whether the new record equals stored record `pos`
+    ///                    (then it is not inserted).
+    /// @return The key's id; `>= 1`.
+    /// @invariant The written run is the record sequence described above; its
+    ///            columns equal a contiguous `assignRun` of that sequence.
+    /// @see `HashMap::assignRunGenerated`,
+    ///      `BlobCsrValueStore::replaceRunGenerated`, D-208.
+    template <class InnerMap, class KeyView, class StoredAt>
+    inline int32_t assignSplicedBlobRun(InnerMap& inner, const KeyView& key,
+        int32_t storedCount, const StoredAt& storedAt,
+        const char* newBlob, int32_t newLen, int32_t pos, bool duplicate)
+    {
+        assert(storedCount >= 0 && pos >= 0 && pos <= storedCount
+            && "assignSplicedBlobRun: position outside the stored run");
+        assert(newLen >= 0 && (newLen == 0 || newBlob != nullptr)
+            && "assignSplicedBlobRun: malformed new record");
+        assert((!duplicate || pos < storedCount)
+            && "assignSplicedBlobRun: a duplicate names a stored record");
+        int64_t total = duplicate ? 0 : newLen;
+        for (int32_t j = 0; j < storedCount; ++j) total += storedAt(j).len;
+        assert(total <= static_cast<int64_t>(std::numeric_limits<int32_t>::max())
+            && "assignSplicedBlobRun: run bytes exceed the int32 range");
+        const int32_t outCount = duplicate ? storedCount : storedCount + 1;
+        return inner.assignRunGenerated(key, outCount, static_cast<int32_t>(total),
+            [&](const auto& sink) {
+                for (int32_t j = 0; j <= storedCount; ++j) {
+                    if (!duplicate && j == pos) sink(newBlob, newLen);
+                    if (j == storedCount) break;
+                    const StrSpan stored = storedAt(j);
+                    sink(stored.ptr, stored.len);
+                }
+            });
+    }
+
+    /// @brief Splice several serialized `AdmissionMapValue` blobs into one
+    ///        admission key's canonical run with one run write.
+    ///
+    /// @details
+    /// The run is stored canonical (sorted under `DecodedAdmissionValueLess`,
+    /// I-99). Every stored blob is copied VERBATIM onto the gen arena
+    /// (copy-before-write: the run rewrite restructures the pool under peeked
+    /// pointers). Each new blob, in the caller's order, takes the first
+    /// position whose record does not order before it (binary search with
+    /// the blob comparator over the stored and the already placed records); a
+    /// comparator-equal record is a DUPLICATE, by interner injectivity
+    /// byte-equal (asserted), and the blob is not placed. The whole run is
+    /// then written back with one generated whole-run assignment
+    /// (`HashMap::assignRunGenerated`, D-208), which moves the store's tail
+    /// once whatever the run's length and the number of new blobs.
+    ///
+    /// The written run equals the run that one `insertAdmissionBlobSorted`
+    /// call per blob, in the same order, leaves: the sorted union without
+    /// duplicates. The run is written also when every blob is a duplicate,
+    /// as the single insert does. Mints `pk` on first touch. Single-threaded
+    /// write side only (I-83).
+    ///
+    /// @param m        The cold admission blob map.
+    /// @param pk       The packed (templateId, validityId) key.
+    /// @param newBlobs The new values' serialized blobs; caller-owned bytes
+    ///                 outside @p m, stable until the call returns.
+    /// @param newCount The number of new blobs; `>= 1`.
+    /// @param vi       The owning LB's value interner (comparator state,
+    ///                 read-only).
+    /// @param gArena   The per-slot gen-scratch arena for the verbatim copies
+    ///                 and the run's span array; reclaimed by this function's
+    ///                 own mark/popTo (LIFO-self-contained).
+    /// @invariant The written run is byte-identical to the run after
+    ///            @p newCount single inserts in the given order.
+    /// @see `insertAdmissionBlobSorted` — the one-blob form;
+    ///      `admissionBlobLess`, `Codec<AdmissionMapValue>`, `D-172`, `I-99`.
+    inline void insertAdmissionBlobsSorted(
+        TypedColdBlobMap<int64_t, AdmissionMapValue>& m,
+        int64_t pk, const StrSpan* newBlobs, int32_t newCount,
+        const ValueInterner& vi, ScratchArena& gArena)
+    {
+        assert(newCount >= 1 && newBlobs != nullptr
+            && "insertAdmissionBlobsSorted: at least one new blob");
+        const ArenaOffset mark = gArena.cursor();
+        const int32_t id = m.lookup(pk);
+        const int32_t stored = (id == 0) ? 0 : m.runLen(id);
+        StrSpan* run = reinterpret_cast<StrSpan*>(gArena.resolve(gArena.alloc(
+            (stored + newCount) * static_cast<int32_t>(sizeof(StrSpan)),
+            static_cast<int32_t>(alignof(StrSpan)))));
+        int32_t count = 0;
+        int64_t total = 0;
+        for (int32_t j = 0; j < stored; ++j) {
+            int32_t length = 0;
+            const char* bytes = m.peekRecordBytes(id, j, length, gArena);
+            char* copy = reinterpret_cast<char*>(gArena.resolve(gArena.alloc(length, 1)));
+            std::memcpy(copy, bytes, static_cast<std::size_t>(length));
+            run[count++] = StrSpan(copy, length);
+            total += length;
+        }
+        for (int32_t n = 0; n < newCount; ++n) {
+            const StrSpan blob = newBlobs[n];
+            assert(blob.len > 0 && blob.ptr != nullptr
+                && "insertAdmissionBlobsSorted: malformed new record");
+            const AdmissionValueBlobView nv(blob.ptr, blob.len);
+            int32_t low = 0, high = count;
+            while (low < high) {
+                const int32_t middle = low + (high - low) / 2;
+                const AdmissionValueBlobView ev(run[middle].ptr, run[middle].len);
+                if (admissionBlobLess(ev, nv, vi)) low = middle + 1;
+                else high = middle;
+            }
+            if (low < count
+                && !admissionBlobLess(nv, AdmissionValueBlobView(run[low].ptr, run[low].len), vi)) {
+                // Comparator-equal — the heap set's no-op insert. Interner
+                // injectivity makes this byte-equality; assert it.
+                assert(run[low].len == blob.len
+                    && std::memcmp(run[low].ptr, blob.ptr, static_cast<std::size_t>(blob.len)) == 0
+                    && "comparator-equal admission blobs differ in bytes — "
+                       "interner injectivity broken");
+                continue;
+            }
+            std::memmove(run + low + 1, run + low,
+                static_cast<std::size_t>(count - low) * sizeof(StrSpan));
+            run[low] = blob;
+            ++count;
+            total += blob.len;
+        }
+        assert(total <= static_cast<int64_t>(std::numeric_limits<int32_t>::max())
+            && "insertAdmissionBlobsSorted: run bytes exceed the int32 range");
+        m.inner().assignRunGenerated(pk, count, static_cast<int32_t>(total),
+            [&](const auto& sink) {
+                for (int32_t j = 0; j < count; ++j) sink(run[j].ptr, run[j].len);
+            });
+        gArena.popTo(mark);
+    }
+
     /// @brief Splice one serialized `AdmissionMapValue` blob into an admission
     ///        key's canonical run at blob level — the arena interior of the
     ///        D-172 RMW, no heap set and no per-record decode.
@@ -13508,15 +12216,14 @@ namespace gl {
     /// @details
     /// The run is stored canonical (sorted under `DecodedAdmissionValueLess`,
     /// I-99), so the insert is a positional splice: copy every existing blob
-    /// VERBATIM onto the gen arena (copy-before-`assignRun` — the run rewrite
+    /// VERBATIM onto the gen arena (copy-before-write — the run rewrite
     /// restructures the pool under peeked pointers), find the insert position
-    /// with the blob comparator (first index where the new blob orders before
-    /// the existing one), and write the whole run back through the raw
-    /// `inner().assignRun` byte door (`PodKeyStore<int32_t>` — the KeyView is
-    /// the int32 itself); a run whose concatenated bytes would straddle an arena
-    /// block instead widens — one empty-run `assignRun` then per-blob
-    /// `appendBlobToRun`, byte-identical run content (the blob pool spans pages,
-    /// so the run is unbounded). A comparator-equal position is a DUPLICATE — by
+    /// with the blob comparator (first index whose record does not order
+    /// before the new blob), and write the whole run back with one generated
+    /// whole-run assignment (D-208), which moves the store's tail once
+    /// whatever the run's length: the one-blob form of
+    /// `insertAdmissionBlobsSorted`. A comparator-equal position
+    /// is a DUPLICATE — by
     /// interner injectivity comparator-equal is byte-equal (asserted) — and
     /// mirrors the heap set's no-op insert; the run is written back even
     /// then (the retired set-RMW helper called `assignRun` unconditionally
@@ -13545,97 +12252,8 @@ namespace gl {
         int64_t pk, const char* newBlob, int32_t newLen,
         const ValueInterner& vi, ScratchArena& gArena)
     {
-        const ArenaOffset mark = gArena.cursor();
-        struct BlobRec { ArenaOffset off; int32_t len; };
-        DirtyState recsDirty = DirtyState::Clean;
-        PagedVector<BlobRec> recs(&gArena, &recsDirty);
-        const int32_t id = m.lookup(pk);
-        if (id != 0) {
-            const int32_t rl = m.runLen(id);
-            for (int32_t j = 0; j < rl; ++j) {
-                int32_t bl = 0;
-                const char* bp = m.peekRecordBytes(id, j, bl, gArena);
-                const ArenaOffset coff = gArena.alloc(bl, 1);
-                std::memcpy(gArena.resolve(coff), bp,
-                            static_cast<std::size_t>(bl));
-                recs.push_back(BlobRec{ coff, bl });
-            }
-        }
-        const AdmissionValueBlobView nv(newBlob, newLen);
-        const int32_t M = recs.size();
-        int32_t pos = 0;
-        bool dup = false;
-        for (; pos < M; ++pos) {
-            const BlobRec br = recs[pos];
-            const AdmissionValueBlobView ev(
-                reinterpret_cast<const char*>(gArena.resolve(br.off)), br.len);
-            if (admissionBlobLess(ev, nv, vi)) continue;  // existing < new
-            if (!admissionBlobLess(nv, ev, vi)) {
-                // Comparator-equal — the heap set's no-op insert. Interner
-                // injectivity makes this byte-equality; assert it.
-                dup = (br.len == newLen)
-                    && std::memcmp(gArena.resolve(br.off), newBlob,
-                                   static_cast<std::size_t>(newLen)) == 0;
-                assert(dup
-                    && "comparator-equal admission blobs differ in bytes — "
-                       "interner injectivity broken");
-            }
-            break;
-        }
-        const int32_t outCount = dup ? M : M + 1;
-        int64_t total = 0;
-        for (int32_t j = 0; j < M; ++j) total += recs[j].len;
-        if (!dup) total += newLen;
-        // A run whose concatenated bytes would straddle an arena block (an arena
-        // alloc may not exceed one block) takes the widening door: open the run
-        // empty, then append each blob at the run-end in sorted order —
-        // existing[0..pos), newBlob at pos when !dup, existing[pos..M). The map's
-        // blob pool straddles pages, so the run there is unbounded, and
-        // appendBlobToRun is byte-identical to the one-block concat's assignRun.
-        // gArena is untouched by these map writes, so the recs / newBlob copies
-        // stay valid across the loop.
-        if (total > ExecutionParameters::kMaxAdmissionRunBytes) {
-            const int32_t wid = m.inner().assignRun(pk, nullptr, nullptr, 0);
-            for (int32_t j = 0; j <= M; ++j) {
-                if (!dup && j == pos)
-                    m.inner().appendBlobToRun(wid, newBlob, newLen);
-                if (j == M) break;
-                const BlobRec br = recs[j];
-                m.inner().appendBlobToRun(wid, gArena.resolve(br.off), br.len);
-            }
-            gArena.popTo(mark);
-            return;
-        }
-        // Common case: the whole run fits one arena block — one concat + assignRun.
-        const ArenaOffset concatOff =
-            gArena.alloc(static_cast<int32_t>(total), 1);
-        const ArenaOffset lensOff = gArena.alloc(
-            outCount * static_cast<int32_t>(sizeof(int32_t)),
-            static_cast<int32_t>(alignof(int32_t)));
-        char* concat = reinterpret_cast<char*>(gArena.resolve(concatOff));
-        int32_t* lens =
-            reinterpret_cast<int32_t*>(gArena.resolve(lensOff));
-        int32_t at = 0;
-        int32_t oi = 0;
-        for (int32_t j = 0; j <= M; ++j) {
-            if (!dup && j == pos) {
-                std::memcpy(concat + at, newBlob,
-                            static_cast<std::size_t>(newLen));
-                lens[oi++] = newLen;
-                at += newLen;
-            }
-            if (j == M) break;
-            const BlobRec br = recs[j];
-            std::memcpy(concat + at, gArena.resolve(br.off),
-                        static_cast<std::size_t>(br.len));
-            lens[oi++] = br.len;
-            at += br.len;
-        }
-        assert(oi == outCount && at == static_cast<int32_t>(total)
-            && "insertAdmissionBlobSorted: concatenation diverged from the "
-               "computed frame");
-        m.inner().assignRun(pk, concat, lens, outCount);
-        gArena.popTo(mark);
+        const StrSpan blob(newBlob, newLen);
+        insertAdmissionBlobsSorted(m, pk, &blob, 1, vi, gArena);
     }
 
     /// @brief Encode a parallel-staged string-form admission value STRAIGHT to
@@ -14050,14 +12668,13 @@ namespace gl {
     ///
     /// @details
     /// Mirror of `insertAdmissionBlobSorted` for `rejectedMap`: verbatim
-    /// gen-arena copies of the existing run (copy-before-`assignRun`),
+    /// gen-arena copies of the existing run (copy-before-write),
     /// positional insert under the `rejectedBlobLess` comparator twin,
     /// duplicate ⟺ byte-equal by interner injectivity (asserted), the run
-    /// written back unconditionally through the raw `inner().assignRun` byte
-    /// door (a run that would straddle an arena block widens to an empty-run
-    /// `assignRun` + per-blob `appendBlobToRun`, byte-identical, unbounded) —
-    /// same writes and same `DirtyState` escalation as the retired
-    /// set-RMW path, duplicate included. Mints `pk` on first touch.
+    /// written back unconditionally through one generated whole-run assignment
+    /// (`assignSplicedBlobRun`) — same run bytes and same `DirtyState`
+    /// escalation as the retired set-RMW path, duplicate included. Mints `pk`
+    /// on first touch.
     /// Single-threaded write side only (I-83).
     ///
     /// @param m       The cold rejected blob map.
@@ -14112,59 +12729,13 @@ namespace gl {
             }
             break;
         }
-        const int32_t outCount = dup ? M : M + 1;
-        int64_t total = 0;
-        for (int32_t j = 0; j < M; ++j) total += recs[j].len;
-        if (!dup) total += newLen;
-        // A run whose concatenated bytes would straddle an arena block (an arena
-        // alloc may not exceed one block) takes the widening door: open the run
-        // empty, then append each blob at the run-end in sorted order —
-        // existing[0..pos), newBlob at pos when !dup, existing[pos..M). The map's
-        // blob pool straddles pages, so the run there is unbounded, and
-        // appendBlobToRun is byte-identical to the one-block concat's assignRun.
-        // gArena is untouched by these map writes, so the recs / newBlob copies
-        // stay valid across the loop.
-        if (total > ExecutionParameters::kMaxAdmissionRunBytes) {
-            const int32_t wid = m.inner().assignRun(pk, nullptr, nullptr, 0);
-            for (int32_t j = 0; j <= M; ++j) {
-                if (!dup && j == pos)
-                    m.inner().appendBlobToRun(wid, newBlob, newLen);
-                if (j == M) break;
+        assignSplicedBlobRun(m.inner(), pk, M,
+            [&](int32_t j) {
                 const BlobRec br = recs[j];
-                m.inner().appendBlobToRun(wid, gArena.resolve(br.off), br.len);
-            }
-            gArena.popTo(mark);
-            return;
-        }
-        // Common case: the whole run fits one arena block — one concat + assignRun.
-        const ArenaOffset concatOff =
-            gArena.alloc(static_cast<int32_t>(total), 1);
-        const ArenaOffset lensOff = gArena.alloc(
-            outCount * static_cast<int32_t>(sizeof(int32_t)),
-            static_cast<int32_t>(alignof(int32_t)));
-        char* concat = reinterpret_cast<char*>(gArena.resolve(concatOff));
-        int32_t* lens =
-            reinterpret_cast<int32_t*>(gArena.resolve(lensOff));
-        int32_t at = 0;
-        int32_t oi = 0;
-        for (int32_t j = 0; j <= M; ++j) {
-            if (!dup && j == pos) {
-                std::memcpy(concat + at, newBlob,
-                            static_cast<std::size_t>(newLen));
-                lens[oi++] = newLen;
-                at += newLen;
-            }
-            if (j == M) break;
-            const BlobRec br = recs[j];
-            std::memcpy(concat + at, gArena.resolve(br.off),
-                        static_cast<std::size_t>(br.len));
-            lens[oi++] = br.len;
-            at += br.len;
-        }
-        assert(oi == outCount && at == static_cast<int32_t>(total)
-            && "insertRejectedBlobSorted: concatenation diverged from the "
-               "computed frame");
-        m.inner().assignRun(pk, concat, lens, outCount);
+                return StrSpan(reinterpret_cast<const char*>(
+                    gArena.resolve(br.off)), br.len);
+            },
+            newBlob, newLen, pos, dup);
         gArena.popTo(mark);
     }
 
@@ -14630,7 +13201,7 @@ namespace gl {
     /// @details
     /// Built once per apply after the first round's hook loops — the class
     /// state is fixed inside an apply (nothing there admits a positive
-    /// equality). The postings follow the `ReverseArgsIndex` chain idiom:
+    /// equality). The postings follow the interner-plus-chain idiom:
     /// one interned entry per member id, a head cell per entry, two node
     /// columns (`class`, `next`) — O(1) append; chain order is not
     /// observable (every consumer re-sorts the classes it collects by
@@ -14801,9 +13372,9 @@ namespace gl {
     /// under a scope local to the call.
     ///
     /// @invariant Every `(target scope, text)` carries at most one `Seed` and
-    ///            at most one product record (`Full` or `OriginOnly`) — the
-    ///            first product staged wins, as the first registered wins in
-    ///            the registry; a product equal to a registry row is known at
+    ///            at most one product record (`Full` or `OriginOnly`)
+    ///            — the first product staged wins, as the first registered wins
+    ///            in the registry; a product equal to a registry row is known at
     ///            that scope (dropped), or in compressor mode an `OriginOnly`
     ///            beside the row's `Seed`.
     /// @see `EqualityPropagation::stageEquiClosure`,
@@ -14859,11 +13430,12 @@ namespace gl {
         /// @param text      The product text.
         /// @return True iff a record with that key exists (seed or product).
         bool contains(NameId targetVid, StrSpan text) const {
-            return flagsOf(targetVid, text) != 0;
+            return (flagsOf(targetVid, text) & (kSeedFlag | kProductFlag)) != 0;
         }
 
         /// @brief Probe whether a product record (`Full` / `OriginOnly`)
-        ///        carries `(targetVid, text)` — the closure's product dedup.
+        ///        carries `(targetVid, text)` — the closure's product
+        ///        dedup.
         /// @param targetVid The deposit scope id.
         /// @param text      The product text.
         /// @return True iff such a record exists.
@@ -14877,6 +13449,33 @@ namespace gl {
         /// @return True iff such a record exists.
         bool hasSeed(NameId targetVid, StrSpan text) const {
             return (flagsOf(targetVid, text) & kSeedFlag) != 0;
+        }
+
+        /// @brief Record that the registry row `(targetVid, text)` itself asked
+        ///        for its closure in this round.
+        ///
+        /// @details
+        /// A seed can be staged for its own registry row or for the rows whose
+        /// canonical form it is (`EqualityPropagation::stageReadSpellings`
+        /// builds their spellings from the canonical row). A registry row
+        /// asks once per round; a second ask means two registry rows with one
+        /// `(scope, text)`.
+        ///
+        /// @param targetVid The row's scope id.
+        /// @param text      The row's text.
+        /// @return False iff the row asked before in this round.
+        /// @invariant A seed is staged under the key (asserted).
+        bool markRowVisited(NameId targetVid, StrSpan text) {
+            int32_t keyId = 0;
+            {
+                ScratchScope keyScope(*arena_);
+                keyId = texts_.lookup(makeKey(targetVid, text));
+            }
+            assert(keyId != 0 && (keyFlags_[keyId - 1] & kSeedFlag) != 0
+                && "StagedEquiProducts::markRowVisited: no seed under this key");
+            if ((keyFlags_[keyId - 1] & kRowVisitedFlag) != 0) return false;
+            keyFlags_.setAt(keyId - 1, static_cast<uint8_t>(keyFlags_[keyId - 1] | kRowVisitedFlag));
+            return true;
         }
 
         /// @brief Stage one record; a second `Seed` or a second product under
@@ -14990,6 +13589,7 @@ namespace gl {
     private:
         static constexpr uint8_t kSeedFlag = 1;
         static constexpr uint8_t kProductFlag = 2;
+        static constexpr uint8_t kRowVisitedFlag = 8;
 
         /// @brief The seed / product flags of a key, 0 when never staged.
         /// @param vid  The scope id.
@@ -15106,6 +13706,61 @@ namespace gl {
         gArena.popTo(mark);
     }
 
+    /// @brief Serialize one admission value from caller-owned id runs onto
+    ///        the gen-scratch arena.
+    ///
+    /// @details
+    /// Writes the `Codec<AdmissionMapValue>` layout in closed form
+    /// (`18 + 4 * (keyCount + remCount)` bytes): depth, secondary count, the
+    /// flag byte, the ordis byte, the key ids with their count, the
+    /// remaining-argument ids with their count. No interner is touched: the
+    /// ids are minted already. The blob lives on @p gArena until the caller's
+    /// frame is released.
+    ///
+    /// @param depth     The value's depth.
+    /// @param sec       The value's secondary count.
+    /// @param flags     The value's flag byte (`isValidAdmissionFlagByte`).
+    /// @param ordisOnly Whether the value is an ordis-only demand.
+    /// @param keyIds    The key elements' value-interner ids; null only when
+    ///                  @p keyCount is 0.
+    /// @param keyCount  The number of key elements; `>= 0`.
+    /// @param remIds    The remaining arguments' value-interner ids; null
+    ///                  only when @p remCount is 0.
+    /// @param remCount  The number of remaining arguments; `>= 0`.
+    /// @param gArena    The arena the blob lands on; the caller owns the
+    ///                  surrounding mark/popTo frame.
+    /// @return Span over the freshly written blob.
+    /// @see `insertAdmissionIdsBlob`, `insertAdmissionBlobsSorted` — the
+    ///      consumers; `Codec<AdmissionMapValue>` — the byte-layout owner.
+    inline StrSpan serializeAdmissionIdsToArena(
+        int32_t depth, int32_t sec, uint8_t flags, bool ordisOnly,
+        const int32_t* keyIds, int32_t keyCount,
+        const int32_t* remIds, int32_t remCount, ScratchArena& gArena)
+    {
+        assert(keyCount >= 0 && (keyCount == 0 || keyIds != nullptr));
+        assert(remCount >= 0 && (remCount == 0 || remIds != nullptr));
+        assert(isValidAdmissionFlagByte(flags)
+            && "serializeAdmissionIdsToArena: malformed flag byte");
+        const int32_t len = 18 + 4 * (keyCount + remCount);
+        char* out = reinterpret_cast<char*>(gArena.resolve(gArena.alloc(len, 1)));
+        char* at = out;
+        const auto put = [&at](const auto& x) {
+            std::memcpy(at, &x, sizeof(x));
+            at += sizeof(x);
+        };
+        put(depth);
+        put(sec);
+        put(flags);
+        put(static_cast<uint8_t>(ordisOnly ? 1 : 0));
+        put(keyCount);
+        for (int32_t i = 0; i < keyCount; ++i) put(keyIds[i]);
+        put(remCount);
+        for (int32_t i = 0; i < remCount; ++i) put(remIds[i]);
+        assert(at == out + len
+            && "serializeAdmissionIdsToArena: fill diverged from the closed-form length");
+        return StrSpan(out, len);
+    }
+
     /// @brief Deposit one admission value from PRE-MINTED id runs — the
     ///        value-object-free door onto the D-172 blob splice.
     ///
@@ -15153,29 +13808,10 @@ namespace gl {
         const ValueInterner& vi, ScratchArena& gArena,
         bool ordisOnly = false)
     {
-        assert(keyCount >= 0 && (keyCount == 0 || keyIds != nullptr));
-        assert(remCount >= 0 && (remCount == 0 || remIds != nullptr));
-        assert(isValidAdmissionFlagByte(flags)
-            && "insertAdmissionIdsBlob: malformed flag byte");
         const ArenaOffset mark = gArena.cursor();
-        const int32_t len = 18 + 4 * (keyCount + remCount);
-        char* out = reinterpret_cast<char*>(gArena.resolve(gArena.alloc(len, 1)));
-        char* at = out;
-        const auto put = [&at](const auto& x) {
-            std::memcpy(at, &x, sizeof(x));
-            at += sizeof(x);
-        };
-        put(depth);
-        put(sec);
-        put(flags);
-        put(static_cast<uint8_t>(ordisOnly ? 1 : 0));
-        put(keyCount);
-        for (int32_t i = 0; i < keyCount; ++i) put(keyIds[i]);
-        put(remCount);
-        for (int32_t i = 0; i < remCount; ++i) put(remIds[i]);
-        assert(at == out + len
-            && "insertAdmissionIdsBlob: fill diverged from the closed-form length");
-        insertAdmissionBlobSorted(m, pk, out, len, vi, gArena);
+        const StrSpan blob = serializeAdmissionIdsToArena(depth, sec, flags, ordisOnly,
+            keyIds, keyCount, remIds, remCount, gArena);
+        insertAdmissionBlobSorted(m, pk, blob.ptr, blob.len, vi, gArena);
         gArena.popTo(mark);
     }
 
@@ -15424,13 +14060,12 @@ namespace gl {
     /// @details
     /// Byte-for-byte the `insertRejectedBlobSorted` procedure with the ordis
     /// record types: verbatim gen-arena copies of the existing run
-    /// (copy-before-`assignRun`), positional insert under the
+    /// (copy-before-write), positional insert under the
     /// `rejectedOrdisBlobLess` comparator twin, duplicate ⟺ byte-equal by
     /// interner injectivity (asserted — the RMW also dedups re-parks of the
-    /// same statement), unconditional write-back through the raw
-    /// `inner().assignRun` byte door with the same block-straddle widening
-    /// path. Mints `pk` on first touch. Single-threaded write side only
-    /// (I-83).
+    /// same statement), unconditional write-back through one generated
+    /// whole-run assignment (`assignSplicedBlobRun`). Mints `pk` on first
+    /// touch. Single-threaded write side only (I-83).
     ///
     /// @param m       The cold parked-cohort blob map.
     /// @param pk      The packed (templateId, validityId) key.
@@ -15485,50 +14120,13 @@ namespace gl {
             }
             break;
         }
-        const int32_t outCount = dup ? M : M + 1;
-        int64_t total = 0;
-        for (int32_t j = 0; j < M; ++j) total += recs[j].len;
-        if (!dup) total += newLen;
-        if (total > ExecutionParameters::kMaxAdmissionRunBytes) {
-            const int32_t wid = m.inner().assignRun(pk, nullptr, nullptr, 0);
-            for (int32_t j = 0; j <= M; ++j) {
-                if (!dup && j == pos)
-                    m.inner().appendBlobToRun(wid, newBlob, newLen);
-                if (j == M) break;
+        assignSplicedBlobRun(m.inner(), pk, M,
+            [&](int32_t j) {
                 const BlobRec br = recs[j];
-                m.inner().appendBlobToRun(wid, gArena.resolve(br.off), br.len);
-            }
-            gArena.popTo(mark);
-            return;
-        }
-        const ArenaOffset concatOff =
-            gArena.alloc(static_cast<int32_t>(total), 1);
-        const ArenaOffset lensOff = gArena.alloc(
-            outCount * static_cast<int32_t>(sizeof(int32_t)),
-            static_cast<int32_t>(alignof(int32_t)));
-        char* concat = reinterpret_cast<char*>(gArena.resolve(concatOff));
-        int32_t* lens =
-            reinterpret_cast<int32_t*>(gArena.resolve(lensOff));
-        int32_t at = 0;
-        int32_t oi = 0;
-        for (int32_t j = 0; j <= M; ++j) {
-            if (!dup && j == pos) {
-                std::memcpy(concat + at, newBlob,
-                            static_cast<std::size_t>(newLen));
-                lens[oi++] = newLen;
-                at += newLen;
-            }
-            if (j == M) break;
-            const BlobRec br = recs[j];
-            std::memcpy(concat + at, gArena.resolve(br.off),
-                        static_cast<std::size_t>(br.len));
-            lens[oi++] = br.len;
-            at += br.len;
-        }
-        assert(oi == outCount && at == static_cast<int32_t>(total)
-            && "insertRejectedOrdisBlobSorted: concatenation diverged from "
-               "the computed frame");
-        m.inner().assignRun(pk, concat, lens, outCount);
+                return StrSpan(reinterpret_cast<const char*>(
+                    gArena.resolve(br.off)), br.len);
+            },
+            newBlob, newLen, pos, dup);
         gArena.popTo(mark);
     }
 
@@ -15859,8 +14457,9 @@ namespace gl {
     /// demand record types: verbatim gen-arena copies of the existing run,
     /// positional insert under the `admissionOrdis2BlobLess` comparator twin,
     /// duplicate ⟺ byte-equal (asserted — re-demands of the same ground
-    /// premise by the same rule dedup), unconditional write-back through the
-    /// raw `inner().assignRun` byte door. Mints `pk` on first touch.
+    /// premise by the same rule dedup), unconditional write-back through one
+    /// generated whole-run assignment (`assignSplicedBlobRun`). Mints `pk` on
+    /// first touch.
     /// Single-threaded write side only (I-83) — the post-fixpoint drain.
     ///
     /// @param m       The cold ordis2-demand blob map.
@@ -15913,50 +14512,13 @@ namespace gl {
             }
             break;
         }
-        const int32_t outCount = dup ? M : M + 1;
-        int64_t total = 0;
-        for (int32_t j = 0; j < M; ++j) total += recs[j].len;
-        if (!dup) total += newLen;
-        if (total > ExecutionParameters::kMaxAdmissionRunBytes) {
-            const int32_t wid = m.inner().assignRun(pk, nullptr, nullptr, 0);
-            for (int32_t j = 0; j <= M; ++j) {
-                if (!dup && j == pos)
-                    m.inner().appendBlobToRun(wid, newBlob, newLen);
-                if (j == M) break;
+        assignSplicedBlobRun(m.inner(), pk, M,
+            [&](int32_t j) {
                 const BlobRec br = recs[j];
-                m.inner().appendBlobToRun(wid, gArena.resolve(br.off), br.len);
-            }
-            gArena.popTo(mark);
-            return;
-        }
-        const ArenaOffset concatOff =
-            gArena.alloc(static_cast<int32_t>(total), 1);
-        const ArenaOffset lensOff = gArena.alloc(
-            outCount * static_cast<int32_t>(sizeof(int32_t)),
-            static_cast<int32_t>(alignof(int32_t)));
-        char* concat = reinterpret_cast<char*>(gArena.resolve(concatOff));
-        int32_t* lens =
-            reinterpret_cast<int32_t*>(gArena.resolve(lensOff));
-        int32_t at = 0;
-        int32_t oi = 0;
-        for (int32_t j = 0; j <= M; ++j) {
-            if (!dup && j == pos) {
-                std::memcpy(concat + at, newBlob,
-                            static_cast<std::size_t>(newLen));
-                lens[oi++] = newLen;
-                at += newLen;
-            }
-            if (j == M) break;
-            const BlobRec br = recs[j];
-            std::memcpy(concat + at, gArena.resolve(br.off),
-                        static_cast<std::size_t>(br.len));
-            lens[oi++] = br.len;
-            at += br.len;
-        }
-        assert(oi == outCount && at == static_cast<int32_t>(total)
-            && "insertAdmissionOrdis2BlobSorted: concatenation diverged from "
-               "the computed frame");
-        m.inner().assignRun(pk, concat, lens, outCount);
+                return StrSpan(reinterpret_cast<const char*>(
+                    gArena.resolve(br.off)), br.len);
+            },
+            newBlob, newLen, pos, dup);
         gArena.popTo(mark);
     }
 
@@ -16055,7 +14617,8 @@ namespace gl {
     ///        `admissionMapIntegration` inner-map entry.
     ///
     /// @details
-    /// Layout: `instruction.markedGoal` (int32), `instruction.pathVariables`
+    /// Layout: `instruction.markedGoal` (int32), `instruction.goal` (int32,
+    /// the original integration goal), `instruction.pathVariables`
     /// (int32, 0 = empty list), `instruction.forbidden` (five int32 words: the
     /// variables' low and high halves, then the levels' low and high halves,
     /// `forbiddenSetWord`, then the premise level), `instruction.data` count (int32),
@@ -16077,6 +14640,7 @@ namespace gl {
                 out.insert(out.end(), p, p + sizeof(x));
             };
             put(v.instruction.markedGoal);
+            put(v.instruction.goal);
             put(v.instruction.pathVariables);
             put(forbiddenSetWord(v.instruction.forbidden.variables, false));
             put(forbiddenSetWord(v.instruction.forbidden.variables, true));
@@ -16113,6 +14677,7 @@ namespace gl {
                 cur += sizeof(x);
             };
             get(v.instruction.markedGoal);
+            get(v.instruction.goal);
             get(v.instruction.pathVariables);
             int32_t words[5] = { 0, 0, 0, 0, 0 };
             for (int32_t& w : words) get(w);
@@ -16313,13 +14878,12 @@ namespace gl {
     ///
     /// @details
     /// Mirror of `insertRejectedBlobSorted` for `rejectedMapIntegration`:
-    /// verbatim gen-arena copies of the existing run (copy-before-`assignRun`),
+    /// verbatim gen-arena copies of the existing run (copy-before-write),
     /// positional insert under the `rejectedIntegrationBlobLess` comparator twin,
     /// duplicate ⟺ byte-equal by interner injectivity (asserted), the run
-    /// written back unconditionally through the raw `inner().assignRun` byte
-    /// door (a run that would straddle an arena block widens to an empty-run
-    /// `assignRun` + per-blob `appendBlobToRun`, byte-identical, unbounded) —
-    /// same writes and same `DirtyState` escalation as the value-form
+    /// written back unconditionally through one generated whole-run assignment
+    /// (`assignSplicedBlobRun`) — same run bytes and same `DirtyState`
+    /// escalation as the value-form
     /// `insertRejectedIntegrationValue` (the retained heap-set RMW oracle).
     /// Mints `pk` on first touch. Single-threaded write side only (I-83).
     ///
@@ -16374,59 +14938,13 @@ namespace gl {
             }
             break;
         }
-        const int32_t outCount = dup ? M : M + 1;
-        int64_t total = 0;
-        for (int32_t j = 0; j < M; ++j) total += recs[j].len;
-        if (!dup) total += newLen;
-        // A run whose concatenated bytes would straddle an arena block (an arena
-        // alloc may not exceed one block) takes the widening door: open the run
-        // empty, then append each blob at the run-end in sorted order —
-        // existing[0..pos), newBlob at pos when !dup, existing[pos..M). The map's
-        // blob pool straddles pages, so the run there is unbounded, and
-        // appendBlobToRun is byte-identical to the one-block concat's assignRun.
-        // gArena is untouched by these map writes, so the recs / newBlob copies
-        // stay valid across the loop.
-        if (total > ExecutionParameters::kMaxAdmissionRunBytes) {
-            const int32_t wid = m.inner().assignRun(pk, nullptr, nullptr, 0);
-            for (int32_t j = 0; j <= M; ++j) {
-                if (!dup && j == pos)
-                    m.inner().appendBlobToRun(wid, newBlob, newLen);
-                if (j == M) break;
+        assignSplicedBlobRun(m.inner(), pk, M,
+            [&](int32_t j) {
                 const BlobRec br = recs[j];
-                m.inner().appendBlobToRun(wid, gArena.resolve(br.off), br.len);
-            }
-            gArena.popTo(mark);
-            return;
-        }
-        // Common case: the whole run fits one arena block — one concat + assignRun.
-        const ArenaOffset concatOff =
-            gArena.alloc(static_cast<int32_t>(total), 1);
-        const ArenaOffset lensOff = gArena.alloc(
-            outCount * static_cast<int32_t>(sizeof(int32_t)),
-            static_cast<int32_t>(alignof(int32_t)));
-        char* concat = reinterpret_cast<char*>(gArena.resolve(concatOff));
-        int32_t* lens =
-            reinterpret_cast<int32_t*>(gArena.resolve(lensOff));
-        int32_t at = 0;
-        int32_t oi = 0;
-        for (int32_t j = 0; j <= M; ++j) {
-            if (!dup && j == pos) {
-                std::memcpy(concat + at, newBlob,
-                            static_cast<std::size_t>(newLen));
-                lens[oi++] = newLen;
-                at += newLen;
-            }
-            if (j == M) break;
-            const BlobRec br = recs[j];
-            std::memcpy(concat + at, gArena.resolve(br.off),
-                        static_cast<std::size_t>(br.len));
-            lens[oi++] = br.len;
-            at += br.len;
-        }
-        assert(oi == outCount && at == static_cast<int32_t>(total)
-            && "insertRejectedIntegrationBlobSorted: concatenation diverged from "
-               "the computed frame");
-        m.inner().assignRun(pk, concat, lens, outCount);
+                return StrSpan(reinterpret_cast<const char*>(
+                    gArena.resolve(br.off)), br.len);
+            },
+            newBlob, newLen, pos, dup);
         gArena.popTo(mark);
     }
 
@@ -16452,7 +14970,8 @@ namespace gl {
         const int* levels, int32_t levelCount,
         const ValueInterner& vi, ScratchArena& gArena, int32_t integrationDepth = 0) {
         assert(integrationDepth >= 0);
-        assert(sourceId > 0 && iteration >= 0 && (flags & 3) != 0 && (flags & ~15) == 0);
+        assert(sourceId > 0 && iteration >= 0 && (flags & 3) != 0
+            && (flags & ~(15 | kRejectedFlagDoubleMarkerOnly | kRejectedFlagStepValueOnly)) == 0);
         assert(rewriteCount >= 0 && rewriteCount % 3 == 0 && (rewriteCount == 0 || rewriteIds));
         assert(levelCount >= 0 && (levelCount == 0 || levels));
         const ArenaOffset mark = gArena.cursor();
@@ -16548,7 +15067,8 @@ namespace gl {
     ///        `(IntInstruction, ValueIdSet)` map entry.
     ///
     /// @details The instruction key is the `[leStart, leStart + leCount)` run of
-    /// @ref ArenaIntLE plus `markedGoalId`, `pathVarsId` (0 = empty path
+    /// @ref ArenaIntLE plus `markedGoalId`, `goalId` (the original integration
+    /// goal, D-777), `pathVarsId` (0 = empty path
     /// list) and `forbidden` (empty on an unsplit instruction,
     /// D-579); the value set is the
     /// append-only chain
@@ -16557,6 +15077,7 @@ namespace gl {
     /// @see ArenaIntegrationMap, IntInstruction.
     struct ArenaIntEntry {
         int32_t leStart, leCount, markedGoalId, valHead, valCount;
+        int32_t goalId = 0;
         int32_t pathVarsId = 0;
         IntegrationForbiddenSets forbidden;
     };
@@ -16645,6 +15166,7 @@ namespace gl {
                 les.push_back(le);
             }
             e.markedGoalId = instr.markedGoal;
+            e.goalId = instr.goal;
             e.pathVarsId = instr.pathVariables;
             e.forbidden = instr.forbidden;
             e.valHead = -1;
@@ -16692,7 +15214,7 @@ namespace gl {
         /// (zero-copy when the blob is single-page; a page straddle copies once onto
         /// the map's own arena via the `ScratchArena&` peek overload — 0% heap, no
         /// `std::vector<char>` spill), then parses the `Codec<IntegrationEntry>` field layout —
-        /// `markedGoal`, `pathVariables`, the four forbidden-set words and the
+        /// `markedGoal`, `goal`, `pathVariables`, the four forbidden-set words and the
         /// premise level, entity
         /// count, then per entity `category` / `signature` /
         /// `arity` / `definedSet` + its element run, then the value run — field by
@@ -16731,6 +15253,7 @@ namespace gl {
                 ArenaIntEntry e;
                 e.leStart = les.size();
                 get(e.markedGoalId);
+                get(e.goalId);
                 get(e.pathVarsId);
                 int32_t words[5] = { 0, 0, 0, 0, 0 };
                 for (int32_t& w : words) get(w);
@@ -16778,6 +15301,7 @@ namespace gl {
             const ArenaIntEntry& e = entries[ei];
             if (e.leCount != static_cast<int32_t>(q.data.size())) return false;
             if (e.markedGoalId != q.markedGoal) return false;
+            if (e.goalId != q.goal) return false;
             if (e.pathVarsId != q.pathVariables) return false;
             if (compareForbiddenSets(e.forbidden, q.forbidden) != 0) return false;
             for (int32_t i = 0; i < e.leCount; ++i) {
@@ -16822,7 +15346,9 @@ namespace gl {
         /// `vi.encode(category)`, then `vi.encode(element)` for each element in
         /// order, then `vi.encode(signature)` (arity is a raw int, NOT minted),
         /// then `vi.encode(definedSet)`; AFTER all entities, mint
-        /// `vi.encode(markedGoal)`, then the non-empty path list (an empty list
+        /// `vi.encode(markedGoal)`, then `vi.encode(goal)` (the original
+        /// integration goal; for a root it equals the marked goal, so nothing new
+        /// is minted), then the non-empty path list (an empty list
         /// mints nothing and stores 0); the forbidden sets are raw words, NOT
         /// minted. First-seen mint order defines the id→string
         /// map that reaches the stored `Codec<IntegrationEntry>` blob and the
@@ -16834,8 +15360,8 @@ namespace gl {
         /// The STORAGE layout is an INTERNAL free choice (the pool is transient
         /// `genScratchArenas`, never deloaded; only the `(start, len)` range is
         /// recorded downstream): `[entityCount][per entity: catId, sigId, arity,
-        /// dsId, elemCount, elemIds…][markedGoalId][pathVarsId][forbidden: four
-        /// words][premiseLevel]` — markedGoal, the path list and the forbidden sets LAST so the
+        /// dsId, elemCount, elemIds…][markedGoalId][goalId][pathVarsId][forbidden: four
+        /// words][premiseLevel]` — markedGoal, the goal, the path list and the forbidden sets LAST so the
         /// single
         /// mint pass stores in encode order with no placeholder patch. Element ids
         /// are minted before signature/definedSet but stored after them, so one
@@ -16853,6 +15379,8 @@ namespace gl {
         ///      parses the layout this writes. @see ExecutionParameters::MAX_INSTRUCTION_ELEMENTS.
         FlatRange flattenWorkInstructionInto(const WorkInstruction& wi, ValueInterner& vi,
                                              PagedVector<int32_t>& pool) const {
+            assert(wi.goalId != 0
+                && "ArenaIntegrationMap::flattenWorkInstructionInto: every filed instruction carries its original goal");
             const int32_t start = pool.size();
             const int32_t n = wi.entityCount();
             pool.push_back(n);
@@ -16875,6 +15403,7 @@ namespace gl {
                 for (int32_t j = 0; j < ec; ++j) pool.push_back(elemIds[j]);
             }
             pool.push_back(vi.encode(wi.markedGoal()));
+            pool.push_back(vi.encode(wi.goal()));
             pool.push_back(wi.pathVariablesId == 0 ? 0 : vi.encode(wi.pathVariables()));
             pool.push_back(forbiddenSetWord(wi.forbidden.variables, false));
             pool.push_back(forbiddenSetWord(wi.forbidden.variables, true));
@@ -16889,7 +15418,7 @@ namespace gl {
         ///
         /// @details Parses the canonical flattened layout
         /// (`[entityCount][per entity: catId, sigId, arity, dsId, elemCount,
-        /// elemIds…][markedGoalId][pathVarsId][forbidden: four words][premiseLevel]` — the
+        /// elemIds…][markedGoalId][goalId][pathVarsId][forbidden: four words][premiseLevel]` — the
         /// layout @ref flattenWorkInstructionInto
         /// writes) sequentially and compares each field to entry @p ei's `les` /
         /// `elemCol` records. Mints NOTHING; compares already-minted ids, so it is
@@ -16929,6 +15458,7 @@ namespace gl {
                 if (!eq) return false;
             }
             const int32_t mgId = rd();
+            const int32_t goalId = rd();
             const int32_t pvId = rd();
             IntegrationForbiddenSets forbidden;
             const int32_t vLow = rd();
@@ -16936,7 +15466,7 @@ namespace gl {
             const int32_t lLow = rd();
             forbidden.levels = forbiddenSetFromWords(lLow, rd());
             forbidden.premiseLevel = rd();
-            return e.markedGoalId == mgId && e.pathVarsId == pvId
+            return e.markedGoalId == mgId && e.goalId == goalId && e.pathVarsId == pvId
                 && compareForbiddenSets(e.forbidden, forbidden) == 0;
         }
 
@@ -16979,6 +15509,7 @@ namespace gl {
                 les.push_back(le);
             }
             e.markedGoalId = rd();
+            e.goalId = rd();
             e.pathVarsId = rd();
             const int32_t vLow = rd();
             e.forbidden.variables = forbiddenSetFromWords(vLow, rd());
@@ -17022,7 +15553,7 @@ namespace gl {
         /// Composes @ref flattenWorkInstructionInto (into a byte-bump run instead of
         /// a pool) with @ref findOrEmplaceFlattened: under a `ScratchScope` on the
         /// map's own `*arena`, compute the run length in one pass over @p wi
-        /// (`7 + Σ(5 + elemCount)`), one byte-bump `alloc`, mint+fill the run in the
+        /// (`9 + Σ(5 + elemCount)`), one byte-bump `alloc`, mint+fill the run in the
         /// FROZEN `encodeWorkInstruction` mint order, then id-compare / append via
         /// @ref findOrEmplaceFlattened. The append copies the ids into the page-tier
         /// records, so the scope may rewind on return with nothing dangling
@@ -17043,15 +15574,42 @@ namespace gl {
         /// @see flattenWorkInstructionInto, findOrEmplaceFlattened,
         ///      ExecutionParameters::MAX_INSTRUCTION_ELEMENTS.
         int32_t findOrEmplaceWork(const WorkInstruction& wi, ValueInterner& vi) {
-            const int32_t n = wi.entityCount();
-            // entityCount header + markedGoal, path-list, four forbidden-set
-            // words and premise-level trailer
-            int32_t len = 8;
-            for (int32_t i = 0; i < n; ++i) len += 5 + wi.elemCount(i);
             ScratchScope scope(*arena);
-            int32_t* run = reinterpret_cast<int32_t*>(arena->resolve(
-                arena->alloc(len * static_cast<int32_t>(sizeof(int32_t)),
-                             static_cast<int32_t>(alignof(int32_t)))));
+            int32_t len = 0;
+            const int32_t* run = flattenRun(wi, vi, *arena, len);
+            return findOrEmplaceFlattened(run, len);
+        }
+
+        /// @brief Flatten @p wi into an id run on @p runArena, minting every field
+        ///        into @p vi in `encodeWorkInstruction`'s order.
+        ///
+        /// @details The run has @ref flattenWorkInstructionInto's layout:
+        /// `[entityCount][per entity: catId, sigId, arity, dsId, elemCount,
+        /// elemIds…][markedGoalId][goalId][pathVarsId][forbidden: four words][premiseLevel]`.
+        /// The length is computed in one pass (`9 + Σ(5 + elemCount)`), then one
+        /// byte-bump allocation is filled. Element ids are minted before the
+        /// signature and defined set but stored after them (a stack `elemIds[]`,
+        /// cap `MAX_INSTRUCTION_ELEMENTS`). The run lives until the caller rewinds
+        /// @p runArena past it.
+        /// @param wi       The working instruction (resident; spans valid).
+        /// @param vi       The owning LB's value interner (mint side).
+        /// @param runArena Arena receiving the run (a byte-bump allocation).
+        /// @param len      [out] The run length in ints.
+        /// @return The run.
+        /// @invariant Mints into @p vi in `encodeWorkInstruction`'s exact order.
+        /// @see findOrEmplaceWork, fileInstruction, flattenWorkInstructionInto.
+        static const int32_t* flattenRun(const WorkInstruction& wi, ValueInterner& vi,
+                                         ScratchArena& runArena, int32_t& len) {
+            assert(wi.goalId != 0
+                && "ArenaIntegrationMap::flattenRun: every filed instruction carries its original goal");
+            const int32_t n = wi.entityCount();
+            // entityCount header + markedGoal, goal, path-list, four
+            // forbidden-set words and premise-level trailer
+            len = 9;
+            for (int32_t i = 0; i < n; ++i) len += 5 + wi.elemCount(i);
+            int32_t* run = reinterpret_cast<int32_t*>(runArena.resolve(
+                runArena.alloc(len * static_cast<int32_t>(sizeof(int32_t)),
+                               static_cast<int32_t>(alignof(int32_t)))));
             int32_t pos = 0;
             run[pos++] = n;
             for (int32_t i = 0; i < n; ++i) {
@@ -17073,6 +15631,7 @@ namespace gl {
                 for (int32_t j = 0; j < ec; ++j) run[pos++] = elemIds[j];
             }
             run[pos++] = vi.encode(wi.markedGoal());
+            run[pos++] = vi.encode(wi.goal());
             run[pos++] = wi.pathVariablesId == 0 ? 0 : vi.encode(wi.pathVariables());
             run[pos++] = forbiddenSetWord(wi.forbidden.variables, false);
             run[pos++] = forbiddenSetWord(wi.forbidden.variables, true);
@@ -17080,9 +15639,9 @@ namespace gl {
             run[pos++] = forbiddenSetWord(wi.forbidden.levels, true);
             run[pos++] = wi.forbidden.premiseLevel;
             assert(pos == len
-                && "ArenaIntegrationMap::findOrEmplaceWork: fill length "
+                && "ArenaIntegrationMap::flattenRun: fill length "
                    "!= computed length");
-            return findOrEmplaceFlattened(run, len);
+            return run;
         }
 
         /// @brief Whether entry @p ei's value set contains @p v.
@@ -17120,6 +15679,7 @@ namespace gl {
                 out.data.push_back(std::move(ile));
             }
             out.markedGoal = e.markedGoalId;
+            out.goal = e.goalId;
             out.pathVariables = e.pathVarsId;
             out.forbidden = e.forbidden;
             return out;
@@ -17135,7 +15695,8 @@ namespace gl {
         /// per entity, `wi.addElement(vi.decodeView(elemId))` for each element then
         /// `wi.commitEntity(vi.decodeView(catId), vi.decodeView(sigId),
         /// vi.decodeView(dsId), arity, mark)`, finally
-        /// `wi.setMarkedGoal(vi.decodeView(markedGoalId))`.
+        /// `wi.setMarkedGoal(vi.decodeView(markedGoalId))` and
+        /// `wi.setGoal(vi.decodeView(goalId))`.
         ///
         /// Mints ONLY into @p wi's own arena interner (`wi.strings`), never into
         /// @p vi (it READS @p vi via non-minting `decodeView`), so no observable id
@@ -17165,6 +15726,7 @@ namespace gl {
                                 vi.decodeView(le.dsId), le.arity, start);
             }
             wi.setMarkedGoal(vi.decodeView(e.markedGoalId));
+            wi.setGoal(vi.decodeView(e.goalId));
             if (e.pathVarsId != 0) wi.setPathVariables(vi.decodeView(e.pathVarsId));
             wi.forbidden = e.forbidden;
         }
@@ -17198,21 +15760,19 @@ namespace gl {
         ///
         /// @param ei  Entry index.
         /// @param out Caller-owned buffer receiving the sorted value ids.
-        /// @param cap Capacity of @p out (`MAX_INTEGRATION_ENTRY_VALUES` at the
-        ///            external call sites); a `count > cap` overrun is a loud
-        ///            Rule-19 assert whose documented widening path is a page-tier
-        ///            `PagedVector<int32_t>` run — never a silent clamp.
+        /// @param cap Capacity of @p out; a `count > cap` overrun is a loud
+        ///            Rule-19 assert — callers that do not know the count use
+        ///            `sortedValueArray`.
         /// @return The value count written into `out[0..count)`.
         /// @invariant `out[0..count)` equals `valuesAt(ei)` element-for-element.
-        /// @see valuesAt(int32_t) (the retained heap oracle),
-        ///      ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES.
+        /// @see valuesAt(int32_t) (the retained heap oracle), sortedValueArray.
         int32_t valuesAt(int32_t ei, int32_t* out, int32_t cap) const {
             int32_t count = 0;
             int32_t node = entries[ei].valHead;
             while (node != -1) {
                 assert(count < cap
-                    && "ArenaIntegrationMap::valuesAt: value count exceeds "
-                       "MAX_INTEGRATION_ENTRY_VALUES");
+                    && "ArenaIntegrationMap::valuesAt: value count exceeds the "
+                       "caller's buffer");
                 out[count++] = valNodes[node].valueId;
                 node = valNodes[node].prev;
             }
@@ -17258,6 +15818,8 @@ namespace gl {
             if (a.leCount != b.leCount) return a.leCount < b.leCount ? -1 : 1;
             if (a.markedGoalId != b.markedGoalId)
                 return valueIdLess(a.markedGoalId, b.markedGoalId, *vi) ? -1 : 1;
+            if (a.goalId != b.goalId)
+                return valueIdLess(a.goalId, b.goalId, *vi) ? -1 : 1;
             if (a.pathVarsId != b.pathVarsId)
                 return pathVariablesLess(a.pathVarsId, b.pathVarsId, *vi) ? -1 : 1;
             return compareForbiddenSets(a.forbidden, b.forbidden);
@@ -17287,24 +15849,70 @@ namespace gl {
         /// `flatten()`'s internal reference path.
         ///
         /// @param out Caller-owned buffer receiving the sorted entry indices.
-        /// @param cap Capacity of @p out (`MAX_INTEGRATION_ENTRIES` at the
-        ///            external call sites); an `entries.size() > cap` overrun is a
-        ///            loud Rule-19 assert whose documented widening path is a
-        ///            page-tier `PagedVector<int32_t>` index — never a silent
-        ///            clamp or truncated sort.
+        /// @param cap Capacity of @p out; an `entries.size() > cap` overrun is
+        ///            a loud Rule-19 assert — callers that do not know the count
+        ///            use `sortedIndexArray`.
         /// @return The entry count written into `out[0..count)`.
         /// @invariant `out[0..count)` equals `sortedIndices()` element-for-element.
-        /// @see sortedIndices() (the retained heap oracle),
-        ///      ExecutionParameters::MAX_INTEGRATION_ENTRIES.
+        /// @see sortedIndices() (the retained heap oracle), sortedIndexArray.
         int32_t sortedIndices(int32_t* out, int32_t cap) const {
             const int32_t n = entries.size();
             assert(n <= cap
-                && "ArenaIntegrationMap::sortedIndices: entry count exceeds "
-                   "MAX_INTEGRATION_ENTRIES");
+                && "ArenaIntegrationMap::sortedIndices: entry count exceeds the "
+                   "caller's buffer");
             for (int32_t i = 0; i < n; ++i) out[i] = i;
             std::sort(out, out + n,
                 [this](int32_t a, int32_t b) { return compareEntries(a, b) < 0; });
             return n;
+        }
+
+        /// @brief Entry indices in `DecodedInstructionLess` order, written to
+        ///        this map's scratch arena — the any-count door.
+        ///
+        /// @details
+        /// The same permutation as `sortedIndices(out, cap)`, held in one
+        /// byte-bump allocation of `count` ints on `arena`, so a key with any
+        /// number of entries is iterated (a buffer larger than one block
+        /// spreads over a contiguous run of blocks). The array lives until the
+        /// caller rewinds the arena past it (a `ScratchScope` opened before the
+        /// call).
+        ///
+        /// @param count [out] The entry count.
+        /// @return Pointer to `count` sorted entry indices (never null; one
+        ///         unused slot is reserved when the map is empty).
+        /// @invariant Element-for-element equal to `sortedIndices()`.
+        const int32_t* sortedIndexArray(int32_t& count) const {
+            count = entries.size();
+            const int32_t slots = count > 0 ? count : 1;
+            int32_t* out = reinterpret_cast<int32_t*>(arena->resolve(arena->alloc(
+                slots * static_cast<int32_t>(sizeof(int32_t)),
+                static_cast<int32_t>(alignof(int32_t)))));
+            sortedIndices(out, count);
+            return out;
+        }
+
+        /// @brief Entry @p ei's `DecodedIdLess`-sorted value ids, written to
+        ///        this map's scratch arena — the any-count door.
+        ///
+        /// @details
+        /// The same sequence as `valuesAt(ei, out, cap)`, in one byte-bump
+        /// allocation sized by the entry's value count, so an entry with any
+        /// number of values is read. Lives until the caller rewinds past it.
+        ///
+        /// @param ei    Entry index.
+        /// @param count [out] The value count.
+        /// @return Pointer to `count` sorted value ids (never null).
+        /// @invariant Element-for-element equal to `valuesAt(ei)`.
+        const int32_t* sortedValueArray(int32_t ei, int32_t& count) const {
+            int32_t n = 0;
+            for (int32_t node = entries[ei].valHead; node != -1; node = valNodes[node].prev)
+                ++n;
+            const int32_t slots = n > 0 ? n : 1;
+            int32_t* out = reinterpret_cast<int32_t*>(arena->resolve(arena->alloc(
+                slots * static_cast<int32_t>(sizeof(int32_t)),
+                static_cast<int32_t>(alignof(int32_t)))));
+            count = valuesAt(ei, out, n);
+            return out;
         }
 
         /// @brief Flatten to a sorted `IntegrationEntry` run — the heap-form
@@ -17330,6 +15938,368 @@ namespace gl {
                 run.push_back(std::move(e));
             }
             return run;
+        }
+
+        /// @brief Byte length of entry @p ei's `Codec<IntegrationEntry>` record.
+        ///
+        /// @details 36 bytes (markedGoalId, goalId, pathVarsId, the four forbidden-set
+        /// words, premiseLevel, entity count), then per entity 20 header bytes
+        /// and four per element, then four for the value count and four per
+        /// value: exactly what @ref encodeRecord writes. `valCount` is the
+        /// deduplicated chain length (`insertValue` dedups before `pushValue`).
+        /// @param ei Entry index.
+        /// @return The record's byte length.
+        /// @see encodeRecord, writeToCold.
+        int32_t recordLength(int32_t ei) const {
+            const ArenaIntEntry& e = entries[ei];
+            int32_t rl = 36;
+            for (int32_t i = 0; i < e.leCount; ++i)
+                rl += 20 + 4 * les[e.leStart + i].elemsCount;
+            return rl + 4 + 4 * e.valCount;
+        }
+
+        /// @brief Write entry @p ei's `Codec<IntegrationEntry>` record bytes.
+        ///
+        /// @details The field order @ref buildFromCold parses: markedGoalId,
+        /// goalId, pathVarsId, the four forbidden-set words, premiseLevel, entity count,
+        /// per entity category / signature / arity / definedSet / element count /
+        /// elements, then the value count and the `DecodedIdLess`-sorted values
+        /// (`valuesAt`).
+        /// @param ei      Entry index.
+        /// @param out     Destination of `recordLength(ei)` bytes.
+        /// @param valsBuf Scratch for the entry's values.
+        /// @param cap     Capacity of @p valsBuf; at least the entry's value count.
+        /// @return The number of bytes written, `recordLength(ei)`.
+        /// @see recordLength, writeToCold, writeToColdIncremental.
+        int32_t encodeRecord(int32_t ei, char* out, int32_t* valsBuf, int32_t cap) const {
+            int32_t off = 0;
+            const auto put = [out, &off](int32_t x) {
+                std::memcpy(out + off, &x, sizeof(int32_t));
+                off += static_cast<int32_t>(sizeof(int32_t));
+            };
+            const ArenaIntEntry& e = entries[ei];
+            put(e.markedGoalId);
+            put(e.goalId);
+            put(e.pathVarsId);
+            put(forbiddenSetWord(e.forbidden.variables, false));
+            put(forbiddenSetWord(e.forbidden.variables, true));
+            put(forbiddenSetWord(e.forbidden.levels, false));
+            put(forbiddenSetWord(e.forbidden.levels, true));
+            put(e.forbidden.premiseLevel);
+            put(e.leCount);
+            for (int32_t i = 0; i < e.leCount; ++i) {
+                const ArenaIntLE& le = les[e.leStart + i];
+                put(le.catId);
+                put(le.sigId);
+                put(le.arity);
+                put(le.dsId);
+                put(le.elemsCount);
+                for (int32_t ej = 0; ej < le.elemsCount; ++ej)
+                    put(elemCol[le.elemsStart + ej]);
+            }
+            const int32_t vn = valuesAt(ei, valsBuf, cap);
+            put(vn);
+            for (int32_t k = 0; k < vn; ++k) put(valsBuf[k]);
+            return off;
+        }
+
+        /// @brief `compareEntries` order of a stored `Codec<IntegrationEntry>`
+        ///        record against a flattened instruction run (-1 / 0 / +1).
+        ///
+        /// @details Reads the record's fields in place (`buildFromCold`'s layout)
+        /// and the run's (`flattenRun`'s layout) and compares them exactly as
+        /// @ref compareEntries compares two entries: per entity up to the smaller
+        /// count the category, signature, element run (`compareElems`), arity and
+        /// defined set; then the entity count; then the marked goal, the original
+        /// goal, the path list (`pathVariablesLess`) and the forbidden sets
+        /// (`compareForbiddenSets`).
+        /// Ids are compared through their decoded text, so the order is
+        /// `DecodedInstructionLess`; zero means every id is equal.
+        /// @param record    The record's bytes.
+        /// @param recordLen The record's byte length.
+        /// @param run       The flattened instruction run.
+        /// @param runLen    The run length in ints.
+        /// @param vi        The value interner the ids decode through.
+        /// @return The sign of record <=> run.
+        /// @see compareEntries, fileInstruction.
+        static int compareRecordToRun(const char* record, int32_t recordLen,
+                                      const int32_t* run, int32_t runLen, const ValueInterner& vi) {
+            int32_t at = 0;
+            const auto rec = [&](int32_t index) {
+                assert((index + 1) * 4 <= recordLen
+                    && "ArenaIntegrationMap::compareRecordToRun: record shorter than the layout");
+                int32_t x = 0;
+                std::memcpy(&x, record + 4 * index, sizeof(int32_t));
+                return x;
+            };
+            const auto fromRun = [&](int32_t index) {
+                assert(index < runLen && "ArenaIntegrationMap::compareRecordToRun: run shorter than the layout");
+                return run[index];
+            };
+            const int32_t recordEntities = rec(8);
+            const int32_t runEntities = fromRun(0);
+            int32_t ri = 9;      // record word index
+            at = 1;              // run index
+            const int32_t shared = recordEntities < runEntities ? recordEntities : runEntities;
+            for (int32_t i = 0; i < shared; ++i) {
+                const int32_t catA = rec(ri), sigA = rec(ri + 1), arA = rec(ri + 2), dsA = rec(ri + 3), ecA = rec(ri + 4);
+                const int32_t catB = fromRun(at), sigB = fromRun(at + 1), arB = fromRun(at + 2),
+                    dsB = fromRun(at + 3), ecB = fromRun(at + 4);
+                if (catA != catB) return valueIdLess(catA, catB, vi) ? -1 : 1;
+                if (sigA != sigB) return valueIdLess(sigA, sigB, vi) ? -1 : 1;
+                const int32_t elems = ecA < ecB ? ecA : ecB;
+                for (int32_t k = 0; k < elems; ++k) {
+                    const int32_t ea = rec(ri + 5 + k), eb = fromRun(at + 5 + k);
+                    if (ea == eb) continue;
+                    return compareSpans(vi.decodeView(ea), vi.decodeView(eb)) < 0 ? -1 : 1;
+                }
+                if (ecA != ecB) return ecA < ecB ? -1 : 1;
+                if (arA != arB) return arA < arB ? -1 : 1;
+                if (dsA != dsB) return valueIdLess(dsA, dsB, vi) ? -1 : 1;
+                ri += 5 + ecA;
+                at += 5 + ecB;
+            }
+            if (recordEntities != runEntities) return recordEntities < runEntities ? -1 : 1;
+            const int32_t markedA = rec(0), markedB = fromRun(at);
+            if (markedA != markedB) return valueIdLess(markedA, markedB, vi) ? -1 : 1;
+            const int32_t goalA = rec(1), goalB = fromRun(at + 1);
+            if (goalA != goalB) return valueIdLess(goalA, goalB, vi) ? -1 : 1;
+            const int32_t pathA = rec(2), pathB = fromRun(at + 2);
+            if (pathA != pathB) return pathVariablesLess(pathA, pathB, vi) ? -1 : 1;
+            IntegrationForbiddenSets forbiddenA, forbiddenB;
+            forbiddenA.variables = forbiddenSetFromWords(rec(3), rec(4));
+            forbiddenA.levels = forbiddenSetFromWords(rec(5), rec(6));
+            forbiddenA.premiseLevel = rec(7);
+            forbiddenB.variables = forbiddenSetFromWords(fromRun(at + 3), fromRun(at + 4));
+            forbiddenB.levels = forbiddenSetFromWords(fromRun(at + 5), fromRun(at + 6));
+            forbiddenB.premiseLevel = fromRun(at + 7);
+            assert(at + 8 == runLen && "ArenaIntegrationMap::compareRecordToRun: run longer than the layout");
+            return compareForbiddenSets(forbiddenA, forbiddenB);
+        }
+
+        /// @brief File a flattened instruction with an empty value set into the
+        ///        canonical run `m[pk]` unless an equal instruction is stored —
+        ///        the run-level twin of `buildFromCold`, `findOrEmplaceFlattened`
+        ///        and `writeToCold` for one instruction.
+        ///
+        /// @details The run is canonical (I-99): its records are in
+        /// `compareEntries` order, a strict total order on distinct instructions.
+        /// A binary search with @ref compareRecordToRun finds the first record not
+        /// ordering before the instruction; an equal record there is the stored
+        /// instruction (nothing is written). Otherwise the instruction's record
+        /// (its fields in `encodeRecord`'s order and no value) is spliced in at
+        /// that position and every stored record is copied: the bytes `writeToCold`
+        /// writes after `findOrEmplaceFlattened` appended the instruction to the
+        /// map `buildFromCold` read. Nothing is minted.
+        /// @param m        The cold admission-integration blob map.
+        /// @param pk       The packed (template, scope) key.
+        /// @param run      The flattened instruction (`flattenRun`).
+        /// @param runLen   The run length in ints.
+        /// @param vi       The value interner the ids decode through.
+        /// @param scratch  Arena for the staged run bytes (rewound on return).
+        /// @return True when the instruction was added.
+        /// @invariant Writes the bytes the map path writes; an equal record found
+        ///            by the search is id-equal (asserted).
+        /// @see compareRecordToRun, flattenRun, writeToCold.
+        static bool fileInstruction(TypedColdBlobMap<int64_t, IntegrationEntry>& m, int64_t pk,
+                                    const int32_t* run, int32_t runLen, const ValueInterner& vi,
+                                    ScratchArena& scratch) {
+            const int32_t id = m.lookup(pk);
+            const int32_t n = id == 0 ? 0 : m.runLen(id);
+            ScratchScope frame(scratch);
+            int32_t lo = 0, hi = n;
+            while (lo < hi) {
+                const int32_t mid = lo + (hi - lo) / 2;
+                int32_t len = 0;
+                const char* record = m.peekRecordBytes(id, mid, len, scratch);
+                if (compareRecordToRun(record, len, run, runLen, vi) < 0) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < n) {
+                int32_t len = 0;
+                const char* record = m.peekRecordBytes(id, lo, len, scratch);
+                if (compareRecordToRun(record, len, run, runLen, vi) == 0) {
+                    // The stored instruction: its fields are the run's words,
+                    // then its value count and values.
+                    int32_t values = 0;
+                    assert(len >= 4 * (runLen + 1));
+                    std::memcpy(&values, record + 4 * runLen, sizeof(int32_t));
+                    assert(len == 4 * (runLen + 1 + values)
+                        && "ArenaIntegrationMap::fileInstruction: an equal record has the instruction's layout");
+                    (void)values;
+                    return false;
+                }
+            }
+            // The new record: markedGoal, goal, path list, four forbidden-set
+            // words, premise level, entity count, the entities, and no value.
+            const int32_t entities = run[0];
+            const int32_t trailer = runLen - 8;
+            const int32_t newLen = 4 * (runLen + 1);
+            int32_t* lens = reinterpret_cast<int32_t*>(scratch.resolve(scratch.alloc(
+                (n + 1) * static_cast<int32_t>(sizeof(int32_t)), static_cast<int32_t>(alignof(int32_t)))));
+            const char** bytes = reinterpret_cast<const char**>(scratch.resolve(scratch.alloc(
+                (n > 0 ? n : 1) * static_cast<int32_t>(sizeof(const char*)),
+                static_cast<int32_t>(alignof(const char*)))));
+            int64_t total = newLen;
+            for (int32_t j = 0; j < n; ++j) {
+                int32_t len = 0;
+                bytes[j] = m.peekRecordBytes(id, j, len, scratch);
+                lens[j < lo ? j : j + 1] = len;
+                total += len;
+            }
+            lens[lo] = newLen;
+            char* out = scratch.resolve(scratch.alloc(static_cast<int32_t>(total), 1));
+            int32_t off = 0;
+            for (int32_t j = 0; j < lo; ++j) {
+                std::memcpy(out + off, bytes[j], static_cast<std::size_t>(lens[j]));
+                off += lens[j];
+            }
+            const auto put = [&](int32_t x) {
+                std::memcpy(out + off, &x, sizeof(int32_t));
+                off += static_cast<int32_t>(sizeof(int32_t));
+            };
+            for (int32_t k = 0; k < 8; ++k) put(run[trailer + k]);
+            put(entities);
+            for (int32_t k = 1; k < trailer; ++k) put(run[k]);
+            put(0);
+            for (int32_t j = lo; j < n; ++j) {
+                std::memcpy(out + off, bytes[j], static_cast<std::size_t>(lens[j + 1]));
+                off += lens[j + 1];
+            }
+            assert(off == static_cast<int32_t>(total) && "ArenaIntegrationMap::fileInstruction: staged length mismatch");
+            m.inner().assignRun(pk, out, lens, n + 1);
+            return true;
+        }
+
+        /// @brief Write the map back to the run it was built from when, since
+        ///        @ref buildFromCold, entries were only appended and values only
+        ///        added to listed stored entries: the other stored records are
+        ///        copied, not decoded, re-sorted and re-encoded.
+        ///
+        /// @details Entries `[0, storedCount)` are `m[pk]`'s run as
+        /// `buildFromCold` read it, in stored order; nothing wrote `m[pk]` since.
+        /// The run is canonical (I-99): its records are in `compareEntries`
+        /// order with sorted, deduplicated values, so a stored record's bytes are
+        /// the bytes @ref writeToCold emits for its entry, and a listed entry is
+        /// re-encoded in place, its instruction and so its position unchanged.
+        /// The appended entries are ordered among themselves and placed among
+        /// the stored ones by binary search; `compareEntries` is a strict total
+        /// order on distinct instructions, so the merged order is the order
+        /// `writeToCold` sorts into. The written run therefore equals
+        /// `writeToCold(m, pk)`'s byte for byte, at O(log n) comparisons per
+        /// appended entry instead of a sort of every entry and value.
+        ///
+        /// @param m           The cold admission-integration blob map.
+        /// @param pk          The key this map was built from.
+        /// @param storedCount The entry count `buildFromCold` produced.
+        /// @param changed     Stored entry indices whose value sets grew.
+        /// @param changedN    Number of indices in @p changed.
+        /// @return Nothing.
+        /// @invariant Writes the bytes `writeToCold(m, pk)` writes; asserts the
+        ///            run still has `storedCount` records of the built lengths and
+        ///            that no appended instruction equals a stored one.
+        /// @see writeToCold, buildFromCold, compareEntries.
+        void writeToColdIncremental(TypedColdBlobMap<int64_t, IntegrationEntry>& m,
+                                    int64_t pk, int32_t storedCount,
+                                    const int32_t* changed, int32_t changedN) const {
+            const int32_t n = entries.size();
+            assert(storedCount >= 0 && storedCount <= n && changedN >= 0
+                && "ArenaIntegrationMap::writeToColdIncremental: bad stored count");
+            const int32_t id = m.lookup(pk);
+            assert((id == 0 ? storedCount == 0 : m.runLen(id) == storedCount)
+                && "ArenaIntegrationMap::writeToColdIncremental: the run changed since the build");
+            ScratchScope scope(*arena);
+            const auto ints = [this](int32_t count) {
+                return reinterpret_cast<int32_t*>(arena->resolve(arena->alloc(
+                    (count > 0 ? count : 1) * static_cast<int32_t>(sizeof(int32_t)),
+                    static_cast<int32_t>(alignof(int32_t)))));
+            };
+            // The appended entries in compareEntries order, and the number of
+            // stored entries ordering before each.
+            const int32_t added = n - storedCount;
+            int32_t* addOrder = ints(added);
+            int32_t* addPos = ints(added);
+            for (int32_t k = 0; k < added; ++k) {
+                int32_t at = k;
+                while (at > 0 && compareEntries(addOrder[at - 1], storedCount + k) > 0) {
+                    addOrder[at] = addOrder[at - 1];
+                    --at;
+                }
+                addOrder[at] = storedCount + k;
+            }
+            for (int32_t k = 0; k < added; ++k) {
+                assert((k == 0 || compareEntries(addOrder[k - 1], addOrder[k]) < 0)
+                    && "ArenaIntegrationMap::writeToColdIncremental: appended entries are distinct");
+                int32_t lo = 0, hi = storedCount;
+                while (lo < hi) {
+                    const int32_t mid = lo + (hi - lo) / 2;
+                    if (compareEntries(mid, addOrder[k]) < 0) lo = mid + 1;
+                    else hi = mid;
+                }
+                assert((lo == storedCount || compareEntries(lo, addOrder[k]) > 0)
+                    && "ArenaIntegrationMap::writeToColdIncremental: an appended entry equals a stored one");
+                addPos[k] = lo;
+            }
+            const auto isChanged = [&](int32_t j) {
+                for (int32_t c = 0; c < changedN; ++c)
+                    if (changed[c] == j) return true;
+                return false;
+            };
+            for (int32_t c = 0; c < changedN; ++c)
+                assert(changed[c] >= 0 && changed[c] < storedCount
+                    && "ArenaIntegrationMap::writeToColdIncremental: a changed entry is a stored one");
+            // The stored records' bytes (a page-straddling record is copied onto
+            // this scope), then the merged record order with each length.
+            const char** storedBytes = reinterpret_cast<const char**>(arena->resolve(arena->alloc(
+                (storedCount > 0 ? storedCount : 1) * static_cast<int32_t>(sizeof(const char*)),
+                static_cast<int32_t>(alignof(const char*)))));
+            int32_t* storedLen = ints(storedCount);
+            for (int32_t j = 0; j < storedCount; ++j) {
+                storedBytes[j] = m.peekRecordBytes(id, j, storedLen[j], *arena);
+                assert((isChanged(j) || storedLen[j] == recordLength(j))
+                    && "ArenaIntegrationMap::writeToColdIncremental: a stored record differs from its built entry");
+            }
+            int32_t* order = ints(n);     // >= 0: stored index; < 0: -(appended entry) - 1
+            int32_t* lens = ints(n);
+            int64_t total = 0;
+            int32_t maxValues = 1;
+            int32_t r = 0;
+            for (int32_t j = 0, k = 0; j <= storedCount; ++j) {
+                for (; k < added && addPos[k] == j; ++k, ++r) {
+                    order[r] = -addOrder[k] - 1;
+                    lens[r] = recordLength(addOrder[k]);
+                    if (entries[addOrder[k]].valCount > maxValues) maxValues = entries[addOrder[k]].valCount;
+                    total += lens[r];
+                }
+                if (j == storedCount) break;
+                order[r] = j;
+                if (isChanged(j)) {
+                    lens[r] = recordLength(j);
+                    if (entries[j].valCount > maxValues) maxValues = entries[j].valCount;
+                } else {
+                    lens[r] = storedLen[j];
+                }
+                total += lens[r];
+                ++r;
+            }
+            assert(r == n && "ArenaIntegrationMap::writeToColdIncremental: every entry is written once");
+            char* outBytes = arena->resolve(arena->alloc(static_cast<int32_t>(total > 0 ? total : 1), 1));
+            int32_t* valsBuf = ints(maxValues);
+            int32_t off = 0;
+            for (int32_t i = 0; i < n; ++i) {
+                if (order[i] >= 0 && !isChanged(order[i])) {
+                    std::memcpy(outBytes + off, storedBytes[order[i]], static_cast<std::size_t>(lens[i]));
+                    off += lens[i];
+                } else {
+                    const int32_t ei = order[i] >= 0 ? order[i] : -order[i] - 1;
+                    const int32_t wrote = encodeRecord(ei, outBytes + off, valsBuf, maxValues);
+                    assert(wrote == lens[i]
+                        && "ArenaIntegrationMap::writeToColdIncremental: record length mismatch");
+                    off += wrote;
+                }
+            }
+            assert(off == static_cast<int32_t>(total));
+            m.inner().assignRun(pk, outBytes, lens, n);
         }
 
         /// @brief Serialize the arena form directly into `m[pk]`'s cold run — emit
@@ -17372,85 +16342,43 @@ namespace gl {
         /// @invariant Writes the EXACT field order `Codec<IntegrationEntry>::serialize`
         ///            writes; the unit test enforces byte-identity to
         ///            `assignRun(flatten())`.
-        /// @see buildFromCold (the read half), flatten, Codec<IntegrationEntry>,
-        ///      ExecutionParameters::kMaxIntegrationRunBytes.
+        /// @see buildFromCold (the read half), flatten, Codec<IntegrationEntry>.
         void writeToCold(TypedColdBlobMap<int64_t, IntegrationEntry>& m,
                          int64_t pk) const {
-            int32_t idx[ExecutionParameters::MAX_INTEGRATION_ENTRIES];
-            const int32_t idxN =
-                sortedIndices(idx, ExecutionParameters::MAX_INTEGRATION_ENTRIES);
-            if (idxN == 0) {
+            if (entries.size() == 0) {
                 m.inner().assignRun(pk, nullptr, nullptr, 0);
                 return;
             }
             ScratchScope scope(*arena);
+            int32_t idxN = 0;
+            const int32_t* idx = sortedIndexArray(idxN);
 
-            // Pass 1 — per-record length + total, on the arena byte-bump tier.
-            // Each record's length is the exact byte count the field walk below
-            // emits: 32 (markedGoalId + pathVarsId + four forbidden-set words +
-            // premiseLevel + leCount) + per-entity (20 header ints + 4*elemsCount) + 4 (valCount
-            // header) + 4*valCount.
-            // `valCount` is the
-            // deduped value-chain length `valuesAt` walks (insertValue dedups
-            // before pushValue), so it equals pass 2's emitted value count.
+            // Pass 1 — per-record length + total, on the arena byte-bump tier
+            // (recordLength: the exact byte count encodeRecord emits).
             int32_t* lens = reinterpret_cast<int32_t*>(arena->resolve(
                 arena->alloc(idxN * static_cast<int32_t>(sizeof(int32_t)),
                              static_cast<int32_t>(alignof(int32_t)))));
             int64_t total = 0;
+            int32_t maxValues = 1;
             for (int32_t ii = 0; ii < idxN; ++ii) {
-                const ArenaIntEntry& e = entries[idx[ii]];
-                int32_t rl = 32;
-                for (int32_t i = 0; i < e.leCount; ++i)
-                    rl += 20 + 4 * les[e.leStart + i].elemsCount;
-                rl += 4 + 4 * e.valCount;
-                lens[ii] = rl;
-                total += rl;
+                lens[ii] = recordLength(idx[ii]);
+                total += lens[ii];
+                if (entries[idx[ii]].valCount > maxValues) maxValues = entries[idx[ii]].valCount;
             }
-            assert(total <= ExecutionParameters::kMaxIntegrationRunBytes
-                && "ArenaIntegrationMap::writeToCold: run exceeds one pool block "
-                   "(kMaxIntegrationRunBytes) — widen via chunked appendBlobToRun");
             char* outBytes =
                 arena->resolve(arena->alloc(static_cast<int32_t>(total), 1));
             int32_t* valsBuf = reinterpret_cast<int32_t*>(arena->resolve(
-                arena->alloc(ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES
-                             * static_cast<int32_t>(sizeof(int32_t)),
+                arena->alloc(maxValues * static_cast<int32_t>(sizeof(int32_t)),
                              static_cast<int32_t>(alignof(int32_t)))));
 
-            // Pass 2 — fill outBytes in the exact former put() field order.
+            // Pass 2 — fill outBytes record by record in sorted entry order.
             int32_t off = 0;
-            const auto put = [&outBytes, &off](int32_t x) {
-                std::memcpy(outBytes + off, &x, sizeof(int32_t));
-                off += static_cast<int32_t>(sizeof(int32_t));
-            };
             for (int32_t ii = 0; ii < idxN; ++ii) {
-                const int32_t ei = idx[ii];
-                const int32_t before = off;
-                const ArenaIntEntry& e = entries[ei];
-                put(e.markedGoalId);
-                put(e.pathVarsId);
-                put(forbiddenSetWord(e.forbidden.variables, false));
-                put(forbiddenSetWord(e.forbidden.variables, true));
-                put(forbiddenSetWord(e.forbidden.levels, false));
-                put(forbiddenSetWord(e.forbidden.levels, true));
-                put(e.forbidden.premiseLevel);
-                put(e.leCount);
-                for (int32_t i = 0; i < e.leCount; ++i) {
-                    const ArenaIntLE& le = les[e.leStart + i];
-                    put(le.catId);
-                    put(le.sigId);
-                    put(le.arity);
-                    put(le.dsId);
-                    put(le.elemsCount);
-                    for (int32_t ej = 0; ej < le.elemsCount; ++ej)
-                        put(elemCol[le.elemsStart + ej]);
-                }
-                const int32_t vn = valuesAt(
-                    ei, valsBuf, ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES);
-                put(vn);
-                for (int32_t k = 0; k < vn; ++k) put(valsBuf[k]);
-                assert(off - before == lens[ii]
+                const int32_t wrote = encodeRecord(idx[ii], outBytes + off, valsBuf, maxValues);
+                assert(wrote == lens[ii]
                     && "ArenaIntegrationMap::writeToCold: pass-2 length "
                        "!= pass-1 length");
+                off += wrote;
             }
             assert(off == static_cast<int32_t>(total));
             m.inner().assignRun(pk, outBytes, lens, idxN);
@@ -18193,7 +17121,7 @@ namespace gl {
     ///   [I-7](../../docs/agentic_swdd/30_invariants.md#i-7) /
     ///   [D-29](../../docs/agentic_swdd/40_decisions.md#d-29)); maintained
     ///   beside `intLocalEncodedStatements`, O(1) membership inside
-    ///   `checkLocalEncodedMemoryStatic`.
+    ///   `HashRuleEvaluator::fireRuleRecord`.
     /// - `intExternalStatements`    — EXTERNAL-mail facts (int16 rows)
     ///   staged for the next burst; emptied and refilled every
     ///   burst (NOT persistent, unlike the local-premise containers).
@@ -18205,13 +17133,12 @@ namespace gl {
     ///   keys → the logical-block levels whose rules or premises contributed
     ///   to the statement's derivation; firing unions those contribution sets.
     ///
-    /// **Hash memory slots** (each is a [`HashMemory`](#hashmemory))
+    /// **Hash memory** (a [`HashMemory`](#hashmemory))
     /// - `overallHashMemory`        — full set of rules visible from this LB.
-    /// - `localHashMemory`          — rules installed at this LB.
-    /// - `localHashMemoryDelta`     — rules installed since the last burst,
-    ///   awaiting absorption.
-    /// - `workingMemory`            — rules recovered from EXTERNAL mail;
-    ///   emptied and refilled every burst (NOT persistent).
+    ///   The local rules, the rules installed since the last burst and the
+    ///   rules recovered from EXTERNAL mail this burst are pools of the join
+    ///   rule store (`joinRules`); the first two keep their premise patterns
+    ///   in `lbMemory.localPremisePatterns` / `localDeltaPremisePatterns`.
     ///
     /// **Equivalence classes**
     /// - `equivalenceClassesMap`    — validity id → list of [`EquivalenceClass`](#equivalenceclass).
@@ -18499,12 +17426,30 @@ namespace gl {
         // connected (D-584).
         bool strongStepBlock = false;
 
+        // Whether this block was created as a block of a conjecture's direct
+        // proof: a premise block (the shared anchor block included) or the goal
+        // block, made by the premise-chain walk of
+        // `ProofGridBuilder::recordTheoremSeeding`. Set at creation; false on
+        // every other block: the root, induction step and zero blocks,
+        // contradiction blocks, theorem-store blocks, compressor nodes and
+        // counterexample-filter blocks. Only a block whose whole chain up to
+        // the root was created this way installs a bracket lemma and forces
+        // its heads (`BracketOpeningProcessor::directProofChain`, D-778,
+        // D-881).
+        bool directProofBlock = false;
+
         // The zero of this step block's induction (the anchor's zero, the
         // right side of its base case `(=[n,zero])`) as a `nameMap` id; set at
         // creation with the step flags, 0 in every other block. A size marker
         // the filing scope knows equal to it bounds nothing and does not
         // connect (D-584).
         NameId inductionZeroId = 0;
+
+        // The successor function of the induction's anchor, as a NameMap id:
+        // set at creation on an induction's zero block, 0 in every other
+        // block. Route 7 reads the functions' values at the zero and at its
+        // successor there (D-889).
+        NameId inductionSuccessorId = 0;
 
         // The partner of this block's induction variable in a conjecture with
         // twin premises (the variable at the induction variable's slot of the
@@ -18558,6 +17503,75 @@ namespace gl {
         // (`isInductionHypothesisRule`; D-566).
         int32_t recursionProductImplId = 0;
 
+        // The strong step block's partner-merged hypotheses: the strong
+        // hypothesis with one partner of n's set written as n, as
+        // `ruleInterner` ids; 0 when unused and in every other block. Their
+        // fired heads are induction-hypothesis heads like the first one's
+        // (`isInductionHypothesisRule`; D-737).
+        static constexpr int32_t kMaxStrongPartners = 4;
+        int32_t recursionPartnerImplIds[kMaxStrongPartners] = { 0, 0, 0, 0 };
+
+        // The theorem store this block reads (D-663): the
+        // stream block whose log carries the closed theorems this block pulls
+        // (the root sentinel; in incubator mode the anchor block for the
+        // blocks below it, the root for the anchor block) and the prover's
+        // store. Both null when the block reads no store: the root, the
+        // store blocks themselves, and every block while the store is off
+        // (`theoremStoreMode() == 0`). Set at the grid's mail registration.
+        const Memory* theoremStoreStream = nullptr;
+        const TheoremStore* theoremStore = nullptr;
+        // A store block itself (`TheoremStore`: a stream's store or the
+        // compressor source). It holds no equality class, so its deposits keep
+        // their text (`canonicalizeUnusedDeposit`) and it keeps no premise
+        // cores of its own: the store records its cores per segment
+        // (`TheoremStore::recordNewCores`), and `refreshUsedAsPremise` leaves
+        // its set untouched.
+        bool theoremStoreBlock = false;
+        // The latest store segment this block has pulled, and its value before
+        // this burst's pull: the burst's arrival window is
+        // (theoremStoreCursorBefore, theoremStoreCursor]. Set at phase-1 start.
+        int32_t theoremStoreCursor = 0;
+        int32_t theoremStoreCursorBefore = 0;
+        // The rules the block's fired goal shots were last searched against:
+        // `packInt32Pair` of the count of `overallHashMemory.originals` and
+        // `theoremStoreCursor` at the last rerun, -1 before the first
+        // (`AdmissionMemory::rerunGoalShots`, D-892). Derived:
+        // a lost stamp only reruns searches whose installs are deduplicated.
+        int64_t goalShotRulesStamp = -1;
+        // The rules the block's filed integration instructions were last
+        // checked against for computed compounds: the same pair, -1 before
+        // the first check
+        // (`IntegrationProcessor::retireInstructionsInsideComputedCompounds`,
+        // D-893). Derived: a lost stamp only repeats
+        // a check that finds nothing left to remove.
+        int64_t computedCompoundRulesStamp = -1;
+        // The version of the block's complete class view at that check
+        // (`canonicalUses.version`), -1 before the first: a new class can
+        // make a rule's head bind a compound it did not bind before.
+        int32_t computedCompoundClassVersion = -1;
+        // The compressor node's excluded original text in its own state interner.
+        // Zero means no exclusion; store-owned rule identifiers remain transient.
+        int32_t theoremStoreExcludedTextId = 0;
+        // A check block of the conjecture filter reads the whole compressor
+        // source and excludes no theorem (`TheoremStore::bindWholePoolReader`,
+        // D-757).
+        bool theoremStoreWholePool = false;
+        // The store-chain floors of the goal rescan and of the
+        // contradiction-scope demand: the store's chains 1..mark were visited
+        // (the twins of `HashMemory::goalScanChainMark` and
+        // `HashMemory::contradictionChainMark`). A refill resets both marks;
+        // ordinary publication only appends chains.
+        int32_t storeGoalScanChainMark = 0;
+        int32_t storeContradictionChainMark = 0;
+        // Source index generation used by the resident premise-core snapshot.
+        // Refreshed lazily before phase-1 deposition after a source rebuild.
+        uint64_t theoremStorePremiseIdentity = 0;
+        // A theorem store block installs on behalf of the blocks that read it:
+        // its anchor element is theirs. A store block's chain carries no
+        // anchor key, so `ScopeSyntax::anchorArgumentSpans` continues on this
+        // reader's chain (D-663). Null on every grid block.
+        const Memory* anchorContext = nullptr;
+
         /// @brief Whether a rule is one of this block's installed induction
         ///        implications (D-566).
         ///
@@ -18572,11 +17586,12 @@ namespace gl {
         /// @param implicationId A fired rule's `originalImplicationId`.
         /// @return True iff @p implicationId is nonzero and names one of the
         ///         installed induction implications.
-        /// @see recursionAuxyImplId, recursionProductImplId,
-        ///      gpu::isInductionHypothesisSource — the device twin.
+        /// @see recursionAuxyImplId, recursionProductImplId.
         bool isInductionHypothesisRule(int32_t implicationId) const {
             return implicationId != 0
-                && (implicationId == recursionAuxyImplId || implicationId == recursionProductImplId);
+                && (implicationId == recursionAuxyImplId || implicationId == recursionProductImplId
+                    || implicationId == recursionPartnerImplIds[0] || implicationId == recursionPartnerImplIds[1]
+                    || implicationId == recursionPartnerImplIds[2] || implicationId == recursionPartnerImplIds[3]);
         }
 
 
@@ -18591,10 +17606,10 @@ namespace gl {
 
 
 
-        // Reference aliases into lbMemory's four folded-in HashMemory instances
+        // Reference alias into lbMemory's folded-in overall HashMemory
         // (D-147), so the body.overallHashMemory... call sites
-        // are unchanged. The instances live in lbMemory (declared below); binding
-        // to their stable storage before lbMemory constructs is the same pattern
+        // are unchanged. The instance lives in lbMemory (declared below); binding
+        // to its stable storage before lbMemory constructs is the same pattern
         // as the equivalenceClassesMap alias.
 
 
@@ -18603,28 +17618,13 @@ namespace gl {
 
 
 
-        HashMemory& localHashMemory = lbMemory.localHashMemory;
-
-
-
-
-        HashMemory& localHashMemoryDelta = lbMemory.localHashMemoryDelta;
-
-
-        /// @brief Rules recovered from EXTERNAL mail for the next burst.
-        ///
-        /// @details Holds the implications that `disintegrateExpr2`
-        ///          recovers from this LB's external (`mailIn`) traffic
-        ///          during the post-hashburst mail-absorption phase.
-        ///          Unlike the three persistent slots above, this slot is
-        ///          emptied and refilled from fresh external mail on
-        ///          every burst — the burst's encoded-request blocks read
-        ///          it in place of the former throwaway scratch memory.
-        ///          Implications reach it only through
-        ///          `addExprToMemoryBlock` (the single hash-memory door).
-
-
-        HashMemory& workingMemory = lbMemory.workingMemory;
+        /// @brief The block's join rule store: every installed rule as the
+        ///        join engine reads it, all four rule pools in one store
+        ///        (`JoinRuleStore`): all rules, the local rules, the rules
+        ///        installed since the last burst, and the rules recovered from
+        ///        EXTERNAL mail this burst (emptied and refilled every burst).
+        ///        A reference alias into `lbMemory`.
+        JoinRuleStore& joinRules = lbMemory.joinRules;
 
 
 
@@ -18685,8 +17685,9 @@ namespace gl {
         ///        writes, drained once after the fixpoint loop.
         ///
         /// @details
-        /// Populated only inside `checkLocalEncodedMemoryStatic`'s marker
-        /// branch: instead of mutating `overallHashMemory.admissionMap` /
+        /// Populated only from the marker records of a burst (the marker
+        /// branch of `HashRuleEvaluator::fireRuleRecord`, applied by
+        /// `applyFiringRecords`): instead of mutating `overallHashMemory.admissionMap` /
         /// `admissionStatusMap` / `varsInAdmissionMapKeys` and firing
         /// `revisitRejected2` inline mid-burst, each such write is appended
         /// here as an `AdmissionKeyAlgebraRecord`. `drainAdmissionKeysAlgebra`
@@ -18710,7 +17711,9 @@ namespace gl {
         ///
         /// @details
         /// Integration-side companion of `admissionKeysAlgebra`. Populated only
-        /// inside `checkLocalEncodedMemoryStatic`'s marker branch: instead of
+        /// from the marker records of a burst (the marker branch of
+        /// `HashRuleEvaluator::fireRuleRecord`, applied by
+        /// `applyFiringRecords`): instead of
         /// calling `prepareIntegration` inline mid-burst (which writes
         /// `admissionMapIntegration` / `varsInAdmissionMapIntegrationKeys` via
         /// `prepareIntegrationCore2`), the call's inputs are appended here as a
@@ -18751,6 +17754,22 @@ namespace gl {
 
         std::vector<Ordis2DemandRecord> admissionKeysOrdis2;
 
+        /// @brief Per-hashburst staging buffer for the permissions the catch
+        ///        gate rules fire, drained once after the merge
+        ///        (D-880).
+        ///
+        /// @details
+        /// Sibling of `deferredIntegrationPreps`: filled only by the marker
+        /// branch of `applyFiringRecords` for a firing whose rule is a
+        /// registered catch gate rule (`LbMemory::catchGateKeys`), which is
+        /// never an algebra demand or an integration preparation;
+        /// `AdmissionMemory::drainCatchPermissions` files each record and wakes
+        /// the catchers' parks. Cleared at burst start beside the other
+        /// staging vectors and again post-drain.
+        ///
+        /// @see `CatchPermissionRecord` — the element type.
+        std::vector<CatchPermissionRecord> catchPermissionRecords;
+
 
         // Keyed by the templateInterner id of the integration template
         // (D-135; the former string key). No validity
@@ -18780,7 +17799,7 @@ namespace gl {
         // Two-channel internal-mail split (sandbox/equi_reshuffle
         // follow-up consolidation, 2026-05-24). `sameIter` is the
         // ephemeral hashburst-output channel: filled by
-        // `checkLocalEncodedMemoryStatic` during the burst and by any
+        // the burst's firing records (`applyFiringRecords`) and by any
         // discharge that happens during the pre-burst absorb (so the
         // emissions feed the same step's hashburst); drained by the
         // post-burst standardProcessing call. `nextIter` is the
@@ -18811,6 +17830,27 @@ namespace gl {
 
 
         ColdMail* replayMailDuringAbsorb = nullptr;
+
+        /// @brief Canonical identities of parked existences, resolved by the
+        ///        running algebra admission drain.
+        ///
+        /// @details Direct-mapped: a slot holds one pair (source value id,
+        /// scope) and its canonical identifier in the name map; a pair that
+        /// maps to an occupied slot replaces it, and an empty slot holds key
+        /// 0, which no pair packs to. The arrays live on the drain's scratch
+        /// arena. `version` is the class-view version
+        /// (`canonicalUses.version`) the entries were resolved under.
+        struct CanonicalExistenceIdCache {
+            static constexpr uint32_t kSlots = 1u << 14;
+            int64_t* keys{ nullptr };
+            NameId* ids{ nullptr };
+            int32_t version{ 0 };
+        };
+
+        // The cache of the algebra admission drain running on this block
+        // (`RejectedSourceMemory::canonicalExistenceIdOfParked`); null outside
+        // that drain.
+        CanonicalExistenceIdCache* existenceIdCache = nullptr;
 
 
         /// @brief Read the smallest carried assignment for a pending source.
@@ -18926,6 +17966,10 @@ namespace gl {
             for (const EquivalenceClass& cls : classes)
                 assert(cls.memberCount() >= 2
                     && "assignClassesById: a stored equivalence class has two or more members");
+            // A theorem store block opens only empty scope buckets: it holds
+            // no equivalence class (`EqualityPropagation::canonicalizeUnusedDeposit`).
+            assert((classes.empty() || !theoremStoreBlock)
+                && "assignClassesById: a theorem store block holds no equivalence class");
             equivalenceClassesMap.assignRun(validityId, classes);
         }
 
@@ -18996,7 +18040,7 @@ namespace gl {
 
         /// @brief Rule-index staging window depth
         ///        (D-333): while `> 0`, the rule
-        ///        installs into this LB's four hash memories stage their
+        ///        installs into this LB's rule indexes stage their
         ///        index writes and the window's closer flushes them once;
         ///        at `0` every `addToHashMemory` flushes at its own exit.
         ///
@@ -19064,6 +18108,59 @@ namespace gl {
 
         bool hasWork = true;
 
+        /// @brief Whether this block reads the incubator anchor block's facts
+        ///        from the shared fact store instead of the anchor's mail.
+        ///
+        /// @details
+        /// Set at the grid build for every block below the anchor block of a
+        /// batch with shared anchor facts
+        /// (`ProverParameters::shared_anchor_facts`); false for the root, the
+        /// anchor block and every block of another batch. Such a block takes
+        /// an anchor fact in only when its own rows need it
+        /// (`SharedFactIntake::run`, D-868).
+        bool readsSharedFacts = false;
+
+        /// @brief How many facts the shared fact store held when this block
+        ///        last ran its intake.
+        ///
+        /// @details
+        /// The store growing past this count is a wake reason for the block
+        /// (the quiescent-skip predicate of `proveKernel`), as the anchor's
+        /// mail was before the facts left it: a new fact may negate one of
+        /// the block's statements or complete a binding with its rows.
+        int32_t sharedFactsSeen = 0;
+
+        /// @brief How many rules the theorem store's block held when this
+        ///        block last ran its intake.
+        ///
+        /// @details
+        /// A block that is as its last intake saw it reads only the facts
+        /// and the store rules that came after that intake
+        /// (`SharedFactIntake::run`).
+        int32_t sharedStoreRulesSeen = 0;
+
+        /// @brief How many rules the block's own rule store held when this
+        ///        block last ran its intake's rule search.
+        ///
+        /// @details
+        /// A rule past this count is new to the next intake and is joined
+        /// on every seed row (D-869).
+        int32_t sharedOwnRulesSeen = 0;
+
+        /// @brief Whether `lbMemory.sharedIntakeRowKeys` holds the rows of
+        ///        the last intake's rule search and that search read every
+        ///        fact as stated (no class of the block rewrote a name).
+        bool sharedIntakeRowsKept = false;
+
+        /// @brief A hash of which of the block's own rules were alive and
+        ///        which were local at the last intake's rule search.
+        ///
+        /// @details
+        /// The next intake joins the older rules on new rows only while this
+        /// is unchanged for them: a rule that became local since is joined
+        /// without a seed.
+        uint64_t sharedOwnRulesHash = 0;
+
 
 
         /// @brief Always-resident summary bit for the deloadable outgoing
@@ -19120,12 +18217,8 @@ namespace gl {
         /// @see Prover::performElemPhase3, parkedSourcePeakBytes.
         int64_t sampleParkedSourceStorage() {
             int64_t bytes = existenceReplays.liveBytes();
-            for (const HashMemory* memory : {&overallHashMemory, &localHashMemory,
-                    &localHashMemoryDelta, &workingMemory}) {
-                bytes += memory->rejectedMap.liveBytes()
-                    + memory->rejectedMapIntegration.liveBytes()
-                    + memory->varsInRejectedMapIntegrationKeys.liveBytes();
-            }
+            bytes += overallHashMemory.rejectedMap.liveBytes()
+                + overallHashMemory.rejectedMapIntegration.liveBytes();
             assert(bytes >= 0);
             parkedSourcePeakBytes = std::max(parkedSourcePeakBytes, bytes);
             return bytes;
@@ -19197,11 +18290,11 @@ namespace gl {
 
 
 
-        /// LB-split part count = number of EXPRESSION BUCKETS this LB runs as. `1`
-        /// is the unsplit identity (byte-identical to no split). Two-state per LB:
-        /// `1` (not a straggler) or `logicalCores` (a straggler, split into that
-        /// many expression buckets). `proveKernel`'s end-of-iteration stats pass
-        /// sets it for the NEXT iteration from this iteration's total submatch work
+        /// LB-split part count = number of phase-2 parts this LB runs as. `1`
+        /// is the unsplit identity (byte-identical to no split); a straggler runs
+        /// as `JoinFiring::splitParts` parts, which claim chunks of its numbered
+        /// work. `Phase2Executor::execute`'s end-of-iteration stats pass sets it
+        /// for the NEXT iteration from this iteration's total work
         /// (`isStraggler`, the idle-core fair-share; D-201).
         /// A value `> 1` also marks the LB an ineligible steward eviction victim.
         /// Persists across iterations; never reset. Default `1`.
@@ -19209,63 +18302,32 @@ namespace gl {
 
         int numberOfParts = 1;
 
-
-
-        /// One-shot "just activated this iteration" flag. A born-parked induction
-        /// zero block that `activateZeroCondition` flips active (the only
-        /// inactive->active transition, I-112) has no prior burst, so the submatch
-        /// straggler stat cannot have flagged it — yet its first active burst
-        /// processes a full backlog. `proveKernel`'s task build splits such an LB
-        /// PREEMPTIVELY this iteration (expression buckets) regardless of
-        /// `numberOfParts`, then clears the flag (one-shot; later iterations fall
-        /// back to the submatch stat). Set single-threaded in
-        /// `activateZeroCondition`, cleared single-threaded at task build.
-
-
-        bool justActivated = false;
-
-
-
-        /// @brief CUDA route: this LB's Phase 2 task usage without stumps,
-        ///        recorded at the end of its phase 1
-        ///        (`Phase2Executor::recordPhase2Measurement`).
+        /// @brief Mint a process-unique logical-block identity.
         ///
         /// @details
-        /// The CUDA chunk packing sizes its chunks from these recorded values and
-        /// never reads the LB itself: by then the LB may be deloaded, and a fast
-        /// packing sweep over deloaded LBs would reload them all at once. The LB
-        /// is read-only from the end of its phase 1 until its phase-2 finalize,
-        /// so the values are exact for every packing pass of the burst;
-        /// `phase2MeasurementEpoch` names the burst and the packing asserts it.
+        /// Each call returns the next value of one process-wide counter, so
+        /// two LBs constructed in one process never share a value, even when
+        /// one occupies the other's former address.
+        ///
+        /// @return A positive identity never returned before in this process.
+        /// @invariant Thread-safe; values strictly increase.
+        static uint64_t nextSeminaiveIdentity() {
+            static std::atomic<uint64_t> next{ 0 };
+            return next.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+
+        /// @brief This LB's process-unique identity, minted at construction
+        ///        and again when a theorem store rebuilds it as a store block
+        ///        (`TheoremStore::withdraw`).
+        ///
+        /// @details
+        /// A reader of a theorem store compares its store block's identity with
+        /// the one it last refreshed its shared premise patterns against
+        /// (`theoremStorePremiseIdentity`,
+        /// `TheoremStore::refreshReaderPremisesAfterRefill`).
 
 
-        gpu::Phase2TaskProjectionUsage phase2TaskUsage{};
-
-
-
-        /// @brief CUDA route: the hash memories this LB's executable request
-        ///        batches read (`gpu::selectPhase2HashMemories`); zero when it
-        ///        has no task. Recorded with `phase2TaskUsage`.
-
-
-        uint32_t phase2SelectedHashMemories = 0;
-
-
-
-        /// @brief CUDA route: the projection usage for
-        ///        `phase2SelectedHashMemories`; zero when the LB has no task.
-        ///        Recorded with `phase2TaskUsage`.
-
-
-        gpu::Phase2ProjectionUsage phase2ProjectionUsage{};
-
-
-
-        /// @brief The analyzer's `phase2MeasurementEpoch` when the three fields
-        ///        above were recorded; zero means never.
-
-
-        uint64_t phase2MeasurementEpoch = 0;
+        uint64_t seminaiveIdentity = nextSeminaiveIdentity();
 
 
 
@@ -19443,12 +18505,49 @@ namespace gl {
 
         bool primedForContradiction = false;
 
+        /// @brief Whether this is a primed contradiction block whose
+        ///        contradiction is registered.
+        ///
+        /// @details
+        /// A primed contradiction block (`primedForContradiction`) is created
+        /// active and is never reactivated. Inside the phases of a burst it
+        /// leaves the active set only when it registers its contradiction (the
+        /// incubator branch of `GoalProcessor::dischargeContradiction`). So
+        /// inside the phases a primed block that is not active is one whose
+        /// contradiction is registered. Such a block does no further proof
+        /// work (D-816): the registering
+        /// `LogicBlockOperations::standardProcessing` call returns right after
+        /// the contradiction sweep, and `Prover::performElemPhase3` skips the
+        /// block's standard processing and joint-park revival.
+        ///
+        /// Between bursts the seams can also switch a primed block off (twin
+        /// retirement, `ScopeLifecycle::deactivateUnnecessary`, a step win);
+        /// such a block is never reactivated and never swept again, so only
+        /// the phases read this predicate.
+        ///
+        /// @return `true` when the block is primed for contradiction and not
+        ///         active; `false` otherwise.
+        /// @see GoalProcessor::dischargeContradiction,
+        ///      LogicBlockOperations::standardProcessing,
+        ///      Prover::performElemPhase3.
+        bool contradictionRegistered() const {
+            return primedForContradiction && !isActive;
+        }
+
         // True only while `ProofGridBuilder::addTheoremToMemory` seeds a
         // conjecture's last non-anchor premise into this block, before the
         // conjecture's head becomes the block's goal: the case gate counts it
         // as proof work, so the ORs the premise unfolds into open or park as
         // they would with the goal registered (D-495).
         bool goalPending = false;
+
+        // Whether a goal was ever registered at this block's `main` scope
+        // (set by the goal door, `StatementMemory::addExprToMemoryBlock`).
+        // With no `main` goal left the block's own goals are all proved: it
+        // opens no implication subproof and retires the open ones
+        // (`ImplicationSubproofs::ownGoalsSettled`,
+        // D-792).
+        bool hadMainGoal = false;
 
         // The packed template key of this strong-induction step block's
         // double-marker demand `in3[marker1,marker2,n,+]` at main, filed by
@@ -19933,8 +19032,19 @@ namespace gl {
         /// (statement tags empty, string tags full), and reload never
         /// happens (I-112).
         ///
-        /// @invariant After return: `dischargedForever` set, every
-        ///            dischargeable container empty, manager resident.
+        /// It asserts what every burst must leave empty: no bound phase-3
+        /// exclusion context (`phase3IgnoredOrRoots`) and no staged
+        /// admission, integration or demand records. A contradiction block
+        /// that registered its contradiction skipped the rest of its work
+        /// (D-816); the queues and
+        /// dischargeable containers it leaves filled (pending wipe roots, the
+        /// class delta) are emptied here as for any block, and its internal
+        /// mail rides the image unread (I-102).
+        ///
+        /// @invariant On entry: no bound phase-3 exclusion context and no
+        ///            staged records (asserted). After return:
+        ///            `dischargedForever` set, every dischargeable container
+        ///            empty, manager resident.
         ///
         /// @param scr A thread-exclusive scratch arena (never-deloaded pool) for
         ///            the compaction the discharge triggers (see
@@ -19965,8 +19075,8 @@ namespace gl {
             WorkerOwned = 5,
         };
 
-        // The claim word itself. Plain default Idle — CE clones and every
-        // LB outside an eviction plan never leave it.
+        // The claim word itself. Plain default Idle — every LB outside an
+        // eviction plan never leaves it.
 
         std::atomic<uint8_t> stewardClaim{
             static_cast<uint8_t>(StewardClaim::Idle) };
@@ -20144,8 +19254,7 @@ namespace gl {
         ///        reset.
         ///
         /// @param directory The deload directory the files live in.
-        void reloadFromImage(const std::string& directory,
-                             bool rebuildDerivedIndexes = true);
+        void reloadFromImage(const std::string& directory);
 
     public:
 
@@ -20169,7 +19278,8 @@ namespace gl {
         /// @brief Statements absorbed from EXTERNAL mail this burst (int16
         ///        rows).
         ///
-        /// @details Companion of `workingMemory` for the non-implication
+        /// @details Companion of the mailed rule pool (`joinRules`,
+        ///          `JoinRuleStore::kPoolMailed`) for the non-implication
         ///          side: the facts this LB's external (`mailIn`) traffic
         ///          deposits during the post-hashburst absorption phase.
         ///          Emptied and refilled from fresh external mail every burst
@@ -20332,7 +19442,7 @@ namespace gl {
         // packStatementKey(originalId, validityId) per local statement,
         // maintained beside intLocalEncodedStatements at every mutation
         // site. O(1) probe for the D-29 locality gate inside
-        // checkLocalEncodedMemoryStatic and the applyEquivalenceClass
+        // HashRuleEvaluator::fireRuleRecord and the applyEquivalenceClass
         // absorption tests; string-keyed probes go through the non-minting
         // isLocalEncodedStatement.
 
@@ -20399,6 +19509,21 @@ namespace gl {
         ColdHashSet<BytesKeyStore> pendingDisprovedGoals{
             &persistentArena, &persistentDirty };
 
+        // Retired goal heads: the MAIN goal heads of this goal block whose
+        // conjectures the conjecture filter's pass 2 retired at a compression
+        // seam (`TheoremPublisher::retireUselessConjecture`, D-758). A retired
+        // goal keeps its row until this block's end-of-burst
+        // `drainDisprovedGoals` closes it through `pendingDisprovedGoals`;
+        // `GoalProcessor::dischargeToBeProved` never closes a goal whose head
+        // is listed here, so a retired conjecture is never proved
+        // (D-767). Rides the PERSISTENT arena like
+        // `pendingDisprovedGoals` (never deloaded, so the single-threaded seam
+        // writes it while the LB is cold without a claim); in NO deload
+        // stream; the byte-key set dedups; reclaimed with the persistent arena
+        // at discharge.
+        ColdHashSet<BytesKeyStore> retiredGoalHeads{
+            &persistentArena, &persistentDirty };
+
 
 
         // Dead OR-branch inbox: NameMap vids of `_ordis_` branch scopes whose
@@ -20456,22 +19581,6 @@ namespace gl {
 
 
 
-        // Induction-head construction registry
-        // (I-286): the names of the
-        // witnesses published by the forced disintegration of a statement the
-        // installed induction implication fired (`disintegrateExpr2` with
-        // `recursionHead`, I-229). A recursion-owned admission template never
-        // accepts one of them as its bound argument
-        // (`updateAdmissionMapRecursion`), so the hypothesis' own
-        // constructions raise no new hypothesis demand. Byte keys, so no
-        // NameMap id is minted early. Grow-only; rides the PERSISTENT arena
-        // like `frozenOrBranches` (never deloaded, in NO deload stream);
-        // reclaimed at discharge.
-
-
-        ColdHashSet<BytesKeyStore> recursionHeadWitnesses{
-            &persistentArena, &persistentDirty };
-
         // Hidden-argument witness registry
         // (I-292): the names of the witnesses
         // this recursion block published whose own source existence has an
@@ -20483,7 +19592,7 @@ namespace gl {
         // unaffected. Filled only in recursion blocks (`isPartOfRecursion`),
         // the blocks whose installed induction implication owns recursion
         // templates. Byte keys, so no NameMap id is minted early. Grow-only;
-        // rides the PERSISTENT arena like `recursionHeadWitnesses` (never
+        // rides the PERSISTENT arena like `frozenOrBranches` (never
         // deloaded, in NO deload stream); reclaimed at discharge.
         ColdHashSet<BytesKeyStore> hiddenArgumentWitnesses{
             &persistentArena, &persistentDirty };
@@ -20491,14 +19600,14 @@ namespace gl {
         // Built-on-listed witness registry
         // (I-293): the names of the witnesses this
         // recursion block published whose own source existence names a
-        // witness of `recursionHeadWitnesses` or `hiddenArgumentWitnesses`,
-        // such as the sequence that appends a value to the accumulator the
-        // hypothesis concluded. No implication subproof naming one of them is
-        // opened (`openImplicationSubproof`). Filled only in recursion blocks
-        // (`isPartOfRecursion`), after the two registries it reads. Byte
-        // keys, so no NameMap id is minted early. Grow-only; rides the
-        // PERSISTENT arena like the two registries (never deloaded, in NO
-        // deload stream); reclaimed at discharge.
+        // witness of `hiddenArgumentWitnesses`, such as the sequence that
+        // appends a value to the accumulator of a fold over a copy of a
+        // restriction. No implication subproof naming one of them is opened
+        // (`openImplicationSubproof`). Filled only in recursion blocks
+        // (`isPartOfRecursion`), after the registry it reads. Byte keys, so
+        // no NameMap id is minted early. Grow-only; rides the PERSISTENT
+        // arena like that registry (never deloaded, in NO deload stream);
+        // reclaimed at discharge.
         ColdHashSet<BytesKeyStore> builtOnListedWitnesses{
             &persistentArena, &persistentDirty };
 
@@ -20619,8 +19728,7 @@ namespace gl {
         // registration doors, cleared at every registry erase);
         // `goalLedger` mirrors `intToBeProved`. Numeric run order — never
         // observable: in NO deload stream, in NO dump. Persistent arena like
-        // `processedOrLedger`; copied by `cloneFactsTemplate`; reclaimed at
-        // discharge.
+        // `processedOrLedger`; reclaimed at discharge.
 
 
         TypedColdSetMap<int64_t, int64_t> negationLedger{
@@ -20683,6 +19791,24 @@ namespace gl {
         // arrival re-stages them. Persistent arena; never deloaded, never
         // dumped; reset at discharge.
         TypedColdSetMap<int32_t, int64_t> deferredOrWaiting{ &persistentArena, &persistentDirty };
+        // The variable-copy check's requests of equality-introduction
+        // instances (D-815): packed
+        // `(instance, goal scope)` of every OR instance, spelled with the
+        // check's copies, that `RejectedSourceReplay::requestEqualityIntroductions`
+        // staged. `drainDeferredOrEvents` reads a staged key found here as a
+        // request; a newly held introduction re-stages the requests of its
+        // shape. Persistent arena; never deloaded, never dumped; erased with
+        // their scope by `wipeSubtrees`; reset at discharge.
+        TypedColdSet<int64_t> equalityIntroductionRequests{ &persistentArena, &persistentDirty };
+        // The levels a held equality introduction was installed with, the
+        // rule levels of its eager firing (the non-derived tier left out, as
+        // `HashRuleInstaller::addToHashMemory` leaves it out): the packed
+        // `(rule text, scope)` lbStateInterner ids of its
+        // `expandedImplications` pair -> its level run. Written when the block
+        // first holds the rule at the scope; read by
+        // `RejectedSourceReplay::buildDemandedInstance`. Persistent arena;
+        // never deloaded, never dumped; reset at discharge.
+        TypedColdSetMap<int64_t, int> equalityIntroductionLevels{ &persistentArena, &persistentDirty };
 
 
 
@@ -20800,20 +19926,16 @@ namespace gl {
         /// @param flagCode The flag code (`kMailStatementFlag*`).
         /// @param iteration The sender disintegration's witness-generation
         ///                  stamp; -1 = none.
-        /// @param fromPremise Whether the statement is a product of this
-        ///                  block's forced disintegration
-        ///                  (D-522).
         /// @return Nothing.
         /// @invariant Input spans do not alias `mailOutInterner` storage across
         ///            a mint; the LB is resident and claimed.
         /// @see insertMailOutStatement, DeloadableMailOut::setStatementFlag.
         void setMailOutStatementFlag(const StrSpan& original,
-            const StrSpan& validityName, int32_t flagCode, int32_t iteration,
-            bool fromPremise = false) {
+            const StrSpan& validityName, int32_t flagCode, int32_t iteration) {
             const int32_t originalId = mailOutInterner.encode(original);
             const int32_t validityId = mailOutInterner.encode(validityName);
             mailOut.setStatementFlag(packOriginKey(originalId, validityId),
-                flagCode, iteration, fromPremise);
+                flagCode, iteration);
             mailOutPending = true;
             mailOutLiveBytes = mailOut.liveBytes();
         }
@@ -20832,6 +19954,8 @@ namespace gl {
         /// @see addDeloadableMailOutOrigin, clearMailOut.
         void addMailOutOrigin(const ExpressionWithValidity& ev,
             const OriginLine& origin, int maxOrigins) {
+            assert(gl::history_mode::enabled()
+                && "Memory::addMailOutOrigin: a history write while the batch proves without history");
             addDeloadableMailOutOrigin(mailOut, mailOutInterner, ev, origin,
                                        maxOrigins);
             mailOutPending = true;
@@ -20857,6 +19981,8 @@ namespace gl {
         void addMailOutOrigin(const StrSpan& original,
             const StrSpan& validityName, OriginTag tag, const OriginDep* deps,
             int depN, int maxOrigins) {
+            assert(gl::history_mode::enabled()
+                && "Memory::addMailOutOrigin: a history write while the batch proves without history");
             addDeloadableMailOutOrigin(mailOut, mailOutInterner, original,
                 validityName, tag, deps, depN, maxOrigins);
             mailOutPending = true;
@@ -20879,12 +20005,40 @@ namespace gl {
             mailOutLiveBytes = 0;
         }
 
-        // No explicit ~Memory: the four HashMemory instances now live in lbMemory
-        // (declared after its arena), so they destruct before that arena
+        // No explicit ~Memory: the overall HashMemory lives in lbMemory
+        // (declared after its arena), so it destructs before that arena
         // naturally and the former releaseAllCold teardown-order safeguard is
         // retired (D-147).
-        Memory()
-            : startInt(0),
+        /// @brief Construct a logic block whose cold state lives on the main
+        ///        pool.
+        ///
+        /// @details
+        /// The ordinary block: its `LbMemory` arena draws its blocks from
+        /// `staticMemory()`, the pool the steward deloads from. Delegates to
+        /// the pool constructor, so every block is built by one body.
+        /// @return A fresh block at level -1, active, with every interner
+        ///         façade bound to its own cold tables.
+        /// @see Memory(GlobalMemoryManager*).
+        Memory() : Memory(&staticMemory()) {}
+
+        /// @brief Construct a logic block whose cold state lives on @p pool.
+        ///
+        /// @details
+        /// Every per-block cold container (the overall hash memory, the
+        /// statement registry, the interners' tables) binds the `LbMemory`
+        /// arena, which draws its blocks from @p pool. The theorem store's
+        /// blocks pass the never-deloaded LB-body pool (`lbMemory()`): the
+        /// steward never deloads them and their grants stay outside the
+        /// main pool's grant ledger (I-106). The persistent arena keeps its
+        /// own pool.
+        /// @param pool The pool the block's `LbMemory` arena draws from; must
+        ///        outlive the block.
+        /// @return A fresh block at level -1, active, with every interner
+        ///         façade bound to its own cold tables.
+        /// @see TheoremStore (logical_block/theorem_store.hpp).
+        explicit Memory(GlobalMemoryManager* pool)
+            : lbMemory(pool),
+            startInt(0),
             startIntRepl(0),
             startIntPi(0),
             recursionHypothesisId(0),
@@ -20946,14 +20100,11 @@ namespace gl {
         /// - `mailIn.statements`, `mailOut.statements`,
         ///   `sameIterationInternalMail.statements`
         /// - Per HashMemory (overall / local / delta):
-        ///   - `encodedMap` LMVs by `lmv.validityName`
-        ///   - The normalized-key indexes (`normalizedEncodedKeys`, `…Subkeys`) and
-        ///     `remainingArgsNormalizedEncodedMap` are NOT wiped: no owner record,
-        ///     a stale key is a sound over-approximation (I-49).
         ///   - `admissionMap`, `admissionMapIntegration`,
         ///     `admissionSetIntegration`, `triggersForAdmissionSetIntegration`,
         ///     `rejectedMap`, `rejectedMapIntegration`,
-        ///     `admissionStatusMap`, `revisitInProgress`.
+        ///     `admissionStatusMap`.
+        /// - The block's join rule records of the closed scopes (killed).
         ///
         /// Preserved on purpose:
         /// - `exprOriginMap` (per Rule 16 / I-44 — chapter export reads it).
@@ -21006,140 +20157,91 @@ namespace gl {
         /// @return Nothing.
         /// @invariant Survivor bytes and filter mint order equal sequential wipes.
         /// @invariant Saved goal levels leave only when their cohort parent closes.
-        /// @see wipeSubtree, NameMap::parentOf, wipeEncodedMapForClosed.
+        /// @see wipeSubtree, NameMap::parentOf.
         void wipeSubtrees(const NameId* closedRoots, int32_t rootCount);
 
-        /// @brief Build a fresh, single-use CE logic block from a facts-only
-        ///        template LB.
-        ///
-        /// @details
-        /// The counterexample filter loads its fact base once into a "template"
-        /// LB via `loadFactsForCEFiltering`, which adds every fact through the
-        /// status-4 path of `addExprToMemoryBlock` — a statement-only fast path
-        /// that fills the value-type statement containers and the `nameMap` but
-        /// never calls `addToHashMemory`, so the template's `overallHashMemory`
-        /// stays empty. Each conjecture then runs on its own
-        /// throwaway clone of that template; this routine produces one clone.
-        ///
-        /// Because the template carries no hash rules, the clone is a plain deep
-        /// value-copy of the fact containers and the `nameMap` — all pure value
-        /// types (`EncodedExpression`, the all-`NameId` `IntEncodedExpr`, the
-        /// packed-`int32_t` statement keys, and the pointer-free `NameMap`) — with
-        /// hash rules, demand work, mail, equivalence classes and goals left at
-        /// their `Memory()` defaults. Parked existence sources, their text tables
-        /// and provenance, and completed source/scope constructions are copied.
-        /// Pending source delivery resets with mail so the new conjecture's own
-        /// demand can request it. The normalized-key indexes and the `remainingArgs` index now
-        /// key on owning `NormKey`s (keyArena retired), so no dangling-interior-
-        /// pointer hazard of a naive whole-`Memory` copy arises. The clone's
-        /// `nameMap` is an independent copy, so the per-conjecture run may mint the
-        /// conjecture's new names without disturbing the shared template.
-        ///
-        /// The returned block is allocated from the LB object store (`store`, the
-        /// never-deloaded shell pool — [I-109]) and owned by the
-        /// caller, which sets its identity (`parentMemory`, `exprKey`,
-        /// `contradictionIndex`) and returns it via `store.destroy()` once the
-        /// conjecture is resolved.
-        ///
-        /// @param store The LB object store the clone's shell is carved from. The
-        ///              CE-clone path runs on worker threads, so `LbStore::create`
-        ///              is mutex-guarded.
-        /// @return An `LbStore`-allocated `Memory*` deep-cloned from `*this`; the
-        ///         caller owns it and must release it via `store.destroy()`.
-        /// @invariant `*this` carries no hash rules — asserted on
-        ///            `overallHashMemory.encodedMap`. A future fact load that
-        ///            installs rules must extend this routine to rebuild them into
-        ///            the clone rather than value-copying the cold arena-backed
-        ///            containers.
-        /// @see `loadFactsForCEFiltering` — the status-4 template loader.
-        /// @see `filterConjecturesWithCE` — the per-conjecture pool driver that
-        ///      clones the template once per conjecture.
-        Memory* cloneFactsTemplate(LbStore& store) const;
 
 };
 
 
-    /// @brief Visit the signed cores that can occur in this block's requests.
+    /// @brief Visit the signed premise cores of the block's join rule records.
     ///
     /// @details
-    /// A singleton subkey records every premise of a multi-premise rule;
-    /// singleton whole keys also cover rules whose complete premise is one
-    /// expression. Argument patterns and unchangeable arguments do not narrow
-    /// this core-level union. Rebuilding from the four current indexes avoids
-    /// stale membership after rule installation, removal, or block reload.
-    /// The sink may receive duplicates and must implement set membership.
+    /// Every premise atom of a record that is alive in a pool, or that was
+    /// killed outright (no pool bit left), yields its predicate and polarity.
+    /// A record left only in a stale transient pool (the local delta or the
+    /// mailed pool of an earlier generation) yields nothing. An owner-only
+    /// record (`JoinRuleStore::appendOwnerOnly`) has no pool bit and no
+    /// premise atom, so it yields no core. Argument
+    /// patterns and unchangeable arguments do not narrow this core-level
+    /// union. The sink may receive duplicates and must implement set
+    /// membership.
     ///
-    /// @param body Resident block with flushed rule indexes.
-    /// @param emit Sink accepting a NameId core and a zero-or-one polarity.
+    /// @tparam Emit Callable as `emit(NameId core, int32_t polarity)`.
+    /// @param body Resident block with flushed rule staging.
+    /// @param emit Receives each core, once per atom (duplicates repeat).
     /// @return Nothing.
-    /// @invariant Reads only logical key bytes; allocates and mints nothing.
-    /// @see HashRequestGenerator::filterIntEncodedStatements.
+    /// @invariant Reads only the join rule columns; allocates and mints nothing.
+    /// @see refreshUsedAsPremise.
     template<class Emit>
     inline void forEachPremiseCore(const Memory& body, Emit&& emit) {
-        const HashMemory* memories[] = { &body.overallHashMemory,
-            &body.localHashMemory, &body.localHashMemoryDelta, &body.workingMemory };
-        const auto visit = [&](const auto& map) {
-            for (int32_t id = 1; id <= map.count(); ++id) {
-                const StrSpan bytes = map.inner().keyAt(id);
-                assert(bytes.len >= 2 * static_cast<int32_t>(sizeof(NameId)));
-                int32_t count = 0;
-                std::memcpy(&count, bytes.ptr, sizeof(count));
-                if (count != 1) continue;
-                assert(bytes.len >= 4 * static_cast<int32_t>(sizeof(NameId)));
-                NameId core = 0;
-                int32_t polarity = 0;
-                std::memcpy(&core, bytes.ptr + 2 * sizeof(NameId), sizeof(core));
-                std::memcpy(&polarity, bytes.ptr + 3 * sizeof(NameId), sizeof(polarity));
-                assert(core > 0 && core <= body.nameMap.nameCount());
-                assert(polarity == 0 || polarity == 1);
-                emit(core, polarity);
+        const JoinRuleStore& store = body.joinRules;
+        for (int32_t r = 0; r < store.rules.size(); ++r) {
+            const JoinRuleRecord& record = store.rules[r];
+            if (record.pools != 0 && !store.alive(record)) continue;
+            for (int32_t p = 0; p < record.premiseCount; ++p) {
+                const JoinAtom& atom = store.atoms[record.firstAtom + p];
+                emit(atom.nameId, atom.negation);
             }
-        };
-        for (const HashMemory* memory : memories) {
-            visit(memory->normalizedEncodedSubkeys);
-            visit(memory->normalizedEncodedKeys);
         }
     }
 
-    /// @brief Refresh the signed premise cores from the four rule indexes.
+    /// @brief Add the theorem store's premise cores a block has received to
+    ///        the block's signed-core set (D-663).
+    ///
+    /// @details
+    /// A store core is a signed predicate of a premise of a store rule record,
+    /// the cores `forEachPremiseCore` reads in a block. With shared theorem storage
+    /// the cores of the segments up to the block's cursor are translated into
+    /// the block's name ids through the name text; a core whose name the
+    /// block has not minted yet is left out (no row carries it; the arrival
+    /// of its theorem encodes the premises and refreshes the set). In shadow
+    /// mode (2) the block installed the theorems itself and nothing is
+    /// added. Defined with the store (`logical_block/theorem_store.cpp`).
+    ///
+    /// @param body     A block that reads a store (`theoremStore` set).
+    /// @param premises The block's signed-core set, being rebuilt.
+    /// @return Nothing.
+    /// @see refreshUsedAsPremise, TheoremStore::forEachCoreUpTo.
+    void addStoreCores(const Memory& body, ColdHashSet<PodKeyStore<int64_t>>& premises);
+
+    /// @brief Refresh the signed premise cores from the block's join rule
+    ///        records.
     ///
     /// @details
     /// Runs at single-threaded rule-index seams. The set describes the
-    /// current four rule indexes and nothing else: goals, negated
+    /// block's current rules and nothing else: goals, negated
     /// statements and contradiction seeds are watched through the
     /// persistent ledgers (`Memory::goalLedger`, `Memory::negationLedger`)
     /// and never make a core used. The set depends on no proof history,
-    /// argument pattern or temporary request filter.
+    /// argument pattern or temporary request filter. A theorem store block
+    /// (`Memory::theoremStoreBlock`) has no reader of its own set: the call
+    /// returns at once and leaves the set untouched.
     ///
     /// @param body Resident block whose rule staging has been flushed.
     /// @return Nothing.
     /// @invariant Core identifiers belong to this block's NameMap.
     /// @see forEachPremiseCore, usedAsPremise.
     inline void refreshUsedAsPremise(Memory& body) {
+        if (body.theoremStoreBlock) return;
         auto& premises = body.lbMemory.usedAsPremiseCorePairs;
         premises.resetToFresh();
         forEachPremiseCore(body, [&](NameId core, int32_t polarity) {
             premises.mint(packInt32Pair(core, polarity));
         });
+        if (body.theoremStore != nullptr) addStoreCores(body, premises);
     }
 
-    /// @brief Whether a row is used as a premise — the only reason a stored
-    ///        row is multiplied by the equivalence classes.
-    ///
-    /// @details
-    /// A row is used as a premise when its SIGNED core (name plus polarity)
-    /// occurs in a current rule premise index. Equality, negated equality
-    /// and anchors keep their dedicated handling and answer true. Nothing
-    /// else makes a row used: goals and negated statements are watched, not
-    /// multiplied. The caller refreshes the core set at the rule mutation
-    /// seam.
-    ///
-    /// @param body Owning block and current eligibility snapshots.
-    /// @param row Encoded statement to classify.
-    /// @return True for a premise-used core or an excluded shape; false for a
-    ///         row that is stored without class updates.
-    /// @invariant Reads no proof-history container.
-    /// @see refreshUsedAsPremise.
     /// @brief Whether a SIGNED core is used as a premise — the row-free
     ///        form of `usedAsPremise` for a core the caller has in hand.
     ///
@@ -21148,18 +20250,69 @@ namespace gl {
     /// exclusions of the row form do not apply (the callers pass cores of
     /// watch-shaped rows only).
     ///
-    /// @param body     Owning block.
+    /// @param body     Owning block; never a theorem store block.
     /// @param coreId   The core name id.
     /// @param polarity 0 or 1.
-    /// @return True when `(coreId, polarity)` occurs in a current premise index.
+    /// @return True when `(coreId, polarity)` occurs in a premise of a current
+    ///         rule.
     /// @see usedAsPremise.
     inline bool usedAsPremiseCore(const Memory& body, NameId coreId, int32_t polarity) {
+        assert(!body.theoremStoreBlock
+            && "usedAsPremiseCore: a theorem store block keeps no premise cores of its own");
         return body.lbMemory.usedAsPremiseCorePairs.lookup(packInt32Pair(coreId, polarity)) != 0;
     }
 
-    inline bool usedAsPremise(const Memory& body, const IntEncodedExpr& row) {
-        if (row.isAnchor || row.nameId == body.nameMap.lookup(StrSpan("=", 1))) return true;
+    /// @brief Whether a row is used as a premise, with the block's id of
+    ///        the predicate `=` in hand — the form for a loop over many rows.
+    ///
+    /// @details
+    /// The same test as `usedAsPremise(body, row)`, which looks the id of
+    /// `=` up by its text on every call: a loop over a block's statements
+    /// looks it up once and passes it here (`JoinFiring::buildRows`). An
+    /// anchor row and a row of the predicate `=`, negated or not, answer
+    /// true; any other row answers whether its SIGNED core (name plus
+    /// polarity) occurs in a premise of a current rule.
+    ///
+    /// @param body         Owning block and current eligibility snapshots;
+    ///                     never a theorem store block.
+    /// @param row          Encoded statement to classify.
+    /// @param equalityName The block's id of `=`
+    ///                     (`body.nameMap.lookup("=")`); 0 when the block
+    ///                     holds no `=`, so no row is taken for an equality.
+    /// @return True for a premise-used core or an excluded shape; false for a
+    ///         row that is stored without class updates.
+    /// @invariant Reads no proof-history container.
+    /// @see usedAsPremise, refreshUsedAsPremise.
+    inline bool usedAsPremise(const Memory& body, const IntEncodedExpr& row, NameId equalityName) {
+        assert(!body.theoremStoreBlock
+            && "usedAsPremise: a theorem store block keeps no premise cores of its own");
+        if (row.isAnchor || row.nameId == equalityName) return true;
         return body.lbMemory.usedAsPremiseCorePairs.lookup(packInt32Pair(row.nameId, row.negation)) != 0;
+    }
+
+    /// @brief Whether a row is used as a premise — the only reason a stored
+    ///        row is multiplied by the equivalence classes.
+    ///
+    /// @details
+    /// A row is used as a premise when its SIGNED core (name plus polarity)
+    /// occurs in a premise of a current rule. Equality, negated equality
+    /// and anchors keep their dedicated handling and answer true. Nothing
+    /// else makes a row used: goals and negated statements are watched, not
+    /// multiplied. The caller refreshes the core set at the rule mutation
+    /// seam. Looks the id of `=` up by its text and asks the three-argument
+    /// form.
+    ///
+    /// @param body Owning block and current eligibility snapshots; never a
+    ///             theorem store block.
+    /// @param row Encoded statement to classify.
+    /// @return True for a premise-used core or an excluded shape; false for a
+    ///         row that is stored without class updates.
+    /// @invariant Reads no proof-history container.
+    /// @see refreshUsedAsPremise.
+    inline bool usedAsPremise(const Memory& body, const IntEncodedExpr& row) {
+        assert(!body.theoremStoreBlock
+            && "usedAsPremise: a theorem store block keeps no premise cores of its own");
+        return usedAsPremise(body, row, body.nameMap.lookup(StrSpan("=", 1)));
     }
 
     /// @brief Leading id of a premise SHAPE key in `HashMemory::premisePatterns`.
@@ -21168,6 +20321,23 @@ namespace gl {
     constexpr int32_t kPremisePatternKeyKind = 2;
     /// @brief Leading id of a closed-scope key in `HashMemory::premisePatterns`.
     constexpr int32_t kPremiseClosedScopeKeyKind = 3;
+    /// @brief Leading id of a premise COLOUR key in `HashMemory::premisePatterns`.
+    constexpr int32_t kPremiseColourKeyKind = 4;
+    /// @brief Leading id of a premise COLOUR INDEX key in
+    ///        `HashMemory::premisePatterns`.
+    constexpr int32_t kPremiseColourIndexKeyKind = 5;
+    /// @brief The colour word of a premise whose rule copy has no colouring.
+    constexpr int64_t kUnrankedPremiseColours = -1;
+    /// @brief The largest colour of a coloured copy (four bits per slot).
+    constexpr int32_t kMaxPremiseColour = 13;
+    /// @brief The slot value of the second side of an equality premise whose
+    ///        two variables both stand in the premise.
+    constexpr int32_t kPinnedSecondSide = 14;
+    /// @brief The slot value of a variable an equality premise pins.
+    constexpr int32_t kPinnedPremiseColour = 15;
+    /// @brief The pin code of a variable equated with another variable or a
+    ///        literal: any class can hold its name.
+    constexpr int32_t kPinnedToAnyEquality = 15;
     /// @brief Byte ceiling of any `premisePatterns` key: the `IdVecKey` count,
     ///        the kind, the signed predicate (name + polarity) and two ids per
     ///        argument slot.
@@ -21175,6 +20345,8 @@ namespace gl {
         * (1 + 3 + 2 * static_cast<int32_t>(ExecutionParameters::MAX_ARITY));
     static_assert(ExecutionParameters::MAX_ARITY < 63,
                   "premise u_ masks are int64 bit sets over the argument slots");
+    static_assert(ExecutionParameters::MAX_ARITY <= 31,
+                  "a premise mask record holds the u_ mask and the anchor-tie mask in 32 bits each");
 
     /// @brief The `u_` slot mask of one premise — bit `j` set iff argument
     ///        `j` is unchangeable.
@@ -21197,6 +20369,86 @@ namespace gl {
         return mask;
     }
 
+    /// @brief Pack the two slot masks of one premise into the record its
+    ///        shape key holds — the `u_` mask in bits 0..31, the anchor-tie
+    ///        mask in bits 32..63.
+    ///
+    /// @details
+    /// A shape key's run lists one record per distinct pair of masks among
+    /// the premises of that shape. A premise without a tie has the record
+    /// value of its `u_` mask alone.
+    ///
+    /// @param mask    The `u_` slot mask (`premiseUnchangeableMask`).
+    /// @param tieMask The anchor-tie slot mask (`premiseAnchorTies`).
+    /// @return The record.
+    /// @invariant The two masks share no bit and fit 32 bits each.
+    /// @see premiseRecordUMask, premiseRecordTieMask.
+    constexpr int64_t packPremiseMaskRecord(int64_t mask, int64_t tieMask) noexcept {
+        return mask | (tieMask << 32);
+    }
+
+    /// @brief The `u_` slot mask of a premise mask record.
+    ///
+    /// @details The low 32 bits of the record (`packPremiseMaskRecord`).
+    ///
+    /// @param record The record of a shape key's run.
+    /// @return The `u_` slot mask.
+    /// @see packPremiseMaskRecord.
+    constexpr int64_t premiseRecordUMask(int64_t record) noexcept {
+        return record & 0xffffffffll;
+    }
+
+    /// @brief The anchor-tie slot mask of a premise mask record.
+    ///
+    /// @details Bits 32..63 of the record (`packPremiseMaskRecord`).
+    ///
+    /// @param record The record of a shape key's run.
+    /// @return The anchor-tie slot mask.
+    /// @see packPremiseMaskRecord.
+    constexpr int64_t premiseRecordTieMask(int64_t record) noexcept {
+        return (record >> 32) & 0xffffffffll;
+    }
+
+    /// @brief The slots of a premise that hold a variable of the same rule's
+    ///        anchor premise, each with the anchor slot of that variable.
+    ///
+    /// @details
+    /// A rule copy with an `Anchor*` premise fires only in a request that
+    /// holds an anchor statement at that premise (every installed key of the
+    /// copy retains the anchor premise, I-193), and a variable takes one name
+    /// in a request. So a statement can stand at another premise of the copy
+    /// only when, at every slot whose variable also occurs in the anchor
+    /// premise, it carries the name the anchor statement carries at that
+    /// anchor slot. Such a slot is tied; a `u_` slot is a literal and is
+    /// never tied. When the anchor premise repeats a variable the first
+    /// anchor slot is recorded. Pure; writes only @p anchorSlot.
+    ///
+    /// @param premise    The encoded premise.
+    /// @param anchor     The encoded anchor premise of the same copy.
+    /// @param anchorSlot Out, `premise.arity` entries: the anchor slot of a
+    ///                   tied slot, -1 for every other slot.
+    /// @return The tie mask: bit `j` set iff slot `j` is tied.
+    /// @invariant The tie mask shares no bit with `premiseUnchangeableMask`.
+    /// @see premisePatternKeyInto, forEachRowPatternKey.
+    inline int64_t premiseAnchorTies(const IntEncodedExpr& premise,
+                                     const IntEncodedExpr& anchor, int32_t* anchorSlot) {
+        assert(premise.arity >= 0 && premise.arity <= ExecutionParameters::MAX_ARITY);
+        assert(anchor.arity >= 0 && anchor.arity <= ExecutionParameters::MAX_ARITY);
+        int64_t tieMask = 0;
+        for (int32_t j = 0; j < premise.arity; ++j) {
+            anchorSlot[j] = -1;
+            if (premise.argUnchangeable[j] != 0) continue;
+            for (int32_t a = 0; a < anchor.arity; ++a) {
+                if (anchor.argUnchangeable[a] != 0 || anchor.argId[a] != premise.argId[j])
+                    continue;
+                tieMask |= int64_t{1} << j;
+                anchorSlot[j] = a;
+                break;
+            }
+        }
+        return tieMask;
+    }
+
     /// @brief Encode the premise SHAPE key of an expression — signed predicate
     ///        plus first-appearance argument numbering.
     ///
@@ -21205,8 +20457,7 @@ namespace gl {
     /// n_{arity-1}]`, where `n_j` numbers argument `j` by the first
     /// appearance of its `argId` (`1, 2, ...`). A `u_` argument's `argId` is
     /// the id of its `u_`-prefixed name, so it is its own variable here —
-    /// the numbering the single-premise normalized key uses
-    /// (`HashRequestGenerator::filterIntEncodedStatements`). A row and a
+    /// the numbering the single-premise normalized key uses. A row and a
     /// premise that can match have the same shape key; the shape selects the
     /// `u_` masks recorded for it. Writes into a caller buffer; mints and
     /// allocates nothing.
@@ -21239,7 +20490,8 @@ namespace gl {
     }
 
     /// @brief Encode the premise PATTERN key of an expression under a `u_`
-    ///        slot mask — the literal at every masked slot, the numbered
+    ///        slot mask and an anchor-tie slot mask — the literal at every
+    ///        masked slot, the anchor slot at every tied slot, the numbered
     ///        variable elsewhere.
     ///
     /// @details
@@ -21247,24 +20499,33 @@ namespace gl {
     /// one `(value, flag)` pair per argument slot: a masked slot contributes
     /// `(argFullId, 1)` — for a premise the id of the `u_` literal without
     /// its prefix, for a row the argument's own id, the two values the firing
-    /// gate compares — and an unmasked slot `(n, 0)`, `n` numbering the
-    /// unmasked arguments by the first appearance of their `argId`. A premise
-    /// encoded under its own mask (`premiseUnchangeableMask`) and a row
-    /// encoded under the same mask produce the same key exactly when the row
-    /// carries the premise's literals and repeats its variables. Writes into
-    /// a caller buffer; mints and allocates nothing.
+    /// gate compares; a tied slot contributes `(anchor slot + 1, 2)`
+    /// (`premiseAnchorTies`; for a row the slot of an anchor statement that
+    /// carries the row's name, `forEachRowPatternKey`); every other slot
+    /// `(n, 0)`, `n` numbering those arguments by the first appearance of
+    /// their `argId`. A premise encoded under its own masks and a row encoded
+    /// under the same masks produce the same key exactly when the row carries
+    /// the premise's literals, the anchor statement's names at the tied
+    /// slots, and repeats the premise's variables. Writes into a caller
+    /// buffer; mints and allocates nothing.
     ///
-    /// @param e    The encoded premise or row.
-    /// @param mask The `u_` slot mask; no bit at or above `e.arity`.
-    /// @param out  Caller buffer of at least `kMaxPremisePatternKeyBytes`.
-    /// @param cap  The buffer size.
+    /// @param e          The encoded premise or row.
+    /// @param mask       The `u_` slot mask; no bit at or above `e.arity`.
+    /// @param tieMask    The anchor-tie slot mask; no bit of @p mask.
+    /// @param anchorSlot Per slot the anchor slot of a tied slot; may be null
+    ///                   when @p tieMask is zero.
+    /// @param out        Caller buffer of at least `kMaxPremisePatternKeyBytes`.
+    /// @param cap        The buffer size.
     /// @return The key length in bytes.
     /// @see premiseShapeKeyInto, premisePatternAdmitsIn.
     inline int32_t premisePatternKeyInto(const IntEncodedExpr& e, int64_t mask,
+                                         int64_t tieMask, const int32_t* anchorSlot,
                                          char* out, int32_t cap) {
         assert(e.arity >= 0 && e.arity <= ExecutionParameters::MAX_ARITY);
         assert(mask >= 0 && (e.arity >= 63 || (mask >> e.arity) == 0)
             && "premisePatternKeyInto: a mask bit beyond the argument slots");
+        assert(tieMask >= 0 && (tieMask >> e.arity) == 0 && (mask & tieMask) == 0
+            && "premisePatternKeyInto: a tie bit beyond the slots or on a u_ slot");
         int32_t ids[3 + 2 * ExecutionParameters::MAX_ARITY];
         int32_t n = 0;
         ids[n++] = kPremisePatternKeyKind;
@@ -21276,6 +20537,13 @@ namespace gl {
             if (((mask >> j) & 1) != 0) {
                 ids[n++] = e.argFullId[j];
                 ids[n++] = 1;
+                continue;
+            }
+            if (((tieMask >> j) & 1) != 0) {
+                assert(anchorSlot != nullptr && anchorSlot[j] >= 0
+                    && "premisePatternKeyInto: a tied slot without its anchor slot");
+                ids[n++] = anchorSlot[j] + 1;
+                ids[n++] = 2;
                 continue;
             }
             int32_t number = 0;
@@ -21291,12 +20559,433 @@ namespace gl {
         return encodeIdVecKeyInto(ids, n, out, cap);
     }
 
+    /// @brief The four-bit fields of a premise colour word: an `int64_t`
+    ///        holds sixteen, one per argument slot, then the colour count,
+    ///        then the pin code.
+    ///
+    /// @details A premise whose arity leaves no field for its colour count
+    /// (or, when pinned, for its pin code) stays uncoloured; the guards read
+    /// this bound, not `MAX_ARITY`, which may exceed it.
+    inline constexpr int32_t kPremiseColourSlots = 16;
+
+    /// @brief The colour of one slot in a premise colour word.
+    ///
+    /// @details Four bits per slot: zero for a slot that is not free (a `u_`
+    /// literal, an anchor-tied slot), 1 to `kMaxPremiseColour` for a ranked
+    /// variable, `kPinnedPremiseColour` for a variable an equality premise
+    /// pins (`kPinnedSecondSide` for the second side when the premise holds
+    /// both sides). The four bits after the last argument slot hold the number of
+    /// colours the premise's copy uses, so `premiseColourOfSlot(colours,
+    /// arity)` is that number; the four bits after those hold the pin code
+    /// (`premisePinCode`).
+    ///
+    /// @param colours The colour word; not `kUnrankedPremiseColours`.
+    /// @param slot    The argument slot, or the premise's arity.
+    /// @return The slot's value; for the arity the copy's colour count.
+    /// @see colourCopyPremises.
+    constexpr int32_t premiseColourOfSlot(int64_t colours, int32_t slot) noexcept {
+        return static_cast<int32_t>((static_cast<uint64_t>(colours) >> (4 * slot)) & 0xf);
+    }
+
+    /// @brief The pin code of a premise colour word.
+    ///
+    /// @details Zero when no slot of the premise is pinned. Otherwise the
+    /// pinned slots hold a variable that a positive equality premise of the
+    /// copy equates with the variable at anchor slot `code - 1`, or, for
+    /// `kPinnedToAnyEquality`, with another variable or a literal.
+    ///
+    /// @param colours The colour word; not `kUnrankedPremiseColours`.
+    /// @param arity   The premise's arity.
+    /// @return The pin code, zero for none.
+    /// @see colourCopyPremises.
+    constexpr int32_t premisePinCode(int64_t colours, int32_t arity) noexcept {
+        return arity + 1 < kPremiseColourSlots
+            ? premiseColourOfSlot(colours, arity + 1) : 0;
+    }
+
+    /// @brief Pack up to two literal names of the other premises of a copy.
+    ///
+    /// @param first  The first name id, zero for none.
+    /// @param second The second name id, zero for none.
+    /// @return The packed pair, zero for no name.
+    /// @see colourCopyPremises, premiseForeignName.
+    constexpr int64_t packPremiseForeignNames(NameId first, NameId second) noexcept {
+        return static_cast<int64_t>((static_cast<uint64_t>(static_cast<uint32_t>(second)) << 32)
+                                    | static_cast<uint64_t>(static_cast<uint32_t>(first)));
+    }
+
+    /// @brief One of the two names of a packed foreign pair.
+    ///
+    /// @param foreign The packed pair (`packPremiseForeignNames`).
+    /// @param which   0 for the first name, 1 for the second.
+    /// @return The name id, zero for none.
+    constexpr NameId premiseForeignName(int64_t foreign, int32_t which) noexcept {
+        return static_cast<NameId>(static_cast<uint32_t>(
+            static_cast<uint64_t>(foreign) >> (which == 0 ? 0 : 32)));
+    }
+
+    /// @brief Encode a premise COLOUR key of an expression under its two slot
+    ///        masks: the index key, whose run lists the foreign-name pairs of
+    ///        the premises with that predicate, repetition shape and masks,
+    ///        or the word key of one pair, whose run lists their colour words.
+    ///
+    /// @details
+    /// The index key is the `IdVecKey` run `[kind 5, nameId, negation, n_0 ..
+    /// n_{arity-1}, mask, tieMask]`, `n_j` the first-appearance numbering of
+    /// `premiseShapeKeyInto`; the word key is `[kind 4, ..., mask, tieMask,
+    /// first foreign name, second foreign name]`. A premise and a row of its
+    /// shape produce the same keys under the same masks, whatever the names.
+    /// Writes into a caller buffer; mints and allocates nothing.
+    ///
+    /// @param e       The encoded premise or a row of its shape.
+    /// @param mask    The `u_` slot mask.
+    /// @param tieMask The anchor-tie slot mask.
+    /// @param foreign The packed foreign pair of the word key, or null for
+    ///                the index key.
+    /// @param out     Caller buffer of at least `kMaxPremisePatternKeyBytes`.
+    /// @param cap     The buffer size.
+    /// @return The key length in bytes.
+    /// @see colourCopyPremises, collectPremiseShapeEntriesIn.
+    inline int32_t premiseColourKeyInto(const IntEncodedExpr& e, int64_t mask, int64_t tieMask,
+                                        const int64_t* foreign, char* out, int32_t cap) {
+        assert(e.arity >= 0 && e.arity <= ExecutionParameters::MAX_ARITY);
+        int32_t ids[7 + ExecutionParameters::MAX_ARITY];
+        int32_t n = 0;
+        ids[n++] = foreign == nullptr ? kPremiseColourIndexKeyKind : kPremiseColourKeyKind;
+        ids[n++] = e.nameId;
+        ids[n++] = e.negation;
+        NameId seen[ExecutionParameters::MAX_ARITY];
+        int32_t seenN = 0;
+        for (int32_t j = 0; j < e.arity; ++j) {
+            int32_t number = 0;
+            for (int32_t k = 0; k < seenN; ++k)
+                if (seen[k] == e.argId[j]) { number = k + 1; break; }
+            if (number == 0) {
+                seen[seenN++] = e.argId[j];
+                number = seenN;
+            }
+            ids[n++] = number;
+        }
+        ids[n++] = static_cast<int32_t>(mask);
+        ids[n++] = static_cast<int32_t>(tieMask);
+        if (foreign != nullptr) {
+            ids[n++] = premiseForeignName(*foreign, 0);
+            ids[n++] = premiseForeignName(*foreign, 1);
+        }
+        return encodeIdVecKeyInto(ids, n, out, cap);
+    }
+
+    /// @brief The names of a block's anchor element: the arguments of the
+    ///        first anchor key on its chain to the root.
+    ///
+    /// @details
+    /// Walks the `parentMemory` chain for the first key of the form
+    /// `(Anchor...[...])`; a block without one (a theorem store block) takes
+    /// the chain of its `anchorContext`. The arguments are looked up in the
+    /// block's own NameMap; one that is not interned there is left out. The
+    /// anchor element is fixed for the block's life, so these names stay
+    /// anchor names: the rule install leaves them out of the foreign names
+    /// and the class application leaves them out of the ranks
+    /// (`colourCopyPremises`, `EqualityPropagation::stageReadSpellings`).
+    /// Reads only; mints nothing.
+    ///
+    /// @param body The block.
+    /// @param out  Caller array receiving the name ids.
+    /// @param cap  Its capacity (at least `MAX_ARITY`).
+    /// @return The number of names written.
+    /// @see ScopeSyntax::anchorArgumentSpans.
+    inline int32_t blockChainAnchorNames(const Memory& body, NameId* out, int32_t cap) {
+        StrSpan key{};
+        for (const Memory* holder = &body; holder != nullptr && key.len == 0; ) {
+            for (const Memory* p = holder; p != nullptr && key.len == 0; p = p->parentMemory) {
+                const StrSpan k = p->exprKeyView();
+                if (k.len > 8 && std::memcmp(k.ptr, "(Anchor", 7) == 0) key = k;
+            }
+            holder = holder->anchorContext;
+        }
+        if (key.len == 0) return 0;
+        StrSpan arguments[ExecutionParameters::MAX_ARITY];
+        const int32_t argumentN = getArgsSpans(key, arguments, ExecutionParameters::MAX_ARITY);
+        int32_t n = 0;
+        for (int32_t a = 0; a < argumentN; ++a) {
+            const NameId id = body.nameMap.lookup(arguments[a]);
+            if (id == 0) continue;
+            assert(n < cap && "blockChainAnchorNames: the anchor arguments exceed the array");
+            out[n++] = id;
+        }
+        return n;
+    }
+
+    /// @brief Colour the free variables of one rule copy and give every
+    ///        premise its colour word and its foreign literal names.
+    ///
+    /// @details
+    /// The class application rewrites the facts of every premise except the
+    /// anchor premise and the positive equalities (a *rewritten* premise). A
+    /// free variable is an argument of a rewritten premise that is neither a
+    /// `u_` literal nor tied to the anchor premise (`premiseAnchorTies`).
+    ///
+    /// **Ranks.** Two free variables that stand in one rewritten premise get
+    /// different colours; the colouring is greedy, variables of more premises
+    /// first, each taking the smallest colour no variable sharing a premise
+    /// with it holds. Any request that fires the copy can be renamed, inside
+    /// each equality class, so that a variable of colour `c` takes the `c`-th
+    /// writable name of its class that no anchor statement carries and that
+    /// is no literal of the copy (D-838):
+    /// variables of one premise stay distinct because their colours differ,
+    /// a variable keeps one name across the premises because the name
+    /// depends only on its colour and its class, no variable takes the name
+    /// of a literal, and the result is the same up to the class. A class
+    /// with fewer such names than the copy has colours keeps the names of
+    /// the request. The class application therefore builds, per premise, one
+    /// spelling of a fact (`EqualityPropagation::stageReadSpellings`).
+    ///
+    /// **Literals.** The ranks skip every literal name of the copy's
+    /// rewritten premises. A premise's own literals stand in its facts; the
+    /// literal names of the other premises are its *foreign* names, at most
+    /// two (`packPremiseForeignNames`). A literal that is a name of the
+    /// block's anchor element (@p anchorNames) is in no rank and is not
+    /// listed.
+    ///
+    /// **Equality premises.** A positive equality premise reads an equality
+    /// statement, which the class application never rewrites, so its
+    /// variables keep the names of the request: they are *pinned*
+    /// (`kPinnedPremiseColour`). The pin code (`premisePinCode`) says which
+    /// classes can hold such a name: the class of the name at an anchor slot
+    /// when the other side of the equality is tied to the anchor premise,
+    /// any class otherwise. When a premise holds both variables of an
+    /// equality premise, the second one is marked `kPinnedSecondSide`: the
+    /// two names stand in one equality statement, so they lie in one class.
+    /// A variable that shares a premise with a pinned variable must differ
+    /// from its name, so every premise that holds the one must hold the
+    /// other; the ranks then skip the pinned name.
+    ///
+    /// The copy is not coloured (every word `kUnrankedPremiseColours`, no
+    /// foreign name) when it needs more than `kMaxPremiseColour` colours;
+    /// has a second anchor premise (its statement is never rewritten); has a
+    /// premise with more than two foreign names; has a variable that two
+    /// equality premises pin, variables of two equality premises in one
+    /// premise, or a pinned variable whose premise-mates stand in a premise
+    /// without it; or a pin its word cannot hold. A premise with `MAX_ARITY` arguments
+    /// has no room for the colour count and keeps
+    /// `kUnrankedPremiseColours` alone.
+    ///
+    /// @param premises     The copy's encoded premises.
+    /// @param count        Their number, at most `MAX_EXPRESSIONS`.
+    /// @param anchorIndex  The index of the copy's anchor premise, or -1.
+    /// @param equalityName The NameMap id of `=`, zero when the block has none.
+    /// @param anchorNames  The names of the block's anchor element
+    ///                     (`blockChainAnchorNames`); may be null when
+    ///                     @p anchorNameN is zero.
+    /// @param anchorNameN  Their number.
+    /// @param words        Out, @p count entries: each premise's colour word.
+    /// @param foreign      Out, @p count entries: each premise's foreign pair.
+    /// @return Nothing.
+    /// @invariant Two free slots of one premise with different ranked
+    ///            arguments have different colours; equal arguments have
+    ///            equal colours in every premise.
+    /// @see premiseColourKeyInto, EqualityPropagation::stageReadSpellings.
+    inline void colourCopyPremises(const IntEncodedExpr* premises, int32_t count,
+                                   int32_t anchorIndex, NameId equalityName,
+                                   const NameId* anchorNames, int32_t anchorNameN,
+                                   int64_t* words, int64_t* foreign) {
+        assert(count >= 0 && count <= ExecutionParameters::MAX_EXPRESSIONS);
+        for (int32_t i = 0; i < count; ++i) {
+            words[i] = kUnrankedPremiseColours;
+            foreign[i] = 0;
+        }
+        int64_t tieMaskOf[ExecutionParameters::MAX_EXPRESSIONS];
+        int32_t tiedSlotOf[ExecutionParameters::MAX_EXPRESSIONS][ExecutionParameters::MAX_ARITY];
+        bool rewritten[ExecutionParameters::MAX_EXPRESSIONS];
+        for (int32_t i = 0; i < count; ++i) {
+            tieMaskOf[i] = (anchorIndex >= 0 && i != anchorIndex)
+                ? premiseAnchorTies(premises[i], premises[anchorIndex], tiedSlotOf[i]) : 0;
+            if (i != anchorIndex && premises[i].isAnchor != 0) return;
+            rewritten[i] = i != anchorIndex
+                && !(premises[i].nameId == equalityName && premises[i].negation == 0);
+        }
+        const auto freeSlot = [&](int32_t i, int32_t j) {
+            return premises[i].argUnchangeable[j] == 0 && ((tieMaskOf[i] >> j) & 1) == 0;
+        };
+        // The free variables of the rewritten premises.
+        NameId variables[ExecutionParameters::MAX_KEY_SLOTS];
+        int32_t pinOf[ExecutionParameters::MAX_KEY_SLOTS];
+        int32_t equalityOf[ExecutionParameters::MAX_KEY_SLOTS];   // the pinning premise
+        int32_t firstSideOf[ExecutionParameters::MAX_KEY_SLOTS];  // a second side's partner
+        int32_t colourOf[ExecutionParameters::MAX_KEY_SLOTS];
+        int32_t premisesOf[ExecutionParameters::MAX_KEY_SLOTS];
+        int32_t variableN = 0;
+        const auto indexOf = [&](NameId argument) {
+            int32_t v = 0;
+            while (v < variableN && variables[v] != argument) ++v;
+            return v;
+        };
+        const auto holds = [&](int32_t i, int32_t v) {
+            for (int32_t j = 0; j < premises[i].arity; ++j)
+                if (freeSlot(i, j) && premises[i].argId[j] == variables[v]) return true;
+            return false;
+        };
+        for (int32_t i = 0; i < count; ++i) {
+            if (!rewritten[i]) continue;
+            for (int32_t j = 0; j < premises[i].arity; ++j) {
+                if (!freeSlot(i, j)) continue;
+                if (indexOf(premises[i].argId[j]) < variableN) continue;
+                assert(variableN < ExecutionParameters::MAX_KEY_SLOTS
+                    && "colourCopyPremises: a copy's variables exceed the key slots");
+                pinOf[variableN] = 0;
+                equalityOf[variableN] = -1;
+                firstSideOf[variableN] = -1;
+                colourOf[variableN] = 0;
+                premisesOf[variableN] = 0;
+                variables[variableN++] = premises[i].argId[j];
+            }
+        }
+        for (int32_t v = 0; v < variableN; ++v)
+            for (int32_t i = 0; i < count; ++i)
+                if (rewritten[i] && holds(i, v)) ++premisesOf[v];
+        // The variables a positive equality premise pins.
+        for (int32_t i = 0; i < count; ++i) {
+            if (i == anchorIndex || rewritten[i]) continue;
+            if (premises[i].arity != 2) return;
+            for (int32_t j = 0; j < 2; ++j) {
+                if (!freeSlot(i, j)) continue;
+                const int32_t v = indexOf(premises[i].argId[j]);
+                if (v == variableN) continue;
+                const int32_t other = 1 - j;
+                int32_t code = kPinnedToAnyEquality;
+                if (((tieMaskOf[i] >> other) & 1) != 0) {
+                    code = tiedSlotOf[i][other] + 1;
+                    if (code >= kPinnedToAnyEquality) return;
+                }
+                if (pinOf[v] != 0) return;
+                pinOf[v] = code;
+                equalityOf[v] = i;
+            }
+            // Both sides are variables of rewritten premises: the second
+            // side knows its partner.
+            if (freeSlot(i, 0) && freeSlot(i, 1)) {
+                const int32_t firstSide = indexOf(premises[i].argId[0]);
+                const int32_t secondSide = indexOf(premises[i].argId[1]);
+                if (firstSide < variableN && secondSide < variableN && firstSide != secondSide)
+                    firstSideOf[secondSide] = firstSide;
+            }
+        }
+        // A variable beside a pinned one stands only in premises that hold
+        // the pinned one; a premise holds the variables of one equality
+        // premise only and has room for the pin code.
+        int32_t pinCodeOf[ExecutionParameters::MAX_EXPRESSIONS];
+        for (int32_t i = 0; i < count; ++i) {
+            pinCodeOf[i] = 0;
+            if (!rewritten[i]) continue;
+            int32_t pinningPremise = -1;
+            for (int32_t x = 0; x < variableN; ++x) {
+                if (pinOf[x] == 0 || !holds(i, x)) continue;
+                if (pinningPremise >= 0 && pinningPremise != equalityOf[x]) return;
+                pinningPremise = equalityOf[x];
+                if (pinCodeOf[i] != 0 && pinCodeOf[i] != pinOf[x]) return;
+                pinCodeOf[i] = pinOf[x];
+                for (int32_t z = 0; z < variableN; ++z) {
+                    if (z == x || !holds(i, z)) continue;
+                    for (int32_t k = 0; k < count; ++k)
+                        if (rewritten[k] && holds(k, z) && !holds(k, x)) return;
+                }
+            }
+            if (pinCodeOf[i] != 0 && premises[i].arity + 1 >= kPremiseColourSlots) return;
+        }
+        // The literal names of the rewritten premises; a premise's foreign
+        // names are the ones it does not hold itself.
+        NameId literals[ExecutionParameters::MAX_KEY_SLOTS];
+        int32_t literalN = 0;
+        for (int32_t i = 0; i < count; ++i) {
+            if (!rewritten[i]) continue;
+            for (int32_t j = 0; j < premises[i].arity; ++j) {
+                if (premises[i].argUnchangeable[j] == 0) continue;
+                bool listed = false;
+                for (int32_t a = 0; a < anchorNameN && !listed; ++a)
+                    listed = anchorNames[a] == premises[i].argFullId[j];
+                for (int32_t l = 0; l < literalN && !listed; ++l)
+                    listed = literals[l] == premises[i].argFullId[j];
+                if (listed) continue;
+                assert(literalN < ExecutionParameters::MAX_KEY_SLOTS
+                    && "colourCopyPremises: a copy's literals exceed the key slots");
+                literals[literalN++] = premises[i].argFullId[j];
+            }
+        }
+        int64_t foreignOf[ExecutionParameters::MAX_EXPRESSIONS];
+        for (int32_t i = 0; i < count; ++i) {
+            foreignOf[i] = 0;
+            if (!rewritten[i]) continue;
+            NameId pair[2] = { 0, 0 };
+            int32_t pairN = 0;
+            for (int32_t l = 0; l < literalN; ++l) {
+                bool own = false;
+                for (int32_t j = 0; j < premises[i].arity && !own; ++j)
+                    own = premises[i].argUnchangeable[j] != 0
+                        && premises[i].argFullId[j] == literals[l];
+                if (own) continue;
+                if (pairN == 2) return;
+                pair[pairN++] = literals[l];
+            }
+            foreignOf[i] = packPremiseForeignNames(pair[0], pair[1]);
+        }
+        // Greedy colours, variables of more premises first.
+        int32_t order[ExecutionParameters::MAX_KEY_SLOTS];
+        for (int32_t v = 0; v < variableN; ++v) {
+            int32_t at = v;
+            while (at > 0 && premisesOf[order[at - 1]] < premisesOf[v]) {
+                order[at] = order[at - 1];
+                --at;
+            }
+            order[at] = v;
+        }
+        int32_t colourCount = 0;
+        for (int32_t o = 0; o < variableN; ++o) {
+            const int32_t v = order[o];
+            if (pinOf[v] != 0) {
+                colourOf[v] = kPinnedPremiseColour;
+                continue;
+            }
+            uint32_t used = 0;
+            for (int32_t i = 0; i < count; ++i) {
+                if (!rewritten[i] || !holds(i, v)) continue;
+                for (int32_t j = 0; j < premises[i].arity; ++j) {
+                    if (!freeSlot(i, j)) continue;
+                    const int32_t other = indexOf(premises[i].argId[j]);
+                    if (colourOf[other] > 0 && colourOf[other] <= kMaxPremiseColour)
+                        used |= 1u << colourOf[other];
+                }
+            }
+            int32_t colour = 1;
+            while (colour <= kMaxPremiseColour && ((used >> colour) & 1) != 0) ++colour;
+            if (colour > kMaxPremiseColour) return;
+            colourOf[v] = colour;
+            colourCount = std::max(colourCount, colour);
+        }
+        for (int32_t i = 0; i < count; ++i) {
+            if (!rewritten[i]) continue;
+            foreign[i] = foreignOf[i];
+            const int32_t arity = premises[i].arity;
+            if (arity >= kPremiseColourSlots) continue;
+            uint64_t word = static_cast<uint64_t>(colourCount) << (4 * arity);
+            if (pinCodeOf[i] != 0)
+                word |= static_cast<uint64_t>(pinCodeOf[i]) << (4 * (arity + 1));
+            for (int32_t j = 0; j < arity; ++j) {
+                if (!freeSlot(i, j)) continue;
+                const int32_t v = indexOf(premises[i].argId[j]);
+                const bool secondSide = pinOf[v] != 0 && firstSideOf[v] >= 0
+                    && holds(i, firstSideOf[v]);
+                word |= static_cast<uint64_t>(secondSide ? kPinnedSecondSide : colourOf[v]) << (4 * j);
+            }
+            words[i] = static_cast<int64_t>(word);
+        }
+    }
+
     /// @brief Encode the closed-scope key of one scope in
     ///        `HashMemory::premisePatterns`.
     ///
     /// @details
     /// The key `[kind 3, scope]`. While a subtree wipe has closed the scope
-    /// (its rules left `encodedMap`) and no later install has reopened it,
+    /// (its rules' join records were killed) and no later install has reopened it,
     /// the key's run holds one record; a reopened scope's run is empty. Writes
     /// into a caller buffer; mints and allocates nothing.
     ///
@@ -21378,42 +21067,208 @@ namespace gl {
         return id != 0 && map.runLen(id) > 0;
     }
 
-    /// @brief Whether one hash memory has a live rule premise that accepts a
-    ///        statement row — signed predicate, repetition shape, `u_`
-    ///        literals and scope comparability, all against the same premise.
+    /// @brief Where the names of a block's anchor statements stand: per name
+    ///        the anchor slots at which some positive anchor statement of the
+    ///        block carries it.
     ///
     /// @details
-    /// Looks up the row's shape key, then for every `u_` mask recorded for
-    /// that shape the row's pattern key under the mask. A hit's owners are
-    /// visited by distinct scope (scope-major order, `main` first): a scope a
-    /// subtree wipe closed (its rules left `encodedMap`) is skipped, any other
-    /// scope comparable with the row's scope (equal, ancestor or descendant)
-    /// accepts. Each condition is necessary for the row to occur in a request
-    /// that fires one of this memory's rules, so a rejected row can fire none
-    /// of them; the complete-request scope chain and the firing gate stay
-    /// where they are. Read-only, mints and allocates nothing; safe on the
-    /// shared phase-2 LB and on the GPU projection threads.
+    /// A rule's anchor premise stands on an anchor statement, so a variable
+    /// it shares with another premise takes a name that an anchor statement
+    /// carries at that anchor slot (`premiseAnchorTies`). The premise-pattern
+    /// filter asks this view for the slots of a row's name. The view owns
+    /// nothing: the slot masks live in the caller's column (a `PagedVector`
+    /// on a scratch arena, `blockAnchorNamesOf`) and are read through `read`. A default-constructed view knows
+    /// no anchor statement. A block may hold any number of anchor statements
+    /// (the counterexample filter loads model facts); the masks do not grow
+    /// with them. The statements are not kept apart: names of two anchor
+    /// statements at two tied slots are accepted together, which is weaker
+    /// than one statement for both and still a necessary condition.
+    static_assert(ExecutionParameters::MAX_ARITY <= 32,
+                  "an anchor slot mask holds one bit per anchor slot in 32 bits");
+    struct BlockAnchorNames {
+        /// @brief The caller's column, as `read` expects it.
+        const void* source = nullptr;
+        /// @brief Reads the slot mask of one name from `source`.
+        uint32_t (*read)(const void* source, NameId name) = nullptr;
+
+        /// @brief The anchor slots that carry a name.
+        ///
+        /// @details Bit `a` is set iff some positive anchor statement of the
+        /// block holds @p name at slot `a`. Zero for a name no anchor
+        /// statement holds and for a view without a column.
+        ///
+        /// @param name The name's NameMap id.
+        /// @return The slot mask.
+        /// @see fillBlockAnchorSlotMasks.
+        uint32_t slotsOf(NameId name) const {
+            return read == nullptr ? uint32_t{0} : read(source, name);
+        }
+    };
+
+    /// @brief Visit every argument of every positive anchor statement of a
+    ///        block with its slot.
     ///
-    /// @param hm  The hash memory.
-    /// @param nm  The LB's NameMap (scope comparability).
-    /// @param row The encoded statement row.
-    /// @return `true` iff some live premise of @p hm accepts the row.
-    /// @see premisePatternAdmits, HashMemory::premisePatterns.
-    inline bool premisePatternAdmitsIn(const HashMemory& hm, const NameMap& nm,
-                                       const IntEncodedExpr& row) {
-        const auto& map = hm.premisePatterns;
-        if (map.count() == 0) return false;
+    /// @details
+    /// One pass over the statement registry; `Anchor*` rows at any scope,
+    /// negated ones left out. The scope is not passed on: a name of an anchor
+    /// statement at an incomparable scope accepts a row that cannot fire,
+    /// which the request gates reject as before. Reads only.
+    ///
+    /// @param body  The block.
+    /// @param visit `void(int32_t slot, NameId name)`.
+    /// @return Nothing.
+    /// @see fillBlockAnchorSlotMasks.
+    template <class Visit>
+    inline void forEachBlockAnchorArgument(const Memory& body, Visit&& visit) {
+        const int32_t rowN = body.intEncodedStatements.size();
+        for (int32_t i = 0; i < rowN; ++i) {
+            const IntEncodedExpr& row = body.intEncodedStatements[i];
+            if (row.isAnchor == 0 || row.negation != 0) continue;
+            for (int32_t a = 0; a < row.arity; ++a) visit(a, row.argId[a]);
+        }
+    }
+
+    /// @brief Fill a column with the anchor slot mask of every name of a
+    ///        block.
+    ///
+    /// @details
+    /// The column gets one entry per name id of the block's NameMap (index 0
+    /// unused), zero for a name no anchor statement holds
+    /// (`forEachBlockAnchorArgument`). The caller binds the column to its
+    /// scratch arena and reads it through `blockAnchorNamesOf`.
+    ///
+    /// @param body  The block.
+    /// @param masks Out: the column (emptied first).
+    /// @return Nothing.
+    /// @invariant `masks.size() == body.nameMap.nameCount() + 1`.
+    /// @see blockAnchorNamesOf, blockAnchorNamesStamp.
+    inline void fillBlockAnchorSlotMasks(const Memory& body, PagedVector<uint32_t>& masks) {
+        masks.clear();
+        const int32_t slots = body.nameMap.nameCount() + 1;
+        for (int32_t i = 0; i < slots; ++i) masks.push_back(0);
+        forEachBlockAnchorArgument(body, [&](int32_t slot, NameId name) {
+            assert(name > 0 && name < slots
+                && "fillBlockAnchorSlotMasks: an anchor argument outside the name table");
+            masks.setAt(name, masks[name] | (1u << slot));
+        });
+    }
+
+    /// @brief The anchor-name view over a column `fillBlockAnchorSlotMasks`
+    ///        filled.
+    ///
+    /// @details The view reads the column in place; a name id beyond the
+    /// column (minted after the fill) has no anchor slot.
+    ///
+    /// @param masks The filled column; must outlive the view.
+    /// @return The view.
+    /// @see BlockAnchorNames.
+    inline BlockAnchorNames blockAnchorNamesOf(const PagedVector<uint32_t>& masks) {
+        BlockAnchorNames names;
+        names.source = &masks;
+        names.read = [](const void* source, NameId name) -> uint32_t {
+            const auto& column = *static_cast<const PagedVector<uint32_t>*>(source);
+            return name >= 0 && name < column.size() ? column[name] : uint32_t{0};
+        };
+        return names;
+    }
+
+    /// @brief Visit every premise PATTERN key a statement row can have under
+    ///        one mask record of its shape.
+    ///
+    /// @details
+    /// A record without a tie gives one key (`premisePatternKeyInto` under
+    /// the record's `u_` mask). A record with tied slots gives one key per
+    /// choice of anchor slots: for each tied slot one of the anchor slots at
+    /// which an anchor statement of the block carries the row's name there
+    /// (`BlockAnchorNames::slotsOf`). A tied slot whose name no anchor
+    /// statement carries gives no key. The visit stops at the first key the
+    /// visitor accepts. Reads only; mints and allocates nothing.
+    ///
+    /// @param row     The encoded statement row.
+    /// @param record  A record of the row's shape key (`packPremiseMaskRecord`).
+    /// @param anchors The block's anchor names.
+    /// @param visit   `bool(StrSpan key)`: true accepts and ends the visit.
+    /// @return True iff the visitor accepted a key.
+    /// @invariant Every visited key is a key a premise of that record can
+    ///            have been installed under.
+    /// @see premiseAnchorTies, premisePatternAdmitsIn.
+    template <class Visit>
+    inline bool forEachRowPatternKey(const IntEncodedExpr& row, int64_t record,
+                                     const BlockAnchorNames& anchors, Visit&& visit) {
+        const int64_t mask = premiseRecordUMask(record);
+        const int64_t tieMask = premiseRecordTieMask(record);
         char key[kMaxPremisePatternKeyBytes];
-        const int32_t shapeLen = premiseShapeKeyInto(row, key, kMaxPremisePatternKeyBytes);
-        const int32_t shapeId = map.inner().lookup(StrSpan(key, shapeLen));
-        if (shapeId == 0) return false;
-        const int32_t maskN = map.runLen(shapeId);
-        for (int32_t m = 0; m < maskN; ++m) {
-            const int64_t mask = premisePatternRunValueAt(map, shapeId, m);
-            const int32_t patternLen =
-                premisePatternKeyInto(row, mask, key, kMaxPremisePatternKeyBytes);
-            const int32_t patternId = map.inner().lookup(StrSpan(key, patternLen));
-            if (patternId == 0) continue;
+        if (tieMask == 0) {
+            const int32_t length = premisePatternKeyInto(row, mask, 0, nullptr, key,
+                kMaxPremisePatternKeyBytes);
+            return visit(StrSpan(key, length));
+        }
+        constexpr int32_t kNoSlot = ExecutionParameters::MAX_ARITY;
+        const auto nextSlot = [](uint32_t slots, int32_t from) {
+            int32_t a = from;
+            while (a < kNoSlot && ((slots >> a) & 1) == 0) ++a;
+            return a;
+        };
+        int32_t tied[ExecutionParameters::MAX_ARITY];
+        uint32_t slotsOfTied[ExecutionParameters::MAX_ARITY];
+        int32_t tiedN = 0;
+        int32_t anchorSlot[ExecutionParameters::MAX_ARITY];
+        for (int32_t j = 0; j < row.arity; ++j) {
+            anchorSlot[j] = -1;
+            if (((tieMask >> j) & 1) == 0) continue;
+            const uint32_t slots = anchors.slotsOf(row.argId[j]);
+            if (slots == 0) return false;
+            tied[tiedN] = j;
+            slotsOfTied[tiedN] = slots;
+            anchorSlot[j] = nextSlot(slots, 0);
+            ++tiedN;
+        }
+        while (true) {
+            const int32_t length = premisePatternKeyInto(row, mask, tieMask, anchorSlot,
+                key, kMaxPremisePatternKeyBytes);
+            if (visit(StrSpan(key, length))) return true;
+            // The next choice: advance the last tied slot that has a further
+            // anchor slot with its name, reset the ones after it.
+            int32_t t = tiedN - 1;
+            for (; t >= 0; --t) {
+                const int32_t further = nextSlot(slotsOfTied[t], anchorSlot[tied[t]] + 1);
+                if (further < kNoSlot) {
+                    anchorSlot[tied[t]] = further;
+                    break;
+                }
+                anchorSlot[tied[t]] = nextSlot(slotsOfTied[t], 0);
+            }
+            if (t < 0) break;
+        }
+        return false;
+    }
+
+    /// @brief Whether one premise-pattern index has a live premise of one
+    ///        mask record that accepts a statement row.
+    ///
+    /// @details
+    /// The record part of `premisePatternAdmitsIn`: the row's pattern keys
+    /// under the record's `u_` mask and tie mask (`forEachRowPatternKey`),
+    /// and for a hit an owner at a scope comparable with the row's that no
+    /// subtree wipe closed. The class application asks it for the premises
+    /// of one record when it builds their spellings. Read-only.
+    ///
+    /// @param patterns The premise-pattern index.
+    /// @param nm       The LB's NameMap (scope comparability).
+    /// @param row      The encoded statement row.
+    /// @param record   A mask record of the row's shape.
+    /// @param anchors  The block's anchor names.
+    /// @return `true` iff a live premise of the record in @p patterns accepts
+    ///         the row.
+    /// @see premisePatternAdmitsIn, premiseRecordAdmits.
+    inline bool premiseRecordAdmitsIn(const PremisePatternMap& patterns, const NameMap& nm,
+                                      const IntEncodedExpr& row, int64_t record,
+                                      const BlockAnchorNames& anchors) {
+        const auto& map = patterns;
+        if (map.count() == 0) return false;
+        return forEachRowPatternKey(row, record, anchors, [&](StrSpan patternKey) {
+            const int32_t patternId = map.inner().lookup(patternKey);
+            if (patternId == 0) return false;
             const int32_t ownerN = map.runLen(patternId);
             NameId previous = 0;
             for (int32_t o = 0; o < ownerN; ++o) {
@@ -21424,33 +21279,443 @@ namespace gl {
                 if (premisePatternScopeClosed(map, scope)) continue;
                 if (nm.comparable(scope, row.validityId)) return true;
             }
+            return false;
+        });
+    }
+
+    /// @brief Whether one premise-pattern index has a live rule premise that
+    ///        accepts a statement row — signed predicate, repetition shape, `u_`
+    ///        literals, anchor ties and scope comparability, all against the
+    ///        same premise.
+    ///
+    /// @details
+    /// Looks up the row's shape key, then for every mask record of that shape
+    /// the row's pattern keys under the record (`forEachRowPatternKey`: the
+    /// `u_` literals, and at anchor-tied slots names that anchor statements
+    /// of the block carry at those anchor slots). A hit's owners are visited by distinct scope
+    /// (scope-major order, `main` first): a scope a subtree wipe closed (its
+    /// rules' join records were killed) is skipped, any other scope comparable with
+    /// the row's scope (equal, ancestor or descendant) accepts. Each
+    /// condition is necessary for the row to occur in a request that fires
+    /// one of the index's rules, so a rejected row can fire none of them;
+    /// the complete-request scope chain and the firing gate stay where they
+    /// are. Read-only, mints and allocates nothing; safe on the shared
+    /// phase-2 LB.
+    ///
+    /// @param patterns The premise-pattern index.
+    /// @param nm       The LB's NameMap (scope comparability).
+    /// @param row      The encoded statement row.
+    /// @param anchors  The block's anchor names (`BlockAnchorNames`).
+    /// @return `true` iff some live premise of @p patterns accepts the row.
+    /// @see premisePatternAdmits, HashMemory::premisePatterns.
+    inline bool premisePatternAdmitsIn(const PremisePatternMap& patterns, const NameMap& nm,
+                                       const IntEncodedExpr& row,
+                                       const BlockAnchorNames& anchors) {
+        const auto& map = patterns;
+        if (map.count() == 0) return false;
+        char key[kMaxPremisePatternKeyBytes];
+        const int32_t shapeLen = premiseShapeKeyInto(row, key, kMaxPremisePatternKeyBytes);
+        const int32_t shapeId = map.inner().lookup(StrSpan(key, shapeLen));
+        if (shapeId == 0) return false;
+        const int32_t recordN = map.runLen(shapeId);
+        for (int32_t m = 0; m < recordN; ++m) {
+            const int64_t record = premisePatternRunValueAt(map, shapeId, m);
+            if (premiseRecordAdmitsIn(patterns, nm, row, record, anchors)) return true;
         }
         return false;
     }
 
-    /// @brief Whether any of the LB's four hash memories has a live rule
+    /// @brief Include received shared-theorem patterns in the common row filter.
+    ///
+    /// @details Translates only the predicate. Closed theorem patterns contain
+    /// no fixed argument literals and use the main scope, so argument equality
+    /// and scope comparison keep the reading block's identifiers. Shadow mode
+    /// checks containment while returning the private-index result.
+    ///
+    /// @param body Reading block with a theorem-store binding.
+    /// @param row Statement in the reading block's identifier space.
+    /// @param localAccepted Verdict from the block's three private pattern maps.
+    /// @param anchors The reading block's anchor names.
+    /// @return The common private and shared pattern verdict.
+    /// @invariant This filter is independent of the request batch's key map.
+    bool storePremisePatternAdmits(const Memory& body, const IntEncodedExpr& row,
+        bool localAccepted, const BlockAnchorNames& anchors);
+
+    /// @brief Whether one of the LB's premise-pattern indexes has a live rule
     ///        premise that accepts a statement row — the request statement
     ///        filter's premise-pattern condition.
     ///
     /// @details
-    /// The union over `overallHashMemory`, `localHashMemory`,
-    /// `localHashMemoryDelta` and `workingMemory`. The GPU route prefilters
-    /// the uploaded rows of a logical block once, for every filter call of
-    /// that block, and the processor filter must keep the identical row list
-    /// (split stumps are translated between the two), so both apply this one
-    /// union. Every local and external rule install reaches
-    /// `overallHashMemory`, which is probed first.
+    /// The union over the overall memory's premise patterns and the local and
+    /// new local ones (`lbMemory.localPremisePatterns`,
+    /// `lbMemory.localDeltaPremisePatterns`). The mailed pool keeps no
+    /// premise patterns: every rule it receives enters the pool of all rules
+    /// in the same build (I-367). Every local and external rule install reaches
+    /// the pool of all rules, whose premise patterns are probed first. Received shared theorem
+    /// patterns join this union even when the current request batch uses a
+    /// private local or delta key map.
     ///
-    /// @param body The resident LB.
-    /// @param row  The encoded statement row.
+    /// @param body    The resident LB.
+    /// @param row     The encoded statement row.
+    /// @param anchors The block's anchor names (`BlockAnchorNames`), built
+    ///                once per pass over the block's rows.
     /// @return `true` iff some live rule premise of the LB accepts the row.
-    /// @see premisePatternAdmitsIn, HashRequestGenerator::filterIntEncodedStatements,
-    ///      gpu::Phase2ProjectionArena::appendLogicalBlock.
-    inline bool premisePatternAdmits(const Memory& body, const IntEncodedExpr& row) {
-        return premisePatternAdmitsIn(body.overallHashMemory, body.nameMap, row)
-            || premisePatternAdmitsIn(body.localHashMemory, body.nameMap, row)
-            || premisePatternAdmitsIn(body.localHashMemoryDelta, body.nameMap, row)
-            || premisePatternAdmitsIn(body.workingMemory, body.nameMap, row);
+    /// @see premisePatternAdmitsIn.
+    inline bool premisePatternAdmits(const Memory& body, const IntEncodedExpr& row,
+                                     const BlockAnchorNames& anchors) {
+        const bool localAccepted =
+            premisePatternAdmitsIn(body.overallHashMemory.premisePatterns, body.nameMap, row, anchors)
+            || premisePatternAdmitsIn(body.lbMemory.localPremisePatterns, body.nameMap, row, anchors)
+            || premisePatternAdmitsIn(body.lbMemory.localDeltaPremisePatterns, body.nameMap, row,
+                                      anchors);
+        return body.theoremStore != nullptr
+            ? storePremisePatternAdmits(body, row, localAccepted, anchors) : localAccepted;
+    }
+
+    /// @brief Include the received shared theorems in the verdict of one
+    ///        mask record.
+    ///
+    /// @details The store twin of `premiseRecordAdmitsIn`, with the
+    /// predicate translated into the store's names; defined with the store
+    /// (`logical_block/theorem_store.cpp`).
+    ///
+    /// @param body          Reading block with a theorem-store binding.
+    /// @param row           Statement in the reading block's name space.
+    /// @param record        A mask record of the row's shape.
+    /// @param localAccepted Verdict of the block's own pattern maps for the record.
+    /// @param anchors       The reading block's anchor names.
+    /// @return The common private and shared verdict for the record.
+    /// @see storePremisePatternAdmits.
+    bool storePremiseRecordAdmits(const Memory& body, const IntEncodedExpr& row,
+        int64_t record, bool localAccepted, const BlockAnchorNames& anchors);
+
+    /// @brief Whether the block has a live premise of one mask record that
+    ///        accepts a statement row.
+    ///
+    /// @details
+    /// `premisePatternAdmits` for the premises of one record: the union over
+    /// the three premise-pattern indexes and the shared theorem store.
+    ///
+    /// @param body    The resident LB.
+    /// @param row     The encoded statement row.
+    /// @param record  A mask record of the row's shape.
+    /// @param anchors The block's anchor names.
+    /// @return `true` iff a live premise of the record accepts the row.
+    /// @see premiseRecordAdmitsIn, EqualityPropagation::stageReadSpellings.
+    inline bool premiseRecordAdmits(const Memory& body, const IntEncodedExpr& row,
+                                    int64_t record, const BlockAnchorNames& anchors) {
+        const bool localAccepted =
+            premiseRecordAdmitsIn(body.overallHashMemory.premisePatterns, body.nameMap, row, record,
+                                  anchors)
+            || premiseRecordAdmitsIn(body.lbMemory.localPremisePatterns, body.nameMap, row, record,
+                                     anchors)
+            || premiseRecordAdmitsIn(body.lbMemory.localDeltaPremisePatterns, body.nameMap, row,
+                                     record, anchors);
+        return body.theoremStore != nullptr
+            ? storePremiseRecordAdmits(body, row, record, localAccepted, anchors) : localAccepted;
+    }
+
+    /// @brief One kind of premise that reads a repetition shape: its masks,
+    ///        one colour word and its foreign literal names.
+    ///
+    /// @details
+    /// Filled by `collectPremiseShapeEntries`. Entries with equal `masks` are
+    /// the premises of one mask record; each distinct pair of colour word and
+    /// foreign names among them is its own entry (`kUnrankedPremiseColours`
+    /// for a premise without a colouring).
+    struct PremiseShapeEntry {
+        /// @brief The `u_` mask (bits 0..15) and the tie mask (bits 16..31).
+        int64_t masks = 0;
+        /// @brief A colour word of the premises with these masks.
+        int64_t colours = 0;
+        /// @brief The literal names of the other premises of the word's
+        ///        copies (`packPremiseForeignNames`).
+        int64_t foreign = 0;
+    };
+
+    /// @brief Add the premises one premise-pattern index holds for a row's
+    ///        shape to a list of shape entries.
+    ///
+    /// @details
+    /// Looks up the row's shape key and, for every mask record, the colour
+    /// index key of the same shape and masks and the word key of each of its
+    /// foreign pairs (`premiseColourKeyInto`). Each colour word gives an
+    /// entry; a record without a colour index gives one unranked entry. An
+    /// entry is listed once. Only the
+    /// signed predicate, the arity and which slots share an `argId` are
+    /// read, so a caller can ask for a shape with placeholder ids. A stale
+    /// record (its rule removed) only adds entries. Read-only.
+    ///
+    /// @param patterns The premise-pattern index.
+    /// @param row      A row of the shape.
+    /// @param entries  In/out: the list.
+    /// @param cap      Its capacity.
+    /// @param count    In/out: the number of entries.
+    /// @return False when the list is full and an entry was left out.
+    /// @see collectPremiseShapeEntries.
+    inline bool collectPremiseShapeEntriesIn(const PremisePatternMap& patterns,
+                                             const IntEncodedExpr& row,
+                                             PremiseShapeEntry* entries, int32_t cap,
+                                             int32_t& count) {
+        const auto& map = patterns;
+        if (map.count() == 0) return true;
+        char key[kMaxPremisePatternKeyBytes];
+        const int32_t shapeLength = premiseShapeKeyInto(row, key, kMaxPremisePatternKeyBytes);
+        const int32_t shapeId = map.inner().lookup(StrSpan(key, shapeLength));
+        if (shapeId == 0) return true;
+        const auto add = [&](int64_t masks, int64_t colours, int64_t foreign) {
+            for (int32_t e = 0; e < count; ++e)
+                if (entries[e].masks == masks && entries[e].colours == colours
+                    && entries[e].foreign == foreign) return true;
+            if (count == cap) return false;
+            entries[count].masks = masks;
+            entries[count].colours = colours;
+            entries[count].foreign = foreign;
+            ++count;
+            return true;
+        };
+        const int32_t recordN = map.runLen(shapeId);
+        for (int32_t m = 0; m < recordN; ++m) {
+            const int64_t masks = premisePatternRunValueAt(map, shapeId, m);
+            const int64_t record = masks;
+            const int64_t uMask = premiseRecordUMask(record);
+            const int64_t tieMask = premiseRecordTieMask(record);
+            const int32_t indexLength = premiseColourKeyInto(row, uMask, tieMask, nullptr,
+                key, kMaxPremisePatternKeyBytes);
+            const int32_t indexId = map.inner().lookup(StrSpan(key, indexLength));
+            const int32_t pairN = indexId == 0 ? 0 : map.runLen(indexId);
+            if (pairN == 0 && !add(masks, kUnrankedPremiseColours, 0)) return false;
+            for (int32_t p = 0; p < pairN; ++p) {
+                const int64_t foreign = premisePatternRunValueAt(map, indexId, p);
+                const int32_t wordLength = premiseColourKeyInto(row, uMask, tieMask, &foreign,
+                    key, kMaxPremisePatternKeyBytes);
+                const int32_t wordId = map.inner().lookup(StrSpan(key, wordLength));
+                const int32_t wordN = wordId == 0 ? 0 : map.runLen(wordId);
+                for (int32_t w = 0; w < wordN; ++w)
+                    if (!add(masks, premisePatternRunValueAt(map, wordId, w), foreign))
+                        return false;
+            }
+        }
+        return true;
+    }
+
+    /// @brief Add the premises the received shared theorems hold for a row's
+    ///        shape to a list of shape entries.
+    ///
+    /// @details
+    /// The store twin of `collectPremiseShapeEntriesIn`: the predicate is
+    /// translated into the store's names (a predicate the store does not name
+    /// is an ordinary miss). Defined with the store
+    /// (`logical_block/theorem_store.cpp`).
+    ///
+    /// @param body    Reading block with a theorem-store binding.
+    /// @param row     A row of the shape in the block's name space.
+    /// @param entries In/out: the list.
+    /// @param cap     Its capacity.
+    /// @param count   In/out: the number of entries.
+    /// @return False when the list is full and an entry was left out.
+    /// @see collectPremiseShapeEntries.
+    bool storeCollectPremiseShapeEntries(const Memory& body, const IntEncodedExpr& row,
+                                         PremiseShapeEntry* entries, int32_t cap, int32_t& count);
+
+    /// @brief List the kinds of premise of the block that read a row's signed
+    ///        predicate and repetition shape, entries with equal masks
+    ///        adjacent.
+    ///
+    /// @details
+    /// The union over the three premise-pattern indexes `premisePatternAdmits` reads
+    /// and the shared theorem store, sorted by masks, foreign pair and colour
+    /// word. An
+    /// empty complete list means that no premise has the shape, so no row of
+    /// that shape is read. The class application reads the list once per
+    /// repetition shape (`EqualityPropagation::stageReadSpellings`).
+    ///
+    /// @param body    The resident LB.
+    /// @param row     A row of the shape (argument ids may be placeholders).
+    /// @param entries Out: the list.
+    /// @param cap     Its capacity.
+    /// @param count   Out: the number of entries.
+    /// @return False when the list is full and an entry was left out; the
+    ///         caller then treats every premise of the shape as unranked.
+    /// @see collectPremiseShapeEntriesIn, premiseRecordAdmits.
+    inline bool collectPremiseShapeEntries(const Memory& body, const IntEncodedExpr& row,
+                                           PremiseShapeEntry* entries, int32_t cap,
+                                           int32_t& count) {
+        count = 0;
+        bool complete = collectPremiseShapeEntriesIn(body.overallHashMemory.premisePatterns, row,
+                                                     entries, cap, count);
+        complete = collectPremiseShapeEntriesIn(body.lbMemory.localPremisePatterns, row, entries,
+                                                cap, count) && complete;
+        complete = collectPremiseShapeEntriesIn(body.lbMemory.localDeltaPremisePatterns, row,
+                                                entries, cap, count) && complete;
+        if (body.theoremStore != nullptr)
+            complete = storeCollectPremiseShapeEntries(body, row, entries, cap, count) && complete;
+        for (int32_t i = 1; i < count; ++i) {
+            for (int32_t j = i; j > 0; --j) {
+                const PremiseShapeEntry& left = entries[j - 1];
+                const PremiseShapeEntry& right = entries[j];
+                const bool ordered = left.masks != right.masks ? left.masks < right.masks
+                    : (left.foreign != right.foreign ? left.foreign < right.foreign
+                                                     : left.colours <= right.colours);
+                if (ordered) break;
+                std::swap(entries[j - 1], entries[j]);
+            }
+        }
+        return complete;
+    }
+
+    /// @brief Mix the bits of a 64-bit value (the SplitMix64 finalizer).
+    ///
+    /// @details
+    /// A bijection of the 64-bit values whose output bits each depend on every
+    /// input bit; used to combine ids into order-free sums
+    /// (`premisePatternStampsInto`). Pure arithmetic.
+    ///
+    /// @param value The value to mix.
+    /// @return The mixed value.
+    /// @see premisePatternStampsInto.
+    constexpr uint64_t mixPremisePatternBits(uint64_t value) noexcept {
+        value ^= value >> 30;
+        value *= 0xbf58476d1ce4e5b9ull;
+        value ^= value >> 27;
+        value *= 0x94d049bb133111ebull;
+        value ^= value >> 31;
+        return value;
+    }
+
+    /// @brief A sum that identifies where a block's anchor names stand.
+    ///
+    /// @details
+    /// The premise-pattern filter reads the anchor names at tied slots, so
+    /// the spellings it accepts change when an anchor statement appears. The
+    /// class application adds this sum to the shared part of its core stamps
+    /// (`premisePatternStampOf`). One term per name with an anchor slot; two
+    /// different columns give different sums except for a 64-bit collision.
+    ///
+    /// @param masks The column `fillBlockAnchorSlotMasks` filled.
+    /// @return The sum.
+    /// @see premisePatternStampsInto.
+    inline int64_t blockAnchorNamesStamp(const PagedVector<uint32_t>& masks) {
+        uint64_t sum = 0;
+        for (int32_t name = 0; name < masks.size(); ++name) {
+            const uint32_t slots = masks[name];
+            if (slots == 0) continue;
+            sum += mixPremisePatternBits(0x616e63686f72ull
+                ^ (static_cast<uint64_t>(static_cast<uint32_t>(name)) << 32) ^ slots);
+        }
+        return static_cast<int64_t>(sum);
+    }
+
+    /// @brief Collect, per signed core, a sum that identifies the block's live
+    ///        premise patterns of that core.
+    ///
+    /// @details
+    /// The class application builds a statement's spellings for the premise
+    /// patterns that exist (D-837), so it must
+    /// visit a core's statements again when a pattern of that core appears.
+    /// This function reads the three premise-pattern maps of the block
+    /// (`overallHashMemory.premisePatterns`, `lbMemory.localPremisePatterns`,
+    /// `lbMemory.localDeltaPremisePatterns`) once:
+    /// every owner of every PATTERN key adds the mixed pair (key bytes, owner)
+    /// to the sum of the key's signed core; every scope a subtree wipe closed
+    /// and the block's position in the shared theorem store add to @p all,
+    /// which belongs to every core. The sums do not depend on the order of
+    /// keys or owners. Two different pattern sets give different sums except
+    /// for a 64-bit collision. Reads only; mints and allocates nothing outside
+    /// the two caller containers.
+    ///
+    /// @param body  Resident block with flushed rule indexes.
+    /// @param cores Out: the signed cores `packInt32Pair(core, polarity)` that
+    ///              own a pattern (emptied first).
+    /// @param sums  Out: the sum of core `i` at index `cores` id `i` minus one
+    ///              (emptied first).
+    /// @param all   Out: the part shared by every core.
+    /// @return Nothing.
+    /// @invariant `sums.size() == cores.count()`.
+    /// @see premisePatternStampOf, EquivalenceProcessor::applyEquiClassesCore.
+    inline void premisePatternStampsInto(const Memory& body,
+        ColdHashSet<PodKeyStore<int64_t>>& cores, PagedVector<int64_t>& sums,
+        int64_t& all) {
+        cores.resetToFresh();
+        sums.clear();
+        uint64_t shared = 0;
+        const PremisePatternMap* indexes[] = { &body.overallHashMemory.premisePatterns,
+            &body.lbMemory.localPremisePatterns, &body.lbMemory.localDeltaPremisePatterns };
+        for (const PremisePatternMap* patterns : indexes) {
+            const auto& map = *patterns;
+            for (int32_t id = 1; id <= map.count(); ++id) {
+                const StrSpan bytes = map.inner().keyAt(id);
+                assert(bytes.len >= 2 * static_cast<int32_t>(sizeof(int32_t)));
+                int32_t kind = 0;
+                std::memcpy(&kind, bytes.ptr + sizeof(int32_t), sizeof(kind));
+                const int32_t runN = map.runLen(id);
+                if (kind == kPremiseClosedScopeKeyKind) {
+                    if (runN == 0) continue;
+                    int32_t scope = 0;
+                    std::memcpy(&scope, bytes.ptr + 2 * sizeof(int32_t), sizeof(scope));
+                    shared += mixPremisePatternBits(
+                        0x636c6f736564ull ^ static_cast<uint64_t>(static_cast<uint32_t>(scope)));
+                    continue;
+                }
+                if (kind != kPremisePatternKeyKind) continue;
+                assert(bytes.len >= 4 * static_cast<int32_t>(sizeof(int32_t)));
+                int32_t core = 0;
+                int32_t polarity = 0;
+                std::memcpy(&core, bytes.ptr + 2 * sizeof(int32_t), sizeof(core));
+                std::memcpy(&polarity, bytes.ptr + 3 * sizeof(int32_t), sizeof(polarity));
+                uint64_t keyHash = 14695981039346656037ull;
+                for (int32_t b = 0; b < bytes.len; ++b) {
+                    keyHash ^= static_cast<uint8_t>(bytes.ptr[b]);
+                    keyHash *= 1099511628211ull;
+                }
+                uint64_t sum = 0;
+                for (int32_t o = 0; o < runN; ++o) {
+                    sum += mixPremisePatternBits(keyHash
+                        ^ mixPremisePatternBits(static_cast<uint64_t>(
+                              premisePatternRunValueAt(map, id, o))));
+                }
+                if (runN == 0) continue;
+                const int32_t slot = cores.mint(packInt32Pair(core, polarity));
+                while (sums.size() < slot) sums.push_back(0);
+                sums.setAt(slot - 1, static_cast<int64_t>(
+                    static_cast<uint64_t>(sums[slot - 1]) + sum));
+            }
+        }
+        if (body.theoremStore != nullptr) {
+            shared += mixPremisePatternBits(0x73746f7265ull
+                ^ (static_cast<uint64_t>(static_cast<uint32_t>(body.theoremStoreCursor)) << 8));
+        }
+        all = static_cast<int64_t>(shared);
+    }
+
+    /// @brief The stamp of one signed core under the sums of
+    ///        `premisePatternStampsInto` — the core with its pattern sum in
+    ///        the low half.
+    ///
+    /// @details
+    /// The high half is the core id; the low half holds 30 mixed bits of the
+    /// core's sum plus the shared part, and the polarity in bit 0. A core
+    /// without a pattern of its own takes the shared part alone. The class
+    /// application records the stamps it has covered: a core whose stamp is
+    /// not recorded has a pattern set it was not applied under.
+    ///
+    /// @param corePair `packInt32Pair(core, polarity)`.
+    /// @param cores    The cores of `premisePatternStampsInto`.
+    /// @param sums     Their sums.
+    /// @param all      The shared part.
+    /// @return The stamp.
+    /// @see premisePatternStampsInto.
+    inline int64_t premisePatternStampOf(int64_t corePair,
+        const ColdHashSet<PodKeyStore<int64_t>>& cores,
+        const PagedVector<int64_t>& sums, int64_t all) {
+        const int32_t slot = cores.lookup(corePair);
+        const uint64_t sum = (slot == 0 ? 0 : static_cast<uint64_t>(sums[slot - 1]))
+            + static_cast<uint64_t>(all);
+        const int32_t core = static_cast<int32_t>(static_cast<uint64_t>(corePair) >> 32);
+        const int32_t polarity = static_cast<int32_t>(corePair & 1);
+        const int32_t low = static_cast<int32_t>(
+            (mixPremisePatternBits(sum) & 0x3fffffffull) << 1) | polarity;
+        return packInt32Pair(core, low);
     }
 
     /// @brief Best replacement peer for one downprioritized `it_/int_` arg

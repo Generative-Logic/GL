@@ -1,8 +1,8 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
 Contributions require CLA — see CONTRIBUTING.md.
 -->
 
@@ -31,7 +31,7 @@ This is the dual of the existing in-run or construction: `constructOrTheoremsInR
 - **Pool model (maintainer correction, 2026-08-19).** The pool holds ONLY the guard variants. The full theorem is NEVER a pool conjecture — the merge DERIVES it, exactly as or theorems are derived rows (a pool copy would spin an LB the whole run for nothing, since the merge cannot fire before both variants prove). Consequently there is no standing LB to close and the seam touches no LB state. Unlike or theorems, the variants are NOT subsumed from `theorems.txt`; they stay first-class pool rows.
 - **The merge row is the derived theorem's chapter**, with the new method `or elimination`, citing the two variants' and the or theorem's chapters. The merged theorem is never routed into any LB as a closure device (the D-51 self-citation trap does not arise — nothing stands to close); it is broadcast normally as a proved rule for downstream consumers.
 - **Authoring convention (load-bearing).** Each variant = the full theorem plus ONE guard premise appended INNERMOST, binder-free (its variable is bound at an earlier premise). Detection is then byte-level — no alpha machinery in the first build.
-- **Pending retry.** A pair whose licensing or theorem has not been minted yet parks and is re-probed at every seam invocation, in insertion order.
+- **Pending retry.** A pair whose licensing or theorem has not been minted yet parks and is re-probed, in insertion order, at every seam invocation where the last probe is no longer current (a new pair, a new row text or a new registry entry); otherwise the probe is skipped as a provable no-op ([D-685](40_decisions.md#d-685)).
 - **Proved-not-broadcast tier (maintainer, 2026-08-19 — scope: everywhere).** A degenerate guard variant's proof often skips a redundant premise's level, so the D-278 gate refuses its registration; instead of vanishing, every level-refused closure — in any batch, any mode — now registers as a `proved not broadcast` row with a real chapter and ZERO circulation, and the merge consumes such rows as variants. See [`40_decisions.md` D-290](40_decisions.md#d-290).
 - **Seam placement.** The merge scan runs in-run at the phase-4 theorem-drain seam, ordered AFTER the or construction in the same barrier window — a freshly minted or can license a merge in the same drain, and downstream lemmas can consume the merged theorem in the same run.
 - **Comparison is canonical, never raw text.** "Differ by one premise" is decided on the disintegrated premise multisets after canonical variable renumbering (`disintegrateImplication` / `reconstructImplicationFullBind`, single binder rule I-4). Raw-text comparison is defeated by alpha-variants with reordered premises (the I-52 lesson).
@@ -79,4 +79,4 @@ Pass criteria: the full C13 row appears in `files/shortcut/theorems/theorems.txt
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

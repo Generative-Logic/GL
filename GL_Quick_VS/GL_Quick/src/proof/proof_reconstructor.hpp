@@ -1,29 +1,10 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
-#include "proof_walk_node.hpp"
-#include "proof_no_good_entry.hpp"
 #include "theorem_usage_graph.hpp"
 #include "../proof/theorem_publisher.hpp"
 #include "../proof/proof_grid_builder.hpp"
@@ -73,7 +54,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -111,7 +92,6 @@
 #include "../compiler/compilation_reuse.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
-#include "../proof/or_candidate.hpp"
 #include "../proof/variable_copy_detector.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -152,32 +132,64 @@ public:
 ProofReconstructor(SimpleMapStore& simpleMapStore, TheoremUsageGraph& exportTheoremUsage, std::string& exportCurrentChapterTheorem);
 
 public:
-/// @brief Reset proof reconstruction state for a new export.
-/// @details Clears the existing thread-local path, journal and failed-walk memo at the export boundary.
+/// @brief Forget every chapter goal for a new export.
+/// @details Clears the thread-local set of chapter goals at the export boundary.
 /// @return No value.
-static void clearBuildStackPath();
-
-private:
-/// @brief Order candidate origins for the reconstruction walk.
-/// @details Preserves insertion order within non-equality and equality groups.
-/// @param origins Candidate origin records.
-/// @return Ordered candidate indices.
-static std::vector<size_t> sortedOriginIndicesD49(
-    const std::vector<std::pair<std::string, std::vector<ExpressionWithValidity>>>& origins);
+static void clearChapterGoals();
 
 private:
 /// @brief Find the shallowest origin scope allowed by the lift barriers.
 /// @details Uses the existing origin lookup. Two barriers bound the lift: an
 /// OR-branch scope (`orint_` / `ordis_`), which keeps every statement inside
-/// its conditional branch, and a contradiction scope whose assumption is the
-/// expression itself, which keeps that assumption cited where it is assumed.
-/// The deepest barrier on the path wins.
+/// its conditional branch, and a contradiction scope, which keeps a statement
+/// recorded at it or below it (its assumption and everything it derived)
+/// inside the scope, so a proof by contradiction is cited as it derived its
+/// contradiction. The deepest contradiction scope on the path that holds a
+/// record of the statement sets that floor; a statement recorded only above
+/// every contradiction scope lifts as before. The deeper of the two barriers
+/// wins.
 /// @param mb Logical block containing the origin records.
 /// @param v Expression and initial validity.
 /// @return The existing expression with its selected validity.
 static ExpressionWithValidity liftToShallowestOriginAncestor(
         const Memory& mb,
         const ExpressionWithValidity& v);
+
+private:
+/// @brief Whether a recorded line cites one dependency at the dependency's
+///        own scope instead of lifting it to its shallowest origin scope.
+///
+/// @details
+/// A `zoom in`, `induction scope` or `int scope` line keeps the exact scope
+/// of every dependency: the dependency is the same statement at another
+/// scope, a goal deposited at an induction scope's root citing the goal at
+/// the leaf (D-519) or a statement promoted from an int scope citing itself
+/// at the scope (D-578), so lifting it would cite the row itself.
+///
+/// A scope-carrying contradiction line
+/// (`GoalProcessor::dischargeContradictionScopes`) proves `P` at the parent
+/// of the reductio scope `<parent>_boundary_contradiction_P` and cites first
+/// the statement found at that scope, then its negation. The first citation
+/// names the scope the row refutes, so it keeps that scope even when an
+/// ancestor derives the same statement too (a contradictory parent): lifted,
+/// the row would cite no scope, a layout `verifier.check_contradiction`
+/// rejects. The second citation, and every dependency of any other line,
+/// lifts (I-39); a statement recorded inside the scope keeps it through the
+/// scope's lift barrier as well (D-561, D-693).
+///
+/// @param tag          The line's origin tag.
+/// @param product      The statement the line derives, at the scope its
+///                     records are read at.
+/// @param dependencies The line's dependencies, in recorded order.
+/// @param index        Position in @p dependencies of the dependency asked
+///                     about.
+/// @return True when the dependency is cited at its own scope.
+/// @invariant @p index is a position in @p dependencies (asserted).
+/// @see settleChapter, emitDegraded, liftToShallowestOriginAncestor.
+static bool citesAtOwnScope(const std::string& tag,
+        const ExpressionWithValidity& product,
+        const std::vector<ExpressionWithValidity>& dependencies,
+        std::size_t index);
 
 private:
 /// @brief List every scope at which an expression carries origin records,
@@ -205,225 +217,319 @@ static std::vector<ExpressionWithValidity> originScopeAlternatives(
         const Memory& mb,
         const ExpressionWithValidity& v);
 
-
-// =====================================================================
-// D-51 (option 1 + backtracking) — path-stack cycle filter for buildStack
-// origin choice.
-//
-// With max_origin_per_expr raised to 30 (matching compressor mode), each
-// expression typically carries multiple candidate origins. buildStack:
-//   1. Sorts origins per D-49-style preference: non-equality tags first
-//      (preserving insertion order within group), then equality1/equality2
-//      tags. Within each group, insertion order survives — matches the
-//      legacy cap=1 + D-49 surviving-origin choice for the common case.
-//   2. Walks candidates in that order; skips any whose deps include an
-//      expression already on the current proof-tree path (would form a
-//      cycle with the recursion stack — Knuth (1977) AND-OR graph
-//      acyclic-derivation extraction).
-//   3. Backtracks: if the recursive walk fails for a candidate's deps,
-//      rolls back stack/covered/path snapshots and tries the next
-//      candidate. Guarantees a valid acyclic tree if one exists.
-//
-// Returns true on success. False signals to the recursive caller that no
-// acyclic origin exists for this node given the current path; caller
-// retries with its own next candidate. Top-level callers (directStack,
-// checkZeroStack, ...) ignore the return.
-// =====================================================================
-
-
-// Insertion journal for the walk's `covered` set — the exact-rollback
-// replacement for the per-candidate set copy.
-//
-// A candidate that fails must leave `covered` exactly as it found it, because
-// its emitted rows are dropped by `stack.resize` and a node left marked
-// covered with no row would lose its row from the chapter. `covered` is
-// insert-only inside the walk (no site erases from it), so the set at a
-// candidate's entry is recovered by erasing exactly the keys inserted since
-// that candidate's mark — a suffix truncation, which is always well defined
-// because marks nest with the recursion.
-//
-// The copy this replaces was 38% of the whole chapter export: 4.5 M
-// per-candidate deep copies of a set holding up to 311 string pairs, of which
-// 97% were discarded unused because the candidate succeeded.
-
-
-
-
-
-// Conflict set, consulted set and context-dependence of the frame that most
-// recently returned false - read by the parent immediately after the child
-// returns.
-
-
-
-
-// A frame whose consulted set outgrows this is not cached: the probe walks
-// the set on every re-entry, so an unbounded footprint would cost more than
-// the re-walk it saves.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+private:
+/// @brief List the premise elements of the subproof opening a closing record
+///        cites, read from the block's history.
+///
+/// @details
+/// Opening an implication subproof records each premise of its template as a
+/// `premise element` at the subproof's scope, with the template as its
+/// dependency (`ImplicationSubproofs::openImplicationSubproof`); the
+/// template's conclusion is the subproof's goal. A chapter that closes the
+/// subproof (`validity name`, citing that goal at the subproof's scope)
+/// states the opening even when the goal is derived without the assumption:
+/// the subproof's context is defined by it, and the verifier's
+/// `check_validity_name` and the Lean certificate read the template from it.
+/// A scope closed and opened again under fresh names keeps every opening's
+/// history at the same scope name, so only the premise elements whose
+/// template concludes in the cited goal belong to the closed opening. They
+/// are found by a scan of the block's origin map for keys at the goal's
+/// scope, in key order (the order the opening recorded them).
+///
+/// @param mb         Logical block whose history holds the subproof.
+/// @param closedGoal The goal the closing record cites, at the subproof's
+///                   scope.
+/// @return The closed opening's premise elements, in recording order; never
+///         empty.
+/// @invariant A closed subproof assumed at least one premise element in the
+///            block that records its closing, and one template of that scope
+///            concludes in the closed goal; otherwise the call asserts.
+/// @see settleChapter, emitSettled.
+static std::vector<ExpressionWithValidity> subproofPremiseElements(
+        const Memory& mb,
+        const ExpressionWithValidity& closedGoal);
 
 
 private:
-static thread_local std::set<ExpressionWithValidity> g_buildStackPath;
+/// @brief One recorded history line of a statement, as the chapter walk
+///        reads it.
+struct WalkLine {
+    /// The line's origin tag.
+    std::string tag;
+    /// One slot per dependency: the statements (indices into
+    /// `ChapterSettle::statements`) the dependency may be cited as,
+    /// preferred first — one in the shallowest-scope walk, the
+    /// origin-bearing scopes shallowest first in the deeper-scope walk.
+    std::vector<std::vector<int32_t>> slots;
+    /// A `broadcast` or `externally provided theorem` line: it justifies
+    /// the statement without a chapter row and cites nothing.
+    bool rowless = false;
+    /// Statements written with the line's row without being cited by it:
+    /// for a `validity name` line, the premise elements of the subproof it
+    /// closes, at the subproof's own scope (`subproofPremiseElements`).
+    std::vector<int32_t> companions;
+    /// Index of the line among the statement's recorded lines
+    /// (`exprOriginMap.recordsAt`), in recording order.
+    int32_t record = -1;
+};
+
 private:
-static thread_local std::vector<ExpressionWithValidity> g_coveredJournal;
+/// @brief One statement a chapter walk reads in one block.
+struct WalkStatement {
+    /// Expression and the scope its lines are read at.
+    ExpressionWithValidity key;
+    /// The lines that may justify it, in recording order; `hypothesis`
+    /// lines and inadmissible `theorem` lines are not among them, nor, for
+    /// the walk's conclusion, the first line citing the chapter's theorem
+    /// and the lines after it (D-715).
+    std::vector<WalkLine> lines;
+    /// An `_integration_goal` marker without records: justified, no row.
+    bool marker = false;
+    /// A chapter goal: never justified inside its own chapter.
+    bool goal = false;
+    /// The round it settled in; -1 when the history derives it in no round.
+    int32_t round = -1;
+    /// Index into `lines` of the line it settled with; -1 for a marker.
+    int32_t chosen = -1;
+};
+
 private:
-static thread_local std::map<WalkNode, NoGoodEntry> g_noGood;
+/// @brief The statements one chapter walk reads in one block, settled
+///        bottom-up.
+struct ChapterSettle {
+    /// Statement key to index into `statements`.
+    std::map<ExpressionWithValidity, int32_t> ids;
+    /// In discovery order; the walk's conclusion is index 0.
+    std::vector<WalkStatement> statements;
+};
+
 private:
-static thread_local std::set<ExpressionWithValidity> g_failConflict;
-private:
-static thread_local std::set<ExpressionWithValidity> g_failConsulted;
-private:
-static thread_local bool g_failContextDependent;
-private:
-static constexpr std::size_t kNoGoodConsultedCap = 2048;
-private:
-// Set only during the retry walk of `buildChapterStack`: the candidate loop
-// then adds the deeper-scope pass.
-static thread_local bool g_deeperScopes;
+/// Chapter goals of the walk in progress: no chapter justifies its own
+/// goal, so a line citing one is never chosen.
+static thread_local std::set<ExpressionWithValidity> g_chapterGoals;
+
 public:
-/// @brief Reset the journal and failed-walk memo for a root traversal.
-/// @details The export driver invokes this immediately before each top-level buildStack call.
-/// @return No value.
-static void beginRootTraversal();
-public:
-/// @brief Mark a chapter goal on the reconstruction path.
-/// @details The path filter must reject origins that depend on the chapter goal.
+/// @brief Mark a chapter goal for the walk that follows.
+/// @details A chapter goal is never justified inside its own chapter, so
+/// no line citing it is chosen.
 /// @param goal Chapter expression and validity to mark or remove.
 /// @return No value.
 static void enterChapterGoal(const ExpressionWithValidity& goal);
 public:
-/// @brief Remove the chapter goal after its reconstruction.
+/// @brief Remove the chapter goal after its walk.
 /// @details The export driver removes the same marker after the top-level walk.
 /// @param goal Chapter expression and validity to mark or remove.
 /// @return No value.
 static void leaveChapterGoal(const ExpressionWithValidity& goal);
 
 private:
-/// @brief Probe whether a `__contradiction__` twin LB can actually resolve
-///        `proved` — i.e. holds at least one origin record for it — before
-///        buildStack's D-51 fallback switches in.
+/// @brief Probe whether a `__contradiction__` twin LB holds a record for
+///        the walk's conclusion before the walk switches into it.
 ///
 /// @details
-/// Mirrors the entry-side origin check of the walk the switch would start
-/// exactly: read-only reload (D-158), the same scope choice (lifted within
-/// the twin, or exact when that walk keeps its scope), non-minting key
-/// probe, non-empty run. A twin that primed but never converged (no
-/// discharge record) fails the probe, and so does a twin that holds the
-/// statement only at a shallower scope than an exact walk asks for; the
-/// fallback then does not apply and the walk unwinds as an ordinary
-/// candidate failure so backtracking can reach acyclic records one level
-/// up — instead of dying on the twin's entry no-origin assert.
+/// Read-only reload (D-158), the conclusion lifted within the twin,
+/// non-minting key probe, non-empty run. A twin that primed but never
+/// converged holds no record and is not entered.
 ///
-/// @param contraLB      The `__contradiction__` twin candidate.
-/// @param proved        The expression/validity the walk must justify.
-/// @param preserveScope The switched walk's scope mode: true keeps
-///                      `proved`'s exact scope (a `zoom in`,
-///                      `induction scope` or `int scope` dependency), false
-///                      lifts it.
-/// @return true if the twin holds at least one origin record for `proved`
-///         in the form the switched walk checks; false otherwise.
+/// @param contraLB The `__contradiction__` twin candidate.
+/// @param proved   The walk's conclusion.
+/// @return true if the twin holds at least one origin record for
+///         `proved`, lifted within the twin; false otherwise.
 /// @invariant Non-minting (I-91).
-/// @see buildStack — both D-51 fallback sites are the only callers.
-bool contradictionLbHoldsRecord(Memory& contraLB,
-                const ExpressionWithValidity& proved, bool preserveScope);
+/// @see walkBlock — the only caller.
+bool contradictionLbHoldsRecord(Memory& contraLB, const ExpressionWithValidity& proved);
+
+private:
+/// @brief Read every statement one chapter walk can reach in one block and
+///        settle them bottom-up.
+///
+/// @details
+/// Discovery starts at @p conclusion and reads each reached statement's
+/// recorded lines in the order they were recorded: a `hypothesis` line is part of no proof and is skipped, a `theorem` line
+/// is skipped when its theorem's chapter already reaches the chapter being
+/// built (D-276), and a `broadcast` or `externally provided theorem` line
+/// justifies without a row. Of the conclusion only the lines recorded
+/// before the first line that cites the chapter's theorem are read: that
+/// line and the ones after it were recorded after the proof
+/// (D-715). Every other line's dependencies become
+/// statements of the walk: at their own scope where `citesAtOwnScope`
+/// says so (every dependency of a `zoom in`, `induction scope` or
+/// `int scope` line, and the refuted scope's citation of a scope-carrying
+/// contradiction line); otherwise at the shallowest origin-bearing scope
+/// (I-39), or, in the deeper-scope walk, at each origin-bearing scope
+/// shallowest first (`originScopeAlternatives`).
+///
+/// Then the statements settle in phases, and within a phase in rounds.
+/// Phase k admits the first k + 1 lines of every statement. In a phase, a
+/// statement not yet settled settles in the first round in which one of
+/// its admitted lines has every dependency settled in an earlier round,
+/// with the first such line; the `_integration_goal` markers settle in
+/// round 0. In a batch that runs the join engine so does a cited
+/// `(=[x,x])`, with or without records: it holds by reflexivity, where the
+/// join bound both sides of an equality premise to one name or a
+/// `!(=[x,x])` met its witness (D-864,
+/// D-866); its recorded lines, if any, are not read.
+/// A chapter goal never settles. So the chapter follows every
+/// statement's first recorded derivation wherever those close, and a later
+/// one only where every earlier one fails; every settled statement is
+/// justified by a line citing only statements settled before it, so the
+/// chosen lines form an acyclic derivation, found without search.
+///
+/// A reached statement without records in this block has no lines and
+/// never settles, so no line citing it is chosen: a line may cite a
+/// statement whose history another block holds, such as a rule the block
+/// inherited from an ancestor block and composed with its own
+/// (`implication composition`). The conclusion without records is
+/// `walkBlock`'s to resolve; a degraded chapter that reaches a statement
+/// without records asserts (`emitDegraded`).
+///
+/// @param mb           The block whose history is read.
+/// @param conclusion   The walk's conclusion, already at the scope it is
+///                     read at.
+/// @param deeperScopes Whether dependencies may be cited at deeper
+///                     origin-bearing scopes.
+/// @param settle       Receives the statements; empty on entry.
+/// @return No value.
+/// @invariant A settled statement other than a marker settled with one of
+///            its own recorded lines in this block.
+/// @see emitSettled, emitDegraded, walkBlock.
+void settleChapter(Memory& mb, const ExpressionWithValidity& conclusion,
+                   bool deeperScopes, ChapterSettle& settle);
+
+private:
+/// @brief Write the chapter rows of a settled statement and of everything
+///        its chosen line rests on.
+///
+/// @details
+/// The statement's row cites, per slot of its chosen line, the first
+/// statement settled before it; then each cited statement not yet
+/// `covered` is written the same way. A marker or a rowless line writes
+/// nothing.
+///
+/// @param settle  The settled walk.
+/// @param id      Index of a settled statement.
+/// @param stack   Receives the rows.
+/// @param covered Statements already given a row in this chapter.
+/// @return No value.
+/// @invariant Every row cites only statements settled before its own.
+/// @see settleChapter.
+static void emitSettled(const ChapterSettle& settle, int32_t id,
+                        std::vector<std::vector<std::string>>& stack,
+                        std::set<ExpressionWithValidity>& covered);
+
+private:
+/// @brief Write the degraded chapter of a statement the history does not
+///        derive.
+///
+/// @details
+/// The statement's first recorded line is written anyway (a `broadcast` or
+/// `externally provided theorem` line writes nothing), its dependencies
+/// cited as the walk cites them (`citesAtOwnScope`, else lifted), and each
+/// dependency not yet `covered` follows: a settled one through its
+/// derivation, any other degraded in turn. The verifier flags such a
+/// chapter.
+///
+/// The walk's conclusion is written with the first line the walk read for
+/// it (`WalkStatement::lines`): its lines end at the first one citing the
+/// chapter's theorem, recorded when the theorem came back as a rule
+/// (D-715), and `hypothesis` lines and inadmissible `theorem` lines are no
+/// lines of it. So a line from that cut on is never written, and a
+/// conclusion with no line before the cut asserts.
+///
+/// @param mb      The block whose history is read.
+/// @param settle  The walk's settle, consulted for settled statements.
+/// @param key     The statement, at the scope it is read at.
+/// @param stack   Receives the rows.
+/// @param covered Statements already given a row in this chapter.
+/// @return No value.
+/// @invariant A statement without records that is not a marker asserts; so
+///            does a walk's conclusion without a line before its own
+///            theorem came back.
+/// @see settleChapter, emitSettled, citesAtOwnScope.
+void emitDegraded(Memory& mb, const ChapterSettle& settle,
+                  const ExpressionWithValidity& key,
+                  std::vector<std::vector<std::string>>& stack,
+                  std::set<ExpressionWithValidity>& covered);
+
+private:
+/// @brief One chapter walk in one block, with the switch into the
+///        conclusion's own contradiction block.
+///
+/// @details
+/// The conclusion is read at its shallowest origin-bearing scope and the
+/// block's history settled (`settleChapter`). A settled conclusion is
+/// written out. Otherwise, when a `__contradiction__` twin assumed the
+/// conclusion's negation (the first one on the block's ancestor chain,
+/// other than the block itself) and holds a record for it, the walk runs
+/// in the twin instead: the reductio of the chapter's own conclusion
+/// (D-51). Only the conclusion switches; a dependency is always justified
+/// in the block of its walk. Without a twin, a conclusion without records
+/// asserts and one without a derivation gets the degraded chapter.
+///
+/// @param memoryBlock  The block whose history justifies @p proved.
+/// @param proved       The walk's conclusion.
+/// @param deeperScopes Whether dependencies may be cited at deeper scopes.
+/// @param stack        Receives the rows; empty on entry.
+/// @param covered      Receives the statements given a row.
+/// @return True when the rows are an acyclic derivation of the conclusion.
+/// @see buildStack, buildChapterStack.
+bool walkBlock(Memory& memoryBlock, const ExpressionWithValidity& proved,
+               bool deeperScopes,
+               std::vector<std::vector<std::string>>& stack,
+               std::set<ExpressionWithValidity>& covered);
 
 public:
-/// @brief Emit one chapter's derivation rows for `proved`, walking
-        ///        this memoryBlock's origin records ([D-51](../../docs/agentic_swdd/40_decisions.md#d-51)).
-        ///
-        /// @details
-        /// Recursive backtracking search for an acyclic derivation tree.
-        /// Candidates are the node's origin records in D-49 preference order;
-        /// a candidate whose lifted dependencies touch the current recursion
-        /// path is skipped, and a candidate whose subtree fails is rolled back
-        /// (rows truncated, `covered` insertions undone through the journal)
-        /// before the next is tried.
-        ///
-        /// When every candidate fails, the contradiction-LB fallback is tried
-        /// and then, as a last resort, the front origin is emitted anyway with
-        /// its dependency subtree walked in full, so the chapter has content
-        /// even though the verifier will flag the residual cycle.
-        ///
-        /// @param memoryBlock          The LB whose origin records justify
-        ///                             `proved`.
-        /// @param proved               The expression / validity to justify.
-        ///                             Lifted to its shallowest origin-bearing
-        ///                             ancestor on entry.
-        /// @param stack                Accumulating chapter rows; a failing
-        ///                             candidate truncates back to its mark.
-        /// @param covered              Nodes already given a row this chapter,
-        ///                             so each `(expression, lifted validity)`
-        ///                             appears once. Membership only — never
-        ///                             iterated.
-        /// @param preserveScope Preserve the exact requested source scope of a zoom in dependency.
-        /// @param rowsSurviveOnFailure Whether rows this call emits still
-        ///                             reach the chapter if it returns false.
-        ///                             False only for a recursion from a
-        ///                             parent's candidate loop, which truncates
-        ///                             the stack the moment it receives false —
-        ///                             so the last-resort fallback is skipped
-        ///                             there, being work whose only consumer is
-        ///                             that truncation. Defaults to true, the
-        ///                             conservative value every top-level
-        ///                             caller wants.
-        /// @return True when an acyclic derivation tree was emitted; false to
-        ///         tell a recursive caller to backtrack onto another origin.
-        ///
-        /// @invariant A false return leaves `covered` and `g_buildStackPath`
-        ///            exactly as the call found them.
-        /// @see contradictionLbHoldsRecord
+/// @brief Emit one chapter's rows for `proved` from this block's history,
+///        each dependency at its shallowest origin-bearing scope.
+///
+/// @details
+/// The shallowest-scope walk of `walkBlock`: the block's statements are
+/// settled bottom-up and the conclusion written out along the chosen lines,
+/// with the switch into the conclusion's own contradiction block and the
+/// degraded chapter when nothing derives it.
+///
+/// @param memoryBlock The LB whose origin records justify `proved`.
+/// @param proved      The expression / validity to justify; read at its
+///                    shallowest origin-bearing scope.
+/// @param stack       Receives the chapter rows.
+/// @param covered     Receives the statements given a row, so each
+///                    `(expression, scope)` appears once.
+/// @return True when an acyclic derivation was emitted; false for the
+///         degraded chapter.
+/// @see walkBlock, buildChapterStack.
 bool buildStack(Memory& memoryBlock,
                 const ExpressionWithValidity& proved,
                 std::vector<std::vector<std::string>>& stack,
-                std::set<ExpressionWithValidity>& covered,
-                bool rowsSurviveOnFailure = true,
-                bool preserveScope = false);
+                std::set<ExpressionWithValidity>& covered);
 
 public:
 /// @brief Emit one chapter's rows for `proved`: the shallowest-scope walk,
-///        and a deeper-scope walk only when that one finds no acyclic tree.
+///        and a deeper-scope walk only when that one derives nothing.
 ///
 /// @details
-/// The first walk is `buildStack` exactly as every chapter has always been
-/// built: each dependency cited at its shallowest origin-bearing scope
-/// (I-39). When it returns true, its rows are the chapter.
+/// The first walk is `buildStack`: each dependency cited at its shallowest
+/// origin-bearing scope (I-39). When it derives the conclusion, its rows
+/// are the chapter.
 ///
-/// When it returns false (its rows are the degraded chapter with a residual
-/// cycle), the walk is repeated from a fresh traversal with
-/// `g_deeperScopes` set: a node whose candidates all fail at the shallowest
-/// scopes may then cite a dependency at a deeper scope that holds its own
-/// records (`originScopeAlternatives`). A statement that also holds at main,
+/// Otherwise the walk is repeated with deeper scopes: a dependency may then
+/// be cited at a deeper scope that holds its own records
+/// (`originScopeAlternatives`). A statement that also holds at main,
 /// derived there only through the implication a subproof is proving, is
 /// then cited inside the subproof, where its own record derives it. Every
-/// cited row is an origin record, so nothing is invented. An acyclic retry
-/// replaces the chapter; a failed retry leaves the first walk's rows, so a
-/// chapter without any acyclic derivation is emitted exactly as before.
+/// cited row is an origin record, so nothing is invented. A derivation
+/// from the retry replaces the chapter; otherwise the first walk's
+/// degraded rows stay.
 ///
 /// @param memoryBlock The LB whose origin records justify `proved`.
 /// @param proved      The chapter's head expression and validity.
 /// @param stack       Receives the chapter rows; empty on entry.
 /// @param covered     Receives the covered nodes of the emitted walk; empty
 ///                    on entry.
-/// @return True when the emitted chapter is an acyclic derivation tree.
+/// @return True when the emitted chapter is an acyclic derivation.
 ///
-/// @invariant A chapter the first walk resolves is identical to the
-///            `buildStack` chapter; `g_deeperScopes` is false on entry and
-///            on return.
-/// @see buildStack, originScopeAlternatives, beginRootTraversal.
+/// @invariant A chapter the first walk derives is identical to the
+///            `buildStack` chapter.
+/// @see buildStack, walkBlock, originScopeAlternatives.
 bool buildChapterStack(Memory& memoryBlock,
                        const ExpressionWithValidity& proved,
                        std::vector<std::vector<std::string>>& stack,

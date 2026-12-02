@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 #include "test_harness.hpp"
@@ -75,12 +58,18 @@ inline void runInIsolatedProject(const char* testName) {
         if (entry.path().extension() == ".dll")
             fs::copy_file(entry.path(), binaryDirectory / entry.path().filename());
     }
-    fs::create_directories(directory.root / "files");
-    fs::copy(projectRoot() / "files" / "config", directory.root / "files" / "config",
+    // Run main's folder: its configs, and an empty registry folder its
+    // outputs go to (the child's default output root, gl::outputDirectory).
+    const auto mainRun = fs::path("files") / "runs" / "main";
+    fs::create_directories(directory.root / mainRun);
+    fs::copy(projectRoot() / mainRun / "configs", directory.root / mainRun / "configs",
         fs::copy_options::recursive);
     fs::copy(projectRoot() / "files" / "definitions", directory.root / "files" / "definitions",
         fs::copy_options::recursive);
-    fs::create_directories(directory.root / "files" / "GL_binaries");
+    fs::create_directories(directory.root / "tests" / "fixtures");
+    fs::copy(projectRoot() / "tests" / "fixtures" / "native_config",
+        directory.root / "tests" / "fixtures" / "native_config", fs::copy_options::recursive);
+    fs::create_directories(directory.root / mainRun / "GL_binaries");
     std::vector<std::string> environment;
 #ifdef _WIN32
     char** inherited = _environ;
@@ -100,18 +89,16 @@ inline void runInIsolatedProject(const char* testName) {
     envp.push_back(nullptr);
     std::string binary = executable.string();
     std::string flag = "--unit-tests";
-    std::string backendFlag = "--phase2-backend";
-    std::string backend = includeCudaRouteForChildTests() ? "cuda" : "cpu";
 #ifdef _WIN32
     // The C runtime joins the arguments into one command line without quoting
     // them, so the executable's path is quoted: a project folder containing a
     // space would otherwise split it into several arguments.
     std::string quotedBinary = "\"" + binary + "\"";
-    char* arguments[] = {quotedBinary.data(), flag.data(), backendFlag.data(), backend.data(), nullptr};
+    char* arguments[] = {quotedBinary.data(), flag.data(), nullptr};
     const auto result = _spawnve(_P_WAIT, binary.c_str(), arguments, envp.data());
     ASSERT_EQ(result, 0);
 #else
-    char* arguments[] = {binary.data(), flag.data(), backendFlag.data(), backend.data(), nullptr};
+    char* arguments[] = {binary.data(), flag.data(), nullptr};
     pid_t child;
     ASSERT_EQ(posix_spawn(&child, binary.c_str(), nullptr, nullptr, arguments, envp.data()), 0);
     int status = 0;

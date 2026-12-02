@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the statification static-memory machinery —
@@ -46,7 +29,6 @@
 #include "../memory_infra/ptr_directory.hpp"
 #include "../memory_infra/steward.hpp"
 #include "../parameters.hpp"
-#include "../memory_infra/gpu_host_memory.hpp"
 #include "../memory_infra/steward.hpp"
 
 #include <atomic>
@@ -58,9 +40,27 @@
 #include <vector>
 
 TEST(static_memory, config_defaults_are_valid) {
+    // The default RAM limit is every production pool's reservation, so it
+    // must be a whole number of each pool's blocks.
     const gl::ProverParameters p;
-    ASSERT_TRUE(gl::isValidStaticMemoryConfig(
-        p.static_pool_bytes, p.static_block_bytes));
+    const int64_t ram = gl::RamBudget::kDefaultLimitBytes;
+    ASSERT_TRUE(gl::isValidStaticMemoryConfig(ram, p.static_block_bytes));
+    ASSERT_TRUE(gl::isValidStaticMemoryConfig(ram, p.static_persistent_block_bytes));
+    ASSERT_TRUE(gl::isValidStaticMemoryConfig(ram, p.static_mail_block_bytes));
+    ASSERT_TRUE(gl::isValidStaticMemoryConfig(ram, p.static_lb_block_bytes));
+}
+
+// Three block shells fit one LB-pool block. The shell is never deloaded, so a
+// grid of thousands of small blocks pays for every byte of it; when the shell
+// grows past a third of the block, shrink LbMemory's direct page tables.
+TEST(static_memory, three_block_shells_fit_one_lb_pool_block) {
+    const gl::ProverParameters p;
+    const std::size_t stride =
+        (sizeof(gl::Memory) + alignof(gl::Memory) - 1) / alignof(gl::Memory) * alignof(gl::Memory);
+    ASSERT_TRUE(static_cast<std::size_t>(p.static_lb_block_bytes) / stride >= 3);
+    // A block of up to 4 MiB of pages keeps its page table in the shell.
+    ASSERT_TRUE(gl::LbMemory::kPageTableDirectEntries * static_cast<int64_t>(p.static_page_bytes)
+                >= 4 * 1024 * 1024);
 }
 
 TEST(static_memory, config_accepts_pool_multiple_of_pow2_block) {
@@ -255,44 +255,57 @@ TEST(static_memory, mail_singleton_is_distinct_from_other_pools) {
     gl::mailMemory().releaseBlock(p);
 }
 
-TEST(static_memory, pressure_valve_runs_before_grants_below_the_floor) {
-    // 4 blocks, floor 2: a grant that would leave fewer than 2 free blocks
-    // first runs the valve, once per grant call; bulk grants count all their
-    // blocks; a valve that grants itself does not re-enter; clearing stops it.
+TEST(static_memory, pressure_valve_runs_before_commits_below_the_floor) {
+    // A 4-block budget with a 2-block floor: a grant that commits a block and
+    // would leave fewer than 2 free blocks first runs the valve, once per
+    // grant call; a grant served by idle committed blocks commits nothing and
+    // runs nothing; a valve that grants itself does not re-enter; clearing
+    // stops it.
+    gl::RamBudget budget(int64_t(4) * kTestCfg.blockBytes);
+    gl::StaticMemoryConfig cfg = kTestCfg;
+    cfg.budget = &budget;
     gl::GlobalMemoryManager m;
-    m.init(kTestCfg);
+    m.init(cfg);
     int calls = 0;
-    m.setPressureValve([&calls] { ++calls; }, 2);
+    budget.setPressureValve([&calls] { ++calls; return false; },
+                            int64_t(2) * kTestCfg.blockBytes);
     char* a = m.acquireBlock();          // leaves 3 free
     char* b = m.acquireBlock();          // leaves 2 free
     ASSERT_EQ(calls, 0);
     char* c = m.acquireBlock();          // would leave 1: valve first
     ASSERT_EQ(calls, 1);
     m.releaseBlock(c);
-    m.releaseBlock(b);
+    m.releaseBlock(b);                   // both stay committed and charged
+    ASSERT_EQ(budget.usedBytes(), int64_t(3) * kTestCfg.blockBytes);
+    ASSERT_EQ(m.freeBlocks(), int64_t(3));
     char* pair[2]{};
-    m.acquireBlocks(2, pair);            // 3 free before, would leave 1
-    ASSERT_EQ(calls, 2);
+    m.acquireBlocks(2, pair);            // reuses the two idle blocks: nothing runs
+    ASSERT_EQ(calls, 1);
     m.releaseBlocks(pair, 2);
+    ASSERT_EQ(m.trimIdleBlocks(), int64_t(2) * kTestCfg.blockBytes);
+    ASSERT_EQ(budget.usedBytes(), kTestCfg.blockBytes);
 
     // A valve that itself grants and returns a block does not re-enter.
     int outer = 0;
-    m.setPressureValve([&m, &outer] {
+    budget.setPressureValve([&m, &outer] {
         ++outer;
         char* inner = m.acquireBlock();  // below the floor too: no re-entry
         m.releaseBlock(inner);
-    }, 4);
+        return false;
+    }, int64_t(4) * kTestCfg.blockBytes);
     char* d = m.acquireBlock();
     ASSERT_EQ(outer, 1);
 
-    m.setPressureValve(nullptr, 0);
+    budget.setPressureValve(nullptr, 0);
     char* e = m.acquireBlock();
     ASSERT_EQ(outer, 1);
-    ASSERT_EQ(calls, 2);
+    ASSERT_EQ(calls, 1);
     m.releaseBlock(a);
     m.releaseBlock(d);
     m.releaseBlock(e);
     ASSERT_EQ(m.blocksInUse(), int64_t(0));
+    m.trimIdleBlocks();
+    ASSERT_EQ(budget.usedBytes(), int64_t(0));
 }
 
 TEST(static_memory, manager_reinit_same_config_is_noop) {
@@ -749,31 +762,26 @@ TEST(ptr_directory, attached_storage_extends_the_direct_region) {
     d.assertInvariants();
 }
 
-TEST(static_memory, gpu_host_ranges_and_arena_blocks_share_budget) {
+TEST(static_memory, run_ranges_and_arena_blocks_share_the_directory) {
+    const gl::PoolPurpose purpose = gl::PoolPurpose::ScratchGen;
     gl::GlobalMemoryManager m;
-    m.init({16 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
+    m.init({16 * 262144LL, 262144, 2048, gl::PoolKind::Run});
     const auto metadata = m.blocksInUse();
     ASSERT_EQ(metadata, 1);
-    ASSERT_EQ(m.largestGpuHostRun(), 15);
-    char* a = m.acquireGpuHostRange(3);
-    char* b = m.acquireBlock(gl::PoolPurpose::GpuHost);
+    ASSERT_EQ(m.largestFreeRun(), 15);
+    char* a = m.acquireRun(3, purpose);
+    char* b = m.acquireBlock(purpose);
     ASSERT_EQ(b, a + 3 * 262144);
     ASSERT_EQ(m.blocksInUse(), metadata + 4);
-    ASSERT_EQ(m.gpuHostCommittedBytes(), (metadata + 4) * 262144);
+    ASSERT_EQ(m.runCommittedBytes(), (metadata + 4) * 262144);
     std::memset(a, 0x5a, 3 * 262144);
-    m.setGpuHostPinned(a, 3, true);
-    ASSERT_EQ(m.gpuHostPinnedBytes(), 3 * 262144);
-    ASSERT_EQ(m.gpuHostPeakPinnedBytes(), 3 * 262144);
-    m.setGpuHostPinned(a, 3, false);
-    m.releaseGpuHostRange(a, 3);
-    ASSERT_EQ(m.acquireGpuHostRange(2), a);
+    m.releaseRun(a, 3, purpose);
+    ASSERT_EQ(m.acquireRun(2, purpose), a);
     ASSERT_EQ(static_cast<unsigned char>(*a), 0x5a);
-    m.releaseGpuHostRange(a, 2);
-    m.releaseBlock(b, gl::PoolPurpose::GpuHost);
+    m.releaseRun(a, 2, purpose);
+    m.releaseBlock(b, purpose);
     ASSERT_EQ(m.blocksInUse(), metadata);
-    ASSERT_EQ(m.largestGpuHostRun(), 15);
-    ASSERT_EQ(m.gpuHostPinnedBytes(), 0);
-    ASSERT_EQ(m.gpuHostPeakPinnedBytes(), 3 * 262144);
+    ASSERT_EQ(m.largestFreeRun(), 15);
     const auto commitment = m.commitment();
     ASSERT_EQ(commitment.currentBytes, (metadata + 4) * 262144);
     ASSERT_EQ(commitment.peakBytes, commitment.currentBytes);
@@ -782,13 +790,13 @@ TEST(static_memory, gpu_host_ranges_and_arena_blocks_share_budget) {
     ASSERT_EQ(commitment.trimCalls, 0);
 }
 
-TEST(static_memory, gpu_host_paged_arena_releases_its_own_storage) {
+TEST(static_memory, run_pool_paged_arena_releases_its_own_storage) {
     gl::GlobalMemoryManager m;
-    m.init({32 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
+    m.init({32 * 262144LL, 262144, 2048, gl::PoolKind::Run});
     const auto metadata = m.blocksInUse();
     {
         gl::LbArena arena(&m);
-        arena.setPurpose(gl::PoolPurpose::GpuHost);
+        arena.setPurpose(gl::PoolPurpose::ScratchGen);
         gl::DirtyState dirty = gl::DirtyState::Clean;
         gl::PagedVector<uint64_t> values(&arena, &dirty);
         for (uint64_t i = 0; i < 100000; ++i) values.push_back(i);
@@ -797,175 +805,39 @@ TEST(static_memory, gpu_host_paged_arena_releases_its_own_storage) {
     ASSERT_EQ(m.blocksInUse(), metadata);
 }
 
-TEST(static_memory, gpu_host_parallel_range_lifetimes_are_disjoint) {
+TEST(static_memory, run_pool_parallel_range_lifetimes_are_disjoint) {
+    const gl::PoolPurpose purpose = gl::PoolPurpose::ScratchGen;
     gl::GlobalMemoryManager m;
-    m.init({64 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
+    m.init({64 * 262144LL, 262144, 2048, gl::PoolKind::Run});
     std::thread workers[4];
     for (int i = 0; i < 4; ++i) workers[i] = std::thread([&, i] {
         for (int round = 0; round < 100; ++round) {
-            char* data = m.acquireGpuHostRange(2);
+            char* data = m.acquireRun(2, purpose);
             std::memset(data, i + 1, 2 * 262144);
             ASSERT_EQ(data[0], i + 1);
             ASSERT_EQ(data[2 * 262144 - 1], i + 1);
-            m.releaseGpuHostRange(data, 2);
+            m.releaseRun(data, 2, purpose);
         }
     });
     for (auto& worker : workers) worker.join();
     ASSERT_EQ(m.blocksInUse(), 1);
 }
 
-TEST(static_memory, gpu_host_budget_text_requires_positive_bounded_decimal) {
-    ASSERT_TRUE(gl::isValidGpuHostBudgetText("4096"));
-    ASSERT_TRUE(gl::isValidGpuHostBudgetText("1"));
-    ASSERT_TRUE(!gl::isValidGpuHostBudgetText("0"));
-    ASSERT_TRUE(!gl::isValidGpuHostBudgetText(""));
-    ASSERT_TRUE(!gl::isValidGpuHostBudgetText("-1"));
-    ASSERT_TRUE(!gl::isValidGpuHostBudgetText("4GiB"));
-    ASSERT_TRUE(!gl::isValidGpuHostBudgetText("9999999999999999999999999"));
-    const int64_t configured = gl::configuredGpuHostPoolBytes(4LL << 30);
-    ASSERT_TRUE(configured > 0 && configured % (1 << 20) == 0);
-}
-
-TEST(static_memory, gpu_host_scoped_columns_share_contiguous_lease) {
+TEST(static_memory, run_pool_bulk_blocks_and_ranges_preserve_accounting) {
+    const gl::PoolPurpose purpose = gl::PoolPurpose::ScratchGen;
     gl::GlobalMemoryManager m;
-    m.init({16 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
-    const auto metadata = m.blocksInUse();
-    {
-        gl::GpuHostArena arena;
-        ASSERT_EQ(arena.reservedBytes(), 0);
-        arena.reserve(700000, m);
-        auto* a = static_cast<char*>(arena.allocate(300001, 16));
-        auto* b = static_cast<uint64_t*>(arena.allocate(300000, 64));
-        ASSERT_EQ(reinterpret_cast<uintptr_t>(b) % 64, 0);
-        ASSERT_TRUE(reinterpret_cast<char*>(b) >= a + 300001);
-        ASSERT_EQ(arena.capacity(), 700000);
-        ASSERT_EQ(arena.data(), a);
-        ASSERT_EQ(arena.blockCount(), 3);
-        ASSERT_EQ(arena.usedBytes(), 600032);
-        ASSERT_EQ(arena.reservedBytes(), 3 * 262144);
-        ASSERT_EQ(m.blocksInUse(), metadata + 3);
-        std::memset(a, 1, 300001);
-        std::memset(b, 2, 300000);
-        ASSERT_EQ(a[300000], 1);
-    }
-    ASSERT_EQ(m.blocksInUse(), metadata);
-}
-
-CUDA_TEST(static_memory, gpu_host_process_configuration_initializes_on_demand) {
-    gl::GpuHostArena arena;
-    arena.reserve(64);
-    ASSERT_TRUE(gl::gpuHostMemory().initialized());
-    ASSERT_EQ(arena.reservedBytes(), 262144);
-    ASSERT_TRUE(arena.allocate(64, 16) != nullptr);
-}
-
-TEST(static_memory, gpu_host_invalid_operation_probe) {
-#ifdef _WIN32
-    char modeText[32]{};
-    std::size_t modeLength = 0;
-    ASSERT_EQ(getenv_s(&modeLength, modeText, sizeof(modeText), "GL_TEST_GPU_HOST_INVALID"), 0);
-    if (modeLength == 0) return;
-    const char* mode = modeText;
-#else
-    const char* mode = std::getenv("GL_TEST_GPU_HOST_INVALID");
-    if (mode == nullptr) return;
-#endif
-    gl::GlobalMemoryManager m;
-    m.init({16 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
-    if (std::strcmp(mode, "exhaustion") == 0) m.acquireGpuHostRange(16);
-    if (std::strcmp(mode, "reinit") == 0) m.init({32 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
-    if (std::strcmp(mode, "arena") == 0) {
-        gl::GpuHostArena arena;
-        arena.reserve(32, m);
-        arena.allocate(33, 16);
-    }
-    if (std::strcmp(mode, "budget") == 0) gl::configuredGpuHostPoolBytes(4LL << 30);
-    if (std::strcmp(mode, "layout") == 0) {
-        gl::GpuHostLayout layout;
-        layout.add<uint64_t>(UINT64_MAX);
-    }
-    if (std::strcmp(mode, "object_index") == 0) {
-        gl::GpuHostObjectArray<int> values(1);
-        (void)values[1];
-    }
-    if (std::strcmp(mode, "order") == 0) {
-        gl::MemoryOrderView invalid(nullptr, 1);
-        (void)invalid;
-    }
-    if (std::strcmp(mode, "order_index") == 0) {
-        gl::MemoryOrderView empty(nullptr, 0);
-        (void)empty[0];
-    }
-    if (std::strcmp(mode, "span") == 0) {
-        gl::GpuHostSpan<const int> invalid(nullptr, 1);
-        (void)invalid;
-    }
-    if (std::strcmp(mode, "trim") == 0) m.trimRecycledBlocks(0);
-    char* a = m.acquireGpuHostRange(3);
-    if (std::strcmp(mode, "length") == 0) m.releaseGpuHostRange(a, 2);
-    if (std::strcmp(mode, "interior") == 0) m.releaseGpuHostRange(a + 262144, 2);
-    if (std::strcmp(mode, "pinned") == 0) {
-        m.setGpuHostPinned(a, 3, true);
-        m.releaseGpuHostRange(a, 3);
-    }
-    if (std::strcmp(mode, "double") == 0) {
-        m.releaseGpuHostRange(a, 3);
-        m.releaseGpuHostRange(a, 3);
-    }
-    ASSERT_TRUE(false);
-}
-
-TEST(static_memory, gpu_host_layout_matches_aligned_arena_consumption) {
-    gl::GpuHostLayout layout;
-    ASSERT_EQ(layout.roundedBytes(262144), 0);
-    layout.add<uint64_t>(0);
-    layout.add<char>(3);
-    layout.add<uint64_t>(7);
-    ASSERT_EQ(layout.bytes, 64);
-    ASSERT_EQ(layout.roundedBytes(262144), 262144);
-    gl::GlobalMemoryManager m;
-    m.init({4 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
-    gl::GpuHostArena arena;
-    arena.reserve(layout.bytes, m);
-    arena.allocate(3, alignof(char));
-    arena.allocate(7 * sizeof(uint64_t), alignof(uint64_t));
-    ASSERT_EQ(arena.usedBytes(), layout.bytes);
-    ASSERT_EQ(arena.reservedBytes(), layout.roundedBytes(262144));
-}
-
-TEST(static_memory, gpu_host_bulk_blocks_and_ranges_preserve_accounting) {
-    gl::GlobalMemoryManager m;
-    m.init({16 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
+    m.init({16 * 262144LL, 262144, 2048, gl::PoolKind::Run});
     char* blocks[3]{};
-    m.acquireBlocks(3, blocks, gl::PoolPurpose::GpuHost);
-    char* run = m.acquireGpuHostRange(4);
+    m.acquireBlocks(3, blocks, purpose);
+    char* run = m.acquireRun(4, purpose);
     ASSERT_EQ(m.blocksInUse(), 8);
-    ASSERT_EQ(m.attribution().inUse[static_cast<int>(gl::PoolPurpose::GpuHost)], 8);
-    m.releaseBlocks(blocks, 3, gl::PoolPurpose::GpuHost);
+    ASSERT_EQ(m.attribution().inUse[static_cast<int>(purpose)], 7);
+    m.releaseBlocks(blocks, 3, purpose);
     ASSERT_EQ(m.blocksInUse(), 5);
-    m.releaseGpuHostRange(run, 4);
+    m.releaseRun(run, 4, purpose);
     ASSERT_EQ(m.blocksInUse(), 1);
-    ASSERT_EQ(m.attribution().inUse[static_cast<int>(gl::PoolPurpose::GpuHost)], 1);
-    m.init({16 * 262144LL, 262144, 2048, gl::PoolKind::GpuHost});
+    ASSERT_EQ(m.attribution().inUse[static_cast<int>(purpose)], 0);
+    ASSERT_EQ(m.attribution().inUse[static_cast<int>(gl::PoolPurpose::Unattributed)], 1);
+    m.init({16 * 262144LL, 262144, 2048, gl::PoolKind::Run});
     ASSERT_EQ(m.blocksInUse(), 1);
-}
-
-TEST(static_memory, gpu_host_object_array_and_spans_preserve_lifetimes) {
-    gl::GpuHostObjectArray<int> empty(0);
-    ASSERT_EQ(empty.size(), std::size_t(0));
-    ASSERT_EQ(empty.reservedBytes(), uint64_t(0));
-    gl::GpuHostObjectArray<uint64_t> values(4);
-    ASSERT_TRUE(values.reservedBytes() >= 4 * sizeof(uint64_t));
-    values[0] = 17; values[1] = 31;
-    const auto& constValues = values;
-    ASSERT_EQ(constValues[1], uint64_t(31));
-    gl::GpuHostSpan<const uint64_t> span(values.data(), 2);
-    ASSERT_EQ(span.size(), std::size_t(2));
-    ASSERT_FALSE(span.empty());
-    ASSERT_EQ(span.front(), uint64_t(17));
-    ASSERT_EQ(span[1], uint64_t(31));
-    ASSERT_EQ(span.end() - span.begin(), std::ptrdiff_t(2));
-    gl::GpuHostSpan<const uint64_t> zero(nullptr, 0);
-    ASSERT_TRUE(zero.empty());
-    ASSERT_EQ(zero.begin(), zero.end());
 }

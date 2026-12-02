@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[a,b,c](in3[a,b,c,+])(or17[c,a,N,+])))	main	or theorem	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[c̃,ã]!(=[c̃,ã])(>[b̃](in3[ã,b̃,c̃,+])(strictOrder[N,+,ã,c̃]))))	main	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ã,b̃,c̃](in3[ã,b̃,c̃,+])(>[]!(strictOrder[N,+,ã,c̃])(=[c̃,ã]))))	main

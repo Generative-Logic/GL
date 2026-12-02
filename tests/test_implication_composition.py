@@ -1,7 +1,8 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-# Dual-licensed under AGPLv3 and a commercial license.
-# See https://generative-logic.com/license. Contributions require CLA.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
+# Contributions require CLA — see CONTRIBUTING.md.
 
 import unittest
 import os
@@ -227,9 +228,11 @@ class ImplicationCompositionTests(unittest.TestCase):
     def test_registered_sources_are_checked_and_counted_as_theorem_usage(self):
         from tests.test_harness import make_state_minimal, make_proof_line
         from verifier import verify_chapter, collect_theorem_usage_citations, check_theorem_usage_termination
-        first = '(>[x](in[x,A])(in[x,B]))'
-        second = '(>[y](in[y,B])(in[y,C]))'
-        conclusion = '(>[z](in[z,A])(in[z,C]))'
+        # The sets are constants of the proofs (anchor names): a free letter would be a variable the
+        # registry fold renames, and the two sources would fold to one statement.
+        first = '(>[x](in[x,N])(in[x,s]))'
+        second = '(>[y](in[y,s])(in[y,id]))'
+        conclusion = '(>[z](in[z,N])(in[z,id]))'
         row = make_proof_line(conclusion, 'main', 'implication composition', first, 'main', second, 'main')
         for registered, failures in [({first, second}, 0), ({first}, 1), ({second}, 1), (set(), 2)]:
             state = make_state_minimal()

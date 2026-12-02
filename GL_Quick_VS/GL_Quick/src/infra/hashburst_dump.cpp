@@ -1,32 +1,16 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "infra/hashburst_dump.hpp"
 #include "infra/hashburst_dump_reader.hpp"
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <unordered_map>
@@ -62,18 +46,19 @@ namespace hashburst_dump {
     } // anonymous namespace
 
     bool isTargetLB(const Memory& body) {
-        // No dump target: a measured full run (Rule 14). The chain shape is
-        // the goal block of the FTA lemmas "{(0,v)} is a sequence over
-        // [0,0]" and "its fold is v": (EnumerationRelationSet1[2,9,10]) under
-        // (in[9,1]), the anchor and the root (Rule 12); an investigation sets
-        // the innermost key to the block under scrutiny.
-        const Memory* p1 = body.parentMemory;
-        const Memory* p2 = p1 ? p1->parentMemory : nullptr;
-        const Memory* p3 = p2 ? p2->parentMemory : nullptr;
-        return equalSpans(body.exprKeyView(), StrSpan("__no_dump_target__", sizeof("__no_dump_target__") - 1))
-            && p1 && equalSpans(p1->exprKeyView(), StrSpan("(in[9,1])", sizeof("(in[9,1])") - 1))
-            && p2 && equalSpans(p2->exprKeyView(), StrSpan("(AnchorFTA[1,2,3,4,5,6,7,8])", sizeof("(AnchorFTA[1,2,3,4,5,6,7,8])") - 1))
-            && p3 && p3->exprKeyView().len == 0 && p3->parentMemory == nullptr;
+        // No dump target (Rule 14). The chain shape is the premise block
+        // (in[9,1]) under the anchor and the root (Rule 12); the innermost
+        // key __no_dump_target__ matches no block.
+        static const char* const kChain[] = {
+            "__no_dump_target__", "(in[9,1])", "(AnchorFTA[1,2,3,4,5,6,7,8])" };
+        const Memory* m = &body;
+        for (const char* key : kChain) {
+            if (m == nullptr
+                || !equalSpans(m->exprKeyView(), StrSpan(key, static_cast<int32_t>(std::strlen(key)))))
+                return false;
+            m = m->parentMemory;
+        }
+        return m != nullptr && m->exprKeyView().len == 0 && m->parentMemory == nullptr;
     }
 
     void dumpEntry(const Memory& body,
@@ -89,7 +74,6 @@ namespace hashburst_dump {
         HashburstDumpReader::writeExprOriginMap(f, body);
         HashburstDumpReader::writeHashOriginals(f, body);
         HashburstDumpReader::writeAdmissionMap(f, body);
-        HashburstDumpReader::writeEncodedMapMarkers(f, body);
         HashburstDumpReader::writeMailIn(f, body);
         if (entryCount == 1) HashburstDumpReader::writeCompiledExpressions(f, compiledExpressions);
         HashburstDumpReader::writeExtendedSections(f, body);
@@ -107,7 +91,6 @@ namespace hashburst_dump {
         HashburstDumpReader::writeExprOriginMap(f, body);
         HashburstDumpReader::writeHashOriginals(f, body);
         HashburstDumpReader::writeAdmissionMap(f, body);
-        HashburstDumpReader::writeEncodedMapMarkers(f, body);
         HashburstDumpReader::writeMailIn(f, body);
         HashburstDumpReader::writeExtendedSections(f, body);
         writePhase2Uploads(f);

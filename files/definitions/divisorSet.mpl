@@ -1,3 +1,4 @@
+(divisorSet[N,+,*,i2,k,D]) :=
 (&
 	(>[d]
 		(in[d,D])

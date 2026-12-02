@@ -1,0 +1,14 @@
+(=[m,k])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(>[k̃](interval[N,+,i0,k̃,M̃])(=[m̃,k̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,k,M])	main	(interval[N,+,i0,m,M])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[m,M](interval[N,+,i0,m,M])(>[k](interval[N,+,i0,k,M])(=[m,k]))))	main	theorem
+(interval[N,+,i0,k,M])	main	equality1	(interval[N,+,i0,k,L])	main	(=[L,M])	main
+(=[L,M])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f̃,X̃](fXY[f̃,X̃,N])(>[Ỹ](fXY[f̃,Ỹ,N])(=[X̃,Ỹ]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(fXY[f,M,N])	main	(fXY[f,L,N])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[f,X](fXY[f,X,N])(>[Y](fXY[f,Y,N])(=[X,Y]))))	main	theorem
+(interval[N,+,i0,k,L])	main	disintegration	!(>[L](interval[N,+,i0,k,L])!(fXY[f,L,N]))	main
+(fXY[f,L,N])	main	disintegration	!(>[L](interval[N,+,i0,k,L])!(fXY[f,L,N]))	main
+!(>[L](interval[N,+,i0,k,L])!(fXY[f,L,N]))	main	expansion	(sequence[N,+,i0,k,f])	main
+(interval[N,+,i0,m,M])	main	disintegration	!(>[M](interval[N,+,i0,m,M])!(fXY[f,M,N]))	main
+(fXY[f,M,N])	main	disintegration	!(>[M](interval[N,+,i0,m,M])!(fXY[f,M,N]))	main
+!(>[M](interval[N,+,i0,m,M])!(fXY[f,M,N]))	main	expansion	(sequence[N,+,i0,m,f])	main
+(sequence[N,+,i0,k,f])	main	task formulation
+(sequence[N,+,i0,m,f])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

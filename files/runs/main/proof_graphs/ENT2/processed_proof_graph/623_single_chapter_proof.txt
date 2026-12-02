@@ -1,0 +1,21 @@
+(preorder[N,*,d,c])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,*,ñ,m̃])(>[b̃,c̃](in3[m̃,b̃,c̃,+])(>[](preorder[N,*,ñ,c̃])(preorder[N,*,ñ,b̃])))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[e,c,c₁,+])	main	(preorder[N,*,d,c₁])	main	(preorder[N,*,d,e])	main
+(preorder[N,*,d,c₁])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,*,ñ,m̃])(>[b̃,c̃](in3[m̃,b̃,c̃,*])(preorder[N,*,ñ,c̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[a,b₁,c₁,*])	main	(preorder[N,*,d,a])	main
+(preorder[N,*,d,e])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,*,ñ,m̃])(>[b̃,c̃](in3[m̃,b̃,c̃,*])(preorder[N,*,ñ,c̃]))))	main	(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	(in3[b,d₁,e,*])	main	(preorder[N,*,d,b])	main
+(in3[e,c,c₁,+])	main	disintegration	(&(&(in3[a,b₁,c₁,*])(in3[b,d₁,e,*]))(in3[e,c,c₁,+]))	main
+(in3[a,b₁,c₁,*])	main	disintegration	(&(&(in3[a,b₁,c₁,*])(in3[b,d₁,e,*]))(in3[e,c,c₁,+]))	main
+(in3[b,d₁,e,*])	main	disintegration	(&(&(in3[a,b₁,c₁,*])(in3[b,d₁,e,*]))(in3[e,c,c₁,+]))	main
+(&(&(in3[a,b₁,c₁,*])(in3[b,d₁,e,*]))(in3[e,c,c₁,+]))	main	expansion	(and24[a,b₁,c₁,*,b,d₁,e,c,+])	main
+(and24[a,b₁,c₁,*,b,d₁,e,c,+])	main	disintegration	!(>[e](in[e,N])!(and24[a,b₁,c₁,*,b,d₁,e,c,+]))	main
+!(>[e](in[e,N])!(and24[a,b₁,c₁,*,b,d₁,e,c,+]))	main	expansion	(existence12[N,a,b₁,c₁,*,b,d₁,c,+])	main
+(existence12[N,a,b₁,c₁,*,b,d₁,c,+])	main	disintegration	!(>[c₁](in[c₁,N])!(existence12[N,a,b₁,c₁,*,b,d₁,c,+]))	main
+!(>[c₁](in[c₁,N])!(existence12[N,a,b₁,c₁,*,b,d₁,c,+]))	main	expansion	(bezEq[N,+,*,c,a,b₁,b,d₁])	main
+(bezEq[N,+,*,c,a,b₁,b,d₁])	main	disintegration	!(>[d₁](in[d₁,N])!(bezEq[N,+,*,c,a,b₁,b,d₁]))	main
+!(>[d₁](in[d₁,N])!(bezEq[N,+,*,c,a,b₁,b,d₁]))	main	expansion	(existence35[N,+,*,c,a,b₁,b])	main
+(existence35[N,+,*,c,a,b₁,b])	main	disintegration	!(>[b₁](in[b₁,N])!(existence35[N,+,*,c,a,b₁,b]))	main
+!(>[b₁](in[b₁,N])!(existence35[N,+,*,c,a,b₁,b]))	main	expansion	(linSol[N,+,*,c,a,b])	main
+(preorder[N,*,d,a])	main	disintegration	(&(&(preorder[N,*,d,a])(preorder[N,*,d,b]))(implication8013[N,*,a,b,+,d]))	main
+(preorder[N,*,d,b])	main	disintegration	(&(&(preorder[N,*,d,a])(preorder[N,*,d,b]))(implication8013[N,*,a,b,+,d]))	main
+(&(&(preorder[N,*,d,a])(preorder[N,*,d,b]))(implication8013[N,*,a,b,+,d]))	main	expansion	(gcd[N,+,*,a,b,d])	main
+(gcd[N,+,*,a,b,d])	main	task formulation
+(linSol[N,+,*,c,a,b])	main	task formulation
+(AnchorFTA[N,i0,s,+,*,i1,i2,id])	main	task formulation

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for the double-marker integration demands
@@ -39,6 +22,7 @@
 #include <string>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include "compiled_definition_fixture.hpp"
 
 #include "../prover.hpp"
 
@@ -86,6 +70,25 @@ namespace {
     // y = pi_lev_3_13.
     const char* const kDisjunctA = "(bezEq[u_1,u_4,u_5,u_6,u_12,pi_lev_3_12,u_9,pi_lev_3_13])";
     const char* const kDisjunctB = "(bezEq[u_1,u_4,u_5,u_6,u_9,pi_lev_3_13,u_12,pi_lev_3_12])";
+
+    /// @brief A work instruction on its own arena, for driving a goal's
+    ///        Case B outside a block's prover step.
+    struct InstructionFixture {
+        gl::GlobalMemoryManager g;
+        gl::LbArena lb;
+        gl::WorkInstruction wi;
+        InstructionFixture()
+            : g(), lb((g.init(gl::StaticMemoryConfig{ 1 << 20, 1 << 18 }), &g)), wi(&lb) {}
+    };
+
+    /// @brief The core name of a compact expression `(name[...])`.
+    ///
+    /// @param compact The compact text.
+    /// @return Its core name.
+    std::string coreName(const std::string& compact) {
+        const std::size_t open = compact.find('(');
+        return compact.substr(open + 1, compact.find('[') - open - 1);
+    }
 
 } // namespace
 
@@ -276,4 +279,134 @@ TEST(double_marker, enclosing_witnesses_link_through_the_path_facts) {
     // A negated fact links like any other.
     const gl::StrSpan negated[] = { span("!(=[t,p])") };
     ASSERT_TRUE(gl::AdmissionMemory::doubleMarkerEnclosingLinked(span("p"), onlyT, 1, negated, 1));
+}
+
+// A flat variant made of two witnesses' typing and one compiled non-atomic
+// condition holding both qualifies, and names that condition
+// (D-725); a negated, OR or atomic condition, one or three
+// open positions (also one name at two of them), a second condition, a typing
+// atom naming another argument, or a fourth premise do not.
+TEST(double_marker, single_two_open_flat_premise_qualifies) {
+    gl::tests::ProverFixture ea(std::string("FTA"));
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions)["or990"] = gl::LogicalEntity("or",
+        { "(bezEq[u_1,u_2,u_3,u_4,u_5,u_6,u_7,u_8])", "(bezEq[u_1,u_2,u_3,u_4,u_7,u_8,u_5,u_6])" },
+        "(or990[u_1,u_2,u_3,u_4,u_5,u_6,u_7,u_8])", 8);
+    const gl::StrSpan x = span("(in[pi_lev_2_15,u_1])");
+    const gl::StrSpan y = span("(in[pi_lev_2_16,u_1])");
+    const gl::StrSpan linSol[] = { x, y, span("(bezEq[u_1,u_4,u_5,u_10,u_9,pi_lev_2_15,u_11,pi_lev_2_16])") };
+    gl::StrSpan condition;
+    ASSERT_TRUE(gl::AdmissionMemory::singleTwoOpenFlatPremise(linSol, 3, ea.definitions, condition));
+    ASSERT_TRUE(std::string(condition.ptr, static_cast<std::size_t>(condition.len))
+        == "(bezEq[u_1,u_4,u_5,u_10,u_9,pi_lev_2_15,u_11,pi_lev_2_16])");
+    // The typing atoms may stand anywhere in the list.
+    const gl::StrSpan reordered[] = { x, linSol[2], y };
+    ASSERT_TRUE(gl::AdmissionMemory::singleTwoOpenFlatPremise(reordered, 3, ea.definitions, condition));
+    ASSERT_TRUE(std::string(condition.ptr, static_cast<std::size_t>(condition.len))
+        == "(bezEq[u_1,u_4,u_5,u_10,u_9,pi_lev_2_15,u_11,pi_lev_2_16])");
+
+    const gl::StrSpan negated[] = { x, y, span("!(bezEq[u_1,u_4,u_5,u_10,u_9,pi_lev_2_15,u_11,pi_lev_2_16])") };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(negated, 3, ea.definitions, condition));
+    const gl::StrSpan disjunction[] = { x, y, span("(or990[u_1,u_4,u_5,u_10,u_9,pi_lev_2_15,u_11,pi_lev_2_16])") };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(disjunction, 3, ea.definitions, condition));
+    // An atomic condition does not qualify, whatever its open arguments.
+    gl::CompiledDefinitionFixture::compiledExpressions(ea.definitions).insert(std::make_pair(std::string("="),
+        gl::LogicalEntity("atomic", std::vector<std::string>(1, ""), "(=[u_1,u_2])", 2)));
+    const gl::LogicalEntity* in3 = ea.definitions.compiledEntity(span("in3"));
+    ASSERT_TRUE(in3 != nullptr && in3->category == "atomic");
+    const gl::StrSpan sum[] = { x, y, span("(in3[pi_lev_2_15,pi_lev_2_16,u_10,u_4])") };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(sum, 3, ea.definitions, condition));
+    const gl::StrSpan equality[] = { x, y, span("(=[pi_lev_2_15,pi_lev_2_16])") };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(equality, 3, ea.definitions, condition));
+    // Two open positions with different names, not two different names: one
+    // name at two of three open positions (P[x,y,x]) or at both of two does
+    // not qualify.
+    const gl::StrSpan xyx[] = { x, y, span("(bezEq[u_1,u_4,u_5,pi_lev_2_15,u_9,pi_lev_2_16,u_11,pi_lev_2_15])") };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(xyx, 3, ea.definitions, condition));
+    const gl::StrSpan xx[] = { x, y, span("(bezEq[u_1,u_4,u_5,u_10,u_9,pi_lev_2_15,u_11,pi_lev_2_15])") };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(xx, 3, ea.definitions, condition));
+    const gl::StrSpan oneOpen[] = { x, y, span("(bezEq[u_1,u_4,u_5,u_10,u_9,pi_lev_2_15,u_11,u_12])") };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(oneOpen, 3, ea.definitions, condition));
+    const gl::StrSpan threeOpen[] = { x, y, span("(bezEq[u_1,u_4,u_5,pi_lev_2_17,u_9,pi_lev_2_15,u_11,pi_lev_2_16])") };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(threeOpen, 3, ea.definitions, condition));
+    const gl::StrSpan twoConditions[] = { x, span("(in3[u_9,pi_lev_2_15,pi_lev_2_16,u_5])"),
+        span("(bezEq[u_1,u_4,u_5,u_10,u_9,pi_lev_2_15,u_11,pi_lev_2_16])") };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(twoConditions, 3, ea.definitions, condition));
+    const gl::StrSpan typesAnother[] = { x, span("(in[u_9,u_1])"), linSol[2] };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(typesAnother, 3, ea.definitions, condition));
+    const gl::StrSpan typesOneTwice[] = { x, x, linSol[2] };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(typesOneTwice, 3, ea.definitions, condition));
+    const gl::StrSpan fourPremises[] = { x, y, span("(in[u_9,u_1])"), linSol[2] };
+    ASSERT_FALSE(gl::AdmissionMemory::singleTwoOpenFlatPremise(fourPremises, 4, ea.definitions, condition));
+}
+
+// A root goal "there are x, y in N with bezEq(c; a, x, b, y)" installs its
+// family through Case B and files the double-marker demand of its one
+// two-witness condition at its scope; the same goal marked as a non-root
+// instruction installs the one-level rule only and files no key
+// (D-725).
+TEST(double_marker, two_open_root_goal_files_its_flat_premise_key) {
+    for (const bool root : { true, false }) {
+        gl::tests::ProverFixture analyzer("FTA");
+        std::string text = "!(>[12](in[12,1])(>[13](in[13,1])!(bezEq[1,4,5,10,9,12,11,13])))";
+        analyzer.structuralCompiler.precompileStructuralOperators(text);
+        const std::string name = coreName(text);
+        const gl::LogicalEntity* entity = analyzer.definitions.compiledEntity(gl::StrSpan(name));
+        ASSERT_TRUE(entity != nullptr);
+        ASSERT_TRUE(entity->category == "existence");
+        const std::string goal = gl::DefinitionExpansion::removeUPrefixFromArguments(entity->signature);
+        gl::Memory memory;
+        InstructionFixture f;
+        analyzer.integrationBuilder.prepareIntegrationCore(gl::StrSpan(entity->signature), f.wi, memory,
+            gl::StrSpan(goal));
+        f.wi.setGoal(gl::StrSpan(goal));
+        if (!root) {
+            std::string other = goal;
+            other.replace(other.rfind(','), std::string::npos, ",marker])");
+            f.wi.setMarkedGoal(gl::StrSpan(other));
+            f.wi.setGoal(gl::StrSpan(other));
+        }
+        analyzer.integrationProcessor.prepareIntegrationCore2(f.wi, nullptr, 0, memory,
+            gl::StrSpan("main", 4), gl::StrSpan());
+
+        const std::set<std::string> keys = doubleKeys(memory);
+        if (!root) {
+            ASSERT_TRUE(keys.empty());
+            continue;
+        }
+        ASSERT_EQ(keys.size(), static_cast<std::size_t>(1));
+        const std::string key = *keys.begin();
+        ASSERT_TRUE(key.rfind("(bezEq[", 0) == 0);
+        ASSERT_TRUE(key.size() >= 7 && key.compare(key.size() - 7, 7, "])@main") == 0);
+        const std::size_t first = key.find("marker1");
+        const std::size_t second = key.find("marker2");
+        ASSERT_TRUE(first != std::string::npos && second != std::string::npos && first < second);
+        ASSERT_TRUE(key.find("pi_") == std::string::npos);
+        // Every argument other than the two markers is a fixed u_ argument.
+        int fixedArgs = 0;
+        for (std::size_t at = key.find("u_"); at != std::string::npos; at = key.find("u_", at + 2)) ++fixedArgs;
+        ASSERT_EQ(fixedArgs, 6);
+    }
+}
+
+// A root goal whose one two-witness condition is atomic ("there are x, y in N
+// with x + y = c") installs its family through Case B and files no
+// double-marker demand: only a compiled non-atomic condition qualifies
+// (D-725).
+TEST(double_marker, atomic_two_open_root_goal_files_no_key) {
+    gl::tests::ProverFixture analyzer("FTA");
+    std::string text = "!(>[12](in[12,1])(>[13](in[13,1])!(in3[12,13,10,4])))";
+    analyzer.structuralCompiler.precompileStructuralOperators(text);
+    const std::string name = coreName(text);
+    const gl::LogicalEntity* entity = analyzer.definitions.compiledEntity(gl::StrSpan(name));
+    ASSERT_TRUE(entity != nullptr);
+    ASSERT_TRUE(entity->category == "existence");
+    const std::string goal = gl::DefinitionExpansion::removeUPrefixFromArguments(entity->signature);
+    gl::Memory memory;
+    InstructionFixture f;
+    analyzer.integrationBuilder.prepareIntegrationCore(gl::StrSpan(entity->signature), f.wi, memory,
+        gl::StrSpan(goal));
+    f.wi.setGoal(gl::StrSpan(goal));
+    analyzer.integrationProcessor.prepareIntegrationCore2(f.wi, nullptr, 0, memory,
+        gl::StrSpan("main", 4), gl::StrSpan());
+    ASSERT_TRUE(doubleKeys(memory).empty());
 }

@@ -4,13 +4,16 @@ from html.parser import HTMLParser
 import re
 import unittest
 from unittest.mock import patch
-from proof_hierarchy import (is_reader_theorem, resolved_dependencies, nested_order,
+from proof_hierarchy import (is_reader_theorem, resolved_dependencies, nested_order, cite_case_facts_locally,
+                             localize_case_derivations,
                              hierarchical_scope_items, order_main_hierarchies)
 import generate_full_proof_graph as html
+import visu_helpers
+from tests.project_notations import NOTATIONS
 
 CHILD='main_boundary_subproof_(Q[x])'
 NESTED=CHILD+'_boundary_subproof_(B[x])'
-THEOREM='(>[N,x](AnchorPeano[N])(G[x]))'
+THEOREM='(>[N,x](AnchorPeano[N])(>[](A[x])(>[](P[x])(G[x]))))'
 
 def fixture():
     return [['(G[x])','main','implication','(Q[x])',CHILD,'(P[x])','main'],
@@ -29,6 +32,12 @@ class Elements(HTMLParser):
         if tag=='a' and 'href' in a:self.links.append(a['href'])
 
 class HierarchyTests(unittest.TestCase):
+    def setUp(self):
+        # Captions read through the render-time ReadableForm, which the books create for each graph.
+        patcher = patch.object(html, "_readable_form_for_render", visu_helpers.ReadableForm({}, {}, NOTATIONS))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_supported_anchor_selection_and_unknown_book_identity(self):
         self.assertTrue(is_reader_theorem(THEOREM))
         other=THEOREM.replace('AnchorPeano','AnchorIncubator')
@@ -90,6 +99,15 @@ class HierarchyTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError,'duplicate alpha-equivalent'):
             resolved_dependencies([[theorem,'main','theorem'],[alias,'main','theorem']],set())
 
+    def test_reflexive_equality_resolves_without_a_row_and_prefers_one(self):
+        rule='(>[y](=[y,y])(Q[y]))'
+        rows=[['(Q[a])','main','implication',rule,'main','(=[a,a])','main'],[rule,'main','task formulation']]
+        self.assertEqual(resolved_dependencies(rows,set()),{(1,0)})
+        rows.append(['(=[a,a])','main','task formulation'])
+        self.assertEqual(resolved_dependencies(rows,set()),{(1,0),(2,0)})
+        with self.assertRaisesRegex(AssertionError,'unresolved citation'):
+            resolved_dependencies([['(Q[a])','main','implication','(=[a,b])','main']],set())
+
     def test_noncontiguous_scope_cannot_be_rendered_as_one_card(self):
         rows=[['(G[x])','main','task formulation'],['(Q[x])',CHILD,'task formulation'],
               ['(A[x])','main','task formulation'],['(B[x])',CHILD,'task formulation']]
@@ -97,9 +115,10 @@ class HierarchyTests(unittest.TestCase):
             hierarchical_scope_items(rows)
         with self.assertRaises(AssertionError):hierarchical_scope_items([])
 
+    @patch('visu_helpers.ReadableForm.rule_application', side_effect=lambda derived, *args, **options: derived)
     @patch('proof_reader_html.complete_caption', return_value='')
     @patch.object(html, '_row_caption_html', return_value='')
-    def test_inline_html_has_nested_cards_correct_anchors_and_continuous_numbers(self, caption, common_caption):
+    def test_inline_html_has_nested_cards_correct_anchors_and_continuous_numbers(self, caption, common_caption, application):
         original=fixture()
         for row in original:
             for i,cell in enumerate(row):
@@ -143,6 +162,149 @@ class HierarchyTests(unittest.TestCase):
         self.assertIn('p-entry7',Elements(text).ids);self.assertIn('(4/9)',text)
         with self.assertRaises(AssertionError):
             html.format_stack_entries([['(P[x])','main','task formulation']],entry_indices=[])
+
+
+class CaseCitationTests(unittest.TestCase):
+    """A row inside an OR case cites the case's own fact, never the convergence that case feeds."""
+
+    CASE1 = "main_boundary_ordis_(g[a,b])_((p[a]))"
+    CASE2 = "main_boundary_ordis_(g[a,b])_((q[b]))"
+
+    def chapter(self):
+        return [
+            ["(goal[a])", "main", "or convergence", "(g[a,b])", "main", "(goal[a])", self.CASE1, "(goal[a])", self.CASE2],
+            ["(h[a])", "main", "or convergence", "(g[a,b])", "main", "(h[a])", self.CASE1, "(h[a])", self.CASE2],
+            ["(goal[a])", self.CASE2, "implication", "(T)", "main", "(h[a])", "main"],
+            ["(h[a])", self.CASE2, "implication", "(U)", "main", "(q[b])", self.CASE2],
+            ["(h[a])", self.CASE1, "implication", "(U)", "main", "(p[a])", self.CASE1],
+            ["(goal[a])", self.CASE1, "implication", "(T)", "main", "(h[a])", self.CASE1],
+        ]
+
+    def test_a_case_row_citing_the_convergence_of_its_case_cites_the_case_row(self):
+        rows = self.chapter()
+        result = cite_case_facts_locally(rows)
+        self.assertEqual(result[2], ["(goal[a])", self.CASE2, "implication", "(T)", "main", "(h[a])", self.CASE2])
+        self.assertEqual([r for i, r in enumerate(result) if i != 2], [r for i, r in enumerate(rows) if i != 2])
+        self.assertEqual(rows[2][-1], "main")   # the input stays as it was
+        self.assertEqual(cite_case_facts_locally(result), result)
+
+    def test_a_row_deeper_inside_the_case_cites_the_case_row_too(self):
+        nested = self.CASE2 + "_boundary_(r[a])"
+        rows = self.chapter()
+        rows[2][1] = nested
+        self.assertEqual(cite_case_facts_locally(rows)[2][-1], self.CASE2)
+
+    def test_rows_outside_the_cases_and_other_citations_stay(self):
+        rows = self.chapter()
+        rows[2][1] = "main_boundary_other"   # a scope below main that is no case of the convergence
+        self.assertEqual(cite_case_facts_locally(rows), rows)
+        plain = [["(h[a])", "main", "implication", "(U)", "main"],
+                 ["(k[a])", self.CASE1, "implication", "(h[a])", "main"]]
+        self.assertEqual(cite_case_facts_locally(plain), plain)   # the cited row is no convergence
+
+    def test_a_convergence_without_the_case_row_asserts(self):
+        rows = self.chapter()
+        del rows[3]   # the convergence cites the second case's (h[a]), which the chapter no longer holds
+        with self.assertRaisesRegex(AssertionError, "case row its chapter lacks"):
+            cite_case_facts_locally(rows)
+
+    def test_a_row_in_two_cases_of_one_convergence_asserts(self):
+        inner = self.CASE1 + "_boundary_(z)"
+        rows = [["(h[a])", "main", "or convergence", "(g[a,b])", "main", "(h[a])", self.CASE1, "(h[a])", inner],
+                ["(h[a])", self.CASE1, "implication", "(U)", "main"],
+                ["(h[a])", inner, "implication", "(U)", "main"],
+                ["(k[a])", inner, "implication", "(h[a])", "main"]]
+        with self.assertRaisesRegex(AssertionError, "two cases of one convergence"):
+            cite_case_facts_locally(rows)
+
+
+class CaseDerivationTests(unittest.TestCase):
+    """An OR case derives for itself a parent-scope fact that rests on the convergences it feeds."""
+
+    C1 = 'main_boundary_ordis_(andGate[i0,i1,v1,v2,v3])_((and30[v1,i0,v2,v3]))'
+    C2 = 'main_boundary_ordis_(andGate[i0,i1,v1,v2,v3])_((and30[v1,i1,v2,v3]))'
+    C3 = 'main_boundary_ordis_(andGate[i0,i1,v1,v2,v3])_((and31[v1,i0,v2,i1,v3]))'
+    C4 = 'main_boundary_ordis_(andGate[i0,i1,v1,v2,v3])_((and31[v2,i0,v1,i1,v3]))'
+    RULE = '(>[w1](in[w1,N])(>[w2](in[w2,N])(existence1[N,w1,w2,*])))'
+    EXPANSION = '!(>[v6](in[v6,N])!(in3[v1,v2,v6,*]))'
+
+    def cut(self):
+        """Twenty rows of HWD1's chapter 541 (row 1.1b, a·b = c from the and gate), citations trimmed to the cut.
+
+        Case C2 (a = 1, b = c) closes the goal from main's product witness v6 (rows 5, 6, 7), which rests on the
+        convergences a ∈ ℕ and b ∈ ℕ (rows 8, 9) that every case feeds: the card C2 would stand on both sides of them.
+        """
+        C1, C2, C3, C4 = self.C1, self.C2, self.C3, self.C4
+        return [
+            ['(in3[v1,v2,v3,*])', 'main', 'or convergence', '(andGate[i0,i1,v1,v2,v3])', 'main', '(in3[v1,v2,v3,*])', C1,
+             '(in3[v1,v2,v3,*])', C2, '(in3[v1,v2,v3,*])', C4, '(in3[v1,v2,v3,*])', C3],
+            ['(in3[v1,v2,v3,*])', C1, 'equality1'],
+            ['(in3[v1,v2,v6,*])', 'main', 'disintegration', self.EXPANSION, 'main'],
+            [self.EXPANSION, 'main', 'expansion', '(existence1[N,v1,v2,*])', 'main'],
+            ['(existence1[N,v1,v2,*])', 'main', 'implication', self.RULE, 'main', '(in[v2,N])', 'main', '(in[v1,N])', 'main'],
+            ['(in[v2,N])', 'main', 'or convergence', '(andGate[i0,i1,v1,v2,v3])', 'main', '(in[v2,N])', C1,
+             '(in[v2,N])', C2, '(in[v2,N])', C4, '(in[v2,N])', C3],
+            ['(in[v1,N])', 'main', 'or convergence', '(andGate[i0,i1,v1,v2,v3])', 'main', '(in[v1,N])', C1,
+             '(in[v1,N])', C2, '(in[v1,N])', C4, '(in[v1,N])', C3],
+            ['(in[v2,N])', C1, 'equality1'],
+            ['(in[v1,N])', C1, 'equality1'],
+            ['(in[v2,N])', C2, 'equality1'],
+            ['(andGate[i0,i1,v1,v2,v3])', 'main', 'task formulation'],
+            [self.RULE, 'main', 'expansion'],
+            ['(in3[v1,v2,v3,*])', C2, 'equality1', '(in3[v1,v2,v6,*])', 'main'],
+            ['(in3[v1,v2,v3,*])', C4, 'equality1'],
+            ['(in[v2,N])', C4, 'equality1'],
+            ['(in3[v1,v2,v3,*])', C3, 'implication'],
+            ['(in[v2,N])', C3, 'equality1'],
+            ['(in[v1,N])', C4, 'equality1'],
+            ['(in[v1,N])', C3, 'equality1'],
+            ['(in[v1,N])', C2, 'equality1'],
+        ]
+
+    def test_the_case_of_chapter_541_derives_the_product_witness_itself_and_the_reader_reads_the_chapter(self):
+        from proof_reader import expanded_rows, reader_plan
+        rows = self.cut()
+        with self.assertRaisesRegex(AssertionError, "cyclic reader block contraction"):
+            reader_plan(rows, resolved_dependencies(rows, []))
+        result = localize_case_derivations(rows)
+        C2 = self.C2
+        # The copies stand where main's rows 5, 6 and 7 stood; main's chain and convergences lost their consumers,
+        # and so did the case rows that only fed the convergences; the case's goal cites its own product witness.
+        self.assertEqual(result, [
+            rows[0], rows[1],
+            ['(in3[v1,v2,v6,*])', C2, 'disintegration', self.EXPANSION, C2],
+            [self.EXPANSION, C2, 'expansion', '(existence1[N,v1,v2,*])', C2],
+            ['(existence1[N,v1,v2,*])', C2, 'implication', self.RULE, 'main', '(in[v2,N])', C2, '(in[v1,N])', C2],
+            rows[9], rows[10], rows[11],
+            ['(in3[v1,v2,v3,*])', C2, 'equality1', '(in3[v1,v2,v6,*])', C2],
+            rows[13], rows[15], rows[19],
+        ])
+        plan = reader_plan(result, resolved_dependencies(result, []))
+        self.assertEqual(sorted(expanded_rows(plan)), list(range(len(result))))
+        self.assertEqual(localize_case_derivations(result), result)
+        self.assertEqual(rows, self.cut())   # the input stays as it was
+
+    def test_a_chapter_without_such_a_case_comes_back_unchanged(self):
+        chapter = CaseCitationTests().chapter()
+        local = cite_case_facts_locally(chapter)
+        self.assertEqual(localize_case_derivations(local), local)
+        rows = self.cut()
+        rows[12][3:] = [self.RULE, 'main']   # the case cites a parent row resting on nothing it feeds
+        self.assertEqual(localize_case_derivations(rows), rows)
+
+    def test_a_case_holding_the_fact_itself_cites_its_own_row(self):
+        rows = self.cut()
+        own = ['(existence1[N,v1,v2,*])', self.C2, 'implication', self.RULE, 'main', '(in[v2,N])', self.C2,
+               '(in[v1,N])', self.C2]
+        rows.append(own)
+        result = localize_case_derivations(rows)
+        self.assertEqual([r for r in result if r[0] == '(existence1[N,v1,v2,*])'], [own])
+        self.assertIn([self.EXPANSION, self.C2, 'expansion', '(existence1[N,v1,v2,*])', self.C2], result)
+
+    def test_a_convergence_without_the_case_row_asserts(self):
+        rows = [r for r in self.cut() if r[:2] != ['(in[v2,N])', self.C2]]
+        with self.assertRaisesRegex(AssertionError, "case row its chapter lacks"):
+            localize_case_derivations(rows)
 
 if __name__=='__main__':unittest.main()
 

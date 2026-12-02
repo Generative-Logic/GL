@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -122,8 +105,8 @@ using Mapping = std::map<int,int>;
 inline const std::filesystem::path DEFINITIONS_FOLDER =
     gl::projectRoot() / "files" / "definitions";
 
-/// @brief Per-core-expression configuration record loaded from
-/// `files/config/Config<Anchor>.json`.
+/// @brief Per-core-expression configuration record loaded from the batch
+/// config `gl::batchConfigPath(<Anchor>)` (default `files/runs/main/configs/Config<Anchor>.json`).
 ///
 /// @details
 /// One `CoreExpressionConfig` describes a single named expression in the
@@ -162,9 +145,33 @@ inline const std::filesystem::path DEFINITIONS_FOLDER =
 ///   The strong-induction qualification reads it to compare a lemma's
 ///   premises with its two strong candidates exchanged
 ///   (D-595).
-/// - `inputIndices` / `outputIndices` / `uniquelyDefinableIndices` —
-///   derived index arrays into the signature placeholders. Computed once at
-///   load time so hot-path consumers can avoid re-parsing.
+/// - `noInductionArgs` — positional names of the arguments at which GL never
+///   inducts: a variable that occurs at one of them anywhere in a conjecture
+///   is no induction variable, weak or strong (config field `no_induction`,
+///   written only for an entry whose interface marks a slot
+///   `"induction": false`; an absent field is the empty list,
+///   D-795). The grid build reads it through
+///   `ScopeTypeResolver::occursAtNoInductionSlot`.
+/// - `fixedElementIndices` — zero-based positions of the definition's fixed
+///   element parameters: slots typed `(1)` whose combinable flag is off, a
+///   structure constant such as `power`'s `i0` and `i1`. Every rule binds
+///   them to the anchor's own variables, so the equivalence-class closure
+///   never rewrites them (`EqualityPropagation::stageEquiClosure`,
+///   D-774). Computed at load time for the
+///   configured definitions; empty for compiled compacts.
+/// - `inputIndices` / `outputIndices` / `uniquelyDefinableIndices` /
+///   `noInductionIndices` — derived index arrays into the signature
+///   placeholders. Computed once at load time so hot-path consumers can avoid
+///   re-parsing.
+/// - `typedThroughElements` — set on a compact with a formal that only `=`
+///   reaches, so the typing rule of `=` leaves it unfixed (a generic
+///   compact; `StructuralCompiler::extendCoreExpressionMap`, I-267). Its
+///   configured `(1)` slot for that formal is the typing of the compact
+///   alone; typed together with other leaves the compact is typed through
+///   its elements (`ScopeTypeResolver::typesThroughElements`), so such an
+///   argument takes the type its context gives it, while a fixed formal
+///   types the same either way. False for every name of the batch
+///   configuration.
 ///
 /// @see [`AnchorInfo`](#anchorinfo) — the per-anchor view derived from
 ///      the `Anchor<ID>` entry of a `CoreExpressionConfig` map.
@@ -181,12 +188,19 @@ struct CoreExpressionConfig {
     std::vector<std::string> inputArgs;
     std::vector<std::string> outputArgs;
     std::vector<std::string> uniquelyDefinableArgs;
+    std::vector<std::string> noInductionArgs;
     bool symmetric;
 
     // Indices for logic replication (calculated from signature)
     std::vector<int> inputIndices;
     std::vector<int> outputIndices;
     std::vector<int> uniquelyDefinableIndices;
+    std::vector<int> noInductionIndices;
+    // Fixed element parameters, ascending (D-774).
+    std::vector<int> fixedElementIndices;
+
+    // A compact with a formal only `=` reaches: typed through its elements in context (I-267).
+    bool typedThroughElements;
 
     CoreExpressionConfig()
         : arity(0),
@@ -196,10 +210,14 @@ struct CoreExpressionConfig {
         inputArgs(),
         outputArgs(),
         uniquelyDefinableArgs(),
+        noInductionArgs(),
         symmetric(false),
         inputIndices(),
         outputIndices(),
-        uniquelyDefinableIndices() {
+        uniquelyDefinableIndices(),
+        noInductionIndices(),
+        fixedElementIndices(),
+        typedThroughElements(false) {
     }
 
     CoreExpressionConfig(int arity_,
@@ -212,10 +230,14 @@ struct CoreExpressionConfig {
         inputArgs(),
         outputArgs(),
         uniquelyDefinableArgs(),
+        noInductionArgs(),
         symmetric(false),
         inputIndices(),
         outputIndices(),
-        uniquelyDefinableIndices() {
+        uniquelyDefinableIndices(),
+        noInductionIndices(),
+        fixedElementIndices(),
+        typedThroughElements(false) {
     }
 };
 
@@ -398,6 +420,216 @@ inline AnchorInfo initAnchor(const ce::CoreExpressionMap& coreExpressionMap, con
 }
 
 
+/// @brief Resolve the operators a batch declares with a property to the
+///        1-based positions of the anchor arguments they name.
+///
+/// @details
+/// A batch config lists the operators it declares commutative
+/// (`parameters.commutative_operators`, e.g. `+` and `*` for
+/// `(AnchorFTA[N,i0,s,+,*,i1,i2,id])`) or cancellative
+/// (`parameters.cancellative_operators`, e.g. `+`) by the anchor's own
+/// argument names. Every theorem of the batch shares the anchor's
+/// arguments, so an operator is identified by its anchor position,
+/// independent of how a block or a rule spells it. The conjecturer
+/// (`Conjecturer::resolveCommutativeOperators`) and the prover
+/// (`ProverInitialization::initialize`) resolve every declaration through
+/// this one function, so both read the same operators.
+///
+/// A declared name that is not an argument of the anchor, or a name declared
+/// twice, asserts: the run compile rejects both, so either is a broken
+/// config.
+///
+/// @param anchorArgs The anchor's argument names in interface order (the
+///                   arguments of its `short_mpl`).
+/// @param declared   The declared operator names.
+/// @return The 1-based positions of the declared names in @p anchorArgs,
+///         ascending; empty when nothing is declared.
+/// @invariant Pure; the result has one position per declared name.
+/// @see twoInputOperationSlot — the atoms such a position applies to.
+inline std::vector<int16_t> resolveOperatorAnchorPositions(
+        const std::vector<std::string>& anchorArgs,
+        const std::vector<std::string>& declared) {
+    std::vector<int16_t> positions;
+    for (const std::string& name : declared) {
+        const auto it = std::find(anchorArgs.begin(), anchorArgs.end(), name);
+        assert(it != anchorArgs.end()
+               && "resolveOperatorAnchorPositions: a declared operator is not an argument of the anchor");
+        positions.push_back(static_cast<int16_t>(it - anchorArgs.begin() + 1));
+    }
+    std::sort(positions.begin(), positions.end());
+    assert(std::adjacent_find(positions.begin(), positions.end()) == positions.end()
+           && "resolveOperatorAnchorPositions: an operator is declared twice");
+    return positions;
+}
+
+
+/// @brief The core whose two inputs a commutative law exchanges.
+///
+/// @details
+/// The run compile states every commutative law over `in3` alone
+/// (`python/commutative_laws.py::commutative_laws`; the compile asserts that a
+/// batch declaring commutative operators uses `in3`), so a law covers atoms of
+/// this core and of no other core of the same shape, such as
+/// `residual[n,m,p,+]` (two inputs, the operation `+`, a uniquely definable
+/// result). `commutativeLawText` writes the law over it, and the known witness
+/// value check reads exchanged inputs only for atoms of it
+/// (`AdmissionMemory::witnessValueKnownAtScope`).
+inline constexpr char kCommutativeLawCore[] = "in3";
+
+
+/// @brief The text of the commutative law of the operator at an anchor
+///        position, as the run compile supplies it.
+///
+/// @details
+/// The law states, under the anchor, that the two inputs of `in3`
+/// (`kCommutativeLawCore`) over the operator may trade places:
+/// `(>[1..n](Anchor[1..n])(>[a,b,c](in3[a,b,c,op])(in3[b,a,c,op])))`, with
+/// the anchor's arguments numbered `1..n`, `a, b, c` the next three numbers,
+/// as the conjecturer numbers a conjecture, and `op` the operator's anchor
+/// position. The text is byte-identical to the row
+/// `python/commutative_laws.py::commutative_laws` builds; the run compile
+/// writes that row into the supplied conjectures of the first batch of the
+/// run that declares the operator (D-735), so a batch recognizes a law it
+/// was supplied by exact line comparison
+/// (`commutativePositionsWithoutSuppliedLaw`).
+///
+/// @param anchor   The anchor's name (`AnchorInfo::name`, e.g. `AnchorFTA`).
+/// @param arity    The anchor's argument count (positive).
+/// @param position The operator's anchor position, 1-based, at most @p arity.
+/// @return The law's text.
+/// @invariant Pure. An empty anchor name, a non-positive arity or a position
+///            outside `1..arity` asserts: declared positions come from
+///            `resolveOperatorAnchorPositions`, which yields positions inside
+///            the anchor.
+/// @see kCommutativeLawCore, commutativePositionsWithoutSuppliedLaw,
+///      resolveOperatorAnchorPositions.
+inline std::string commutativeLawText(const std::string& anchor, int arity, int position) {
+    assert(!anchor.empty() && arity > 0 && position >= 1 && position <= arity
+           && "commutativeLawText: an anchor and an operator position inside its arity");
+    std::string numbers;
+    for (int i = 1; i <= arity; ++i) {
+        if (i > 1) numbers.push_back(',');
+        numbers += std::to_string(i);
+    }
+    const std::string a = std::to_string(arity + 1);
+    const std::string b = std::to_string(arity + 2);
+    const std::string c = std::to_string(arity + 3);
+    const std::string op = std::to_string(position);
+    const std::string core = kCommutativeLawCore;
+    return "(>[" + numbers + "](" + anchor + "[" + numbers + "])(>[" + a + "," + b + "," + c
+        + "](" + core + "[" + a + "," + b + "," + c + "," + op + "])(" + core + "[" + b + "," + a
+        + "," + c + "," + op + "])))";
+}
+
+
+/// @brief The declared commutative operators whose law a batch was not
+///        supplied.
+///
+/// @details
+/// The run compile supplies each commutative law once per run, to the first
+/// batch in run order that declares its operator (D-735); a later batch keeps
+/// the declaration and holds the law as an earlier batch's theorem. A
+/// declared position whose law (`commutativeLawText`) is not a line of the
+/// batch's conjectures therefore names a law proved before the batch (I-369):
+/// the law is a line of the shared `theorems.txt`, which the broadcast of the
+/// proved theorems installs in every block, or the compressor removed it as
+/// derivable from the kept theorems the broadcast installs. A law among the
+/// conjectures is still to be proved by the batch itself. Lines are compared
+/// exactly, as `commutative_laws.assert_laws_proved` compares them, so the
+/// result rests on the text equality with the rows the run compile supplied;
+/// the `[INIT] commutative laws in force` line of `Prover::analyzeExpressions`
+/// is the only sign of a drift.
+///
+/// `Prover::analyzeExpressions` fills `ProverParameters::commutativeLawPositions`
+/// from the result right after the broadcast.
+///
+/// @param anchor      The anchor's name (`AnchorInfo::name`).
+/// @param arity       The anchor's argument count.
+/// @param declared    The declared commutative anchor positions
+///                    (`ProverParameters::commutativeAnchorPositions`),
+///                    1-based, ascending.
+/// @param declaredN   Their count; 0 when nothing is declared.
+/// @param conjectures The batch's conjectures, one per element (the
+///                    `theorems` argument of `Prover::analyzeExpressions`).
+/// @return The declared positions whose law is not among @p conjectures,
+///         ascending; empty when every declared law is supplied or nothing
+///         is declared.
+/// @invariant Pure; the result is a subsequence of @p declared. Declared
+///            positions that do not ascend, or lie outside the anchor,
+///            assert.
+/// @see commutativeLawText, resolveOperatorAnchorPositions.
+inline std::vector<int16_t> commutativePositionsWithoutSuppliedLaw(const std::string& anchor,
+        int arity, const int16_t* declared, int32_t declaredN,
+        const std::vector<std::string>& conjectures) {
+    std::vector<int16_t> positions;
+    for (int32_t i = 0; i < declaredN; ++i) {
+        assert((i == 0 || declared[i - 1] < declared[i])
+               && "commutativePositionsWithoutSuppliedLaw: declared positions ascend");
+        const std::string law = commutativeLawText(anchor, arity, declared[i]);
+        if (std::find(conjectures.begin(), conjectures.end(), law) == conjectures.end())
+            positions.push_back(declared[i]);
+    }
+    return positions;
+}
+
+
+/// @brief The operation slot of an operator signature with two inputs and one
+///        output — the shape whose inputs a commutative operator may exchange
+///        and a cancellative operator determines.
+///
+/// @details
+/// An operator atom such as `(in3[a,b,c,op])` states `a op b = c`: its
+/// configuration marks two input slots and one output slot, and the one
+/// remaining slot holds the operation, an anchor argument. Only this shape
+/// can be commutative or cancellative: when the operation is declared
+/// commutative (`resolveOperatorAnchorPositions`), the two inputs may trade
+/// places; when it is declared cancellative, the output and one input
+/// determine the other input. Any other shape (one input, two or more
+/// remaining slots, no remaining slot) has no operation slot; that is a
+/// defined answer, not a failure.
+///
+/// Shared by the conjecturer's open-argument check and fold
+/// (`Conjecturer::openPremiseArgumentQualifies`,
+/// `Conjecturer::equivalenceKey`), the prover's commutative demand twin
+/// (`gl::commutedDemandAtomScratch`) and its known witness value check
+/// (`AdmissionMemory::witnessValueKnownAtScope`).
+///
+/// @tparam Index   The index element type of the caller's configuration
+///                 (`int` or `int16_t`).
+/// @param arity    The operator's argument count.
+/// @param inputs   The input slot indices (0-based).
+/// @param inputN   Their count.
+/// @param outputs  The output slot indices (0-based).
+/// @param outputN  Their count.
+/// @param operationSlot Receives the operation slot when the shape matches;
+///                 untouched otherwise.
+/// @return `true` iff the signature has exactly two inputs, one output and
+///         exactly one further slot.
+/// @invariant Pure. Every index lies inside the arity and no input is an
+///            output (asserted: a broken configuration).
+/// @see resolveOperatorAnchorPositions.
+template <typename Index>
+inline bool twoInputOperationSlot(int arity, const Index* inputs, int inputN,
+                                  const Index* outputs, int outputN, int& operationSlot) {
+    for (int k = 0; k < inputN; ++k)
+        assert(inputs[k] >= 0 && inputs[k] < arity && "twoInputOperationSlot: input slot outside the arity");
+    for (int k = 0; k < outputN; ++k)
+        assert(outputs[k] >= 0 && outputs[k] < arity && "twoInputOperationSlot: output slot outside the arity");
+    if (inputN != 2 || outputN != 1) return false;
+    assert(inputs[0] != inputs[1] && inputs[0] != outputs[0] && inputs[1] != outputs[0]
+           && "twoInputOperationSlot: a slot is both input and output");
+    int found = -1;
+    for (int slot = 0; slot < arity; ++slot) {
+        if (slot == inputs[0] || slot == inputs[1] || slot == outputs[0]) continue;
+        if (found >= 0) return false;
+        found = slot;
+    }
+    if (found < 0) return false;
+    operationSlot = found;
+    return true;
+}
+
+
 /// @brief Binary-tree intermediate used by the parser to represent an MPL
 /// expression as an explicit tree before flattening back to the canonical
 /// string form.
@@ -436,11 +668,68 @@ struct TreeNode1 {
 };
 
 
+/// @brief Whether a line is the interface line of definition `name`.
+///
+/// @details
+/// Every MPL definition file starts with its interface, written as in the
+/// paper: `(NaturalNumbers[N,i0,s,+,*]) :=`. The line names the definition
+/// and its parameters in slot order; the body on the following lines uses
+/// those names. Whitespace inside the line is ignored. The parameter list may
+/// contain no bracket or parenthesis. The Python twin is
+/// `configuration_reader.split_mpl_definition`.
+///
+/// @param line The candidate line, without its line break.
+/// @param name The definition name the line must declare.
+/// @return True when the line is `(name[parameters]) :=`.
+inline bool isMplInterfaceLine(const std::string& line, const std::string& name) {
+    std::string compact;
+    compact.reserve(line.size());
+    for (char c : line) {
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') compact.push_back(c);
+    }
+    const std::string prefix = "(" + name + "[";
+    const std::string suffix = "]):=";
+    if (compact.size() < prefix.size() + suffix.size()) return false;
+    if (compact.compare(0, prefix.size(), prefix) != 0) return false;
+    if (compact.compare(compact.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+    const std::string parameters =
+        compact.substr(prefix.size(), compact.size() - prefix.size() - suffix.size());
+    return parameters.find_first_of("[]()") == std::string::npos;
+}
+
+/// @brief Split the interface line off the text of an MPL definition file.
+///
+/// @details
+/// The definition compiler consumes only the body; the interface line is the
+/// file's own declaration of its name and parameters, which the batch config
+/// repeats as `short_mpl`. A file without its interface line, or one whose line
+/// names another definition, is a broken definition library and asserts.
+///
+/// @param text The complete file content.
+/// @param name The definition name the file must declare (its file stem).
+/// @return The text after the interface line, unchanged.
+inline std::string stripMplInterfaceLine(const std::string& text, const std::string& name) {
+    const std::size_t lineEnd = text.find('\n');
+    assert(lineEnd != std::string::npos
+           && "an MPL definition file starts with its interface line, then the body");
+    assert(isMplInterfaceLine(text.substr(0, lineEnd), name)
+           && "an MPL definition file starts with its interface line (name[parameters]) :=");
+    return text.substr(lineEnd + 1);
+}
+
+/// @brief Read an MPL definition file and return its body without whitespace.
+///
+/// @details
+/// The file must exist (callers resolve the path first). The interface line
+/// is removed by `stripMplInterfaceLine` with the file stem as the expected
+/// name; every line break, space and tab of the body is deleted, so the result
+/// is one compact MPL expression.
+///
+/// @param p Path of the `.mpl` file.
+/// @return The compact definition body.
 inline std::string readTreeFromFile(const std::filesystem::path& p) {
     std::ifstream in(p, std::ios::in | std::ios::binary);
-    if (!in) {
-        return std::string();
-    }
+    assert(in && "readTreeFromFile: the definition file must open");
     std::string content;
     in.seekg(0, std::ios::end);
     std::streampos len = in.tellg();
@@ -449,16 +738,48 @@ inline std::string readTreeFromFile(const std::filesystem::path& p) {
     if (len > 0) {
         in.read(&content[0], len);
     }
+    const std::string body = stripMplInterfaceLine(content, p.stem().string());
 
     std::string stripped;
-    stripped.reserve(content.size());
-    for (std::size_t i = 0; i < content.size(); ++i) {
-        char c = content[i];
+    stripped.reserve(body.size());
+    for (std::size_t i = 0; i < body.size(); ++i) {
+        char c = body[i];
         if (c != '\n' && c != ' ' && c != '\t' && c != '\r') {
             stripped.push_back(c);
         }
     }
     return stripped;
+}
+
+/// @brief The MPL folder a batch config names: where the batch's definition
+/// files (`full_mpl`) are read.
+///
+/// @details
+/// The run configurator writes the run's MPL folder into every batch config
+/// it compiles, as `definitions_dir`: a path relative to the project root,
+/// or an absolute path for a folder outside the project. A config without
+/// the key (a hand-written test config) reads the project's own folder
+/// `<root>/files/definitions`. The compiler's config loader
+/// (`modifyCoreExpressionMap`) and the conjecturer
+/// (`Conjecturer::loadConfiguration`) both resolve `full_mpl` file names in
+/// this folder, so one batch never mixes definitions of two folders.
+///
+/// @param config The parsed batch config.
+/// @param root The project root a relative folder is resolved against.
+/// @return The absolute MPL folder.
+/// @invariant A folder the config names is a string naming an existing directory.
+/// @see DEFINITIONS_FOLDER
+inline std::filesystem::path definitionsFolderOf(const nlohmann::json& config,
+                                                 const std::filesystem::path& root)
+{
+    if (!config.contains("definitions_dir")) {
+        return root / "files" / "definitions";
+    }
+    assert(config["definitions_dir"].is_string() && "definitions_dir names a folder");
+    const std::filesystem::path named(config["definitions_dir"].get<std::string>());
+    const std::filesystem::path folder = named.is_absolute() ? named : root / named;
+    assert(std::filesystem::is_directory(folder) && "the batch config's MPL folder exists");
+    return folder;
 }
 
 // Forward declaration required for modifyCoreExpressionMap logic
@@ -487,6 +808,7 @@ modifyCoreExpressionMap(const std::filesystem::path& configPath)
 
     CoreExpressionMap resolved;
     const std::filesystem::path cfgDir = configPath.parent_path();
+    const std::filesystem::path definitionsFolder = definitionsFolderOf(j, gl::projectRoot());
 
     for (auto it = j.begin(); it != j.end(); ++it) {
         const std::string name = it.key();
@@ -514,7 +836,7 @@ modifyCoreExpressionMap(const std::filesystem::path& configPath)
                 candidates.push_back(p);
             }
             else {
-                candidates.push_back(DEFINITIONS_FOLDER / p.filename());
+                candidates.push_back(definitionsFolder / p.filename());
                 candidates.push_back(cfgDir / p);
                 candidates.push_back(cfgDir / p.filename());
             }
@@ -620,6 +942,15 @@ modifyCoreExpressionMap(const std::filesystem::path& configPath)
         assert(spec.contains("uniquely_definable") && spec["uniquely_definable"].is_array()
             && "modifyCoreExpressionMap: a definition entry lacks its uniquely_definable list");
         cfg.uniquelyDefinableArgs = spec["uniquely_definable"].get<std::vector<std::string>>();
+        // The slots the interface marks as never inducted on
+        // (D-795): the compile writes the
+        // list only for an entry with a marked slot, so an absent field is the
+        // empty list and a written one names at least one slot.
+        if (spec.contains("no_induction")) {
+            assert(spec["no_induction"].is_array() && !spec["no_induction"].empty()
+                && "modifyCoreExpressionMap: no_induction is a non-empty list of slot names");
+            cfg.noInductionArgs = spec["no_induction"].get<std::vector<std::string>>();
+        }
         // A relation (two inputs, no output) states whether exchanging its
         // inputs keeps its meaning; no other entry carries the flag
         // (D-595).
@@ -654,6 +985,25 @@ modifyCoreExpressionMap(const std::filesystem::path& configPath)
             cfg.uniquelyDefinableIndices.push_back(static_cast<int>(std::distance(signatureParams.begin(), it)));
         }
 
+        for (const auto& argName : cfg.noInductionArgs) {
+            auto it = std::find(signatureParams.begin(), signatureParams.end(), argName);
+            assert(it != signatureParams.end()
+                && "modifyCoreExpressionMap: no_induction names an argument outside the signature");
+            cfg.noInductionIndices.push_back(static_cast<int>(std::distance(signatureParams.begin(), it)));
+        }
+
+        // Fixed element parameters: element-typed slots whose combinable
+        // flag is off (D-774). The map iterates the
+        // slot names as strings, so the positions are sorted afterwards.
+        for (const auto& [slot, set] : cfg.definitionSets) {
+            if (set.first != "(1)" || set.second) continue;
+            const int index = std::stoi(slot) - 1;
+            assert(index >= 0 && index < cfg.arity
+                && "modifyCoreExpressionMap: a fixed element parameter lies outside the signature");
+            cfg.fixedElementIndices.push_back(index);
+        }
+        std::sort(cfg.fixedElementIndices.begin(), cfg.fixedElementIndices.end());
+
         resolved.emplace(name, std::move(cfg));
     }
 
@@ -664,9 +1014,7 @@ modifyCoreExpressionMap(const std::filesystem::path& configPath)
 inline CoreExpressionMap
 modifyCoreExpressionMap(std::string anchorID)
 {
-    const auto configPath =
-        gl::projectRoot()
-        / "files" / "config" / ("Config" + anchorID + ".json");
+    const auto configPath = gl::batchConfigPath(anchorID);
 
     return modifyCoreExpressionMap(configPath);
 }
@@ -1158,8 +1506,8 @@ inline std::string disintegrateImplication(
     // Thread-local last-input cache: the same `expr` is typically
     // disintegrated ~10 times in a row by successive filters on one
     // candidate (checkInputVariablesTheoremOperatorHead →
-    // checkInputVariablesOrder → evaluateOperatorExprs2 → triggersExistenceRef
-    // → passesMaxSizeAfterExistence → passesComplexityAfterExistence →
+    // checkInputVariablesOrder → evaluateOperatorExprs2
+    // → passesMaxSizeFinished → passesComplexityFinished →
     // reshuffle → createReshuffledMirrored → passesInPremiseFilter → ...).
     // A single-slot thread_local cache matches the access pattern: each
     // new candidate misses once, then all subsequent filter calls on the
@@ -1779,25 +2127,8 @@ extractKeyValueKeyScratch(const gl::StrSpan& expr2, gl::ScratchArena& arena) {
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 // ce:: types provided by namespace ce above

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../logical_block/statement_registry_operations.hpp"
 #include "../logical_block/statement_arrivals.hpp"
 #include "watch_processor.hpp"
@@ -29,13 +12,12 @@ namespace gl {
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param canonicalTemplates Borrowed CanonicalTemplateMatcher interface or state; must outlive this component.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
 /// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
 /// @param caseLedger Borrowed CaseLedger interface or state; must outlive this component.
 /// @param caseProcessor Borrowed CaseProcessor interface or state; must outlive this component.
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-WatchProcessor::WatchProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const bool& ceFilteringActive, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, ProofHistory& proofHistory) : canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), ceFilteringActive(ceFilteringActive), parameters(parameters), caseLedger(caseLedger), caseProcessor(caseProcessor), proofHistory(proofHistory) {}
+WatchProcessor::WatchProcessor(CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, ProofHistory& proofHistory) : canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), parameters(parameters), caseLedger(caseLedger), caseProcessor(caseProcessor), proofHistory(proofHistory) {}
 
 /// @brief Compose a canonical form and its proof bridge at a visible scope.
 ///
@@ -76,7 +58,7 @@ void WatchProcessor::canonicalWatchFormAt(Memory& mb, NameId origId,
         mb, outArena, lvRun, lvN, lvCap, rewriteEqualities,
         true, collectProofEvidence);
     out.changed = canonical.changed;
-    const bool cite = parameters.trackHistory && !ceFilteringActive;
+    const bool cite = parameters.trackHistory;
     for (int32_t i = 0; i < canonical.eqN; ++i) {
         assert(out.eqN < WatchBridge::CAP);
         out.eqText[out.eqN] = canonical.eqJust[i];
@@ -239,7 +221,7 @@ NameId WatchProcessor::canonicalIdCached(Memory& mb, CanonicalFormCache& cache,
         ///        the next watch drain.
         ///
         /// @details
-        /// Called next to `recordNegationWatchFor` at the three registration
+        /// Called next to `recordNegationWatchFor` at the registration
         /// seams; both polarities are staged (a positive arrival probes the
         /// negation ledger, a negated one probes the positive rows). Rows
         /// at phase-3-ignored scopes and non-watch shapes are defined
@@ -301,18 +283,28 @@ void WatchProcessor::importAncestorNegationsForClass(Memory& mb,
     ScratchArena& arena = genScratchArenas().forSlot(slot);
     ScratchScope frame(arena);
     DirtyState dirty = DirtyState::Clean;
-    ensureCanonicalStatementUses(mb, arena);
-    ensureCanonicalWatchUses(mb);
+    {
+        RT_SCOPE_HERE("ANCESTOR_NEG_ENSURE");
+        ensureCanonicalStatementUses(mb, arena);
+        ensureCanonicalWatchUses(mb);
+    }
     TypedColdSet<int64_t> selected(&arena, &dirty);
-    for (NameId source = mb.nameMap.parentOf(scopeId); source != 0; source = mb.nameMap.parentOf(source))
-        for (int32_t m = 0; m < members.size(); ++m)
-            mb.lbMemory.canonicalUses.statements.forEach(source, mb.nameMap.decodeView(members[m]),
-                [&](int64_t key) {
-                    const auto original = Codec<StatementKey>::decode(key).orig;
-                    const StrSpan text = mb.nameMap.decodeView(original);
-                    if (text.empty() || text.ptr[0] != '!' || canonicalizer.isNegatedEquality(text)) return;
-                    selected.mint(key);
-                });
+    {
+        // Iterations: the statement postings read.
+        RT_SCOPE_HERE("ANCESTOR_NEG_SELECT");
+        int64_t postings = 0;
+        for (NameId source = mb.nameMap.parentOf(scopeId); source != 0; source = mb.nameMap.parentOf(source))
+            for (int32_t m = 0; m < members.size(); ++m)
+                mb.lbMemory.canonicalUses.statements.forEach(source, mb.nameMap.decodeView(members[m]),
+                    [&](int64_t key) {
+                        ++postings;
+                        const auto original = Codec<StatementKey>::decode(key).orig;
+                        const StrSpan text = mb.nameMap.decodeView(original);
+                        if (text.empty() || text.ptr[0] != '!' || canonicalizer.isNegatedEquality(text)) return;
+                        selected.mint(key);
+                    });
+        RT_NOTE_ITERATIONS_HERE(postings);
+    }
     // Existing entries were recanonicalized at this refresh boundary; they are
     // dropped before the sort. An entry recorded by this loop itself is caught
     // by the second presence test below.
@@ -333,6 +325,9 @@ void WatchProcessor::importAncestorNegationsForClass(Memory& mb,
     ChunkSortedOrdinals<decltype(less)> order(arena, candidates.size(), 0, less);
     std::optional<CanonicalFormCache> ownForms;
     if (cache == nullptr) cache = &ownForms.emplace(arena);
+    // Iterations: the candidates imported or skipped.
+    RT_SCOPE_HERE("ANCESTOR_NEG_IMPORT");
+    RT_NOTE_ITERATIONS_HERE(candidates.size());
     for (int32_t i = 0; i < candidates.size(); ++i) {
         const auto source = Codec<StatementKey>::decode(candidates[order.next()]);
         // Pending new arrivals still take the normal import path below.
@@ -344,15 +339,30 @@ void WatchProcessor::importAncestorNegationsForClass(Memory& mb,
         const ScratchString expression=ScratchString::copyFrom(strings,text.ptr,text.len);
         const StrSpan scopeView=mb.nameMap.decodeView(source.validity);
         const ScratchString sourceScope=ScratchString::copyFrom(strings,scopeView.ptr,scopeView.len);
-        const IntEncodedExpr row=encodeExpression(StrSpan(expression),StrSpan(sourceScope),mb.nameMap);
+        const IntEncodedExpr row = [&] {
+            RT_SCOPE_HERE("NEG_IMPORT_ENCODE");
+            return encodeExpression(StrSpan(expression),StrSpan(sourceScope),mb.nameMap);
+        }();
         if (row.isAnchor || !watchShaped(mb, row)) continue;
-        const NameId canonical = canonicalIdCached(mb, *cache, row.originalId, source.validity, scopeId);
+        const NameId canonical = [&] {
+            RT_SCOPE_HERE("NEG_IMPORT_CANONICAL");
+            return canonicalIdCached(mb, *cache, row.originalId, source.validity, scopeId);
+        }();
         const int64_t key = watchKey(scopeId, row.nameId);
         const int64_t value = packInt32Pair(canonical, row.originalId);
-        mb.negationLedger.insertSorted(key, value, [](int64_t a, int64_t b) { return a < b; });
+        {
+            RT_SCOPE_HERE("NEG_IMPORT_LEDGER");
+            mb.negationLedger.insertSorted(key, value, [](int64_t a, int64_t b) { return a < b; });
+        }
         const int64_t dependencyKey=packStatementKey(row.originalId,scopeId);
-        canonicalTemplates.indexCanonicalText(mb.lbMemory.canonicalUses.watches,dependencyKey,scopeId,mb.nameMap.decodeView(row.originalId));
-        canonicalTemplates.indexCanonicalText(mb.lbMemory.canonicalUses.watches,dependencyKey,scopeId,mb.nameMap.decodeView(canonical));
+        {
+            RT_SCOPE_HERE("NEG_IMPORT_INDEX");
+            canonicalTemplates.indexCanonicalText(mb.lbMemory.canonicalUses.watches,dependencyKey,scopeId,mb.nameMap.decodeView(row.originalId));
+            // Equal forms have exactly the same token dependencies; indexing
+            // them again only repeats idempotent edges.
+            if (canonical != row.originalId)
+                canonicalTemplates.indexCanonicalText(mb.lbMemory.canonicalUses.watches,dependencyKey,scopeId,mb.nameMap.decodeView(canonical));
+        }
         mb.pendingWatchRechecks.push_back(packInt32Pair(scopeId, row.originalId));
     }
 }
@@ -505,7 +515,7 @@ bool WatchProcessor::writeWatchTwinCanonical(Memory& mb, NameId srcOrigId,
     const StrSpan atView = mb.nameMap.decodeView(atScopeId);
     const ScratchString atName =
         ScratchString::copyFrom(strArena, atView.ptr, atView.len);
-    if (parameters.trackHistory && !ceFilteringActive
+    if (parameters.trackHistory
         && !proofHistory.originRowExists(mb, br.text, StrSpan(atName))) {
         const StrSpan srcView = mb.nameMap.decodeView(srcOrigId);
         const ScratchString srcText =
@@ -602,7 +612,7 @@ bool WatchProcessor::writeLiteralTwin(Memory& mb, NameId goalOrigId,
     const IntEncodedExpr twin =
         commitDerivedLocalRow(mb, StrSpan(goalText), goalScope, lv, lvN);
     (void)twin;
-    if (parameters.trackHistory && !ceFilteringActive
+    if (parameters.trackHistory
         && !proofHistory.originRowExists(mb, StrSpan(goalText), StrSpan(gName))) {
         const StrSpan sView = mb.nameMap.decodeView(srcScope);
         const ScratchString srcScopeName =
@@ -729,8 +739,12 @@ void WatchProcessor::bookOrEqualitySupport(Memory& mb, NameId targetId,
                 });
         }
     };
-    appendBridge(source);
-    appendBridge(conclusion);
+    // The bridging equalities feed only the OR-convergence history row and
+    // its mail copies; a block proving without history books none.
+    if (parameters.trackHistory) {
+        appendBridge(source);
+        appendBridge(conclusion);
+    }
     const StrSpan tv = mb.nameMap.decodeView(targetId);
     const ScratchString text = ScratchString::copyFrom(arena, tv.ptr, tv.len);
     const StrSpan bv = mb.nameMap.decodeView(branchId);
@@ -1202,8 +1216,8 @@ bool WatchProcessor::watchRunHasCanonical(const WatchLedger& ledger,
         ///
         /// @details
         /// Called right after every `intKnownStatements` upsert of a
-        /// statement (`addStatement`, `drainStagedEquiProducts`, the
-        /// status-4 fact load); a positive row, an equality shape or an
+        /// statement (`addStatement`, `drainStagedEquiProducts`); a
+        /// positive row, an equality shape or an
         /// anchor is a defined no-op, so the callers need no shape probe.
         ///
         /// @param mb The owning LB.

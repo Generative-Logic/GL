@@ -1,33 +1,14 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "logic_block_operations.hpp"
 namespace gl {
 /// @brief Bind inputs for logic block operations.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param blockIdentity Borrowed LogicBlockIdentity interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
-/// @param contradictionTable Borrowed std::vector interface or state; must outlive this component.
 /// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
 /// @param rejectedSources Borrowed RejectedSourceMemory interface or state; must outlive this component.
 /// @param blockMailProcessor Borrowed BlockMailProcessor interface or state; must outlive this component.
@@ -44,7 +25,7 @@ namespace gl {
 /// @param phase13TimingRows Borrowed per-worker timing storage, available when detailed phase timing is enabled.
 /// @param phase13TimingWorkers Borrowed unsigned interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-LogicBlockOperations::LogicBlockOperations(LogicBlockIdentity& blockIdentity, const bool& ceFilteringActive, std::vector<ContradictionItem>& contradictionTable, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, BlockMailProcessor& blockMailProcessor, CaseProcessor& caseProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, GoalProcessor& goalProcessor, ImplicationSubproofs& implicationSubproofs, InductionUsefulness& inductionUsefulness, OrImplicationProcessor& orImplicationProcessor, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor, ContradictionDemand& contradictionDemand, RejectedSourceReplay& rejectedSourceReplay
+LogicBlockOperations::LogicBlockOperations(LogicBlockIdentity& blockIdentity, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, BlockMailProcessor& blockMailProcessor, CaseProcessor& caseProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, GoalProcessor& goalProcessor, ImplicationSubproofs& implicationSubproofs, InductionUsefulness& inductionUsefulness, OrImplicationProcessor& orImplicationProcessor, StatementMemory& statementMemory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor, ContradictionDemand& contradictionDemand, RejectedSourceReplay& rejectedSourceReplay, const IfScopeIdentity& ifScopeIdentity
 #if PHASE13_DEEP_TIMING
 , int64_t*& phase13TimingRows
 #endif
@@ -52,7 +33,7 @@ LogicBlockOperations::LogicBlockOperations(LogicBlockIdentity& blockIdentity, co
 #if PHASE13_DEEP_TIMING
 , unsigned& phase13TimingWorkers
 #endif
-) : blockIdentity(blockIdentity), ceFilteringActive(ceFilteringActive), contradictionTable(contradictionTable), parameters(parameters), rejectedSources(rejectedSources), blockMailProcessor(blockMailProcessor), caseProcessor(caseProcessor), equalityPropagation(equalityPropagation), equivalenceProcessor(equivalenceProcessor), goalProcessor(goalProcessor), implicationSubproofs(implicationSubproofs), inductionUsefulness(inductionUsefulness), orImplicationProcessor(orImplicationProcessor), statementMemory(statementMemory), unaryIntegrationProcessor(unaryIntegrationProcessor), watchProcessor(watchProcessor), contradictionDemand(contradictionDemand), rejectedSourceReplay(rejectedSourceReplay)
+) : blockIdentity(blockIdentity), parameters(parameters), rejectedSources(rejectedSources), blockMailProcessor(blockMailProcessor), caseProcessor(caseProcessor), equalityPropagation(equalityPropagation), equivalenceProcessor(equivalenceProcessor), goalProcessor(goalProcessor), implicationSubproofs(implicationSubproofs), inductionUsefulness(inductionUsefulness), orImplicationProcessor(orImplicationProcessor), statementMemory(statementMemory), unaryIntegrationProcessor(unaryIntegrationProcessor), watchProcessor(watchProcessor), contradictionDemand(contradictionDemand), rejectedSourceReplay(rejectedSourceReplay), ifScopeIdentity(ifScopeIdentity)
 #if PHASE13_DEEP_TIMING
 , phase13TimingRows(phase13TimingRows)
 #endif
@@ -66,9 +47,7 @@ LogicBlockOperations::LogicBlockOperations(LogicBlockIdentity& blockIdentity, co
 //#pragma optimize("", off)
 
 // The hash-engine bodies live in memory.cpp: addToHashMemory(),
-// makeNormalizedKeysForAdmission(), lessByName(), lessByOriginal(),
-// filterIntEncodedStatements(), generateEncodedRequestsStatic(), and
-// checkLocalEncodedMemoryStatic().
+// makeNormalizedKeysForAdmission(), lessByName() and lessByOriginal().
 
 // ========================================================================
 // Static pipeline: IntEncodedExpr-based, zero-alloc request generation

@@ -1,0 +1,1 @@
+(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[n,m](preorder[N,*,n,m])(or15[N,+,n,m,i0])))	main	or theorem	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃]!(preorder[N,+,ñ,m̃])(>[](preorder[N,*,ñ,m̃])(=[i0,m̃]))))	main	(>[N,i0,s,+,*,i1,i2,id](AnchorFTA[N,i0,s,+,*,i1,i2,id])(>[ñ,m̃](preorder[N,*,ñ,m̃])(>[]!(=[i0,m̃])(preorder[N,+,ñ,m̃]))))	main

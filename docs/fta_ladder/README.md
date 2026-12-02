@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -15,7 +16,7 @@ and a commercial license — see https://generative-logic.com/license.
 
 
 
-The ladder existed because FTA was too large a step from Peano + Gauss in a single jump. Each rung exercised one new piece of OR / case-split / induction machinery, validated it on a smaller theorem, and left the infrastructure available for the next rung. The ladder reached FTA in v0.13.0: one FTA batch proves both halves of the theorem from the 103 FTA conjectures of [`fta_conjectures.md`](fta_conjectures.md), which GL is given as goals without hints for their proofs.
+The ladder existed because FTA was too large a step from Peano + Gauss in a single jump. Each rung exercised one new piece of OR / case-split / induction machinery, validated it on a smaller theorem, and left the infrastructure available for the next rung. The ladder reached FTA in v0.13.0: one FTA batch proved both halves of the theorem from the 103 FTA conjectures of [`fta_conjectures.md`](fta_conjectures.md), which GL was given as goals without hints for their proofs. Since the FTA discovery campaign, run `main` does this in two batches: FTA1 conjectures part of the path itself, and FTA2 is given the 58 goals of `files/definitions/fta.conjectures`, both halves among them.
 
 ---
 
@@ -95,7 +96,7 @@ Reading: *"For any `N`, `0`, `+`, `1` (slots 1, 2, 4, 6 of AnchorIncubator), and
 
 Reading: *"…if `M` is the interval `[0, 1]` then `M` is the enumerated `{0, 1}`."*
 
-The 14-argument `AnchorIncubator` has since been retired. The incubator now states the forward direction with `AnchorIncubator3` as `(>[1,2,3,4,5,6,7,8,9](AnchorIncubator3[1,2,3,4,5,6,7,8,9])(>[10](EnumerationSet2[2,6,10])(interval[1,4,2,6,10])))` and proves it in every full run (`files/incubator/theorems/theorems.txt`); the reverse direction is not proved in current runs.
+The 14-argument `AnchorIncubator` has since been retired. The incubator now states the forward direction with `AnchorIncubator3` as `(>[1,2,3,4,5,6,7,8,9](AnchorIncubator3[1,2,3,4,5,6,7,8,9])(>[10](EnumerationSet2[2,6,10])(interval[1,4,2,6,10])))` and proves it in every full run (a branch's incubator theorem list, `files/runs/main/proof_graphs/<tip>/incubator/theorems/theorems.txt`); the reverse direction is not proved in current runs.
 
 ### State
 
@@ -196,7 +197,8 @@ When all directed conjectures of a rung close:
 
 ## See also
 
-- [`fta_conjectures.txt`](fta_conjectures.txt) and its readable companion [`fta_conjectures.md`](fta_conjectures.md) — the 160 conjectures the Fundamental Theorem of Arithmetic rests on, in proof order: the 103 FTA rows the FTA batch is given as goals (the existence and uniqueness halves, I4 and I5, with every lemma they rest on, plus two that no proof cites but GL's search depends on) and 57 Peano and Gauss rows, which GL conjectures itself except one lemma supplied to the Peano batch. The Peano axioms and GL's definitions are the only other input.
+- [`fta_conjectures.txt`](fta_conjectures.txt) and its readable companion [`fta_conjectures.md`](fta_conjectures.md) — the 160 conjectures the Fundamental Theorem of Arithmetic rested on in GL's input of 2026-10-26, in proof order: the 103 FTA rows the FTA batch was given as goals (the existence and uniqueness halves, I4 and I5, with every lemma they rest on, plus two that no proof cites but GL's search depends on) and 57 Peano and Gauss rows, which GL conjectures itself except one lemma supplied to the Peano batch. The Peano axioms and GL's definitions are the only other input.
+- [`fta_discovery_full_list.md`](fta_discovery_full_list.md) and [`fta_discovery_not_conjectured.md`](fta_discovery_not_conjectured.md) — the 101 lemmas of the supplied file of 2026-11-03, simple to difficult, each booked as conjectured or not needed, and those GL does not conjecture yet: the work list of the discovery campaign ([playbook](../agentic_swdd/_meta/fta_discovery_playbook.md)).
 - [`docs/agentic_swdd/40_decisions.md`](../agentic_swdd/40_decisions.md) — D-22 onward documents the architectural decisions that the FTA ladder forced.
 - [`docs/agentic_swdd/20_core_concepts/07_or_branching.md`](../agentic_swdd/20_core_concepts/07_or_branching.md) — OR-branching machinery exercises every rung.
 - [`docs/agentic_swdd/30_invariants.md`](../agentic_swdd/30_invariants.md) — load-bearing invariants the rungs validate.
@@ -204,4 +206,4 @@ When all directed conjectures of a rung close:
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 /// @file
 /// @brief Tests for the induction usefulness test: the `uniquely_definable`
 ///        configuration field, the test variable kind, the usefulness scope
@@ -133,7 +116,7 @@ TEST(induction_usefulness, config_loader_reads_uniquely_definable) {
 // its list (the loader asserts it), so a new entry without the field fails
 // here before it fails a run.
 TEST(induction_usefulness, every_config_definition_lists_uniquely_definable) {
-    const std::filesystem::path dir = gl::projectRoot() / "files" / "config";
+    const std::filesystem::path dir = gl::configDirectoryFrom(gl::projectRoot(), "");
     int configs = 0;
     for (const auto& entry : std::filesystem::directory_iterator(dir)) {
         const std::string name = entry.path().filename().string();
@@ -175,7 +158,7 @@ TEST(induction_usefulness, config_loader_reads_symmetric) {
 // inputs, no output) state symmetric (the loader asserts it), so a new
 // relation without the flag fails here before it fails a run.
 TEST(induction_usefulness, every_config_relation_states_symmetric) {
-    const std::filesystem::path dir = gl::projectRoot() / "files" / "config";
+    const std::filesystem::path dir = gl::configDirectoryFrom(gl::projectRoot(), "");
     int relations = 0;
     for (const auto& entry : std::filesystem::directory_iterator(dir)) {
         const std::string name = entry.path().filename().string();

@@ -1,0 +1,21 @@
+(power[1,2,3,4,5,6,9,12,13])	main	implication	(>[pi_lev_3_12](powSeq[u_1,u_3,u_4,u_2,u_6,u_9,u_12,pi_lev_3_12])(>[](fold[u_1,u_3,u_4,u_5,pi_lev_3_12,u_2,u_12,u_13])(power[u_1,u_2,u_3,u_4,u_5,u_6,u_9,u_12,u_13])))	main	(fold[1,3,4,5,int_0_lev_3_6,2,12,13])	main	(powSeq[1,3,4,2,6,9,12,int_0_lev_3_6])	main
+(>[pi_lev_3_12](powSeq[u_1,u_3,u_4,u_2,u_6,u_9,u_12,pi_lev_3_12])(>[](fold[u_1,u_3,u_4,u_5,pi_lev_3_12,u_2,u_12,u_13])(power[u_1,u_2,u_3,u_4,u_5,u_6,u_9,u_12,u_13])))	main	expansion	(implication8130[1,3,4,2,6,9,12,5,13])	main
+(implication8130[1,3,4,2,6,9,12,5,13])	main	reformulation for integration >[bound]	!(>[pi_lev_3_8](powSeq[1,3,4,2,6,9,12,pi_lev_3_8])!(fold[1,3,4,5,pi_lev_3_8,2,12,13]))_integration_goal	main
+!(>[pi_lev_3_8](powSeq[1,3,4,2,6,9,12,pi_lev_3_8])!(fold[1,3,4,5,pi_lev_3_8,2,12,13]))_integration_goal	main	expansion for integration	(power[1,2,3,4,5,6,9,12,13])_integration_goal	main
+(fold[1,3,4,5,int_0_lev_3_6,2,12,13])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](limitSequence[1,4,9,10,11])(>[12](fold[1,3,4,5,10,2,9,12])(fold[1,3,4,5,11,2,9,12]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(fold[1,3,4,5,11,2,12,13])	main	(limitSequence[1,4,12,11,int_0_lev_3_6])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](limitSequence[1,4,9,10,11])(>[12](fold[1,3,4,5,10,2,9,12])(fold[1,3,4,5,11,2,9,12]))))	main	theorem
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(fold[1,3,4,5,11,2,12,13])	main	task formulation
+(limitSequence[1,4,12,11,int_0_lev_3_6])	main	disintegration	!(>[int_0_lev_3_6](limitSequence[1,4,12,11,int_0_lev_3_6])!(sequence[1,4,2,12,int_0_lev_3_6]))	main
+!(>[int_0_lev_3_6](limitSequence[1,4,12,11,int_0_lev_3_6])!(sequence[1,4,2,12,int_0_lev_3_6]))	main	expansion	(existence11[1,4,12,11,2])	main
+(existence11[1,4,12,11,2])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](in2[9,10,3])(>[11](sequence[1,4,2,10,11])(existence11[1,4,9,11,2]))))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(in2[12,10_copy,3])	main	(sequence[1,4,2,10_copy,11])	main
+(AnchorGauss[1,2,3,4,5,6,7,8])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorGauss[1,2,3,4,5,6,7,8]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in2[12,10_copy,3])	main	equality1	(in2[12,10,3])	main	(=[10,10_copy])	main
+(in2[12,10,3])	main	task formulation
+(=[10,10_copy])	main	variable copy
+(sequence[1,4,2,10_copy,11])	main	equality1	(sequence[1,4,2,10,11])	main	(=[10,10_copy])	main
+(sequence[1,4,2,10,11])	main	disintegration	(&(&(&(sequence[1,4,2,10,11])(in[9,1]))(in2[2,6,11]))(implication8124[11,1,3,9]))	main
+(&(&(&(sequence[1,4,2,10,11])(in[9,1]))(in2[2,6,11]))(implication8124[11,1,3,9]))	main	expansion	(powSeq[1,3,4,2,6,9,10,11])	main
+(powSeq[1,3,4,2,6,9,10,11])	main	task formulation
+(powSeq[1,3,4,2,6,9,12,int_0_lev_3_6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](powSeq[1,3,4,2,6,9,10,11])(>[12](in2[12,10,3])(>[13](limitSequence[1,4,12,11,13])(powSeq[1,3,4,2,6,9,12,13])))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in2[12,10,3])	main	(limitSequence[1,4,12,11,int_0_lev_3_6])	main	(powSeq[1,3,4,2,6,9,10,11])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](powSeq[1,3,4,2,6,9,10,11])(>[12](in2[12,10,3])(>[13](limitSequence[1,4,12,11,13])(powSeq[1,3,4,2,6,9,12,13])))))	main	theorem

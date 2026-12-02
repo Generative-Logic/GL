@@ -1,0 +1,11 @@
+!(=[2,8])	main	equality1	!(=[7,8])	main	(=[7,2])	main
+!(=[7,8])	main	task formulation
+(=[7,2])	main	symmetry of equality	(=[2,7])	main
+(=[2,7])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,8,2,4])(=[2,8])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[8,7,2,4])	main
+(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,8,2,4])(=[2,8])))	main	theorem
+(AnchorPeano[1,2,3,4,5,6])	main	task formulation
+(in3[8,7,2,4])	main	equality1	(in3[2,7,2,4])	main	(=[2,8])	main
+(in3[2,7,2,4])	main	equality1	(in3[2,7,8,4])	main	(=[8,2])	main
+(in3[2,7,8,4])	main	task formulation
+(=[8,2])	main	symmetry of equality	(=[2,8])	main
+(=[2,8])	main	task formulation

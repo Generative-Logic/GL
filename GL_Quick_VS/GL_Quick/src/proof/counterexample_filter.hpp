@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../logical_block/admission_memory.hpp"
 #include "../logical_block/integration_processor.hpp"
@@ -64,7 +47,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -102,7 +85,6 @@
 #include "../compiler/compilation_reuse.hpp"
 #include "../compiler/definition_expansion.hpp"
 #include "../proof/worker_context.hpp"
-#include "../proof/or_candidate.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../memory_infra/steward.hpp"
@@ -134,21 +116,11 @@ class CounterexampleFilter {
 friend struct tests::CounterexampleFilterFixture;
 public:
 /// @brief Bind the counterexample filter operation inputs.
-/// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
-/// @param anchorInfo Borrowed ce::AnchorInfo interface or state; must outlive this component.
-/// @param ceBody Borrowed Memory interface or state; must outlive this component.
-/// @param ceSimpleMapStore Borrowed SimpleMapStore interface or state; must outlive this component.
-/// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
-/// @param filteredConjecturesDirectory Borrowed std::filesystem::path interface or state; must outlive this component.
-/// @param hashRuleInstaller Borrowed HashRuleInstaller interface or state; must outlive this component.
-/// @param inductionMemoryBlocks Borrowed std::vector interface or state; must outlive this component.
-/// @param lbStore Borrowed LbStore interface or state; must outlive this component.
-/// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
-/// @param permanentBodiesCE Borrowed std::vector interface or state; must outlive this component.
-/// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
-/// @param updateGlobalTuples Borrowed std::vector interface or state; must outlive this component.
+/// @details Construction stores explicit references; all invocation lifetimes remain with their owners.
+/// @param anchorInfo Borrowed ce::AnchorInfo (the batch's anchor, which names its fact files); must outlive this component.
+/// @param filteredConjecturesDirectory Borrowed std::filesystem::path (where the survivors are written); must outlive this component.
 /// @return None; construction binds the supplied references.
-CounterexampleFilter(const ce::AnchorInfo& anchorInfo, Memory& ceBody, SimpleMapStore& ceSimpleMapStore, const CompiledDefinitionRegistry& definitions, std::filesystem::path& filteredConjecturesDirectory, HashRuleInstaller& hashRuleInstaller, std::vector<Memory*>& inductionMemoryBlocks, LbStore& lbStore, const ProverParameters& parameters, std::vector<Memory*>& permanentBodiesCE, StatementMemory& statementMemory, std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples);
+CounterexampleFilter(const ce::AnchorInfo& anchorInfo, std::filesystem::path& filteredConjecturesDirectory);
 
 public:
 // ------------------------------------------------------------------
@@ -202,105 +174,8 @@ public:
     /// @see `docs/agentic_swdd/10_pipeline/03_ce_filter.md` — pipeline stage chapter.
 void saveFilteredConjectures(const std::vector<std::string>& lines);
 
-public:
-// ------------------------------------------------------------------
-    // CE-filter batch lifecycle.
-    // ------------------------------------------------------------------
-
-    /// @brief Seed the CE-filter LB tree with the simple-fact base — every
-    /// fact is installed as either a statement or a hash-engine rule,
-    /// depending on its shape.
-    ///
-    /// @details
-    /// One CE-filter LB is created per conjecture batch slot
-    /// (`0..batchSize-1`) under `ceBody` in `ceSimpleMapStore`. For each slot, every
-    /// entry of `simpleFacts` is dispatched through the generic
-    /// `addExprToMemoryBlock` so atomic facts become statements in
-    /// `Memory::intEncodedStatements` while implication-shaped facts become
-    /// hash rules in `Memory::overallHashMemory`. The polymorphism is what
-    /// makes the CE filter setup tractable across batches with very
-    /// different fact-base shapes (Peano = mostly atomic; Gauss = mix of
-    /// atomic + implication).
-    ///
-    /// Per I-1, this function is called AFTER `precompileStructuralOperators`
-    /// for the conjecture list, so any structural operator (`or0`,
-    /// `existence2`, etc.) has already been disintegrated to base form
-    /// before the simple facts hit the admission map.
-    ///
-    /// @param simpleFacts  Flat list of fact texts. The CE-filter loop
-    ///                     reuses the same fact set across every batch
-    ///                     slot.
-    /// @param batchSize    Number of CE-filter slots to seed. One LB is
-    ///                     installed under `ceBody` at routing key
-    ///                     `std::to_string(i)` in `ceSimpleMapStore`, for each
-    ///                     `i` in `[0, batchSize)`.
-    /// @pre  `precompileStructuralOperators` has run for the batch's
-    ///       theorem list (I-1).
-    /// @post Each slot LB's `intEncodedStatements`
-    ///       and `…->overallHashMemory` carry the simple-fact base, ready
-    ///       for the per-slot conjecture probe.
-    /// @see `addExprToMemoryBlock` — installer.
-void loadFactsForCEFiltering(
-            std::vector<std::string> simpleFacts,
-            int batchSize);
-
-public:
-/// @brief Install one conjecture into the CE-filter LB so the prover can
-    /// probe whether its negation contradicts the simple-fact base.
-    ///
-    /// @details
-    /// Wraps the conjecture in its negated form (the contradiction probe
-    /// looks for `!conjecture` becoming derivable from the simple facts;
-    /// success means the conjecture is true on this fact base) and submits
-    /// it via `addExprToMemoryBlock`. The result feeds into the per-row
-    /// `ContradictionItem` of the CE-filter contradiction table.
-    ///
-    /// Called once per conjecture per CE-filter pass; the per-batch budget
-    /// is `parameters.numberIterationsConjectureFiltering` outer iterations.
-    ///
-    /// @param conjecture        Raw MPL conjecture text.
-    /// @param body              CE-filter LB (already seeded with simple
-    ///                          facts via `loadFactsForCEFiltering`).
-    /// @param coreId            Logical-core id (CE filter uses 0 in single
-    ///                          core mode).
-    /// @param conjectureIndex   Row index into `contradictionTable`.
-    /// @post `body` carries the negated conjecture as a pending obligation;
-    ///       on hash-burst, the prover may set
-    ///       `contradictionTable[conjectureIndex].successful = true`.
-void addConjectureForCEFiltering(const std::string& conjecture,
-            Memory *mb,
-            int cIndex);
-
-public:
-/// @brief Tear down the CE-filter batch state — clear the simple-fact
-    /// LB, free per-batch arenas, reset the contradiction table.
-    ///
-    /// @details
-    /// Called once per batch after the CE filter has finished probing every
-    /// conjecture and `saveFilteredConjectures` has persisted the survivors.
-    /// Drops the simple-fact LB tree
-    /// (so the main prover stage starts from a clean root), and clears the
-    /// per-row `ContradictionItem` records so re-running on a fresh batch
-    /// is well-defined.
-    ///
-    /// @post All CE-filter-only state is released; subsequent calls to the
-    ///       main prover stage operate on a fresh LB tree.
-void releaseCEBatchMemory();
 private:
-
 const ce::AnchorInfo& anchorInfo;
-Memory& ceBody;
-SimpleMapStore& ceSimpleMapStore;
-const CompiledDefinitionRegistry& definitions;
 std::filesystem::path& filteredConjecturesDirectory;
-HashRuleInstaller& hashRuleInstaller;
-std::vector<Memory*>& inductionMemoryBlocks;
-LbStore& lbStore;
-const ProverParameters& parameters;
-std::vector<Memory*>& permanentBodiesCE;
-StatementMemory& statementMemory;
-std::vector< std::tuple<int, uint64_t, int>>& updateGlobalTuples;
 };
-}
-namespace gl {
 }

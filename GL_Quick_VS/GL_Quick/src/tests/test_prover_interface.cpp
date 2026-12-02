@@ -1,28 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
+#include <climits>
+#include "../infra/history_mode.hpp"
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
+#include <filesystem>
+#include <fstream>
 #include <type_traits>
 #include <utility>
 
@@ -62,10 +49,23 @@ TEST(prover_interface, operation_views_keep_the_original_owners) {
     prover.setCompressionMode(false);
     ASSERT_FALSE(prover.configuration().compressor_mode);
     ASSERT_FALSE(prover.configuration().ban_disintegration);
-    prover.setPhase2ShortcutProfile(true);
-    ASSERT_TRUE(fixture.phase2ShortcutProfile);
-    prover.setPhase2ShortcutProfile(false);
-    ASSERT_FALSE(fixture.phase2ShortcutProfile);
+    // The compressor keeps its own history: entering turns history on for a
+    // batch configured without it, leaving restores the batch's value.
+    fixture.parameters.trackHistory = false;
+    gl::history_mode::setEnabled(false);
+    prover.setCompressionMode(true);
+    ASSERT_TRUE(prover.configuration().trackHistory);
+    ASSERT_TRUE(gl::history_mode::enabled());
+    prover.setCompressionMode(false);
+    ASSERT_FALSE(prover.configuration().trackHistory);
+    ASSERT_FALSE(gl::history_mode::enabled());
+    fixture.parameters.trackHistory = true;
+    gl::history_mode::setEnabled(true);
+    prover.setCompressionMode(true);
+    ASSERT_TRUE(prover.configuration().trackHistory);
+    prover.setCompressionMode(false);
+    ASSERT_TRUE(prover.configuration().trackHistory);
+    ASSERT_TRUE(gl::history_mode::enabled());
     const auto directory = std::filesystem::path(".debug") / "interface_filter";
     prover.setFilteredConjecturesDirectory(directory);
     ASSERT_TRUE(fixture.filteredConjecturesDirectory == directory);
@@ -87,6 +87,33 @@ TEST(prover_interface, operation_views_keep_the_original_owners) {
     ASSERT_EQ(usage.rollingHistory, fixture.rollingMailHistoryEnabled);
     ASSERT_EQ(usage.committedHistoryBytes, fixture.mailLog.totalCommittedHistoryBytes);
     ASSERT_EQ(usage.retainedHistoryPeakBytes, fixture.mailLog.peakRetainedHistoryBytes);
+}
+
+// The counterexample filter reads the batch's mirror pairs from its filter
+// artifact directory, where it also writes filtered_conjectures.txt: the
+// run's main theorem folder below its output root is that directory, where a replay
+// keeps the captured or prepared pairs, so a pair written only there is loaded.
+TEST(prover_interface, ce_filter_reads_mirror_pairs_from_filter_directory) {
+    gl::tests::ProverFixture fixture("Peano");
+    gl::Prover& prover = fixture;
+    fixture.parameters.skip_ce_filter = false;
+    fixture.parameters.mirror_refutation = true;
+    const auto directory = std::filesystem::path(".debug") / "interface_mirror_pairs";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    {
+        std::ofstream out(directory / "mirror_pairs.txt", std::ios::binary);
+        ASSERT_TRUE(out.is_open());
+        out << "(srcA)\t(mirA)\n";
+    }
+    prover.setFilteredConjecturesDirectory(directory);
+    const std::vector<std::string> survivors = prover.runCeFilterOnly({}, {}, {}, {});
+    ASSERT_TRUE(survivors.empty());
+    ASSERT_EQ(fixture.mirrorPartnerMap.size(), static_cast<std::size_t>(2));
+    ASSERT_EQ(fixture.mirrorPartnerMap.at("(srcA)")[0], std::string("(mirA)"));
+    ASSERT_EQ(fixture.mirrorPartnerMap.at("(mirA)")[0], std::string("(srcA)"));
+    ASSERT_TRUE(std::filesystem::exists(directory / "filtered_conjectures.txt"));
+    std::filesystem::remove_all(directory);
 }
 
 TEST(prover_interface, result_operations_preserve_postprocessing_policy) {
@@ -116,15 +143,92 @@ TEST(prover_interface, result_operations_preserve_postprocessing_policy) {
     ASSERT_TRUE(&results.retractions() == &fixture.retractedVacuousTheorems);
 }
 
-TEST(prover_interface, candidate_registration_preserves_input_multiplicity) {
-    gl::tests::ProverFixture fixture("Peano");
-    gl::Prover& prover = fixture;
-    auto& construction = prover.orConstruction();
-    ASSERT_EQ(construction.candidateCount(), size_t(0));
-    const gl::OrCandidate candidate{"(existence)", "(companion)", false, false};
-    construction.addCandidate(candidate);
-    construction.addCandidate(candidate);
-    ASSERT_EQ(construction.candidateCount(), size_t(2));
-    ASSERT_EQ(fixture.orCandidates.front().existenceTheorem, candidate.existenceTheorem);
-    ASSERT_EQ(fixture.orCandidates.front().companionTheorem, candidate.companionTheorem);
+TEST(prover_interface, compressor_preserves_batch_state_and_releases_deferred_nodes) {
+    gl::tests::ProverFixture prover("Peano");
+    const auto failure = gl::tests::testEnvironment("GL_TEST_COMPRESSION_LIFECYCLE");
+    if (failure) {
+        const std::string& mode = *failure;
+        if (mode == "leave") prover.setCompressionMode(false);
+        else if (mode == "repeat") {
+            prover.setCompressionMode(true);
+            prover.setCompressionMode(true);
+        } else if (mode == "null") prover.destroyCompressionBlock(nullptr);
+        else if (mode == "steward") {
+            auto* block = prover.createCompressionBlock();
+            prover.steward = std::make_unique<gl::MemorySteward>(false);
+            prover.destroyCompressionBlock(block);
+        }
+        ASSERT_TRUE(false);
+    }
+    for (const bool ban : {false, true}) {
+        prover.parameters.ban_disintegration = ban;
+        prover.warmUpPhase = true;
+        prover.proofBurstNumber = 7;
+        prover.setCompressionMode(true);
+        ASSERT_TRUE(prover.configuration().ban_disintegration);
+        ASSERT_FALSE(prover.warmUpPhase);
+        prover.prove(2, {});
+        ASSERT_EQ(prover.proofBurstNumber, 7);
+        prover.setCompressionMode(false);
+        ASSERT_EQ(prover.configuration().ban_disintegration, ban);
+        ASSERT_TRUE(prover.warmUpPhase);
+        ASSERT_FALSE(prover.configuration().compressor_mode);
+        prover.prove(1, {});
+        ASSERT_EQ(prover.proofBurstNumber, 8);
+    }
+    auto* first = prover.createCompressionBlock();
+    auto* second = prover.createCompressionBlock();
+    prover.pendingDischarge = {first, second};
+    prover.destroyCompressionBlock(first);
+    ASSERT_EQ(prover.pendingDischarge.size(), size_t(1));
+    ASSERT_TRUE(prover.pendingDischarge.front() == second);
+    prover.destroyCompressionBlock(second);
+    ASSERT_TRUE(prover.pendingDischarge.empty());
+    auto* unqueued = prover.createCompressionBlock();
+    prover.destroyCompressionBlock(unqueued);
+    ASSERT_TRUE(prover.pendingDischarge.empty());
+}
+
+TEST(prover_interface, compression_yield_resumes_exact_remaining_iterations) {
+    gl::tests::ProverFixture prover("Peano");
+    const auto failure = gl::tests::testEnvironment("GL_TEST_COMPRESSION_YIELD");
+    if (failure && *failure == "negative") prover.prove(-1, {});
+    if (failure && *failure == "offset") prover.prove(1, {}, {}, -1);
+    if (failure && *failure == "overflow") prover.prove(1, {}, {}, INT_MAX);
+    if (failure && *failure == "auxiliary") {
+        prover.setCompressionMode(true);
+        prover.prove(1, {}, [] { return true; });
+    }
+    int checks = 0;
+    const auto ready = [&] { return ++checks == 2; };
+    prover.proofBurstNumber = 11;
+    const auto empty = prover.prove(0, {}, ready);
+    ASSERT_EQ(empty.completedIterations, 0);
+    ASSERT_FALSE(empty.compressionRequested);
+    ASSERT_EQ(checks, 0);
+    const auto first = prover.prove(5, {}, ready);
+    ASSERT_EQ(first.completedIterations, 2);
+    ASSERT_TRUE(first.compressionRequested);
+    ASSERT_EQ(prover.proofBurstNumber, 13);
+    ASSERT_TRUE(prover.steward == nullptr);
+    prover.setCompressionMode(true);
+    prover.prove(2, {});
+    prover.setCompressionMode(false);
+    ASSERT_EQ(prover.proofBurstNumber, 13);
+    const auto rest = prover.prove(5 - first.completedIterations, {}, ready, first.completedIterations);
+    ASSERT_EQ(rest.completedIterations, 3);
+    ASSERT_FALSE(rest.compressionRequested);
+    ASSERT_EQ(checks, 5);
+    ASSERT_EQ(prover.proofBurstNumber, 16);
+    ASSERT_TRUE(prover.steward == nullptr);
+    const auto last = prover.prove(1, {}, [] { return true; }, 5);
+    ASSERT_EQ(last.completedIterations, 1);
+    ASSERT_TRUE(last.compressionRequested);
+    ASSERT_EQ(prover.proofBurstNumber, 17);
+    ASSERT_TRUE(prover.steward == nullptr);
+    const auto status = prover.compressionStatus();
+    ASSERT_EQ(status.proofBursts, 17);
+    ASSERT_EQ(status.threshold, size_t(0));
+    ASSERT_EQ(status.count, 0u);
+    ASSERT_EQ(status.seconds, 0.0);
 }

@@ -1,0 +1,4 @@
+!(=[10,11])	main	symmetry of inequality	!(=[11,10])	main
+!(=[11,10])	main	disintegration	(&(preorder[1,4,11,10])!(=[11,10]))	main
+(&(preorder[1,4,11,10])!(=[11,10]))	main	expansion	(strictOrder[1,4,11,10])	main
+(strictOrder[1,4,11,10])	main	task formulation

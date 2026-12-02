@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 namespace gl {
@@ -553,6 +536,319 @@ static inline NameId inductionRootOf(const NameMap& nm, NameId validityId) {
             return scope;
         }
 
+static constexpr char kIfScopePrefix[] = "if_";
+// Separates an `_if_` payload's premises from its shot head (D-724).
+static constexpr char kIfShotSeparator[] = "_shot_";
+
+/// @brief Whether a scope payload names an `_if_` scope
+        ///        (D-723).
+        ///
+        /// @details
+        /// A firing of an induction hypothesis rule publishes its head in a
+        /// scope of its own, `<firing scope>_boundary_if_<premises>`, where
+        /// `<premises>` are the firing's matched premises concatenated in their
+        /// sorted order (@ref ifScopePayloadScratch). The payload is
+        /// `if_<premises>`. The test is a prefix test on the payload, as
+        /// @ref isInductionScopePayload is.
+        ///
+        /// @param payload A scope's own payload (its top-of-stack sub-string).
+        /// @return `true` iff @p payload starts with `if_` and continues.
+        /// @invariant Pure; allocates and mints nothing.
+        /// @see isIfScope, ifScopePayloadScratch.
+static inline bool isIfScopePayload(StrSpan payload) {
+            const int32_t prefixLen = static_cast<int32_t>(sizeof(kIfScopePrefix) - 1);
+            return payload.len > prefixLen
+                && equalSpans(StrSpan(payload.ptr, prefixLen), StrSpan(kIfScopePrefix, prefixLen));
+        }
+
+/// @brief Whether a validity scope is itself an `_if_` scope.
+        ///
+        /// @details
+        /// Reads the scope's own payload (`decodeSubView` of its top-of-stack
+        /// sub-id) and applies @ref isIfScopePayload. A root such as `main` has
+        /// no payload and is never an `_if_` scope.
+        ///
+        /// @param nm         The name map owning the validity forest.
+        /// @param validityId A minted validity id.
+        /// @return `true` iff the scope's own payload names an `_if_` scope.
+        /// @invariant Mints nothing.
+        /// @see isIfScopePayload, atOrBelowIfScope, fenceRootOf.
+static inline bool isIfScope(const NameMap& nm, NameId validityId) {
+            assert(validityId > 0 && "isIfScope: expected a minted validity id");
+            if (nm.stackEmpty(validityId)) return false;
+            return isIfScopePayload(nm.decodeSubView(nm.stackBack(validityId)));
+        }
+
+/// @brief Whether a scope is an `_if_` scope or lies below one.
+        ///
+        /// @details
+        /// The induction hypothesis never fires at or below an `_if_` scope,
+        /// and no induction scope opens there (D-723): what one
+        /// firing publishes is never the input of the next.
+        ///
+        /// @param nm         The name map owning the validity forest.
+        /// @param validityId A minted validity id.
+        /// @return `true` iff the scope or one of its ancestors is an `_if_`
+        ///         scope.
+        /// @invariant Mints nothing.
+        /// @see isIfScope.
+static inline bool atOrBelowIfScope(const NameMap& nm, NameId validityId) {
+            for (NameId scope = validityId; scope != 0; scope = nm.parentOf(scope))
+                if (isIfScope(nm, scope)) return true;
+            return false;
+        }
+
+/// @brief Whether a scope payload names a contradiction scope.
+        ///
+        /// @details
+        /// A contradiction scope's payload is `contradiction_!(X[args])`
+        /// (`ImplicationSubproofs::prepareNegatedCompoundContradiction`): the
+        /// prefix `contradiction_` followed by a negated form. The test is the
+        /// one `GoalProcessor::contradictionScopeProductView` applies before it
+        /// slices the product.
+        ///
+        /// @param payload A scope's own payload (its top-of-stack sub-string).
+        /// @return `true` iff @p payload is `contradiction_` followed by `!(`
+        ///         and more.
+        /// @invariant Pure; allocates and mints nothing.
+        /// @see isContradictionScope,
+        ///      GoalProcessor::contradictionScopeProductView.
+static inline bool isContradictionScopePayload(StrSpan payload) {
+            const int32_t prefixLen =
+                static_cast<int32_t>(sizeof(kContradictionScopePrefix) - 1);
+            return payload.len > prefixLen + 1
+                && std::memcmp(payload.ptr, kContradictionScopePrefix,
+                               static_cast<size_t>(prefixLen)) == 0
+                && payload.ptr[prefixLen] == '!' && payload.ptr[prefixLen + 1] == '(';
+        }
+
+/// @brief Whether a validity scope is itself a contradiction scope.
+        ///
+        /// @details
+        /// Reads the scope's own payload (`decodeSubView` of its top-of-stack
+        /// sub-id) and applies @ref isContradictionScopePayload. A root such as
+        /// `main` has no payload and is never a contradiction scope.
+        ///
+        /// @param nm         The name map owning the validity forest.
+        /// @param validityId A minted validity id.
+        /// @return `true` iff the scope's own payload names a contradiction
+        ///         scope.
+        /// @invariant Mints nothing.
+        /// @see isContradictionScopePayload, contradictionViewSees.
+static inline bool isContradictionScope(const NameMap& nm, NameId validityId) {
+            assert(validityId > 0 && "isContradictionScope: expected a minted validity id");
+            if (nm.stackEmpty(validityId)) return false;
+            return isContradictionScopePayload(nm.decodeSubView(nm.stackBack(validityId)));
+        }
+
+/// @brief Whether a scope sees an `_if_` scope through the contradiction
+        ///        view (D-732).
+        ///
+        /// @details
+        /// An `_if_` scope carries no assumption, so what it holds is valid at
+        /// its parent; it is a fence of the search only. A contradiction scope
+        /// lifts that fence for its own inference: the facts of every `_if_`
+        /// scope whose parent is the contradiction scope or one of its
+        /// ancestors are visible to the contradiction scope and to every scope
+        /// below it. @p viewer sees @p ifScope when @p ifScope is an `_if_`
+        /// scope, its parent lies on @p viewer's chain, and a contradiction
+        /// scope lies on that chain between @p viewer and that parent, both
+        /// included. Scopes below an `_if_` scope are never seen this way.
+        ///
+        /// @param nm      The name map owning the validity forest.
+        /// @param viewer  A minted validity id: the scope that would use the
+        ///                fact.
+        /// @param ifScope A minted validity id: the scope holding the fact.
+        /// @return `true` iff @p viewer sees @p ifScope's facts through a
+        ///         contradiction scope.
+        /// @invariant Mints nothing; walks @p viewer's chain once.
+        /// @see joinFactScopes, isIfScope, isContradictionScope.
+static inline bool contradictionViewSees(const NameMap& nm, NameId viewer, NameId ifScope) {
+            if (!isIfScope(nm, ifScope)) return false;
+            const NameId root = nm.parentOf(ifScope);
+            bool contradiction = false;
+            for (NameId scope = viewer; scope != 0; scope = nm.parentOf(scope)) {
+                if (!contradiction && isContradictionScope(nm, scope)) contradiction = true;
+                if (scope == root) return contradiction;
+            }
+            return false;
+        }
+
+/// @brief Join the scopes of two facts a rule firing combines: the scope
+        ///        where both hold for the firing's inference.
+        ///
+        /// @details
+        /// Two facts combine when one scope lies on the other's root-to-leaf
+        /// path; they then hold at the deeper scope (`NameMap::comparable`,
+        /// `NameMap::deeperOf`). Otherwise they combine when one scope sees the
+        /// other, an `_if_` scope, through a contradiction scope
+        /// (@ref contradictionViewSees); they then hold at the seeing scope.
+        /// When each sees the other, the two are sibling `_if_` scopes of one
+        /// contradiction scope, and they hold at that contradiction scope
+        /// (asserted). The rule firing of the hash engine folds every
+        /// premise's scope and the rule's scope with this join, in the
+        /// premises' order (D-732).
+        ///
+        /// @param nm  The name map owning the validity forest.
+        /// @param a   A minted validity id.
+        /// @param b   A minted validity id.
+        /// @param out [out] The joined scope when the result is `true`;
+        ///            untouched otherwise.
+        /// @return `true` iff the facts at @p a and @p b combine.
+        /// @invariant Mints nothing. Without a contradiction scope that sees an
+        ///            `_if_` scope it equals the plain comparable / deeperOf
+        ///            pair.
+        /// @see contradictionViewSees, NameMap::comparable, NameMap::deeperOf.
+static inline bool joinFactScopes(const NameMap& nm, NameId a, NameId b, NameId& out) {
+            if (nm.comparable(a, b)) {
+                out = nm.deeperOf(a, b);
+                return true;
+            }
+            const bool aSeesB = contradictionViewSees(nm, a, b);
+            const bool bSeesA = contradictionViewSees(nm, b, a);
+            if (aSeesB && bSeesA) {
+                out = nm.parentOf(a);
+                assert(out == nm.parentOf(b) && isContradictionScope(nm, out)
+                    && "joinFactScopes: mutually seeing scopes are if scopes of one contradiction scope");
+                return true;
+            }
+            if (aSeesB) {
+                out = a;
+                return true;
+            }
+            if (bSeesA) {
+                out = b;
+                return true;
+            }
+            return false;
+        }
+
+/// @brief The nearest scope at or above a scope that is neither an
+        ///        induction scope nor an `_if_` scope.
+        ///
+        /// @details
+        /// Induction scopes (D-519) and `_if_` scopes (D-723) are
+        /// search fences without an assumption: what is derived in them holds
+        /// at their root, the scope reached by dropping every trailing `_is_`
+        /// and `_if_` segment. A goal reached inside leaves to that root
+        /// (@ref inductionGoalExit), and route-3 readers there read the root's
+        /// demands (`AdmissionMemory::ancestorDemandOwner`). Without an `_if_`
+        /// segment on the way it equals @ref inductionRootOf.
+        ///
+        /// @param nm         The name map owning the validity forest.
+        /// @param validityId A minted validity id.
+        /// @return @p validityId itself when it is neither kind, otherwise its
+        ///         nearest ancestor that is neither.
+        /// @invariant Mints nothing; a fence scope always has a parent.
+        /// @see inductionRootOf, isInductionScope, isIfScope.
+static inline NameId fenceRootOf(const NameMap& nm, NameId validityId) {
+            NameId scope = validityId;
+            while (isInductionScope(nm, scope) || isIfScope(nm, scope)) {
+                scope = nm.parentOf(scope);
+                assert(scope != 0 && "fenceRootOf: a fence scope has a parent");
+            }
+            return scope;
+        }
+
+/// @brief Build the payload of an `_if_` scope.
+        ///
+        /// @details
+        /// `if_` + the firing's matched premises concatenated in the given
+        /// order (the firing record keeps them sorted, so one firing always
+        /// names the same scope) + `_shot_` + the fired head
+        /// (D-724): the name carries the whole instance, so
+        /// `IfScopeIdentity` compares two scopes from their names alone.
+        /// Written with its exact length on the caller's string-tier scratch
+        /// arena.
+        ///
+        /// @param strings  The caller's string-tier scratch arena.
+        /// @param premises The firing's matched premises, in their record order.
+        /// @param premiseN Number of premises; positive.
+        /// @param head     The fired head; nonempty.
+        /// @return The payload, valid until the caller's frame on @p strings
+        ///         is popped.
+        /// @invariant The payload never contains `_boundary_` (asserted).
+        /// @see isIfScopePayload, ifScopePayloadParts,
+        ///      HashRuleEvaluator::applyFiringRecords.
+static inline ScratchString ifScopePayloadScratch(ScratchArena& strings,
+            const StrSpan* premises, int32_t premiseN, StrSpan head) {
+            assert(premiseN > 0 && "ifScopePayloadScratch: a firing has premises");
+            assert(!head.empty() && "ifScopePayloadScratch: a firing has a head");
+            const int32_t prefixLen = static_cast<int32_t>(sizeof(kIfScopePrefix) - 1);
+            const int32_t shotLen = static_cast<int32_t>(sizeof(kIfShotSeparator) - 1);
+            int32_t length = prefixLen + shotLen + head.len;
+            for (int32_t i = 0; i < premiseN; ++i) {
+                assert(!premises[i].empty() && "ifScopePayloadScratch: an empty premise");
+                length += premises[i].len;
+            }
+            char* bytes = strings.allocBytes(length);
+            std::memcpy(bytes, kIfScopePrefix, static_cast<size_t>(prefixLen));
+            int32_t at = prefixLen;
+            for (int32_t i = 0; i < premiseN; ++i) {
+                std::memcpy(bytes + at, premises[i].ptr, static_cast<size_t>(premises[i].len));
+                at += premises[i].len;
+            }
+            std::memcpy(bytes + at, kIfShotSeparator, static_cast<size_t>(shotLen));
+            at += shotLen;
+            std::memcpy(bytes + at, head.ptr, static_cast<size_t>(head.len));
+            at += head.len;
+            assert(at == length);
+            assert(!containsSpan(StrSpan(bytes, length), StrSpan("_boundary_", 10))
+                && "ifScopePayloadScratch: a payload never contains a boundary");
+            return ScratchString::wrap(strings, bytes, length);
+        }
+
+/// @brief Split an `_if_` payload into its premises and its shot head.
+        ///
+        /// @details
+        /// Reads `if_<premises>_shot_<head>` (@ref ifScopePayloadScratch): after
+        /// the prefix, each premise is one expression, `(`...`)` or `!(`...`)`
+        /// with balanced parentheses; the separator `_shot_` follows the last
+        /// premise, and the rest is the head, one expression. The spans point
+        /// into @p payload.
+        ///
+        /// @param payload  An `_if_` scope payload.
+        /// @param premises Caller array receiving the premise spans.
+        /// @param cap      Capacity of @p premises.
+        /// @param head     Receives the head span.
+        /// @return The number of premises, at least one.
+        /// @invariant Pure; a payload that is not `if_`, has no premise, no
+        ///            `_shot_` separator, more premises than @p cap or a head
+        ///            that is not one expression asserts.
+        /// @see ifScopePayloadScratch, IfScopeIdentity::sameInstance.
+static inline int32_t ifScopePayloadParts(StrSpan payload, StrSpan* premises, int32_t cap,
+            StrSpan& head) {
+            assert(isIfScopePayload(payload) && "ifScopePayloadParts: an _if_ payload");
+            const StrSpan shot(kIfShotSeparator, static_cast<int32_t>(sizeof(kIfShotSeparator) - 1));
+            // One expression from `at`; returns the position after it.
+            const auto expressionEnd = [&](int32_t at) {
+                if (at < payload.len && payload.ptr[at] == '!') ++at;
+                assert(at < payload.len && payload.ptr[at] == '('
+                    && "ifScopePayloadParts: an element is an expression");
+                int32_t depth = 0;
+                for (; at < payload.len; ++at) {
+                    if (payload.ptr[at] == '(') ++depth;
+                    else if (payload.ptr[at] == ')' && --depth == 0) return at + 1;
+                }
+                assert(false && "ifScopePayloadParts: an element closes its parentheses");
+                return at;
+            };
+            int32_t at = static_cast<int32_t>(sizeof(kIfScopePrefix) - 1);
+            int32_t premiseN = 0;
+            while (!(at + shot.len <= payload.len
+                     && equalSpans(StrSpan(payload.ptr + at, shot.len), shot))) {
+                assert(premiseN < cap && "ifScopePayloadParts: more premises than the caller holds");
+                const int32_t end = expressionEnd(at);
+                premises[premiseN++] = StrSpan(payload.ptr + at, end - at);
+                at = end;
+            }
+            assert(premiseN > 0 && "ifScopePayloadParts: a firing has premises");
+            at += shot.len;
+            head = StrSpan(payload.ptr + at, payload.len - at);
+            assert(expressionEnd(at) == payload.len && "ifScopePayloadParts: the head is one expression");
+            return premiseN;
+        }
+
 /// @brief Whether an induction payload was opened by exactly this chain.
         ///
         /// @details
@@ -655,30 +951,32 @@ static inline NameId inductionEatingPosition(const NameMap& nm, NameId validityI
             return NameMap::MAIN_ID;
         }
 
-/// @brief Whether a statement in an induction scope is a goal hit, and the
-        ///        root it leaves the tree to.
+/// @brief Whether a statement in an induction scope or an `_if_` scope is a
+        ///        goal hit, and the root it leaves the fence to.
         ///
         /// @details
-        /// Induction scopes carry no assumption, so a statement derived in one
-        /// holds at the tree's root. It leaves the tree only when it is an open
-        /// goal at the root or above it (a tree grown inside an OR branch hands
-        /// a goal of the branch's parent chain to the branch). The statement
-        /// door then registers it at the root in the same absorb, so the goal
-        /// closes in the burst it is derived (D-519).
+        /// Induction scopes and `_if_` scopes carry no assumption, so a
+        /// statement derived in one holds at the fence's root
+        /// (@ref fenceRootOf). It leaves only when it is an open goal at the
+        /// root or above it (a tree grown inside an OR branch hands a goal of
+        /// the branch's parent chain to the branch). The statement door then
+        /// registers it at the root in the same absorb, so the goal closes in
+        /// the burst it is derived (D-519, D-723).
         ///
         /// @param mb          The owning logic block (goal registry, name map).
         /// @param originalId  The statement's original id.
         /// @param validityId  The statement's scope; a minted validity id.
-        /// @param rootOut     [out] The tree's root (`inductionRootOf`) when
-        ///                    the result is `true`; untouched otherwise.
-        /// @return True iff @p validityId is an induction scope and the
-        ///         statement is an open goal at its root or above.
+        /// @param rootOut     [out] The fence's root (`fenceRootOf`) when the
+        ///                    result is `true`; untouched otherwise.
+        /// @return True iff @p validityId is an induction scope or an `_if_`
+        ///         scope and the statement is an open goal at its root or
+        ///         above.
         /// @invariant Mints nothing.
-        /// @see inductionRootOf, StatementMemory::addStatement.
+        /// @see fenceRootOf, StatementMemory::addStatement.
 static inline bool inductionGoalExit(const Memory& mb, NameId originalId,
             NameId validityId, NameId& rootOut) {
-            if (!isInductionScope(mb.nameMap, validityId)) return false;
-            const NameId root = inductionRootOf(mb.nameMap, validityId);
+            if (!isInductionScope(mb.nameMap, validityId) && !isIfScope(mb.nameMap, validityId)) return false;
+            const NameId root = fenceRootOf(mb.nameMap, validityId);
             for (NameId scope = root; scope != 0; scope = mb.nameMap.parentOf(scope)) {
                 if (mb.intToBeProved.lookup(packStatementKey(originalId, scope)) == 0) continue;
                 rootOut = root;
@@ -1197,7 +1495,10 @@ static inline bool namesHypotheticalSentinel(StrSpan validityName) {
         /// the process-wide never-deloaded `skeletonInterner` pages (frozen
         /// through the parallel phase, D-186), so they survive every NameMap or
         /// per-LB interner mint. A chain without an anchor key, or an empty
-        /// anchor name, has no anchor arguments: 0 is a defined answer.
+        /// anchor name, has no anchor arguments: 0 is a defined answer. A
+        /// theorem store block, whose chain is only itself, takes the anchor
+        /// element of the blocks it installs for (`Memory::anchorContext`,
+        /// D-663).
         ///
         /// @param memoryBlock The logic block whose chain is walked.
         /// @param anchorName  The batch anchor's name (may be empty).
@@ -1219,6 +1520,8 @@ static inline int32_t anchorArgumentSpans(const Memory& memoryBlock, StrSpan anc
                     continue;
                 return getArgsSpans(k, out, cap);
             }
+            if (memoryBlock.anchorContext != nullptr)
+                return anchorArgumentSpans(*memoryBlock.anchorContext, anchorName, out, cap);
             return 0;
         }
 };

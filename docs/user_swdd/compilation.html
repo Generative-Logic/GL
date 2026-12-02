@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 
 User-oriented SwDD — Chapter 8: Compilation & names (deep dive).
 -->
@@ -13,7 +14,7 @@ User-oriented SwDD — Chapter 8: Compilation & names (deep dive).
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GL Prover User SwDD — 8 · Compilation &amp; names</title>
 <meta name="copyright" content="© 2025-2026 Generative Logic UG">
-<meta name="license" content="AGPL-3.0-or-later">
+<meta name="license" content="BUSL-1.1">
 <meta name="robots" content="noindex, nofollow, noai, noimageai">
 <link rel="stylesheet" href="assets/swdd.css">
 </head>
@@ -38,7 +39,6 @@ User-oriented SwDD — Chapter 8: Compilation & names (deep dive).
       <ul>
         <li><a href="prover.html#life">Life of a run</a></li>
         <li><a href="prover.html#cycles">Cycles</a></li>
-        <li><a href="prover.html#cuda-filter-classes">CUDA filter classes</a></li>
         <li><a href="prover.html#enter">How a theorem enters</a></li>
         <li><a href="prover.html#status">Status modes</a></li>
         <li><a href="prover.html#deactivate">Deactivation cascade</a></li>
@@ -48,7 +48,7 @@ User-oriented SwDD — Chapter 8: Compilation & names (deep dive).
     <li><a href="substrate.html">The substrate</a>
       <ul>
         <li><a href="substrate.html#lb">Logic blocks</a></li>
-        <li><a href="substrate.html#hash">Hash engine</a></li>
+        <li><a href="substrate.html#hash">Rule store &amp; join</a></li>
         <li><a href="substrate.html#mail">Mail</a></li>
         <li><a href="substrate.html#scope">Scope &amp; validity</a></li>
         <li><a href="substrate.html#compile">Compilation</a></li>
@@ -63,7 +63,7 @@ User-oriented SwDD — Chapter 8: Compilation & names (deep dive).
         <li><a href="mechanisms.html#integ">Integration</a></li>
         <li><a href="mechanisms.html#branch">Branching &amp; contradiction</a></li>
         <li><a href="mechanisms.html#induct">Induction</a></li>
-        <li><a href="mechanisms.html#fan5">Request-generation fan-out</a></li>
+        <li><a href="mechanisms.html#fan5">Rule-pool fan-out</a></li>
         <li><a href="mechanisms.html#cascade">Pending-rejection cascade</a></li>
       </ul>
     </li>
@@ -108,7 +108,7 @@ User-oriented SwDD — Chapter 8: Compilation & names (deep dive).
         <li><a href="compilation.html#names">The five name families</a></li>
         <li><a href="compilation.html#counters">Counters &amp; registry</a></li>
         <li><a href="compilation.html#namemap">NameMap &amp; scopes</a></li>
-        <li><a href="compilation.html#encoded">EncodedExpression → IntNormalizedKey</a></li>
+        <li><a href="compilation.html#encoded">EncodedExpression → integer key</a></li>
         <li><a href="compilation.html#pool">The static-memory floor</a></li>
         <li><a href="compilation.html#fail">Failure modes</a></li>
       </ul>
@@ -141,11 +141,23 @@ User-oriented SwDD — Chapter 8: Compilation & names (deep dive).
       <ul>
         <li><a href="auxiliary.html#engine">Same engine, two modes</a></li>
         <li><a href="auxiliary.html#ce">Counterexample filter</a></li>
-        <li><a href="auxiliary.html#j">The j-copy trick</a></li>
+        <li><a href="auxiliary.html#j">One name, fact-row search</a></li>
         <li><a href="auxiliary.html#comp">Compressor — throwaway trees</a></li>
         <li><a href="auxiliary.html#p1">Phase 1 — dependency graphs</a></li>
         <li><a href="auxiliary.html#p2">Phase 2 — greedy elimination</a></li>
         <li><a href="auxiliary.html#out">What lands on disk</a></li>
+      </ul>
+    </li>
+    <li><a href="hardware.html">Hardware compiler</a>
+      <ul>
+        <li><a href="hardware.html#what">What it does</a></li>
+        <li><a href="hardware.html#close">A close translation</a></li>
+        <li><a href="hardware.html#table">Truth tables</a></li>
+        <li><a href="hardware.html#structure">Structures</a></li>
+        <li><a href="hardware.html#refuse">What it refuses</a></li>
+        <li><a href="hardware.html#files">The two files</a></li>
+        <li><a href="hardware.html#view">The hardware view</a></li>
+        <li><a href="hardware.html#reverse">Reverse compilation</a></li>
       </ul>
     </li>
   </ol>
@@ -167,7 +179,7 @@ string into a 32-bit integer key, and the static memory pool the hot path lives 
     <li><a href="#names">8.3 &nbsp;The five name families</a></li>
     <li><a href="#counters">8.4 &nbsp;Counters &amp; the singleton registry — <b>I-23</b></a></li>
     <li><a href="#namemap">8.5 &nbsp;<code>NameMap</code>, <code>encodePush</code>, scope comparison — <b>I-2 · I-3</b></a></li>
-    <li><a href="#encoded">8.6 &nbsp;<code>EncodedExpression</code> → <code>IntNormalizedKey</code></a></li>
+    <li><a href="#encoded">8.6 &nbsp;<code>EncodedExpression</code> → normalized integer key</a></li>
     <li><a href="#pool">8.7 &nbsp;The static-memory floor — <b>I-95</b></a></li>
     <li><a href="#fail">8.8 &nbsp;Failure modes</a></li>
   </ol>
@@ -187,8 +199,8 @@ the reference.
 GL keeps every expression in <b>two</b> canonical forms simultaneously: a human
 form (MPL string) and a machine form (a packed integer key). The string is
 canonical so a maintainer can <code>grep</code> a proof graph; the integer is
-canonical so the hash engine can decide “does any known rule fire on this fact”
-in O(1) instead of O(<i>|rules|</i>). The compiler's whole job is to keep those
+canonical so the engine compares integers, never strings, when it matches a rule's
+premises against the fact rows or looks a key up in its hash maps. The compiler's whole job is to keep those
 two layers in lock-step — so the same idea always picks up the same string
 <i>and</i> the same integer key.
 </p>
@@ -206,10 +218,10 @@ two layers in lock-step — so the same idea always picks up the same string
   <text x="150" y="148" fill="#8B8FA5" font-size="9.5" text-anchor="middle">human-readable, audit-friendly</text>
   <text x="150" y="166" fill="#8B8FA5" font-size="9.5" text-anchor="middle">used by: chapters, verifier, files</text>
   <rect x="496" y="90" width="228" height="98" rx="10" fill="#1C1F2B" stroke="#EF9F27"/>
-  <text x="610" y="111" fill="#EF9F27" font-size="11.5" font-weight="bold" text-anchor="middle">IntNormalizedKey</text>
+  <text x="610" y="111" fill="#EF9F27" font-size="11.5" font-weight="bold" text-anchor="middle">normalized integer key</text>
   <text x="610" y="131" fill="#F0E8DC" font-size="9.5" text-anchor="middle">[ headId · arg₀ · arg₁ · arg₂ · arg₃ ]</text>
   <text x="610" y="148" fill="#8B8FA5" font-size="9.5" text-anchor="middle">packed int32_t array</text>
-  <text x="610" y="166" fill="#8B8FA5" font-size="9.5" text-anchor="middle">used by: encodedMap, hot path</text>
+  <text x="610" y="166" fill="#8B8FA5" font-size="9.5" text-anchor="middle">used by: rule premises, join atoms</text>
 </svg>
 <figcaption><b>Two faces, one expression.</b> Every fact in the prover is in both
 forms at the same time. The compile keeps them aligned.</figcaption>
@@ -301,7 +313,10 @@ argument mappings, and puts a body's premises in canonical order: sorted by
 operator name, and inside each same-name group in the order whose normalized form
 is smallest, an implication's conclusion last. Every definition therefore has
 exactly one reuse key, and a body written in another premise order or with other
-variable names finds it. The stored element order stays as compiled.
+variable names finds it. An equality keeps its direction: a proof states
+<i>a</i>&nbsp;=&nbsp;<i>b</i> and <i>b</i>&nbsp;=&nbsp;<i>a</i> as two
+statements, and the verifier checks each step against the spelling it cites.
+The stored element order stays as compiled.
 It carries no prover state. Inference keeps its separate integer-key algorithm.</p>
 <figure><svg viewBox="0 0 760 110" role="img" aria-label="Compiled expressions pass through CompilationNormalizer to produce normalized reuse keys and argument mappings">
 <rect x="15" y="25" width="190" height="58" rx="8" fill="#e8eef7" stroke="#466587"/>
@@ -317,9 +332,21 @@ It carries no prover state. Inference keeps its separate integer-key algorithm.<
 <section aria-label="Compilation reuse ownership">
 <h3>Reuse state is private to its owner</h3>
 <p><code>CompilationReuse</code> owns normalized identities, public-name
-precedence, OR argument mappings and generated-name replacements. Callers request
+precedence, aliases, OR argument mappings and generated-name replacements. Callers request
 registration, lookup or retirement through operations; readers receive immutable
 views of the records. Definition stores remain separate.</p>
+<p>Before a body is keyed, <code>CompilationReuse</code> reads it the way the
+registry knows it. A chain of witnesses (there exist <i>t</i>, <i>u</i>, <i>v</i>
+such that …) is read flat, all its inner levels unfolded, so the order in which
+the witnesses are introduced does not matter. When two public definitions have
+one body — with the constants 0 and 1 as parameters, OR is AND with the two
+constants exchanged — the second becomes an alias of the first: a conjunction or
+a chain of witnesses that applies the alias is keyed as if it applied the first
+name, so a full adder built from either name is the same full adder. Both
+definitions stay, each with its own rules. A rule and a disjunction keep the
+names they were written with: a rule derives exactly the predicate it names, and
+the disjunction of an OR theorem is checked against the disjuncts its proof
+derived.</p>
 <figure><svg viewBox="0 0 760 120" role="img" aria-label="Compiler requests registration or lookup from CompilationReuse, which owns private identity and replacement maps">
 <rect x="15" y="30" width="165" height="58" rx="8" fill="#e8eef7" stroke="#466587"/>
 <text x="97" y="65" text-anchor="middle" fill="#172b45">Compiler</text>
@@ -328,8 +355,8 @@ views of the records. Definition stores remain separate.</p>
 <text x="369" y="65" text-anchor="middle" fill="#172b45">CompilationReuse</text>
 <path d="M479 59 H533 M522 53 L533 59 L522 65" fill="none" stroke="#466587" stroke-width="2"/>
 <rect x="538" y="15" width="207" height="89" rx="8" fill="#e8eef7" stroke="#466587"/>
-<text x="641" y="45" text-anchor="middle" fill="#172b45">Private identities</text>
-<text x="641" y="72" text-anchor="middle" fill="#172b45">and replacements</text>
+<text x="641" y="45" text-anchor="middle" fill="#172b45">Private identities,</text>
+<text x="641" y="72" text-anchor="middle" fill="#172b45">aliases, replacements</text>
 </svg></figure></section>
 
 <section aria-label="Definition expansion responsibilities">
@@ -357,13 +384,31 @@ the <i>negated</i> structural forms into their compiled atomic names. The
 <i>positive</i> structural forms are left alone — they are still legitimate
 MPL bodies and remain meaningful as they stand.
 </p>
+<p>A conjecture goes further before the grid builder sees it: it is compiled
+whole (<code>compileConjecture</code>). After precompilation every part of its
+chain that is still compound &mdash; a conjunction as a premise or as the
+conclusion, an implication as a premise &mdash; becomes its compiled name
+(<code>and&lt;N&gt;</code>, <code>implication&lt;N&gt;</code>), so every premise and the
+conclusion is an atom. A supplied conjecture may therefore take any form
+past its anchor.
+</p>
+<p>A theorem file stores every theorem in base form, its compiled names
+expanded. A later batch that loads a theorem whose conclusion is a conjunction
+compiles that conclusion back (<code>compileLoadedTheorem</code>) to the
+<code>and&lt;N&gt;</code> the proving batch compiled it to, so the theorem is the
+same rule in every batch. Every path that reads a theorem file &mdash; the
+broadcast after the warm-up, the conjecture filter, the compressor &mdash; goes
+through this one compile.
+</p>
 <p>When an existence statement and an implication are equivalent ways to define
 the intended relation, prefer the existence statement. Preserve the same typing,
 polarity and quantifier scope; an existence claim cannot replace a stronger
 universal requirement.</p>
-<p><b>Supplied Peano helper.</b> The input file
-<code>files/supplied_conjectures/peano.txt</code> supplies successor cancellation:
-<code>s(b)=c; s(d)=e; a+c=e &rArr; a+b=d</code>. The batch appends this
+<p><b>Supplied Peano helper.</b> The conjectures file
+<code>peano.conjectures</code> of the MPL folder supplies successor cancellation:
+<code>s(b)=c; s(d)=e; a+c=e &rArr; a+b=d</code>, written with named variables in the
+MPL editor, which shows it in common notation (e + s(a) = s(c) &rArr; e + a = c); the run's
+compile numbers its variables for the pipeline. The batch appends this
 obligation to its ordinary generated conjectures. This bypasses discovery of
 the helper, not its proof: it is not a trusted external theorem. Later batches
 can use it only after the prover establishes and registers it.</p>
@@ -423,7 +468,8 @@ recursive definition.</p>
 <table>
 <tr><th>Input shape</th><th>Output shape</th><th>Why compiled</th></tr>
 <tr><td><code>!(&amp;(&amp;X₁X₂)…X_K)</code></td><td><code>or&lt;N&gt;[args]</code></td><td>De Morgan turns <code>!(&amp;)</code> into a disjunction; OR is the load-bearing branching form (Chapter&nbsp;4) and needs a single canonical name to dispatch against. A conjunction has exactly two children, so K&nbsp;&gt;&nbsp;2 conjuncts nest; either nesting compiles to one OR with all K disjuncts.</td></tr>
-<tr><td><code>!(&gt;[bound](body))</code></td><td><code>existence&lt;N&gt;[args]</code></td><td>De Morgan turns a negated universal into an existential. Existentials must hash by their <i>shape</i>, not by the names of their witnesses.</td></tr>
+<tr><td><code>!(&gt;[bound](body))</code></td><td><code>existence&lt;N&gt;[args]</code></td><td>De Morgan turns a negated universal into an existential. Existentials must hash by their <i>shape</i>, not by the names of their witnesses. An existence binds exactly one witness.</td></tr>
+<tr><td><code>!(&gt;[](B)(C))</code> (binds nothing)</td><td><code>and&lt;N&gt;[args]</code></td><td>A denied implication without a bound variable has no witness: it says B and not C, a conjunction, which the existing conjunction machinery takes apart and builds.</td></tr>
 <tr><td><code>(=[a,b])</code> with <code>a==b</code></td><td>(trivial — pruned in head only, <b>I-8</b>)</td><td>Trivial reflexive equalities clutter the index without contributing.</td></tr>
 <tr><td><code>(>[](…)…)</code> top-level</td><td>(unchanged — never compiled to <code>implication&lt;N&gt;</code> on load)</td><td>A top-level implication is the theorem itself; compaction (§3.5.3) runs <i>after</i> proof, never before.</td></tr>
 </table>
@@ -466,7 +512,9 @@ second pass on already-compiled input is a no-op — but it must run.</figcaptio
 </figure>
 
 <div class="key">
-<b>I-1, expanded.</b> The three places this fires are: (1) at the top of
+<b>I-1, expanded.</b> A theorem read from a theorem file is precompiled
+inside <code>compileLoadedTheorem</code>, which then compiles a conjunction
+conclusion as described above. The three places this fires are: (1) at the top of
 <code>addTheoremToMemory</code> on every external/conjecture load; (2) on the
 sender side as a logic block prepares its broadcast — every body placed into
 <code>mailOut.statements</code> is precompiled before it is mailed, never on the
@@ -516,7 +564,7 @@ fires. Used as the canonical placeholder in <code>admissionMap</code> /
 <dd><em>Theorem-level bound variable.</em> A renaming pass at theorem ingest
 seeds <code>v0, v1, v2, …</code> in a deterministic left-to-right scan, replacing
 whatever the conjecturer/user wrote. This is the form that appears in
-<code>files/theorems/theorems.txt</code> and in chapter rows. The
+<code>theorems/theorems.txt</code> of a batch's folder <code>files/runs/&lt;run&gt;/&lt;batch&gt;/</code> and in chapter rows. The
 deterministic naming is why two semantically-identical theorems generated by
 different paths still compare equal as strings.</dd>
 
@@ -637,9 +685,9 @@ identity and all issued numbers across batches.
 <figure>
 <svg viewBox="0 0 760 240" role="img" aria-label="Counter lifecycle: read at startup, mint, save back at end of batch">
   <defs><marker id="ct-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
-  <rect x="228" y="14" width="304" height="40" rx="8" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
-  <text x="380" y="32" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">files/GL_binaries/GL_binary_shared.json</text>
-  <text x="380" y="48" fill="#8B8FA5" font-size="9.5" text-anchor="middle">definitions + compilation-state sidecar</text>
+  <rect x="185" y="14" width="390" height="40" rx="8" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="380" y="32" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">&lt;batch&gt;/GL_binaries/GL_binary_shared.json</text>
+  <text x="380" y="48" fill="#8B8FA5" font-size="9.5" text-anchor="middle">in the batch's folder, from the batch before it: definitions + compilation-state sidecar</text>
 
   <path d="M340 54 L160 92" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#ct-ar)"/>
   <text x="190" y="80" fill="#8B8FA5" font-size="10" text-anchor="start">load at startup</text>
@@ -841,26 +889,28 @@ runtime forest. Two-track redundancy: fast at runtime, self-describing on disk.
 </p>
 
 <!-- ===================== 8.6 ===================== -->
-<h2 id="encoded">8.6 &nbsp;<code>EncodedExpression</code> → <code>IntNormalizedKey</code></h2>
+<h2 id="encoded">8.6 &nbsp;<code>EncodedExpression</code> → normalized integer key</h2>
 <p>
 A compiled string is canonical for humans. <code>EncodedExpression</code> is
 the in-memory wrapper that pairs it with everything needed for the hash engine:
 the head name, the argument list, top-level negation, iteration/level metadata,
-the <code>validityName</code>. <code>IntNormalizedKey</code> is the packed
-integer projection of that wrapper — the actual key into
-<code>encodedMap</code>.
+the <code>validityName</code>. The normalized integer key
+(<code>makeIntNormalizedKey</code>) is the packed integer projection of that wrapper. An
+install encodes a rule's premises once, in their sorted ordering, and the join's rule
+record takes its premise atoms from that encoding, numbering the variables by first
+appearance.
 </p>
 
 <table>
 <tr><th>Wrapper</th><th>What it adds</th></tr>
 <tr><td><code>EncodedExpression</code></td><td>The full pair: original MPL string + the parsed head/args + top-level negation flag + iteration level + the <code>validityName</code>. Used by emit paths that need the string and the structure.</td></tr>
 <tr><td><code>ExpressionWithValidity</code></td><td>A lighter pair — just <code>(expression, validityName)</code>. The currency of <code>newStatements</code>, of mail, and of the chapter walker.</td></tr>
-<tr><td><code>IntNormalizedKey</code></td><td>A pointer+length view — <code>numberExpressions</code>, <code>length</code>, and a non-owning <code>const int32_t* data</code> into <code>KeyArena</code> — over the packed run <code>[ headId, arg0Id, arg1Id, … ]</code>. Cheap to hash, cheap to compare. The hot-path key.</td></tr>
-<tr><td><code>NameMap-Id</code></td><td>The <code>int32_t</code> id (<code>NameId</code>) a string lives at in the active name registry. Up to <code>MAX_NAME_IDS</code> (1,000,000) names per registry — large enough for every spontaneous and bound name in a run.</td></tr>
+<tr><td><code>makeIntNormalizedKey</code></td><td>Builds the packed run <code>[ headId, arg0Id, arg1Id, … ]</code> into a buffer the caller owns, with no heap allocation. Cheap to hash, cheap to compare.</td></tr>
+<tr><td><code>NameMap-Id</code></td><td>The <code>int32_t</code> id (<code>NameId</code>) a string lives at in the active name registry. Up to <code>MAX_NAME_IDS</code> (2<sup>30</sup>&nbsp;−&nbsp;1, about 1.07 billion) names per registry — more than one logic block's memory can hold, so memory, not the id width, bounds the names of a block.</td></tr>
 </table>
 
 <figure>
-<svg viewBox="0 0 760 230" role="img" aria-label="EncodedExpression and its projection into IntNormalizedKey">
+<svg viewBox="0 0 760 230" role="img" aria-label="EncodedExpression and its projection into the normalized integer key">
   <defs><marker id="ie-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
 
   <rect x="22" y="30" width="280" height="184" rx="10" fill="#1C1F2B" stroke="#5DCAA5"/>
@@ -877,22 +927,22 @@ integer projection of that wrapper — the actual key into
   <text x="324" y="120" fill="#8B8FA5" font-size="10" text-anchor="middle">NameMap::encode</text>
 
   <rect x="348" y="60"  width="392" height="148" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
-  <text x="544" y="82" fill="#EF9F27" font-size="11.5" font-weight="bold" text-anchor="middle">IntNormalizedKey  (packed int32_t)</text>
+  <text x="544" y="82" fill="#EF9F27" font-size="11.5" font-weight="bold" text-anchor="middle">normalized integer key  (packed int32_t)</text>
   <rect x="364" y="94"  width="86" height="38" rx="5" fill="#262938" stroke="#3A3D4A"/><text x="407" y="118" fill="#F0E8DC" font-size="10.5" text-anchor="middle">[0]&nbsp;in3 → 71</text>
   <rect x="454" y="94"  width="86" height="38" rx="5" fill="#262938" stroke="#3A3D4A"/><text x="497" y="118" fill="#F0E8DC" font-size="10.5" text-anchor="middle">[1]&nbsp;v1 → 14</text>
   <rect x="544" y="94"  width="86" height="38" rx="5" fill="#262938" stroke="#3A3D4A"/><text x="587" y="118" fill="#F0E8DC" font-size="10.5" text-anchor="middle">[2]&nbsp;zero → 5</text>
   <rect x="634" y="94"  width="86" height="38" rx="5" fill="#262938" stroke="#3A3D4A"/><text x="677" y="118" fill="#F0E8DC" font-size="10.5" text-anchor="middle">[3]&nbsp;v1 → 14</text>
   <rect x="454" y="134" width="86" height="38" rx="5" fill="#262938" stroke="#3A3D4A"/><text x="497" y="158" fill="#F0E8DC" font-size="10.5" text-anchor="middle">[4]&nbsp;+ → 3</text>
-  <text x="544" y="194" fill="#8B8FA5" font-size="10" text-anchor="middle">hash(key) → encodedMap.lookup → list&lt;LMV&gt;</text>
+  <text x="544" y="194" fill="#8B8FA5" font-size="10" text-anchor="middle">premises encoded once → join atoms of the rule record</text>
 </svg>
 <figcaption><b>One expression, two views.</b> The full structured form is kept
-for emit; the packed integer form is what the hot path keys on.</figcaption>
+for emit; the packed integer form is what the hot path compares.</figcaption>
 </figure>
 
-<h3>8.6.1 &nbsp;Why hashing is sound on the integer projection</h3>
+<h3>8.6.1 &nbsp;Why the integer projection is sound</h3>
 <p>
 Two expressions that should fire the same rule must produce the same
-<code>IntNormalizedKey</code>. That is guaranteed by three properties working
+normalized integer key. That is guaranteed by three properties working
 together:
 </p>
 <ul class="inv">
@@ -906,23 +956,22 @@ the same names.</li>
 the same string — the second character of the proof.</li>
 </ul>
 
-<h3>8.6.2 &nbsp;The owner-set existence index</h3>
+<h3>8.6.2 &nbsp;Rule records instead of rule keys</h3>
 <p>
-<code>HashMemory</code> is the umbrella that owns the firing index. Alongside
-<code>encodedMap</code> (the premise-key → fireable-rules map) it carries
-<code>normalizedEncodedKeys</code>: an existence index keyed on the same
-<code>IntNormalizedKey</code>, with no value at all — a bare key set.
-It is never pruned: when a scope closes only the <code>encodedMap</code> rules
-go, and a stale key's request simply misses there. The pattern
-is refcount-by-owner rather than naked refcount — it lets the runtime answer
-“does any rule for this shape still exist?” in O(1) without a full sweep.
+A block's rules are the join's rule records: each record holds the rule's premise
+atoms, the pools it belongs to and the rule that owns its copy. There is no map from
+premise keys to rules. Beside the records a block keeps its implication chains, its
+premise patterns and its admission and rejected maps, which phases&nbsp;1 and&nbsp;3
+read (<a href="substrate.html#hash-store">§3.2.2</a>); each entry there carries the
+rules that installed it, so a removal deletes one owner and an entry without owners is
+erased at the end of the apply.
 </p>
 
 <!-- ===================== 8.7 ===================== -->
 <h2 id="pool">8.7 &nbsp;The static-memory floor — <b>I-95</b></h2>
 <p>
-The hot path allocates millions of small objects per second — every hash
-request, every fired emission, every mail message, every cold-map entry.
+The hot path allocates millions of small objects per second — every binding,
+every fired emission, every mail message, every cold-map entry.
 Routing those through the general allocator (<code>malloc</code> /
 <code>new</code> / <code>std::vector</code>) means contending with mimalloc's
 caches, walking free-lists, and occasionally hitting the OS allocator at a
@@ -930,7 +979,8 @@ millisecond cost; worse, it leaves the working set unbounded and the layout
 non-deterministic — neither acceptable for the silicon target, where the prover
 must run inside a fixed on-die store. GL's answer is to make <i>all</i> prover
 memory static: one large reservation, taken once at program start, never grown,
-never returned to the OS during the run.
+never returned to the OS during the run. Its capacity is one plain run setting,
+the <b>RAM limit</b>, which every pool of the static hierarchy shares.
 </p>
 <p>
 That reservation is owned by <code>GlobalMemoryManager</code> — the root of the
@@ -946,7 +996,7 @@ tracks the high-water mark of simultaneous demand rather than total allocations.
 
 <figure>
 <svg viewBox="0 0 760 196" role="img" aria-label="GlobalMemoryManager — one static reservation carved into fixed-size blocks, granted and recycled under a mutex">
-  <text x="380" y="22" fill="#EF9F27" font-size="11.5" font-weight="bold" text-anchor="middle">GlobalMemoryManager — one ::operator new reservation, never grown</text>
+  <text x="380" y="22" fill="#EF9F27" font-size="11.5" font-weight="bold" text-anchor="middle">GlobalMemoryManager — one address-space reservation, never grown, charged to the RAM limit</text>
   <rect x="40" y="36" width="680" height="56" rx="10" fill="#1C1F2B" stroke="#EF9F27" stroke-width="2"/>
   <rect x="50"  y="48" width="78" height="32" rx="4" fill="#24382C" stroke="#5DCAA5"/><text x="89"  y="68" fill="#F0E8DC" font-size="9" text-anchor="middle">LB 4 · in use</text>
   <rect x="134" y="48" width="78" height="32" rx="4" fill="#24382C" stroke="#5DCAA5"/><text x="173" y="68" fill="#F0E8DC" font-size="9" text-anchor="middle">LB 7 · in use</text>
@@ -958,7 +1008,7 @@ tracks the high-water mark of simultaneous demand rather than total allocations.
   <rect x="638" y="48" width="72" height="32" rx="4" fill="#262938" stroke="#8B8FA5" stroke-dasharray="3 2"/><text x="674" y="68" fill="#8B8FA5" font-size="9" text-anchor="middle">free</text>
   <text x="380" y="118" fill="#5DCAA5" font-size="10.5" text-anchor="middle">acquireBlock / releaseBlock — one mutex (logic blocks run in parallel)</text>
   <text x="380" y="140" fill="#8B8FA5" font-size="10" text-anchor="middle">deload returns an idle LB's blocks to the pool; reload re-grants them on next access</text>
-  <text x="380" y="168" fill="#EF9F27" font-size="10.5" text-anchor="middle">No heap fallback — pool exhaustion is an assert on static_pool_bytes.</text>
+  <text x="380" y="168" fill="#EF9F27" font-size="10.5" text-anchor="middle">No heap fallback — past the RAM limit, with nothing left to move to SSD, the run asserts "RAM exhausted".</text>
 </svg>
 <figcaption><b>One reservation, fixed-size blocks.</b> The pool is taken once
 and never grows; blocks are granted on demand and recycled on deload, all under
@@ -967,13 +1017,14 @@ a single mutex. Physical block identity is never observable.</figcaption>
 
 <ul class="inv">
 <li><b>I-95.</b> Every prover allocation comes from a pool block, never the
-general allocator. Pool exhaustion is an <code>assert</code> naming the
-configured pool size (<code>static_pool_bytes</code> and its siblings), never a
-fallback heap allocation — a sizing problem must surface at its origin, not be
-papered over.</li>
-<li><b>Deload / reload.</b> When the pool fills, the largest idle logic block is
-written to SSD and its blocks return to the dispenser; the bytes are re-read on
-the next access. The round-trip is a pure function of logical content — physical
+general allocator. All pools charge one shared budget, the run's RAM limit; a
+request that does not fit it once nothing more can move to SSD is the
+<code>assert</code> "RAM exhausted", never a fallback heap allocation — a sizing
+problem must surface at its origin, not be papered over. The other memory
+failure is "SSD exhausted" (the deload files would pass the SSD deload limit).</li>
+<li><b>Deload / reload.</b> As free memory under the RAM limit runs low, idle
+logic blocks — those whose next turn is furthest away — are written to SSD and
+their blocks return to the dispenser; the bytes are re-read on the next access. This starts while a batch's grid of logic blocks is still being built: a block without children that the build has finished goes to SSD when memory is short, so a grid larger than the RAM limit can be built. The round-trip is a pure function of logical content — physical
 block identity and grant order are never observable
 (<a href="memory.html#deload">§6.5</a>).</li>
 <li><b>Nothing escapes to the heap.</b> Under MPU&nbsp;0.1 <i>all</i> prover
@@ -1022,8 +1073,9 @@ no <code>malloc</code> / <code>new</code> / dynamically-grown
 <dt>“A chapter row references an operator the registry doesn't know.”</dt>
 <dd>A spontaneous name was minted but never registered into
 <code>compiledExpressions</code>; or the registry was reseeded from the wrong
-shared file. <em>Check</em>: <code>files/GL_binaries/GL_binary_shared.json</code>
-is the canonical maxima source; counters seed from it.</dd>
+shared file. <em>Check</em>: <code>GL_binaries/GL_binary_shared.json</code> in the batch's folder
+<code>files/runs/&lt;run&gt;/&lt;batch&gt;/</code> (the one the batch before it left) is the
+canonical maxima source; counters seed from it.</dd>
 </dl>
 
 <div class="note">
@@ -1039,9 +1091,9 @@ kind of value, and how anchors tie that information into every theorem.
 
 <div class="foot">
 <b>License.</b> Generative Logic prover reference. © 2025-2026 Generative Logic UG
-(haftungsbeschränkt). Dual-licensed under the <b>GNU Affero General Public License
-v3 or later</b> and a <b>commercial license</b>; this document and the proof
-artefacts it describes inherit the same terms — commercial terms at
+(haftungsbeschränkt). Licensed under the <b>Business Source License 1.1</b>;
+production use requires a <b>commercial license</b>. This document and the
+published proof artifacts carry the same license — commercial terms at
 <a href="https://generative-logic.com/license">generative-logic.com/license</a>.
 </div>
 
@@ -1079,7 +1131,7 @@ artefacts it describes inherit the same terms — commercial terms at
 <text x="380" y="145" text-anchor="middle" fill="currentColor">Prepared compact → own statement → ordinary rule expansion.</text><text x="380" y="175" text-anchor="middle" fill="currentColor">Forward definitions and construction obligations stay intact.</text></svg>
 <p>At disintegration, the prover substitutes actual arguments into prepared templates in the source scope. Each result has its own compact statement and ordinary rule expansion, like an implication attached to an existence. This preserves its normal ownership through mail, equality rewriting and removal; the fixed domain and range remain parameters. Grouping cites every contributing implication; contraposition cites the exact grouped or original implication. The verifier checks the substitutions and scopes, and Lean replays the derivations. Facts from separate cases cannot be combined.</p></section>
 <section id="disintegration-package"><h2>What an existence already says about its witnesses</h2>
-<p>Some definitions contain rules about their own witnesses. "D is the set of divisors of n from 2 to n" contains the rule "every member of D is at least 2, at most n and divides n"; "p is the least element of D" contains "p is in D". Together they say that the least divisor p is at least 2, at most n and divides n, before any witness exists. For every existence the compiler fires each rule inside it once on the facts inside it, with the bound variables as placeholders, and keeps the results as the existence's disintegration package. Each result is attached to the witness it is about. Results are never fired at again.</p>
+<p>Some definitions contain rules about their own witnesses. "D is the set of divisors of n from 2 to n" contains the rule "every member of D is at least 2, at most n and divides n"; "p is the least element of D" contains "p is in D". Together they say that the least divisor p is at least 2, at most n and divides n, before any witness exists. For every existence the compiler fires each rule inside it once on the facts inside it, with the bound variables as placeholders, and keeps the results as the existence's disintegration package. Each result is attached to the witness it is about. A result may be about no witness at all: "R is P cut at n, and R starts with 1" gives "0 ≤ n and P starts with 1". Such a result is published together with the witness of its rule, but it never asks for that witness. Results are never fired at again.</p>
 <p>The package is derived from the definitions. It is computed at the same compilation steps as the prepared contrapositives, before any proof work, and is not stored in the binary. The prover uses it when it expands the existence (chapter 4).</p>
 <svg viewBox="0 0 760 130" role="img" aria-label="Rules inside an existence are fired once on its own facts at compilation; the results are attached to the witness they are about">
 <rect x="10" y="15" width="220" height="80" rx="8" fill="#eaf1fb" stroke="#678"/><text x="120" y="45" text-anchor="middle" fill="#172635">Divisor set D of n</text><text x="120" y="72" text-anchor="middle" fill="#172635">least element p</text>

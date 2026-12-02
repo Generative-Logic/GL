@@ -1,34 +1,18 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "admission_marker_builder.hpp"
 #include "../inference/hash_key_builder.hpp"
 #include "../inference/hash_rule_index.hpp"
+#include "../inference/join_rules.hpp"
+#include "../infra/join_mode.hpp"
 #include "../infra/hashburst_dump.hpp"
 #include "../infra/rt_tracker.hpp"
 #include "../proof/worker_context.hpp"
 #include <fstream>
-#include <optional>
 #include <sstream>
 namespace gl {
 /// @brief Bind the inputs required to generate admission-marker rules.
@@ -36,10 +20,9 @@ namespace gl {
 /// @param definitions Read-only operator and configuration definitions.
 /// @param admissionPolicy Admission classification operations.
 /// @param parameters Existing length thresholds.
-/// @param allPermutationsAna Precomputed premise permutations, read without mutation.
 /// @return Constructed marker generator.
-AdmissionMarkerBuilder::AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const AdmissionPolicy& admissionPolicy, const ProverParameters& parameters, const std::map<int, std::vector<std::vector<int>>>& allPermutationsAna)
- : definitions(definitions), admissionPolicy(admissionPolicy), parameters(parameters), allPermutationsAna(allPermutationsAna) {}
+AdmissionMarkerBuilder::AdmissionMarkerBuilder(const CompiledDefinitionRegistry& definitions, const AdmissionPolicy& admissionPolicy, const ProverParameters& parameters)
+ : definitions(definitions), admissionPolicy(admissionPolicy), parameters(parameters) {}
 
 /// @brief Install one admission-marker rule variant family — the
         ///        shared interior of @ref makeNormalizedKeysForAdmission's
@@ -50,13 +33,12 @@ AdmissionMarkerBuilder::AdmissionMarkerBuilder(const CompiledDefinitionRegistry&
         /// @details
         /// For each accepted element, the variant installer
         /// builds the marker form of `key[index]` (@p markedArg replaced by
-        /// the literal `marker`), installs the int subkey owner records
-        /// (`normalizedEncodedSubkeys`),
-        /// then the permutation main variants — normalized key buffers, the
-        /// reverse-map decimal rename, the marker LMV via `appendLmvIdsRecord`
-        /// (carrying @p ordisOnly), the `normalizedEncodedKeys` owner record,
-        /// and the batched remaining-args index insert. The regular and OR routes share key construction; the OR route
-        /// marks its records with the corresponding rule tag.
+        /// the literal `marker`), then the sorted-ordering main variants —
+        /// the normalized key buffer with its reverse map, the reverse-map
+        /// decimal rename and, in the first ordering, the marker join record
+        /// via `appendJoinRule` (carrying @p ordisOnly). The regular and OR
+        /// routes share key construction; the OR route marks its records with
+        /// the corresponding rule tag.
         ///
         /// @param key           The full key element run.
         /// @param n             The key element count.
@@ -68,7 +50,9 @@ AdmissionMarkerBuilder::AdmissionMarkerBuilder(const CompiledDefinitionRegistry&
         ///                      subkey), as built by the caller.
         /// @param subkey        The subkey elements (spans into @p key).
         /// @param subCount      The subkey element count.
-        /// @param intHashMemory Target hash memory.
+        /// @param joinRules     The block's join rule store.
+        /// @param pool          The pool the variant's join record enters
+        ///                      (one `JoinRuleStore` pool bit).
         /// @param nameMap       `NameMap` for int16 encoding.
         /// @param ruleInterner  Rule-registry value interner.
         /// @param originalImpl  The admitting implication span (D-72 owner).
@@ -93,10 +77,7 @@ AdmissionMarkerBuilder::AdmissionMarkerBuilder(const CompiledDefinitionRegistry&
         ///                      @p key / @p n; every subkey element is
         ///                      `key[i]` for a masked `i` (asserted), so the
         ///                      installer reads its encodes through the mask
-        ///                      instead of re-encoding the text per
-        ///                      permutation and prefix.
-        /// @param staging       The rule-index staging serving
-        ///                      @p intHashMemory on this slot.
+        ///                      instead of re-encoding the text.
         /// @param demandJustification The justification stamped on the
         ///                      LMV: `integration` for a demand extracted
         ///                      from an integration-justified rule,
@@ -114,29 +95,30 @@ AdmissionMarkerBuilder::AdmissionMarkerBuilder(const CompiledDefinitionRegistry&
         ///            inline code (the frozen mint order of the admission
         ///            build); scratch rides the per-slot string / gen arenas
         ///            under this function's own scopes (Rule 28).
-        /// @invariant An install leaves `intHashMemory.maxKeyLength` at least
-        ///            @p subCount, the premise count of the whole keys it
-        ///            stages: request growth stops at that bound
-        ///            (I-337).
-        /// @see makeNormalizedKeysForAdmission — the six call sites of the
+        /// @see makeNormalizedKeysForAdmission — the seven call sites of the
         ///      admission build; `HashRuleInstaller::installGoalDemandVariant`;
-        ///      `appendLmvIdsRecord` — the LMV door; `KeyEncodeMemo`.
+        ///      `appendJoinRule` — the record door; `KeyEncodeMemo`.
 /// @param owner Rule and scope owning the installed variant.
+/// @param ruleOwner The packed owner of the rule whose install produced the
+///                  copy @p originalImpl, stamped on the variant's join
+///                  records (`JoinRuleRecord::ruleOwner`); 0 when the install
+///                  lists no rule on the copy.
 void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
         const StrSpan* key, std::size_t n,
         std::size_t index, StrSpan markedArg,
         const int* binary, const StrSpan* subkey, int32_t subCount,
-        HashMemory& intHashMemory,
+        JoinRuleStore& joinRules,
+        int32_t pool,
         NameMap& nameMap,
         ValueInterner& ruleInterner,
         StrSpan originalImpl,
         NameId ownerVid,
         RuleOwner owner,
+        RuleOwner ruleOwner,
         bool ordisOnly,
         bool ordis2Demand,
         const RuleIndexOp& op,
         KeyEncodeMemo& memo,
-        RuleIndexStaging& staging,
         RuleJustification demandJustification) {
         {
             constexpr int32_t kKeyCap =
@@ -191,82 +173,10 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
                                           key[index].len)
                 : replaceKeysScratch(mnkStrArena, key[index], markerPair, 1);
 
-            // --- Int subkeys (mirrors makeNormalizedSubkeys for HashMemory) ---
+            // --- Main variants: the marker records ---
             {
                 const int32_t sn = subCount;
-                auto pit = this->allPermutationsAna.find(sn);
-                if (pit != this->allPermutationsAna.end()) {
-                    RT_SCOPE_HERE("ADM_SUBKEYS");
-                    StrSpan sids[kKeyCap];
-                    for (int32_t i = 0; i < sn; ++i)
-                        sids[i] = extractExpressionSpan(subkey[i]);
-
-                    // Every operator-name-sorted prefix of the subkey's
-                    // permutations, each built and staged once, in the order
-                    // the permutation table first reaches it
-                    // (HashKeyBuilder::forEachSortedPrefix). Premises from the
-                    // per-copy memo (through the mask); a prefix's normalized
-                    // key extends its parent's by one premise — after a prefix
-                    // of length L the first `st.length()` slots are its subkey
-                    // (the resumable builder's contract) — and leaving the
-                    // prefix restores the parent's checkpoint. subEncoded[0..si]
-                    // is the prefix in key order for the signature record. A
-                    // prefix the table reaches again would stage the same
-                    // contribution, which the flush's sorted-unique merge drops.
-                    IntEncodedExpr subEncoded[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-                    NameId subBuf[ExecutionParameters::MAX_KEY_SLOTS];
-                    gl::HashKeyBuilder st;
-                    std::optional<gl::HashKeyBuilder::Checkpoint> parentKey[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-                    int64_t prefixesVisited = 0;
-                    gl::HashKeyBuilder::forEachSortedPrefix(sids, sn,
-                        [&](int32_t si, const int32_t* permut) {
-                            ++prefixesVisited;
-                            parentKey[si].emplace(st.checkpoint());
-
-                            const NameId subEncCount = static_cast<NameId>(si + 1);
-                            assert(subEncCount <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
-                                && "makeNormalizedKeysForAdmission subkey: element count exceeds cap");
-                            {
-                            RT_SCOPE_HERE("ADM_SK_ENCODE");
-                            subEncoded[si] = memo.at(subIdx[permut[si]], nameMap);
-                            }
-
-                            NameId subLen = 0;
-                            {
-                            RT_SCOPE_HERE("ADM_SK_NORMKEY");
-                            st.append(subEncoded[si], subBuf, ExecutionParameters::MAX_KEY_SLOTS);
-                            subLen = st.length();
-                            }
-                            // Subkey map via the raw-key door (no owning NormKey):
-                            // the owner on the signature-free record below
-                            // kSubkeyUCheckMinElements, on the u_-signature
-                            // record from there on; under the remove policy the
-                            // owner's pairs leave the record.
-                            if (op.isRemove()) {
-                                gl::HashRuleIndex::removeRuleSubkeyEntry(intHashMemory, op,
-                                    static_cast<NameId>(si + 1), subBuf, subLen,
-                                    owner, genScratchArenas().forSlot(mnkGenSlot));
-                            } else if (subEncCount < gl::HashRuleIndex::kSubkeyUCheckMinElements) {
-                                RT_SCOPE_HERE("ADM_SK_WRITE_SHORT");
-                                gl::HashRuleIndex::stageEmptySubkeyRecord(staging.subkeys,
-                                    static_cast<NameId>(si + 1), subBuf, subLen);
-                            } else {
-                                RT_SCOPE_HERE("ADM_SK_WRITE_MERGE");
-                                gl::HashRuleIndex::stageSubkeySignatures(staging.subkeys,
-                                    static_cast<NameId>(si + 1), subBuf, subLen,
-                                    subEncoded, subEncCount, owner);
-                            }
-                        },
-                        [&](int32_t si) { st.restore(*parentKey[si]); });
-                    RT_NOTE_ITERATIONS_HERE(prefixesVisited);   // sorted prefixes staged
-                }
-            }
-
-            // --- Main variants: create int keys for encodedMap marker entries ---
-            {
-                const int32_t sn = subCount;
-                auto pit = this->allPermutationsAna.find(sn);
-                if (pit == this->allPermutationsAna.end()) return;
+                if (sn > parameters.sizeAllPermutationsAna) return;
                 RT_SCOPE_HERE("ADM_WHOLEKEY");
 
                 StrSpan sids[kKeyCap];
@@ -275,87 +185,43 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
 
                 ScratchArena& mnkGenArena = genScratchArenas().forSlot(mnkGenSlot);
 
-                // getRemainingArgs yields a compareSpans sorted-unique run == the
-                // former std::set<std::string> order. MINT the NameMap ids in that
-                // run order (I-84: mint order reaches the deload stream), then a
-                // SORTED-ASCENDING copy is the Int16SetKey (the former
-                // std::set<NameId> iteration order). The lmv.remainingArgIds mint
-                // (ruleInterner) walks the run order = former set-lex order.
+                // getRemainingArgs yields a compareSpans sorted-unique run; the
+                // record's fixed-name ids (ruleInterner) are minted in that order.
                 StrSpan remScratch[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
                 const int32_t remScratchN = gl::HashKeyBuilder::getRemainingArgs(
                     subkey, subCount, remScratch,
                     ExecutionParameters::MAX_ADMISSION_REM_ARGS);
-                NameId intRemArgs[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
-                for (int32_t i = 0; i < remScratchN; ++i)
-                    intRemArgs[i] = nameMap.encode(remScratch[i]);   // mint in run order
-                NameId intRemArgsSorted[ExecutionParameters::MAX_ADMISSION_REM_ARGS];
-                if (remScratchN > 0)
-                    std::memcpy(intRemArgsSorted, intRemArgs,
-                        static_cast<std::size_t>(remScratchN) * sizeof(NameId));
-                std::sort(intRemArgsSorted, intRemArgsSorted + remScratchN);
 
-                NameId bufIgnored[ExecutionParameters::MAX_KEY_SLOTS];
-                NameId bufNotIgnored[ExecutionParameters::MAX_KEY_SLOTS];
 
-                // Batch the remaining-args insert across the permutation loop:
-                // the key (intRemArgsSorted/remScratchN) is loop-invariant, so
-                // accumulate each permutation's NormKey and do ONE RMW after the
-                // loop (D-199). The byte-bump blobs survive
-                // the loop's self-framing appendLmvIdsRecord.
-                const ArenaOffset remArgsBatchMark = mnkGenArena.cursor();
-                DirtyState remArgsBatchDirty = DirtyState::Clean;
-                PagedVector<gl::RemArgsBatchBlob> remArgsBatch(
-                    &mnkGenArena, &remArgsBatchDirty);
 
-                // The permutations of the table whose operator names never
-                // decrease, in table order, without walking the other sn! ones.
-                int64_t orderingsVisited = 0;
-                gl::HashKeyBuilder::forEachSortedOrdering(sids, sn, [&](const int32_t* permutation) {
-                    ++orderingsVisited;
+                // The premises in their first sorted ordering: the join record reads
+                // them in this order, which numbers the head template's variables.
+                int32_t ordering[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                sortedPremiseOrdering(sids, sn, ordering);
+                ScratchScope orderingScope(mnkStrArena);
 
-                    // Per-permutation string window (valueVariant / replKey / decimals).
-                    ScratchScope permScope(mnkStrArena);
+                // Span-native int encode (no heap EncodedExpression -> no
+                // parseArgument); joinAtomsFromEncoded numbers the variables
+                // that the value variant renames.
+                IntEncodedExpr intEncoded[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                const NameId intEncCount = static_cast<NameId>(sn);
+                assert(intEncCount <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
+                    && "makeNormalizedKeysForAdmission: subkey element count exceeds cap");
+                {
+                RT_SCOPE_HERE("ADM_WK_ENCODE");
+                for (int32_t k = 0; k < sn; ++k)
+                    intEncoded[k] = memo.at(subIdx[ordering[k]], nameMap);
+                }
 
-                    // Span-native int encode (no heap EncodedExpression -> no
-                    // parseArgument). The ignored buffer uses the WithMap variant
-                    // (byte-identical outBuf) so its reverseMap can rebuild the
-                    // value-variant mapping without makeNormalizedEncodedKey.
-                    IntEncodedExpr intEncoded[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
-                    const NameId intEncCount = static_cast<NameId>(sn);
-                    assert(intEncCount <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS
-                        && "makeNormalizedKeysForAdmission: subkey element count exceeds cap");
-                    {
-                    RT_SCOPE_HERE("ADM_WK_ENCODE");
-                    for (int32_t k = 0; k < sn; ++k)
-                        intEncoded[k] = memo.at(subIdx[permutation[k]], nameMap);
-                    }
-
-                    NameId reverseMap[ExecutionParameters::MAX_KEY_SLOTS];
-                    std::memset(reverseMap, 0, sizeof(reverseMap));
-                    NameId numNormVars = 0;
-                    NameId lenIgnored = 0;
-                    NameId lenNotIgnored = 0;
-                    {
-                    RT_SCOPE_HERE("ADM_WK_NORMKEY");
-                    lenIgnored = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncodedWithMap(
-                        intEncoded, intEncCount, true, bufIgnored,
-                        ExecutionParameters::MAX_KEY_SLOTS, reverseMap, numNormVars);
-                    lenNotIgnored = gl::HashKeyBuilder::makeIntNormalizedKeyFromEncoded(
-                        intEncoded, intEncCount, false, bufNotIgnored, ExecutionParameters::MAX_KEY_SLOTS);
-                    }
-
-                    // Remove policy: this permutation's whole key and
-                    // remaining-args edge lose the owner (first visit only);
-                    // no marker LMV, no batch.
-                    if (op.isRemove()) {
-                        gl::HashRuleIndex::removeRuleKeyEntries(intHashMemory, op,
-                            static_cast<NameId>(sn), bufNotIgnored, lenNotIgnored,
-                            intRemArgsSorted, remScratchN, owner, mnkGenArena);
-                        return;
-                    }
+                // Remove policy: no record (a removal kills the variant's
+                // join records by their owner).
+                if (!op.isRemove()) {
+                    JoinAtom atoms[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS];
+                    NameId variableNames[ExecutionParameters::MAX_KEY_SLOTS];
+                    const int32_t variableCount = joinAtomsFromEncoded(intEncoded, sn, atoms, variableNames);
 
                     // Rename run { normalized-var name -> decimal id } from
-                    // reverseMap. mp2 order is NOT observable (replaceKeysScratch is
+                    // the record numbering. mp2 order is NOT observable (replaceKeysScratch is
                     // greedy-longest, order-independent), so id order suffices —
                     // byte-identical to the former lex-ordered std::map. The key
                     // spans are NameMap decodeView: no NameMap mint falls between
@@ -367,14 +233,14 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
                     bool isMarker = false;
                     {
                     RT_SCOPE_HERE("ADM_WK_VALUE_VARIANT");
-                    for (NameId id = 1; id <= numNormVars; ++id) {
+                    for (int32_t v = 0; v < variableCount; ++v) {
                         assert(mp2PairsN < ExecutionParameters::MAX_KEY_SLOTS
                             && "makeNormalizedKeysForAdmission valueVariant: rename pair count exceeds cap");
                         char decTmp[12];
-                        const int32_t decN = writeDecimalDigits(decTmp, id);
+                        const int32_t decN = writeDecimalDigits(decTmp, v + 1);
                         char* decBuf = mnkStrArena.allocBytes(decN);
                         std::memcpy(decBuf, decTmp, static_cast<std::size_t>(decN));
-                        mp2Pairs[mp2PairsN].key = nameMap.decodeView(reverseMap[id]);
+                        mp2Pairs[mp2PairsN].key = nameMap.decodeView(variableNames[v]);
                         mp2Pairs[mp2PairsN].value = StrSpan(decBuf, decN);
                         ++mp2PairsN;
                     }
@@ -421,59 +287,17 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
                     originalImplId = ruleInterner.encode(originalImpl);
                     }
 
-                    // encodedMap marker record + owner record + remaining-args index,
-                    // all via the raw / id-run doors (no owning NormKey / LMV). D-72:
-                    // the LMV carries the admitting implication + scope. The
-                    // trailing defaults are spelled out to reach the ordisOnly
-                    // slot; regular installs pass false — byte-identical.
+                    // The variant's join record, one per pool, read in the
+                    // first sorted ordering (its premise order numbers the
+                    // variables as this ordering's head template does).
                     {
-                    RT_SCOPE_HERE("ADM_LMV_APPEND");
-                    stageLmvIdsRecord(staging.lmv,
-                        static_cast<NameId>(sn), bufIgnored, lenIgnored,
-                        valueId, isMarker, keyIds, keyIdsN, remIds, remScratchN,
-                        originalImplId, ownerVid, mnkGenArena,
-                        nullptr, 0, demandJustification, false, true,
-                        ordisOnly, /*subsetExclusion=*/false, ordis2Demand);
+                        RT_SCOPE_HERE("ADM_JOIN_RECORD");
+                        appendJoinRule(joinRules, intEncoded, sn, valueId, isMarker,
+                            keyIds, keyIdsN, remIds, remScratchN, originalImplId, ownerVid,
+                            nullptr, 0, demandJustification, false, true,
+                            ordisOnly, /*subsetExclusion=*/false, ordis2Demand,
+                            owner, mnkGenArena, pool, ruleOwner);
                     }
-                    {
-                    RT_SCOPE_HERE("ADM_WHOLEKEY_OWNER");
-                    gl::HashRuleIndex::stageWholeKeyOwner(staging.wholeKeys,
-                        static_cast<NameId>(sn), bufNotIgnored, lenNotIgnored, owner);
-                    }
-                    // Accumulate this permutation's NormKey (Codec<NormKey> bytes)
-                    // for the one batched insert after the loop.
-                    {
-                        const int32_t nkBlobLen = (lenNotIgnored + 2)
-                            * static_cast<int32_t>(sizeof(NameId));
-                        const ArenaOffset nkBlobOff = mnkGenArena.alloc(
-                            nkBlobLen, static_cast<int32_t>(alignof(NameId)));
-                        NameId* pnk = reinterpret_cast<NameId*>(
-                            mnkGenArena.resolve(nkBlobOff));
-                        pnk[0] = static_cast<NameId>(sn);
-                        pnk[1] = lenNotIgnored;
-                        std::memcpy(pnk + 2, bufNotIgnored,
-                            static_cast<std::size_t>(lenNotIgnored) * sizeof(NameId));
-                        remArgsBatch.push_back(
-                            gl::RemArgsBatchBlob{ nkBlobOff, nkBlobLen });
-                    }
-                });
-                RT_NOTE_ITERATIONS_HERE(orderingsVisited);   // sorted orderings installed
-                // ONE RMW for the whole permutation batch into the invariant key.
-                {
-                RT_SCOPE_HERE("ADM_REMARGS_BATCH");
-                gl::HashRuleIndex::stageRemainingArgsNormKeyBatch(
-                    staging.remArgs,
-                    staging.remArgsOwners,
-                    intRemArgsSorted, remScratchN, remArgsBatch, owner, mnkGenArena);
-                }
-                mnkGenArena.popTo(remArgsBatchMark);
-                // Request growth stops at the instance's maxKeyLength, so the
-                // bound must cover the sn-premise whole keys staged above, as
-                // addToHashMemory's does for an ordinary rule
-                // (I-337).
-                if (!op.isRemove()) {
-                    intHashMemory.maxKeyLength =
-                        std::max(static_cast<NameId>(sn), intHashMemory.maxKeyLength);
                 }
             }
         }
@@ -497,7 +321,9 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
 /// @param key                The key elements as a `StrSpan` run; cap
 ///                           `MAX_ADMISSION_KEY_ELEMENTS + 1`.
 /// @param keyN               The element count.
-/// @param intHashMemory      Target hash memory.
+/// @param joinRules          The block's join rule store.
+/// @param pool               The pool the variants' join records enter (one
+///                           `JoinRuleStore` pool bit).
 /// @param nameMap            `NameMap` for int16 encoding.
 /// @param ruleInterner       Rule-registry value interner.
 /// @param value              Head expression span.
@@ -513,20 +339,18 @@ void AdmissionMarkerBuilder::installAdmissionMarkerVariants(
 ///                           owns a local memo. Either way every
 ///                           derivative key reads its premises through
 ///                           the memo, never re-encoding a text.
-/// @param staging            The rule-index staging serving
-///                           @p intHashMemory on this slot (the
-///                           install's); `nullptr` = a standalone call,
-///                           which acquires it and flushes at exit.
 /// @param integrationJustified Whether the installing rule carries the
 ///                           `"integration"` justification — selects the
 ///                           integration floor in the ordis2 demand
-///                           pass's minimum-premise gate.
+///                           pass's minimum-premise gate; refuses the
+///                           theorem-relation pass.
 /// @return (void)
 /// @see makeNormalizedKeysForAdmission(const std::vector<std::string>&, …)
 ///      — the twin oracle.
 void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         const std::vector<std::string>& key,
-        HashMemory& intHashMemory,
+        JoinRuleStore& joinRules,
+        int32_t pool,
         NameMap& nameMap,
         ValueInterner& ruleInterner,
         const std::string& value,
@@ -537,15 +361,17 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         bool integrationJustified) {
         // Vector forwarder onto the span-run body (the additive twin) — build a
         // stack StrSpan run over the caller-stable vector strings, byte-identical.
+        // A standalone install lists no rule on the copy: its records carry
+        // no rule ownership (rule owner 0).
         StrSpan keyRun[ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1];
         const int32_t keyFwdN = static_cast<int32_t>(key.size());
         assert(keyFwdN <= ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1
             && "makeNormalizedKeysForAdmission forwarder: key size exceeds cap");
         for (int32_t i = 0; i < keyFwdN; ++i) keyRun[i] = StrSpan(key[i]);
-        makeNormalizedKeysForAdmission(keyRun, keyFwdN, intHashMemory, nameMap,
+        makeNormalizedKeysForAdmission(keyRun, keyFwdN, joinRules, pool, nameMap,
             ruleInterner, StrSpan(value), minNumOperatorsKey,
-            StrSpan(originalImpl), StrSpan(validityName), mbTrap,
-            RuleIndexOp{}, nullptr, nullptr, integrationJustified);
+            StrSpan(originalImpl), StrSpan(validityName), /*ruleOwner=*/0, mbTrap,
+            RuleIndexOp{}, nullptr, integrationJustified);
     }
 
 /// @brief Span-run overload of @ref makeNormalizedKeysForAdmission — the
@@ -566,13 +392,20 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         /// @param key                The key elements as a `StrSpan` run; cap
         ///                           `MAX_ADMISSION_KEY_ELEMENTS + 1`.
         /// @param keyN               The element count.
-        /// @param intHashMemory      Target hash memory.
+        /// @param joinRules          The block's join rule store.
+        /// @param pool               The pool the variants' join records enter
+        ///                           (one `JoinRuleStore` pool bit).
         /// @param nameMap            `NameMap` for int16 encoding.
         /// @param ruleInterner       Rule-registry value interner.
         /// @param value              Head expression span.
         /// @param minNumOperatorsKey Threshold for `implicationIsQualified`.
         /// @param originalImpl       The admitting implication span (D-72 owner).
         /// @param validityName       Owner scope span.
+        /// @param ruleOwner          The packed owner of the rule whose install
+        ///                           produced the copy @p originalImpl, stamped
+        ///                           on every variant's join records
+        ///                           (`JoinRuleRecord::ruleOwner`); 0 when the
+        ///                           install lists no rule on the copy.
         /// @param mbTrap             Reserved (debug instrumentation hook).
         /// @param op                 Install (default) or the removal policy.
         /// @param memo               The caller's per-copy premise encode memo
@@ -582,14 +415,11 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         ///                           owns a local memo. Either way every
         ///                           derivative key reads its premises through
         ///                           the memo, never re-encoding a text.
-        /// @param staging            The rule-index staging serving
-        ///                           @p intHashMemory on this slot (the
-        ///                           install's); `nullptr` = a standalone call,
-        ///                           which acquires it and flushes at exit.
         /// @param integrationJustified Whether the installing rule carries the
         ///                           `"integration"` justification — selects the
         ///                           integration floor in the ordis2 demand
-        ///                           pass's minimum-premise gate.
+        ///                           pass's minimum-premise gate; refuses the
+        ///                           theorem-relation pass.
         /// @param goalNearMiss       Whether the installing rule is a root
         ///                           goal's flat integration rule — runs the
         ///                           near-miss pass, which installs a
@@ -603,19 +433,26 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         ///      — the twin oracle.
 void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         const StrSpan* key, int32_t keyN,
-        HashMemory& intHashMemory,
+        JoinRuleStore& joinRules,
+        int32_t pool,
         NameMap& nameMap,
         ValueInterner& ruleInterner,
         StrSpan value,
         int minNumOperatorsKey,
         StrSpan originalImpl,
         StrSpan validityName,
+        RuleOwner ruleOwner,
         const Memory* mbTrap,
         const RuleIndexOp& op,
         KeyEncodeMemo* memo,
-        RuleIndexStaging* staging,
         bool integrationJustified,
         bool goalNearMiss) {
+
+        // An incubator batch that bans disintegration neither disintegrates
+        // nor admits a witness, so no request a marker or demand variant
+        // files is ever served: its rules install none, and a removal has
+        // none to remove (D-867).
+        if (markersLost(parameters)) return;
 
         static const bool traceEnabled = [] {
 #ifdef _WIN32
@@ -658,30 +495,6 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
         assert(memo->key == key && memo->keyN == keyN
             && "makeNormalizedKeysForAdmission: the memo is bound to another key run");
         KeyEncodeMemo& encMemo = *memo;
-        // A standalone call (the twin-oracle use: no shared memo) owns its
-        // staging window — it acquires the slot's staging for the instance
-        // and its staged index writes flush at exit on every return path; a
-        // call sharing the install's memo is inside addToHashMemory, whose
-        // exit (or the armed window's closer) flushes.
-        const unsigned stagingSlot = (gl::WorkerContext::coreId() >= 0)
-            ? static_cast<unsigned>(gl::WorkerContext::coreId())
-            : genScratchArenas().slotCount() - 1;
-        if (staging == nullptr && !op.isRemove()) {
-            staging = &ruleStagings().acquire(stagingSlot, &intHashMemory);
-        }
-        assert((op.isRemove() || staging->boundTo == &intHashMemory)
-            && "makeNormalizedKeysForAdmission: the staging serves another instance");
-        RuleIndexStaging& stg = (staging != nullptr) ? *staging
-                                                      : ruleStagings().at(stagingSlot, 0);   // never read on the remove path
-        struct StandaloneFlush {
-            HashMemory* hm;
-            RuleIndexStaging* st;
-            ~StandaloneFlush() {
-                if (hm == nullptr) return;
-                gl::HashRuleIndex::flushRuleIndexStaging(*hm, *st);
-                st->boundTo = nullptr;   // the standalone call is its own window
-            }
-        } standaloneFlush{ (standalone && !op.isRemove()) ? &intHashMemory : nullptr, &stg };
         const NameId ownerVid = nameMap.encode(validityName);
         // The admitting rule's owner identity for every derivative index entry
         // (same pair as the head install's: the implication text's ruleInterner
@@ -730,9 +543,9 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
                 installAdmissionMarkerVariants(key,
                     static_cast<std::size_t>(keyN),
                     static_cast<std::size_t>(index), StrSpan(),
-                    binary, subkey, subCount, intHashMemory, nameMap,
-                    ruleInterner, originalImpl, ownerVid, owner,
-                    /*ordisOnly=*/false, /*ordis2Demand=*/true, op, encMemo, stg,
+                    binary, subkey, subCount, joinRules, pool, nameMap,
+                    ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                    /*ordisOnly=*/false, /*ordis2Demand=*/true, op, encMemo,
                     integrationJustified ? RuleJustification::integration
                                          : RuleJustification::none);
             }
@@ -765,9 +578,77 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
                 installAdmissionMarkerVariants(key,
                     static_cast<std::size_t>(keyN),
                     static_cast<std::size_t>(index), StrSpan(),
-                    binary, subkey, subCount, intHashMemory, nameMap,
-                    ruleInterner, originalImpl, ownerVid, owner,
-                    /*ordisOnly=*/false, /*ordis2Demand=*/true, op, encMemo, stg,
+                    binary, subkey, subCount, joinRules, pool, nameMap,
+                    ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                    /*ordisOnly=*/false, /*ordis2Demand=*/true, op, encMemo,
+                    RuleJustification::goalDemand);
+            }
+        }
+
+        // The goal-shot pass (D-892): on
+        // a root goal's flat integration rule only, each shot premise (a
+        // compound operator whose only open argument is its uniquely
+        // definable output, `goalShotSlotQualifies`) installs a goal-demand
+        // marker variant: the marked premise is the shot with `marker` at its
+        // output, the key every premise that names no shot premise's output,
+        // the anchor included, with at least
+        // `kGoalDemandMinPresentPremises` non-anchor premises. Its firing
+        // shoots the open premise as a marked integration goal at the
+        // firing scope, and the deferred-preparation drain starts the
+        // goal-driven rule search for the rules that conclude it
+        // (`IntegrationProcessor::serveGoalNearMiss`). Independent of every other
+        // pass.
+        if (goalNearMiss) {
+            RT_SCOPE_HERE("ADM_PASS_GOAL_SHOT");
+            constexpr int32_t kShotKeyCap =
+                ExecutionParameters::MAX_ADMISSION_KEY_ELEMENTS + 1;
+            assert(keyN <= kShotKeyCap
+                && "goal-shot pass: key size exceeds cap");
+            int32_t shotIndex[kShotKeyCap];
+            StrSpan shotOutput[kShotKeyCap];
+            int32_t shotN = 0;
+            for (int32_t index = 0; index < keyN; ++index) {
+                if (!admissionPolicy.goalShotSlotQualifies(key, keyN, index)) continue;
+                const ce::CoreExpressionConfig* cfg =
+                    definitions.coreConfig(extractExpressionSpan(key[index]));
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argsN = getArgsSpans(key[index], args,
+                                                   ExecutionParameters::MAX_ARITY);
+                assert(cfg != nullptr && cfg->outputIndices.size() == 1
+                    && cfg->outputIndices[0] < argsN
+                    && "goal-shot pass: a shot premise has one output slot");
+                shotIndex[shotN] = index;
+                shotOutput[shotN] = args[cfg->outputIndices[0]];
+                ++shotN;
+            }
+            const auto namesShotOutput = [&](StrSpan premise) -> bool {
+                StrSpan pArgs[ExecutionParameters::MAX_ARITY];
+                const int32_t pN = getArgsSpans(premise, pArgs,
+                                                ExecutionParameters::MAX_ARITY);
+                for (int32_t a = 0; a < pN; ++a)
+                    for (int32_t s = 0; s < shotN; ++s)
+                        if (equalSpans(pArgs[a], shotOutput[s])) return true;
+                return false;
+            };
+            for (int32_t s = 0; s < shotN; ++s) {
+                int binary[kShotKeyCap];
+                StrSpan subkey[kShotKeyCap];
+                int32_t subCount = 0;
+                int32_t present = 0;
+                for (int32_t i = 0; i < keyN; ++i) {
+                    const bool kept = i != shotIndex[s] && !namesShotOutput(key[i]);
+                    binary[i] = kept ? 1 : 0;
+                    if (!kept) continue;
+                    subkey[subCount++] = key[i];
+                    if (!isAnchor(key[i])) ++present;
+                }
+                if (present < ExecutionParameters::kGoalDemandMinPresentPremises) continue;
+                installAdmissionMarkerVariants(key,
+                    static_cast<std::size_t>(keyN),
+                    static_cast<std::size_t>(shotIndex[s]), shotOutput[s],
+                    binary, subkey, subCount, joinRules, pool, nameMap,
+                    ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                    /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo,
                     RuleJustification::goalDemand);
             }
         }
@@ -828,9 +709,9 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
                     installAdmissionMarkerVariants(key,
                         static_cast<std::size_t>(keyN),
                         static_cast<std::size_t>(index), cand,
-                        binary, subkey, subCount, intHashMemory, nameMap,
-                        ruleInterner, originalImpl, ownerVid, owner,
-                        /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo, stg);
+                        binary, subkey, subCount, joinRules, pool, nameMap,
+                        ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                        /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo);
                 }
             }
         }
@@ -894,20 +775,23 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
                     installAdmissionMarkerVariants(key,
                         static_cast<std::size_t>(keyN),
                         static_cast<std::size_t>(index), cand,
-                        binary, subkey, subCount, intHashMemory, nameMap,
-                        ruleInterner, originalImpl, ownerVid, owner,
-                        /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo, stg);
+                        binary, subkey, subCount, joinRules, pool, nameMap,
+                        ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                        /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo);
                 }
             }
         }
+
+        // The regular gate's verdict, read by the two mutually exclusive
+        // routes below.
+        const bool regularQualified =
+            admissionPolicy.implicationIsQualified(key, keyN, value, minNumOperatorsKey);
 
         // Two mutually exclusive qualification routes: the regular
         // (A)/(B)/(C) gates retain their existing eligibility criteria; a
         // rule failing all three may still install ordisOnly-tagged marker
         // keys through the ordis candidate loop below — or-cohort opening
         // demand evidence, invisible to general Pass-B admission.
-        const bool regularQualified =
-            admissionPolicy.implicationIsQualified(key, keyN, value, minNumOperatorsKey);
         traceQualification(regularQualified ? "regular" : "not-regular", -1, -1);
         if (!regularQualified && !admissionPolicy.ordisRouteQualifies(key, keyN, value)) {
             return;
@@ -1021,9 +905,9 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
                     if (!concrete) continue;
 
                     installAdmissionMarkerVariants(key, n, index, cand,
-                        binary, subkey, subCount, intHashMemory, nameMap,
-                        ruleInterner, originalImpl, ownerVid, owner,
-                        /*ordisOnly=*/true, /*ordis2Demand=*/false, op, encMemo, stg);
+                        binary, subkey, subCount, joinRules, pool, nameMap,
+                        ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                        /*ordisOnly=*/true, /*ordis2Demand=*/false, op, encMemo);
                 }
             }
             return;
@@ -1036,7 +920,19 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
             if (isAnchor(key[index])) continue;
             const ce::CoreExpressionConfig* cfg =
                 definitions.coreConfig(extractExpressionSpan(key[index]));
-            assert(cfg && "Core expression not found");
+            // A premise without a configuration is an unnamed predicate of a
+            // supplied row (D-643). Like every numbered compact it has no slot
+            // of its own, its parts carry the types (I-267), so it is no
+            // missing-premise candidate, as a configured numbered compact is
+            // not.
+            if (cfg == nullptr) {
+                const LogicalEntity* unnamed =
+                    definitions.compiledEntity(extractExpressionSpan(key[index]));
+                assert(unnamed != nullptr && unnamed->category != "atomic"
+                    && "regular pass: a premise without a configuration is an unnamed compact");
+                traceQualification("no-output", static_cast<int32_t>(index), -1);
+                continue;
+            }
             StrSpan args[ExecutionParameters::MAX_ARITY];
             const int32_t argsN = getArgsSpans(key[index], args,
                                                ExecutionParameters::MAX_ARITY);
@@ -1127,11 +1023,18 @@ void AdmissionMarkerBuilder::makeNormalizedKeysForAdmission(
             traceQualification(accept ? "install-marker" : "reject-marker", static_cast<int32_t>(index),
                 validCount, acceptedByClassic, acceptedByLocalU, admissionPolicy.outputMatchesHeadOutputSlot(outputArg, value));
             if (!accept) continue;
+            // Gate C: a request whose derivative key types a value nothing
+            // else in the request names is filed once per typed value; it is
+            // not installed (D-747).
+            if (gl::AdmissionPolicy::holdsDanglingTyping(subkey, subCount, key[index])) {
+                traceQualification("refuse-dangling-typing", static_cast<int32_t>(index), validCount);
+                continue;
+            }
 
             installAdmissionMarkerVariants(key, n, index, outputArg,
-                binary, subkey, subCount, intHashMemory, nameMap,
-                ruleInterner, originalImpl, ownerVid, owner,
-                /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo, stg);
+                binary, subkey, subCount, joinRules, pool, nameMap,
+                ruleInterner, originalImpl, ownerVid, owner, ruleOwner,
+                /*ordisOnly=*/false, /*ordis2Demand=*/false, op, encMemo);
         }
     }
 } // namespace gl

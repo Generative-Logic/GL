@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 
 #include "or_implication_postings.hpp"
@@ -215,6 +198,58 @@ public:
         if (memberId != 0 && findOnRecord(memberId, recordId, previous) >= 0) return false;
         assert(revision < INT32_MAX && "canonical dependency revision overflow");
         if (memberId == 0) memberId = members_.insertAt(token, kNoEdge, hint);
+        linkNew(memberId, recordId, revision);
+        return true;
+    }
+
+    /// @brief Insert a dependency the caller knows is absent from its live
+    ///        record, without walking the record's list.
+    ///
+    /// @details
+    /// The caller guarantees that the pair (@p token, record) has no edge: a
+    /// record visit that started with an empty list
+    /// (`CanonicalUseIndex::synchronize`) and inserts each token at most once.
+    /// The result is exactly `insert`'s for an absent pair: the member
+    /// identifier, the slot, the list heads and the revision are the same.
+    /// @param token Exact packed dependency name and scope.
+    /// @param recordId Identifier of a live record (`markRecord`).
+    /// @param revision Monotone logical revision, incremented once.
+    /// @return Nothing.
+    /// @invariant The record is live (asserted); the pair's absence is the
+    ///            caller's per-visit token set (no list walk, by design).
+    /// @see insert, CanonicalUseIndex::synchronize.
+    void insertFresh(int64_t token, int32_t recordId, int32_t& revision) {
+        assert(recordId >= 1 && recordId <= records_.count()
+            && records_.valueAt(recordId) != kRetired && "insertFresh: the record is live");
+        HeadMap::InsertHint hint;
+        int32_t memberId = members_.lookupForInsert(token, hint);
+        assert(revision < INT32_MAX && "canonical dependency revision overflow");
+        if (memberId == 0) memberId = members_.insertAt(token, kNoEdge, hint);
+        linkNew(memberId, recordId, revision);
+    }
+
+    /// @brief Whether a registered record holds no dependency.
+    ///
+    /// @details A live record without edges, as `markRecord` leaves a new or
+    /// revived record.
+    /// @param recordId Identifier in [1, recordCount()].
+    /// @return True when the record's list is empty.
+    bool recordHasNoEdges(int32_t recordId) const {
+        assert(recordId >= 1 && recordId <= records_.count());
+        return records_.valueAt(recordId) == kNoEdge;
+    }
+
+private:
+    /// @brief Link a new edge for an existing member and a live record at
+    ///        both list heads.
+    ///
+    /// @details The shared tail of `insert` and `insertFresh`: the slot comes
+    /// from the free list or is appended, the edge takes the next revision.
+    /// @param memberId Member-map identifier of the token.
+    /// @param recordId Identifier of the live record.
+    /// @param revision Monotone logical revision, incremented once.
+    /// @return Nothing.
+    void linkNew(int32_t memberId, int32_t recordId, int32_t& revision) {
         const int32_t memberHead = members_.valueAt(memberId);
         const int32_t recordHead = records_.valueAt(recordId);
         assert(recordHead != kRetired);
@@ -241,8 +276,9 @@ public:
         members_.setValueAt(memberId, slot);
         records_.setValueAt(recordId, slot);
         ++live_;
-        return true;
     }
+
+public:
 
     /// @brief Remove an exact dependency from both traversal directions.
     ///

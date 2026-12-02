@@ -1,0 +1,745 @@
+<!--
+Generative Logic: A deterministic reasoning and knowledge generation engine.
+Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
+
+User-oriented SwDD — Chapter 12: Hardware compiler.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GL Prover User SwDD — 12 · Hardware compiler</title>
+<meta name="copyright" content="© 2025-2026 Generative Logic UG">
+<meta name="license" content="BUSL-1.1">
+<meta name="robots" content="noindex, nofollow, noai, noimageai">
+<link rel="stylesheet" href="assets/swdd.css">
+</head>
+<body>
+
+<nav id="side">
+  <div class="brand">GL · <span>User SwDD</span></div>
+  <div class="tag">The prover subsystem — reference concepts &amp; diagrams</div>
+  <ol>
+    <li><a href="index.html">Overview</a>
+      <ul>
+        <li><a href="index.html#what">What GL is</a></li>
+        <li><a href="index.html#pipeline">The pipeline</a></li>
+        <li><a href="index.html#deductive">Deductive neighbourhood</a></li>
+        <li><a href="index.html#artefacts">Artefacts on disk</a></li>
+        <li><a href="index.html#read">How to read this</a></li>
+        <li><a href="index.html#glossary">Quick glossary</a></li>
+        <li><a href="index.html#bounds">What is &amp; isn't in this doc</a></li>
+      </ul>
+    </li>
+    <li><a href="prover.html">The prover at a glance</a>
+      <ul>
+        <li><a href="prover.html#life">Life of a run</a></li>
+        <li><a href="prover.html#cycles">Cycles</a></li>
+        <li><a href="prover.html#enter">How a theorem enters</a></li>
+        <li><a href="prover.html#status">Status modes</a></li>
+        <li><a href="prover.html#deactivate">Deactivation cascade</a></li>
+        <li><a href="prover.html#dump">The hashburst dump</a></li>
+      </ul>
+    </li>
+    <li><a href="substrate.html">The substrate</a>
+      <ul>
+        <li><a href="substrate.html#lb">Logic blocks</a></li>
+        <li><a href="substrate.html#hash">Rule store &amp; join</a></li>
+        <li><a href="substrate.html#mail">Mail</a></li>
+        <li><a href="substrate.html#scope">Scope &amp; validity</a></li>
+        <li><a href="substrate.html#compile">Compilation</a></li>
+        <li><a href="substrate.html#delta">Delta machinery</a></li>
+        <li><a href="substrate.html#wipe">Subtree wipe</a></li>
+      </ul>
+    </li>
+    <li><a href="mechanisms.html">Proof mechanisms</a>
+      <ul>
+        <li><a href="mechanisms.html#disint">Disintegration</a></li>
+        <li><a href="mechanisms.html#admit">Admission, rejection &amp; equi-classes</a></li>
+        <li><a href="mechanisms.html#integ">Integration</a></li>
+        <li><a href="mechanisms.html#branch">Branching &amp; contradiction</a></li>
+        <li><a href="mechanisms.html#induct">Induction</a></li>
+        <li><a href="mechanisms.html#fan5">Rule-pool fan-out</a></li>
+        <li><a href="mechanisms.html#cascade">Pending-rejection cascade</a></li>
+      </ul>
+    </li>
+    <li><a href="parallel.html">Parallel execution</a>
+      <ul>
+        <li><a href="parallel.html#pool">The worker pool</a></li>
+        <li><a href="parallel.html#barrier">The join barrier</a></li>
+        <li><a href="parallel.html#collect">Serial collectors</a></li>
+        <li><a href="parallel.html#why">Why deferral — a race</a></li>
+        <li><a href="parallel.html#asic">The silicon mapping</a></li>
+        <li><a href="parallel.html#mailbox">Per-LB mailbox geometry</a></li>
+        <li><a href="parallel.html#cycleN">The cycle-N rule</a></li>
+      </ul>
+    </li>
+    <li><a href="memory.html">Static memory</a>
+      <ul>
+        <li><a href="memory.html#why">Why static</a></li>
+        <li><a href="memory.html#hierarchy">The memory hierarchy</a></li>
+        <li><a href="memory.html#virtual">The page tier</a></li>
+        <li><a href="memory.html#aggregate">LbMemory — the aggregate</a></li>
+        <li><a href="memory.html#deload">Deload / reload</a></li>
+        <li><a href="memory.html#scope">Scope</a></li>
+        <li><a href="memory.html#strings">String statification</a></li>
+      </ul>
+    </li>
+    <li><a href="provenance.html">Provenance</a>
+      <ul>
+        <li><a href="provenance.html#record">Recording an origin</a></li>
+        <li><a href="provenance.html#local">Locality</a></li>
+        <li><a href="provenance.html#lift">The chapter walker</a></li>
+        <li><a href="provenance.html#lift-mech">Lift — soundness</a></li>
+        <li><a href="provenance.html#barrier">Lift barriers</a></li>
+        <li><a href="provenance.html#cycle">Path-cycle filter</a></li>
+        <li><a href="provenance.html#contraswitch">Contradiction fallback</a></li>
+        <li><a href="provenance.html#permanent">Permanent proof history</a></li>
+      </ul>
+    </li>
+    <li><a href="compilation.html">Compilation &amp; names</a>
+      <ul>
+        <li><a href="compilation.html#why">Two canonical forms</a></li>
+        <li><a href="compilation.html#pre">Precompilation</a></li>
+        <li><a href="compilation.html#names">The five name families</a></li>
+        <li><a href="compilation.html#counters">Counters &amp; registry</a></li>
+        <li><a href="compilation.html#namemap">NameMap &amp; scopes</a></li>
+        <li><a href="compilation.html#encoded">EncodedExpression → integer key</a></li>
+        <li><a href="compilation.html#pool">The static-memory floor</a></li>
+        <li><a href="compilation.html#fail">Failure modes</a></li>
+      </ul>
+    </li>
+    <li><a href="anchors.html">Anchors &amp; types</a>
+      <ul>
+        <li><a href="anchors.html#what">What an anchor is</a></li>
+        <li><a href="anchors.html#three">The four anchors</a></li>
+        <li><a href="anchors.html#types">Slot types</a></li>
+        <li><a href="anchors.html#handling">Anchor handling</a></li>
+        <li><a href="anchors.html#copy">The <code>_copy</code> machinery</a></li>
+        <li><a href="anchors.html#tag">The proof-graph row</a></li>
+        <li><a href="anchors.html#i29">Variable-port consistency</a></li>
+        <li><a href="anchors.html#bridge">Cross-anchor bridges</a></li>
+      </ul>
+    </li>
+    <li><a href="reformulation.html">Reformulation &amp; head switch</a>
+      <ul>
+        <li><a href="reformulation.html#why">Why reformulation</a></li>
+        <li><a href="reformulation.html#switch">Head switch — the walk</a></li>
+        <li><a href="reformulation.html#sites">Two call sites</a></li>
+        <li><a href="reformulation.html#mirror">Both directions proved</a></li>
+        <li><a href="reformulation.html#back">Back-reformulation</a></li>
+        <li><a href="reformulation.html#contra">Contradiction reconstruction</a></li>
+        <li><a href="reformulation.html#orthm">OR-theorem assembly</a></li>
+        <li><a href="reformulation.html#methods">The five method tags</a></li>
+      </ul>
+    </li>
+    <li><a href="auxiliary.html">CE filter &amp; compressor</a>
+      <ul>
+        <li><a href="auxiliary.html#engine">Same engine, two modes</a></li>
+        <li><a href="auxiliary.html#ce">Counterexample filter</a></li>
+        <li><a href="auxiliary.html#j">One name, fact-row search</a></li>
+        <li><a href="auxiliary.html#comp">Compressor — throwaway trees</a></li>
+        <li><a href="auxiliary.html#p1">Phase 1 — dependency graphs</a></li>
+        <li><a href="auxiliary.html#p2">Phase 2 — greedy elimination</a></li>
+        <li><a href="auxiliary.html#out">What lands on disk</a></li>
+      </ul>
+    </li>
+    <li><a href="hardware.html" class="current">Hardware compiler</a>
+      <ul>
+        <li><a href="hardware.html#what">What it does</a></li>
+        <li><a href="hardware.html#close">A close translation</a></li>
+        <li><a href="hardware.html#table">Truth tables</a></li>
+        <li><a href="hardware.html#structure">Structures</a></li>
+        <li><a href="hardware.html#refuse">What it refuses</a></li>
+        <li><a href="hardware.html#files">The two files</a></li>
+        <li><a href="hardware.html#view">The hardware view</a></li>
+        <li><a href="hardware.html#reverse">Reverse compilation</a></li>
+        <li><a href="hardware.html#words">Words and arrays</a></li>
+      </ul>
+    </li>
+  </ol>
+</nav>
+
+<main>
+<h1><span class="num">12 ·</span> Hardware compiler</h1>
+<p class="lede">GL can turn a circuit described in MPL into hardware. The same
+definitions GL proves theorems about are compiled into SystemVerilog and a
+circuit description; external hardware tools then check the SystemVerilog
+against the proved theorems. This chapter is the compiler — what it reads, how
+closely it follows the MPL, which constructions it accepts and what it refuses —
+and the MPL editor's hardware view, which shows what the compiler wrote, computes
+it live and checks it against a run's proved theorems.</p>
+
+<div class="toc">
+  <strong>On this page</strong>
+  <ol>
+    <li><a href="#what">12.1 &nbsp;What the compiler does</a></li>
+    <li><a href="#close">12.2 &nbsp;A close translation</a></li>
+    <li><a href="#table">12.3 &nbsp;Truth tables</a></li>
+    <li><a href="#structure">12.4 &nbsp;Structures</a></li>
+    <li><a href="#refuse">12.5 &nbsp;What the compiler refuses</a></li>
+    <li><a href="#files">12.6 &nbsp;The two files</a></li>
+    <li><a href="#view">12.7 &nbsp;The hardware view</a></li>
+    <li><a href="#reverse">12.8 &nbsp;Reverse compilation</a></li>
+    <li><a href="#words">12.9 &nbsp;Words and arrays</a></li>
+  </ol>
+</div>
+
+<!-- ===================== 12.1 ===================== -->
+<h2 id="what">12.1 &nbsp;What the compiler does</h2>
+<p>
+The compiler is a mode of the native executable,
+<code>gl_quick.exe --compile-hardware &lt;MPL folder&gt; &lt;Name&gt; &lt;output folder&gt;</code>.
+It reads the definition <code>&lt;Name&gt;</code>, every definition it applies
+and the folder's <code>interfaces.json</code>, and writes two files: the
+SystemVerilog <code>&lt;Name&gt;.sv</code> and the circuit description
+<code>&lt;Name&gt;.hw.json</code>. It is not a stage of a proof run; the MPL
+editor and the external checks call it when they need it. It reads MPL with the
+same parser and interface-line reader as the definition compiler.
+</p>
+
+<figure>
+<svg viewBox="0 0 760 210" role="img" aria-label="An MPL folder is compiled into SystemVerilog and a circuit description, which hardware tools and the editor read">
+  <defs><marker id="hw-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <rect x="14" y="50" width="170" height="110" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="99" y="74" fill="#5DCAA5" font-size="12" font-weight="bold" text-anchor="middle">MPL folder</text>
+  <text x="99" y="96" fill="#F0E8DC" font-size="10" text-anchor="middle">xorGate.mpl · andGate.mpl</text>
+  <text x="99" y="112" fill="#F0E8DC" font-size="10" text-anchor="middle">orGate.mpl · fullAdder.mpl</text>
+  <text x="99" y="134" fill="#8B8FA5" font-size="9.5" text-anchor="middle">interfaces.json: roles,</text>
+  <text x="99" y="148" fill="#8B8FA5" font-size="9.5" text-anchor="middle">unique flags</text>
+
+  <path d="M184 105 L248 105" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar)"/>
+  <rect x="250" y="70" width="200" height="70" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="350" y="98" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">gl_quick.exe</text>
+  <text x="350" y="116" fill="#EF9F27" font-size="11" text-anchor="middle">--compile-hardware</text>
+  <text x="350" y="132" fill="#8B8FA5" font-size="9" text-anchor="middle">or one error line, no file</text>
+
+  <path d="M450 92 L520 52" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar)"/>
+  <path d="M450 118 L520 158" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar)"/>
+  <rect x="522" y="24" width="224" height="52" rx="9" fill="#1C1F2B" stroke="#3A3D4A"/>
+  <text x="634" y="45" fill="#F0E8DC" font-size="11" font-weight="bold" text-anchor="middle">fullAdder.sv</text>
+  <text x="634" y="63" fill="#8B8FA5" font-size="9" text-anchor="middle">Yosys · SymbiYosys · Icarus</text>
+  <rect x="522" y="132" width="224" height="52" rx="9" fill="#1C1F2B" stroke="#3A3D4A"/>
+  <text x="634" y="153" fill="#F0E8DC" font-size="11" font-weight="bold" text-anchor="middle">fullAdder.hw.json</text>
+  <text x="634" y="171" fill="#8B8FA5" font-size="9" text-anchor="middle">the editor's hardware view</text>
+</svg>
+<figcaption><b>One compile action, two files.</b> The SystemVerilog goes to
+the hardware tools; the circuit description, which holds the same modules with
+the MPL text of every element, feeds the editor's hardware view and its live
+values.</figcaption>
+</figure>
+
+<!-- ===================== 12.2 ===================== -->
+<h2 id="close">12.2 &nbsp;A close translation</h2>
+<p>
+The compiler follows the MPL so closely that the MPL steers the SystemVerilog:
+every name stays as written and every element keeps its MPL order. A reader
+finds each line of the SystemVerilog in the MPL and back.
+</p>
+<table>
+<tr><th>MPL</th><th>SystemVerilog</th></tr>
+<tr><td>a definition <code>fullAdder</code></td><td>a module <code>fullAdder</code></td></tr>
+<tr><td>a parameter with role <i>input</i></td><td>an <code>input logic</code> port of the same name, in parameter order</td></tr>
+<tr><td>a parameter with the <i>unique</i> flag (role output or none)</td><td>an <code>output logic</code> port</td></tr>
+<tr><td>the parameters <code>i0</code>, <code>i1</code> (the anchor's 0 and 1)</td><td>the constants <code>1'b0</code>, <code>1'b1</code>, never ports</td></tr>
+<tr><td>an existence witness <code>t</code></td><td>a wire <code>logic t;</code></td></tr>
+<tr><td>an application <code>(andGate[i0,i1,t,c,v])</code></td><td>an instance <code>andGate_2</code> with named connections <code>.a(t), .b(c), .c(v)</code></td></tr>
+<tr><td>a row of a truth table</td><td>one <code>case</code> item, in row order</td></tr>
+<tr><td>a word: a sequence over the indices 0 to <i>n</i></td><td>a port <code>[n:0]</code>, <i>n</i> the module's parameter (<a href="#words">12.9</a>)</td></tr>
+<tr><td>"for every index <i>i</i>" with one application</td><td>one instance in a loop over <i>i</i></td></tr>
+</table>
+<p>
+Each kind of element is written by its own small function. Pragmas in the MPL
+text may later choose between realizations (for example sequential or unrolled
+iteration); they will steer these functions one element at a time. No pragma
+exists yet.
+</p>
+
+<!-- ===================== 12.3 ===================== -->
+<h2 id="table">12.3 &nbsp;Truth tables</h2>
+<p>
+A gate is its truth table: an OR of rows, each row a conjunction of equalities
+of a port with <code>i0</code> or <code>i1</code>. In MPL's encoding the OR is a
+negated conjunction of negated rows. The compiler reads the rows in order and
+checks that they give every combination of the inputs exactly once — a gap or a
+duplicate is refused — so the table is a function. Each row becomes one
+<code>case</code> item.
+</p>
+
+<figure>
+<svg viewBox="0 0 760 200" role="img" aria-label="The four rows of the MPL xorGate become four case items">
+  <defs><marker id="hw-ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <rect x="14" y="14" width="340" height="172" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="30" y="38" fill="#5DCAA5" font-size="11" font-weight="bold">xorGate.mpl — one row per line</text>
+  <text x="30" y="66" fill="#F0E8DC" font-size="10">!(&amp;(=[a,i0])(&amp;(=[b,i0])(=[c,i0])))</text>
+  <text x="30" y="92" fill="#F0E8DC" font-size="10">!(&amp;(=[a,i0])(&amp;(=[b,i1])(=[c,i1])))</text>
+  <text x="30" y="118" fill="#F0E8DC" font-size="10">!(&amp;(=[a,i1])(&amp;(=[b,i0])(=[c,i1])))</text>
+  <text x="30" y="144" fill="#F0E8DC" font-size="10">!(&amp;(=[a,i1])(&amp;(=[b,i1])(=[c,i0])))</text>
+  <text x="30" y="172" fill="#8B8FA5" font-size="9">inside the OR !(&amp; ... ), in this order</text>
+
+  <path d="M356 100 L404 100" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar2)"/>
+
+  <rect x="406" y="14" width="340" height="172" rx="10" fill="#1C1F2B" stroke="#3A3D4A"/>
+  <text x="422" y="38" fill="#EF9F27" font-size="11" font-weight="bold">always_comb case ({a, b})</text>
+  <text x="440" y="66" fill="#F0E8DC" font-size="10">2'b00: c = 1'b0;</text>
+  <text x="440" y="92" fill="#F0E8DC" font-size="10">2'b01: c = 1'b1;</text>
+  <text x="440" y="118" fill="#F0E8DC" font-size="10">2'b10: c = 1'b1;</text>
+  <text x="440" y="144" fill="#F0E8DC" font-size="10">2'b11: c = 1'b0;</text>
+  <text x="422" y="172" fill="#8B8FA5" font-size="9">endcase — every input value has an item: no latch</text>
+</svg>
+<figcaption><b>Row by row.</b> The first input is the most significant bit of
+the item's label. Because the rows cover every input combination and every item
+assigns every output, no storage element (latch) is inferred; a table with
+several outputs groups its assignments in one item.</figcaption>
+</figure>
+
+<!-- ===================== 12.4 ===================== -->
+<h2 id="structure">12.4 &nbsp;Structures</h2>
+<p>
+A larger component is a structure: a conjunction of applications of other
+definitions, usually under an existence chain whose witnesses are its internal
+wires. The full adder of the hardware ladder is two half adders and an OR: it
+states that there are <code>t</code>, <code>u</code>, <code>v</code> with
+<code>t = a xor b</code>, <code>u = a and b</code>, <code>v = t and c</code>,
+<code>x = t xor c</code> and <code>y = u or v</code>. The compiler compiles every
+applied definition first, then wires the instances by name.
+</p>
+
+<figure>
+<svg viewBox="0 0 760 310" role="img" aria-label="The full adder netlist: five instances connected by the wires t, u and v">
+  <defs><marker id="hw-ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <!-- module inputs -->
+  <text x="20" y="54" fill="#F0E8DC" font-size="12" font-weight="bold">a</text>
+  <text x="20" y="104" fill="#F0E8DC" font-size="12" font-weight="bold">b</text>
+  <text x="20" y="254" fill="#F0E8DC" font-size="12" font-weight="bold">c</text>
+  <path d="M34 50 L120 50 L120 44 L176 44" fill="none" stroke="#5DCAA5" stroke-width="1.4" marker-end="url(#hw-ar3)"/>
+  <path d="M120 50 L120 124 L176 124" fill="none" stroke="#5DCAA5" stroke-width="1.4" marker-end="url(#hw-ar3)"/>
+  <path d="M34 100 L100 100 L100 62 L176 62" fill="none" stroke="#5DCAA5" stroke-width="1.4" marker-end="url(#hw-ar3)"/>
+  <path d="M100 100 L100 142 L176 142" fill="none" stroke="#5DCAA5" stroke-width="1.4" marker-end="url(#hw-ar3)"/>
+  <path d="M34 250 L330 250 L330 222 L396 222" fill="none" stroke="#5DCAA5" stroke-width="1.4" marker-end="url(#hw-ar3)"/>
+  <path d="M330 250 L330 292 L396 292" fill="none" stroke="#5DCAA5" stroke-width="1.4" marker-end="url(#hw-ar3)"/>
+
+  <!-- instances -->
+  <rect x="178" y="30" width="120" height="44" rx="8" fill="#262938" stroke="#EF9F27"/>
+  <text x="238" y="50" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">xorGate_1</text>
+  <text x="238" y="65" fill="#8B8FA5" font-size="8.5" text-anchor="middle">(xorGate[i0,i1,a,b,t])</text>
+  <rect x="178" y="110" width="120" height="44" rx="8" fill="#262938" stroke="#EF9F27"/>
+  <text x="238" y="130" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">andGate_1</text>
+  <text x="238" y="145" fill="#8B8FA5" font-size="8.5" text-anchor="middle">(andGate[i0,i1,a,b,u])</text>
+  <rect x="398" y="186" width="120" height="44" rx="8" fill="#262938" stroke="#EF9F27"/>
+  <text x="458" y="206" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">andGate_2</text>
+  <text x="458" y="221" fill="#8B8FA5" font-size="8.5" text-anchor="middle">(andGate[i0,i1,t,c,v])</text>
+  <rect x="398" y="256" width="120" height="44" rx="8" fill="#262938" stroke="#EF9F27"/>
+  <text x="458" y="276" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">xorGate_2</text>
+  <text x="458" y="291" fill="#8B8FA5" font-size="8.5" text-anchor="middle">(xorGate[i0,i1,t,c,x])</text>
+  <rect x="588" y="96" width="120" height="44" rx="8" fill="#262938" stroke="#EF9F27"/>
+  <text x="648" y="116" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">orGate_1</text>
+  <text x="648" y="131" fill="#8B8FA5" font-size="8.5" text-anchor="middle">(orGate[i0,i1,u,v,y])</text>
+
+  <!-- wires t, u, v -->
+  <path d="M298 52 L360 52 L360 204 L396 204" fill="none" stroke="#78A9FF" stroke-width="1.6" marker-end="url(#hw-ar3)"/>
+  <path d="M360 204 L360 274 L396 274" fill="none" stroke="#78A9FF" stroke-width="1.6" marker-end="url(#hw-ar3)"/>
+  <text x="318" y="46" fill="#78A9FF" font-size="11" font-weight="bold">t</text>
+  <path d="M298 132 L560 132 L560 110 L586 110" fill="none" stroke="#78A9FF" stroke-width="1.6" marker-end="url(#hw-ar3)"/>
+  <text x="318" y="126" fill="#78A9FF" font-size="11" font-weight="bold">u</text>
+  <path d="M518 208 L572 208 L572 126 L586 126" fill="none" stroke="#78A9FF" stroke-width="1.6" marker-end="url(#hw-ar3)"/>
+  <text x="530" y="202" fill="#78A9FF" font-size="11" font-weight="bold">v</text>
+
+  <!-- module outputs -->
+  <path d="M708 118 L736 118" fill="none" stroke="#5DCAA5" stroke-width="1.4" marker-end="url(#hw-ar3)"/>
+  <text x="742" y="122" fill="#F0E8DC" font-size="12" font-weight="bold">y</text>
+  <path d="M518 278 L736 278" fill="none" stroke="#5DCAA5" stroke-width="1.4" marker-end="url(#hw-ar3)"/>
+  <text x="742" y="282" fill="#F0E8DC" font-size="12" font-weight="bold">x</text>
+</svg>
+<figcaption><b>The full adder as the compiler wires it.</b> Each application is
+one instance, numbered per gate in MPL order; each witness is one wire. The
+constant slots <code>i0</code>, <code>i1</code> of the gates stay unconnected:
+they are the gates' own constants.</figcaption>
+</figure>
+
+<p>
+Before it writes anything, the compiler checks the wiring: every wire and every
+output has exactly one driver, no input is driven from inside, every wire is
+read, every argument is a port, a constant or a witness bound above it, and the
+instances form no combinational cycle.
+</p>
+
+<!-- ===================== 12.5 ===================== -->
+<h2 id="refuse">12.5 &nbsp;What the compiler refuses</h2>
+<p>
+Like any compiler, this one has an acceptance contract. A construction it does
+not support is a defined answer, not a crash: the command prints one line,
+<code>[compile-hardware] error &lt;Definition&gt;: &lt;what and where&gt;</code>,
+quoting the MPL element, writes no file and ends with exit code 2.
+</p>
+<ul class="inv">
+<li><b>Truth tables must be complete functions.</b> A missing input combination or two rows with the same inputs are refused, naming the rows.</li>
+<li><b>A specification is no circuit.</b> A definition that states arithmetic, membership or a function value — the atomic MPLs other than the equality — is a statement about circuits, such as the ladder's <code>adderEq</code> or <code>adderSpec</code>, not a circuit: the line says so, quoting the first such application, and nothing is compiled. This is decided by the definition's body, before its ports are read. The editor's status line and the Check card say the same: the definition is a specification, so there is no circuit to compile or check.</li>
+<li><b>Ports come from the interface.</b> A parameter that is neither an input nor marked unique is not a port and is refused by name; every module needs an output.</li>
+<li><b>Constants stay constants.</b> A gate's <code>i0</code> slot takes <code>i0</code>, its <code>i1</code> slot <code>i1</code>; a swapped pair is refused, and a constant never drives an output.</li>
+<li><b>Wiring must be a circuit.</b> Double drivers, undriven outputs, unread wires and combinational cycles are refused.</li>
+<li><b>Only constructive shapes.</b> A disjunction of applications or a negated application inside a structure has no circuit reading here and is refused. A universal statement is read in one shape only: "for every index, one cell on these words" (<a href="#words">12.9</a>).</li>
+<li><b>Names stay legal.</b> A name that is not a SystemVerilog identifier, or is a keyword such as <code>xor</code> or <code>wire</code>, is refused; this is why the ladder's gates are called <code>xorGate</code>, <code>andGate</code>, <code>orGate</code>.</li>
+</ul>
+<p>
+A broken MPL folder — a missing file, a definition without its interface line,
+an <code>interfaces.json</code> that does not match it — is not an unsupported
+construction: it stops the compiler at an assertion, as it stops every other
+reader of the folder.
+</p>
+
+<!-- ===================== 12.6 ===================== -->
+<h2 id="files">12.6 &nbsp;The two files</h2>
+<p>
+<code>&lt;Name&gt;.sv</code> starts with one comment line naming the command and
+the MPL folder; then every module follows once, each after the modules it uses,
+the top last, each introduced by a comment naming its MPL file and its kind.
+<code>&lt;Name&gt;.hw.json</code> (format <code>gl-hardware-1</code>) holds the same
+modules as data: ports with directions, and either the truth-table rows with
+their input and output values or the wires and instances with their
+connections — a port or wire name, or the constant 0 or 1 — or, for an array,
+its top index, its words and its one cell. Every row, every instance and every
+cell carries the MPL text it came from, so the editor's hardware view can
+lead from a case item, an instance or an active row back to the MPL element
+that made it.
+</p>
+
+<div class="note">
+The compiler is the first step of the hardware route. What it proves is
+nothing: it translates. The guarantees come from GL's theorems about the same
+definitions, checked independently on the emitted SystemVerilog by the hardware
+tools.
+</div>
+
+<!-- ===================== 12.7 ===================== -->
+<h2 id="view">12.7 &nbsp;The hardware view</h2>
+<p>
+The MPL editor shows a definition as hardware. Its button <b>⚙ Compile to
+hardware</b> saves the folder, runs the compiler on the open definition and lets
+Yosys read the SystemVerilog twice: once keeping one box per instance, as the
+MPL builds the circuit, and once flattened into AND, OR and XOR gates;
+netlistsvg draws both, every word's bits listed from 0 upwards. At its top the
+view reads the definition in common notation, as the definition view does, so
+notation and circuit stand on one page. It shows the SystemVerilog read-only,
+every line beside the MPL element it came from — the module header beside the
+interface line, a case item beside its row, an instance beside its application
+— and a click on the MPL text shows that element in the code. The definition's
+own module comes first and the modules it uses follow; the file itself, which
+the hardware tools read, keeps every module after the modules it instantiates,
+and each listed line keeps its number in the file. A definition the compiler
+refuses shows the compiler's error line word for word, with a link to the
+element it names.
+</p>
+
+<figure>
+<svg viewBox="0 0 760 296" role="img" aria-label="Compile to hardware runs the compiler, Yosys and netlistsvg and shows the view; Check runs a run's proved theorems through the hardware tools">
+  <defs><marker id="hw-ar4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker>
+  <marker id="hw-ar5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#78A9FF"/></marker></defs>
+  <!-- Compile to hardware -->
+  <rect x="14" y="58" width="150" height="58" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="89" y="83" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">⚙ Compile to hardware</text>
+  <text x="89" y="101" fill="#8B8FA5" font-size="9.5" text-anchor="middle">the open definition</text>
+  <path d="M164 87 L198 87" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar4)"/>
+  <rect x="200" y="58" width="160" height="58" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="280" y="79" fill="#F0E8DC" font-size="11" font-weight="bold" text-anchor="middle">gl_quick.exe</text>
+  <text x="280" y="94" fill="#8B8FA5" font-size="9.5" text-anchor="middle">--compile-hardware</text>
+  <text x="280" y="108" fill="#8B8FA5" font-size="9" text-anchor="middle">fullAdder.sv · .hw.json</text>
+  <path d="M360 87 L394 87" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar4)"/>
+  <rect x="396" y="58" width="150" height="58" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="471" y="79" fill="#F0E8DC" font-size="11" font-weight="bold" text-anchor="middle">Yosys · netlistsvg</text>
+  <text x="471" y="94" fill="#8B8FA5" font-size="9" text-anchor="middle">structure netlist</text>
+  <text x="471" y="108" fill="#8B8FA5" font-size="9" text-anchor="middle">gates: AND, OR, XOR</text>
+  <path d="M546 87 L572 87" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar4)"/>
+  <rect x="574" y="30" width="172" height="124" rx="10" fill="#1C1F2B" stroke="#5DCAA5" stroke-width="2"/>
+  <text x="660" y="52" fill="#5DCAA5" font-size="12" font-weight="bold" text-anchor="middle">The hardware view</text>
+  <text x="660" y="74" fill="#F0E8DC" font-size="9.5" text-anchor="middle">SystemVerilog beside the MPL</text>
+  <text x="660" y="91" fill="#F0E8DC" font-size="9.5" text-anchor="middle">structure and gate drawings</text>
+  <text x="660" y="108" fill="#F0E8DC" font-size="9.5" text-anchor="middle">click an input: 0 ↔ 1</text>
+  <text x="660" y="125" fill="#F0E8DC" font-size="9.5" text-anchor="middle">every wire coloured by value</text>
+  <text x="660" y="142" fill="#F0E8DC" font-size="9.5" text-anchor="middle">the active row of every box</text>
+  <!-- the circuit description feeds the live values directly -->
+  <path d="M300 58 L300 22 L620 22 L620 28" fill="none" stroke="#78A9FF" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#hw-ar5)"/>
+  <text x="460" y="16" fill="#78A9FF" font-size="9" text-anchor="middle">.hw.json: the page computes the live values itself</text>
+  <!-- Check -->
+  <rect x="14" y="206" width="150" height="58" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="89" y="231" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">Check</text>
+  <text x="89" y="249" fill="#8B8FA5" font-size="9.5" text-anchor="middle">a run on this MPL folder</text>
+  <path d="M164 235 L198 235" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar4)"/>
+  <rect x="200" y="206" width="160" height="58" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="280" y="229" fill="#F0E8DC" font-size="11" font-weight="bold" text-anchor="middle">theorems.txt</text>
+  <text x="280" y="245" fill="#8B8FA5" font-size="9.5" text-anchor="middle">each branch's theorems</text>
+  <text x="280" y="258" fill="#8B8FA5" font-size="9" text-anchor="middle">that apply the design</text>
+  <path d="M360 235 L394 235" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar4)"/>
+  <path d="M471 116 L471 194" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar4)"/>
+  <text x="480" y="152" fill="#8B8FA5" font-size="9">the design and</text>
+  <text x="480" y="164" fill="#8B8FA5" font-size="9">its gate netlist</text>
+  <rect x="396" y="196" width="150" height="78" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="471" y="216" fill="#F0E8DC" font-size="11" font-weight="bold" text-anchor="middle">hardware check</text>
+  <text x="471" y="233" fill="#8B8FA5" font-size="9" text-anchor="middle">SymbiYosys: a proof</text>
+  <text x="471" y="248" fill="#8B8FA5" font-size="9" text-anchor="middle">Icarus: every input row</text>
+  <text x="471" y="263" fill="#8B8FA5" font-size="9" text-anchor="middle">equivalence · flipped rows</text>
+  <path d="M546 235 L572 235" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar4)"/>
+  <rect x="574" y="190" width="172" height="90" rx="10" fill="#1C1F2B" stroke="#5DCAA5" stroke-width="2"/>
+  <text x="660" y="212" fill="#5DCAA5" font-size="12" font-weight="bold" text-anchor="middle">Verdicts</text>
+  <text x="660" y="232" fill="#F0E8DC" font-size="9" text-anchor="middle">each theorem, common notation</text>
+  <text x="660" y="249" fill="#F0E8DC" font-size="9" text-anchor="middle">SymbiYosys and Icarus</text>
+  <text x="660" y="266" fill="#F0E8DC" font-size="9" text-anchor="middle">a link to its proof page</text>
+</svg>
+<figcaption><b>Two buttons on one definition.</b> Compile to hardware compiles
+the open definition and lets Yosys and netlistsvg draw it; the page computes the
+live values itself from the circuit description, at every click. Check runs the
+theorems a run proved about the definitions through the hardware tools, on the
+same design, and shows each verdict beside the theorem and its proof page.</figcaption>
+</figure>
+
+<p>
+In the live view a click on an input of a drawing switches it between 0 and 1.
+The page computes the design as the MPL states it: each truth table gives the
+outputs of the row its inputs choose, each structure passes the values along its
+wires. Every wire then shows its value, 1 in orange and 0 in blue, every box of
+the structure its active row, and the outputs their values. The gate drawing is
+computed gate by gate from Yosys's netlist and must agree.
+</p>
+<p>
+<b>Check</b> takes the theorems a run has proved about the definitions — a run
+on the same MPL folder, at first the one the run page shows, else run
+<code>main</code>, else the first run on the folder — from every branch
+of the run's tree, where the run joins the theorems of the branch's batches
+when it finishes the branch, each theorem once, and checks every
+theorem that applies a module of the design on the SystemVerilog: SymbiYosys
+proves it for every input, Icarus Verilog simulates it on every input row. For
+the design as a whole, SymbiYosys proves the gate netlist equivalent to the
+emitted SystemVerilog, and every truth-table output is flipped once, in a copy
+of the design, to see that some theorem catches it. Each theorem is listed in
+common notation with both verdicts and a link to its page in the run's proof
+book; a branch that is out of date is in no book, so its own theorems have no
+link. The theorems are about the definitions as they were when the run ran; MPL
+files changed since then are named.
+</p>
+<p>
+The view needs two free tools installed apart from GL: the OSS CAD Suite
+(Yosys, SymbiYosys, Icarus Verilog) and netlistsvg. The suite's folder is a
+setting of the GL folder on this computer, changed in the view; a missing tool
+is shown with what to install and where to get it, and the SystemVerilog shows
+without the tools. Everything the view writes goes to
+<code>files/hardware/</code> in the GL folder, one folder per MPL folder and
+definition, never into the MPL folder.
+</p>
+
+<!-- ===================== 12.8 ===================== -->
+<h2 id="reverse">12.8 &nbsp;Reverse compilation</h2>
+<p>
+GL checks a circuit with its own compiler too. The reverse compiler
+(<code>python/reverse_compiler.py</code>) reads a circuit — a netlist Yosys
+writes, of any origin — and turns it back into GL. Names in the circuit decide
+nothing: a module is recognized by what it computes or how it is built.
+</p>
+<ol>
+<li><b>Circuit.</b> Yosys reads the SystemVerilog, keeps one module per
+SystemVerilog module and turns each module's own logic into AND and NOT gates.</li>
+<li><b>Recovery.</b> A module of gates is evaluated on every input row and
+becomes a truth table; a module of instances becomes a netlist, its inner wires
+witnesses and its instances applications; a module with a parameter is read
+from its source as an array (<a href="#words">12.9</a>). Callees come first.</li>
+<li><b>GL binary first.</b> Each module becomes the expression GL compiles: a
+truth table as the disjunction of its rows, a netlist as a chain of witnesses.
+<code>gl_quick.exe --reverse-names</code> loads the batch and compiles these
+expressions with GL's own compiler. A body GL already holds comes back under its
+existing name; a new body becomes a numbered entity with all its rules, and the
+result is written as a GL binary.</li>
+<li><b>MPL.</b> A module named by an existing MPL takes that MPL. Any other
+entity gets an MPL written from its binary entry, with a name, an interface and a
+common notation GL chooses — the outputs as a function of the inputs — into an
+output folder, never into the project's MPL folder.</li>
+</ol>
+
+<figure>
+<svg viewBox="0 0 760 250" role="img" aria-label="A circuit is read back by Yosys and the reverse compiler; GL's own compiler names every module: an existing name keeps its MPL, a new entity gets an MPL written for it">
+  <defs><marker id="hw-ar6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <rect x="14" y="80" width="130" height="70" rx="10" fill="#1C1F2B" stroke="#3A3D4A"/>
+  <text x="79" y="106" fill="#F0E8DC" font-size="11" font-weight="bold" text-anchor="middle">circuit</text>
+  <text x="79" y="124" fill="#8B8FA5" font-size="9" text-anchor="middle">Yosys netlist</text>
+  <text x="79" y="138" fill="#8B8FA5" font-size="9" text-anchor="middle">AND · NOT · instances</text>
+  <path d="M144 115 L176 115" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar6)"/>
+  <rect x="178" y="80" width="150" height="70" rx="10" fill="#262938" stroke="#5DCAA5"/>
+  <text x="253" y="104" fill="#F0E8DC" font-size="11" font-weight="bold" text-anchor="middle">recovery</text>
+  <text x="253" y="122" fill="#8B8FA5" font-size="9" text-anchor="middle">gates → truth table</text>
+  <text x="253" y="136" fill="#8B8FA5" font-size="9" text-anchor="middle">instances → netlist</text>
+  <path d="M328 115 L360 115" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar6)"/>
+  <rect x="362" y="70" width="180" height="90" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="452" y="96" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">gl_quick.exe</text>
+  <text x="452" y="112" fill="#EF9F27" font-size="11" text-anchor="middle">--reverse-names</text>
+  <text x="452" y="132" fill="#8B8FA5" font-size="9" text-anchor="middle">GL's own compiler,</text>
+  <text x="452" y="146" fill="#8B8FA5" font-size="9" text-anchor="middle">the GL binary loaded</text>
+  <path d="M542 100 L580 62" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar6)"/>
+  <path d="M542 130 L580 168" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#hw-ar6)"/>
+  <rect x="582" y="22" width="164" height="70" rx="9" fill="#1C1F2B" stroke="#5DCAA5" stroke-width="2"/>
+  <text x="664" y="46" fill="#5DCAA5" font-size="11" font-weight="bold" text-anchor="middle">existing name</text>
+  <text x="664" y="64" fill="#F0E8DC" font-size="9" text-anchor="middle">xorGate · fullAdder …</text>
+  <text x="664" y="80" fill="#8B8FA5" font-size="9" text-anchor="middle">its MPL is taken</text>
+  <rect x="582" y="138" width="164" height="90" rx="9" fill="#1C1F2B" stroke="#EF9F27"/>
+  <text x="664" y="160" fill="#EF9F27" font-size="11" font-weight="bold" text-anchor="middle">numbered entity</text>
+  <text x="664" y="178" fill="#F0E8DC" font-size="9" text-anchor="middle">or58 · existence41 …</text>
+  <text x="664" y="196" fill="#8B8FA5" font-size="9" text-anchor="middle">MPL written from the binary,</text>
+  <text x="664" y="210" fill="#8B8FA5" font-size="9" text-anchor="middle">automatic common notation</text>
+</svg>
+<figcaption><b>Binary first, MPL second.</b> GL's own compiler decides every
+name. Each module is offered once: GL recognizes a chain of witnesses in any
+order its wires allow.</figcaption>
+</figure>
+
+<p>
+<b>One entity, several names.</b> The gates take the constants 0 and 1 as
+parameters, so GL holds <code>orGate</code> as <code>andGate</code> with the two
+constants exchanged — AND and OR are duals. GL reads an application of
+<code>orGate</code> as the application of <code>andGate</code> it stands for, so
+a full adder rebuilt with that name is the full adder written with
+<code>orGate</code>. A module passes when it is exactly the entity its own
+definition is.
+</p>
+<p>
+<b>Part of every compile.</b> Reverse compilation runs wherever GL compiles to
+hardware, so the compiler and the reverse compiler test each other every time.
+Compile to hardware reverse-compiles the circuit it has just written and shows
+whether it comes back as these definitions, module by module. Check does the same
+for the design, and for every copy with a flipped truth-table row: that copy must
+<i>not</i> come back as itself. The names are decided against a batch of the MPL
+folder's own definitions, so no run is needed. On GL's own full adder every
+module comes back as itself; a full adder with one rewired connection comes back
+as a new entity with an MPL of its own; and when the last row of the XOR is
+flipped, that gate comes back as GL's <code>orGate</code>.
+</p>
+
+
+<!-- ===================== 12.9 ===================== -->
+<h2 id="words">12.9 &nbsp;Words and arrays</h2>
+<p>
+A word is one sequence of bits over the indices 0 to <i>n</i>, and <i>n</i> is
+not fixed. The ripple carry is written that way in MPL: the words
+<code>A</code>, <code>B</code>, <code>S</code> have the indices 0 to <i>n</i>,
+the carry word <code>C</code> one index more, and for every index <i>i</i> one
+full adder takes <code>A(i)</code>, <code>B(i)</code> and <code>C(i)</code> and
+gives <code>S(i)</code> and <code>C(i+1)</code>. Nothing is written out bit by
+bit.
+</p>
+<p>
+The compiler keeps that. Such a definition becomes one module with <i>n</i> as
+its parameter: each word is a port <code>[n:0]</code>, and the one full adder
+stands in a loop over the indices. The directions come from the cell: a word a
+cell output drives is an output. The carry word is driven from index 1 on, so
+its element 0 is the input bit <code>C_0</code> and its elements 1 to
+<i>n</i>+1 are the output word <code>C</code>; the whole carry word stays
+visible, as the MPL states it.
+</p>
+
+<figure>
+<svg viewBox="0 0 760 250" role="img" aria-label="An array: one full adder per index 0 to n; the words A and B enter every cell, the sum word S leaves, the carry word C runs from cell to cell and every carry is also an element of the output word C">
+  <defs><marker id="hw-ar9" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <rect x="14" y="14" width="732" height="34" rx="8" fill="#262938" stroke="#5DCAA5"/>
+  <text x="380" y="36" fill="#F0E8DC" font-size="11" text-anchor="middle">input words A[n:0] and B[n:0]: element i goes to cell i</text>
+  <rect x="14" y="202" width="732" height="34" rx="8" fill="#1C1F2B" stroke="#3A3D4A"/>
+  <text x="380" y="224" fill="#F0E8DC" font-size="11" text-anchor="middle">output words S[n:0] (sum of cell i) and C[n+1:1] (carry out of cell i is C(i+1))</text>
+  <g font-size="11" text-anchor="middle">
+    <rect x="110" y="96" width="120" height="58" rx="9" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+    <text x="170" y="120" fill="#EF9F27" font-weight="bold">fullAdder</text>
+    <text x="170" y="138" fill="#8B8FA5" font-size="10">index 0</text>
+    <rect x="290" y="96" width="120" height="58" rx="9" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+    <text x="350" y="120" fill="#EF9F27" font-weight="bold">fullAdder</text>
+    <text x="350" y="138" fill="#8B8FA5" font-size="10">index 1</text>
+    <text x="470" y="130" fill="#8B8FA5" font-size="16">…</text>
+    <rect x="530" y="96" width="120" height="58" rx="9" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+    <text x="590" y="120" fill="#EF9F27" font-weight="bold">fullAdder</text>
+    <text x="590" y="138" fill="#8B8FA5" font-size="10">index n</text>
+  </g>
+  <g stroke="#5DCAA5" stroke-width="1.5" fill="none">
+    <path d="M170 48 L170 94" marker-end="url(#hw-ar9)"/>
+    <path d="M350 48 L350 94" marker-end="url(#hw-ar9)"/>
+    <path d="M590 48 L590 94" marker-end="url(#hw-ar9)"/>
+    <path d="M170 154 L170 200" marker-end="url(#hw-ar9)"/>
+    <path d="M350 154 L350 200" marker-end="url(#hw-ar9)"/>
+    <path d="M590 154 L590 200" marker-end="url(#hw-ar9)"/>
+    <path d="M40 125 L108 125" marker-end="url(#hw-ar9)"/>
+    <path d="M230 125 L288 125" marker-end="url(#hw-ar9)"/>
+    <path d="M410 125 L452 125" marker-end="url(#hw-ar9)"/>
+    <path d="M490 125 L528 125" marker-end="url(#hw-ar9)"/>
+    <path d="M650 125 L700 125 L700 200" marker-end="url(#hw-ar9)"/>
+  </g>
+  <g fill="#F0E8DC" font-size="10" text-anchor="middle">
+    <text x="62" y="116">C_0</text>
+    <text x="259" y="116">C(1)</text>
+    <text x="431" y="116">C(2)</text>
+    <text x="509" y="116">C(n)</text>
+    <text x="686" y="116">C(n+1)</text>
+  </g>
+</svg>
+<figcaption><b>One cell, every index.</b> The module has the top index <i>n</i>
+as its parameter and one full adder in a loop. The carry word runs from cell to
+cell; its element 0 is an input bit, every later element an output.</figcaption>
+</figure>
+
+<p>
+<b>In the hardware view.</b> An array shows its SystemVerilog beside its MPL:
+the top index, each word, the loop beside "for every index" and the cell beside
+its application. The live view works at the width its Width field gives, four
+cells at first and from 1 to 32 cells; a width outside that range is refused in
+the page with the reason. The hardware tools are not the bound (a ripple carry of 64
+cells is drawn in about ten seconds); 32 cells keep the view's switches and the
+numbers of its words readable.
+Every element of an input word is a switch, the output words follow, each word
+is also read as a number, and a table gives every cell's inputs, outputs and
+active row. The drawings show the same cells, each cell's box with its index
+and every word's bits by the word's own indexes; their wires are not coloured for
+an array.
+</p>
+<p>
+<b>Back into GL.</b> The reverse compiler reads an array from its source, not
+from one built width. A front end of the tool suite gives the file as it is
+written: the parameter is still a name, a range still an expression, the loop
+still one loop. From it GL takes the statement "for every index, one full
+adder on these words" with <i>n</i> free, and GL's compiler answers with the
+name it holds for it: <code>rippleCarry</code>. For the circuit the compiler
+wrote, the statement offered is the text of the MPL itself. Because the
+statement is the loop, it holds for every width, and one cell is no special
+case.
+</p>
+<p>
+Yosys still builds the circuit, and GL checks it against the loop: at one, two
+and four cells every pin of every cell must meet the word element the loop
+names. Cell names decide nothing; a cell is placed by the word elements it
+meets.
+</p>
+<p>
+<b>Hidden words.</b> A word at a port is a parameter. A word that stays inside
+a module is a witness, as the inner wires of the full adder are. An adder that
+keeps its carries inside, with a carry-in bit and a carry-out bit, reads as:
+there is a carry word <code>C</code> such that the ripple carry holds on it,
+<code>C(0)</code> is the carry in and <code>C(n+1)</code> the carry out. GL
+names the cells' part <code>rippleCarry</code> and the whole a new entity, and
+writes an MPL for it as it does for any new circuit.
+</p>
+<ul class="inv">
+<li><b>Fixed widths are not read yet.</b> An 8-bit adder without a parameter is the same definition at the top index 7; writing that needs concrete numbers, which come with a later ladder.</li>
+<li><b>One loop, one cell, one hidden word.</b> A module that instantiates an array, two loops or two hidden words are answered as not supported, quoting the construct.</li>
+<li><b>No theorem check for words yet.</b> Checking proved theorems against the circuit reads modules of bits; for an array the round trip is the test.</li>
+</ul>
+
+<div class="pager">
+  <a href="auxiliary.html">&larr; 11 · CE filter &amp; compressor</a>
+  <a href="index.html">↑ Overview</a>
+</div>
+
+<div class="foot">
+<b>License.</b> Generative Logic prover reference. © 2025-2026 Generative Logic UG
+(haftungsbeschränkt). Licensed under the <b>Business Source License 1.1</b>;
+production use requires a <b>commercial license</b>. This document and the
+published proof artifacts carry the same license — commercial terms at
+<a href="https://generative-logic.com/license">generative-logic.com/license</a>.
+</div>
+
+</main>
+</body>
+</html>

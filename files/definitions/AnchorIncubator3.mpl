@@ -1,3 +1,4 @@
+(AnchorIncubator3[N,i0,s,+,*,i1,i2,id,i3]) :=
 (&
     (NaturalNumbers[N,i0,s,+,*])
     (&

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "../parameters.hpp"
@@ -29,9 +12,11 @@
 #include "canonical_member_change.hpp"
 #include "canonical_run_overlay.hpp"
 #include "canonical_form.hpp"
+#include "statement_knowledge.hpp"
 #include "resolved_statement_tokens.hpp"
 namespace gl {
 namespace tests { struct CanonicalizerFixture; }
+
 /// @brief Build complete canonical class views for a logical scope.
 /// @details Preserves class ordering, representative selection, history and recheck requests.
 class Canonicalizer {
@@ -40,8 +25,11 @@ public:
 /// @brief Bind the existing canonicalization and history settings.
 /// @details Scope and class storage remain on the supplied logical block.
 /// @param parameters Read-only equivalence and provenance parameters.
+/// @param anchorInfo The batch anchor (its arity bounds the anchor's own
+///                   variables, which represent their classes); must outlive
+///                   this component.
 /// @return Constructed canonicalizer.
-Canonicalizer(const ProverParameters& parameters);
+Canonicalizer(const ProverParameters& parameters, const ce::AnchorInfo& anchorInfo);
 
 /// @brief Stage one scope whose complete class view changed for the
         ///        implication-gate recheck (D-406).
@@ -104,9 +92,11 @@ template <class ClassT>
         /// Only "strong" members take part: weak / renamed members at @p
         /// validityName are skipped inline — the `reduceEqClassIds` weak-filter
         /// fused into the tier scan, so no intermediate `strong` vector is
-        /// allocated. Among the strong members the priority is:
-        /// ordinary names, forced witnesses, integration witnesses by numeric
-        /// depth, then algebraic witnesses, with decoded lexical ties.
+        /// allocated. Among the strong members the priority is: the
+        /// anchor's own variables (`isAnchorVariableName`), other ordinary
+        /// names, forced witnesses, integration witnesses by numeric depth,
+        /// then algebraic witnesses, with decoded lexical ties
+        /// (`compareRepresentativeNames`, D-774).
         /// Goal sanitization and the registry filter apply the same comparator
         /// within their special-name domain.
         ///
@@ -131,8 +121,8 @@ template <class ClassT>
             for (int32_t i = 0; i < clss.memberCount(); ++i) {
                 const NameId id = clss.memberId(i);
                 if (valId != 0 && memoryBlock.intWeakVariables.contains(packStatementKey(id, valId))) continue;
-                if (chosen == 0 || compareWitnessNames(memoryBlock.nameMap.decodeView(id),
-                        memoryBlock.nameMap.decodeView(chosen)) < 0) chosen = id;
+                if (chosen == 0 || compareRepresentativeNames(memoryBlock.nameMap.decodeView(id),
+                        memoryBlock.nameMap.decodeView(chosen), anchorInfo.arity) < 0) chosen = id;
             }
             if (chosen == 0) return std::string();
             return std::string(memoryBlock.nameMap.decodeView(chosen).ptr,
@@ -145,9 +135,11 @@ template <class ClassT>
         /// @details
         /// Runs the identical weak-filtered tier scan `chooseCanonical`
         /// performs and returns the chosen member id directly, before the
-        /// `nameMap.decode` copy. Scope-weak members are excluded. The common
-        /// witness comparator orders class, numeric integration depth, then
-        /// decoded lexical ties. An empty or all-weak class has no selection.
+        /// `nameMap.decode` copy. Scope-weak members are excluded. The
+        /// representative comparator puts the anchor's own variables first,
+        /// then orders class, numeric integration depth and decoded lexical
+        /// ties (`compareRepresentativeNames`). An empty or all-weak class has
+        /// no selection.
         ///
         /// @param clss          Equivalence class to reduce to one member.
         /// @param memoryBlock   Owning LB — weak-variable set, NameMap, and the
@@ -175,27 +167,59 @@ template <class ClassT>
         /// of one scope, the canonical rebuild every component of one scope —
         /// pass it and skip the per-class lookup of the scope name. `valId == 0`
         /// (a never-interned scope) disables the weak filter, as the span
-        /// overload does for such a name.
+        /// overload does for such a name. The batch anchor's arity, which the
+        /// representative order reads (D-774), is this canonicalizer's.
         ///
         /// @param clss        Equivalence class to reduce to one member.
-        /// @param memoryBlock Owning LB — weak-variable set, NameMap, and the
-        ///                    lazy name-kind cache (hence non-const).
+        /// @param memoryBlock Owning LB — weak-variable set and NameMap, read only.
         /// @param valId       NameMap id of the scope at which weakness is
         ///                    judged; 0 when the scope name was never interned.
         /// @return The chosen representative's id, or `0` when there is no
         ///         strong member (an empty or all-weak class).
-        /// @see chooseCanonicalId (span overload), chooseCanonical.
+        /// @see chooseCanonicalId (span overload, anchor-arity overload),
+        ///      chooseCanonical.
 template <class ClassT>
         inline NameId chooseCanonicalId(
             const ClassT& clss,
-            Memory& memoryBlock,
-            NameId valId) {
+            const Memory& memoryBlock,
+            NameId valId) const {
+            return chooseCanonicalId(clss, memoryBlock, valId, anchorInfo.arity);
+    }
+
+/// @brief `chooseCanonicalId` for a scope id and an explicit batch anchor arity.
+        ///
+        /// @details
+        /// The scan itself: it reads only the weak-variable set and decoded
+        /// names, and takes the anchor's arity, which the representative order
+        /// reads (`compareRepresentativeNames`: the anchor's own variables
+        /// first, D-774), as an argument. So it needs no canonicalizer state
+        /// and takes a read-only block: `liveCanonicalMemberAt` picks with
+        /// it the same member the canonicalizer of the batch picks.
+        ///
+        /// @param clss        Equivalence class to reduce to one member.
+        /// @param memoryBlock Owning LB — weak-variable set and NameMap, read only.
+        /// @param valId       NameMap id of the scope at which weakness is
+        ///                    judged; 0 when the scope name was never interned.
+        /// @param anchorArity The batch anchor's arity (`AnchorInfo::arity`),
+        ///                    positive.
+        /// @return The chosen representative's id, or `0` when there is no
+        ///         strong member (an empty or all-weak class).
+        /// @invariant @p anchorArity is positive (asserted by
+        ///            `isAnchorVariableName`).
+        /// @see chooseCanonicalId (scope-id overload), compareRepresentativeNames,
+        ///      liveCanonicalMemberAt.
+template <class ClassT>
+        static inline NameId chooseCanonicalId(
+            const ClassT& clss,
+            const Memory& memoryBlock,
+            NameId valId,
+            int32_t anchorArity) {
             NameId chosen = 0;
             for (int32_t i = 0; i < clss.memberCount(); ++i) {
                 const NameId id = clss.memberId(i);
                 if (valId != 0 && memoryBlock.intWeakVariables.contains(packStatementKey(id, valId))) continue;
-                if (chosen == 0 || compareWitnessNames(memoryBlock.nameMap.decodeView(id),
-                        memoryBlock.nameMap.decodeView(chosen)) < 0) chosen = id;
+                if (chosen == 0 || compareRepresentativeNames(memoryBlock.nameMap.decodeView(id),
+                        memoryBlock.nameMap.decodeView(chosen), anchorArity) < 0) chosen = id;
             }
             return chosen;
     }
@@ -425,8 +449,9 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                         // commonSpan are NameMap decodeView spans (no NameMap
                         // mint in the loop) and validityName is a caller-stable
                         // StrSpan param; the doors mint into originInterner /
-                        // mergedAccum's genScratchArenas, never this arena, so
-                        // every span stays live across the four door calls (I-3).
+                        // mergedAccum's genScratchArenas or the mailbox
+                        // interner, never this arena, so every span stays live
+                        // across the door calls (I-3).
                         const unsigned oSlot = (gl::WorkerContext::coreId() >= 0)
                             ? static_cast<unsigned>(gl::WorkerContext::coreId())
                             : scratchArenas().slotCount() - 1;
@@ -505,12 +530,18 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                             return false;
                         };
 
+                        // Each new cross-pair row also goes to the outgoing
+                        // mail: the pair is no delta statement, so `fillMailOut`
+                        // would not ship it, while the rows that cite it do
+                        // ship (D-720).
                         if (!alreadyKnown(eq1s)) {
                             mergedAccum.addOriginEnc(memoryBlock.originInterner,
                                 eq1s, vnSpan, OriginTag::equality2,
                                 or1Deps, 2, cap);
                             addOriginEncoded(memoryBlock.exprOriginMap,
                                 memoryBlock.originInterner, eq1s, vnSpan,
+                                OriginTag::equality2, or1Deps, 2, cap);
+                            memoryBlock.addMailOutOrigin(eq1s, vnSpan,
                                 OriginTag::equality2, or1Deps, 2, cap);
                         }
                         if (!alreadyKnown(eq2s)) {
@@ -519,6 +550,8 @@ inline void mergeTwoEquivalenceClasses(MergeClassAccum& classA,
                                 or2Deps, 2, cap);
                             addOriginEncoded(memoryBlock.exprOriginMap,
                                 memoryBlock.originInterner, eq2s, vnSpan,
+                                OriginTag::equality2, or2Deps, 2, cap);
+                            memoryBlock.addMailOutOrigin(eq2s, vnSpan,
                                 OriginTag::equality2, or2Deps, 2, cap);
                         }
                     }
@@ -628,6 +661,10 @@ inline bool rebuildCanonicalScope(Memory& mb, NameId scope,
                 mb.canonicalEquivalenceClassesMap.inner().assignRun(scope, nullptr, nullptr, 0);
                 return true;
             }
+            // A theorem store block holds no application class, so its view
+            // stays empty (`EqualityPropagation::canonicalizeUnusedDeposit`).
+            assert(!mb.theoremStoreBlock
+                && "rebuildCanonicalScope: a theorem store block holds no equivalence class");
             auto* inputs = reinterpret_cast<StrSpan*>(arena.resolve(arena.alloc(count * sizeof(StrSpan), alignof(StrSpan))));
             auto* outputs = reinterpret_cast<StrSpan*>(arena.resolve(arena.alloc(count * sizeof(StrSpan), alignof(StrSpan))));
             auto* used = reinterpret_cast<uint8_t*>(arena.resolve(arena.alloc(count, alignof(uint8_t))));
@@ -642,12 +679,15 @@ inline bool rebuildCanonicalScope(Memory& mb, NameId scope,
                     inputs[inputCount++] = StrSpan(copy, length);
                 }
             };
-            snapshot(mb.equivalenceClassesMap, ownBucket, ownCount);
-            if (parentHeld >= 0) {
-                for (int32_t i = 0; i < parentCount; ++i)
-                    inputs[inputCount++] = held->copyRecord(parentHeld, i, arena);
-            } else {
-                snapshot(mb.canonicalEquivalenceClassesMap, parentBucket, parentCount);
+            {
+                RT_SCOPE_HERE("CLASS_VIEW_INPUTS");
+                snapshot(mb.equivalenceClassesMap, ownBucket, ownCount);
+                if (parentHeld >= 0) {
+                    for (int32_t i = 0; i < parentCount; ++i)
+                        inputs[inputCount++] = held->copyRecord(parentHeld, i, arena);
+                } else {
+                    snapshot(mb.canonicalEquivalenceClassesMap, parentBucket, parentCount);
+                }
             }
             assert(inputCount == count);
             const int cap = parameters.compressor_mode
@@ -657,51 +697,60 @@ inline bool rebuildCanonicalScope(Memory& mb, NameId scope,
                 if (used[seed]) continue;
                 MergeClassAccum merged(&arena);
                 const EquivalenceClassView first{inputs[seed].ptr, inputs[seed].len};
-                merged.unionMembersFromView(first, mb.nameMap);
-                merged.mergeLevelsBBase(first);
-                merged.mergeOriginsBBase(first, cap);
-                used[seed] = 1;
-                bool grew = true;
-                while (grew) {
-                    grew = false;
-                    for (int32_t i = 0; i < count; ++i) {
-                        if (used[i]) continue;
-                        const EquivalenceClassView next{inputs[i].ptr, inputs[i].len};
-                        NameId common = 0, extra = 0;
-                        for (int32_t m = 0; m < merged.members.size(); ++m) {
-                            const NameId member = merged.members[m];
-                            if (classHasMember(next, member)) {
-                                if (common == 0) common = member;
-                            } else if (extra == 0) extra = member;
+                {
+                    RT_SCOPE_HERE("CLASS_VIEW_MERGE");
+                    merged.unionMembersFromView(first, mb.nameMap);
+                    merged.mergeLevelsBBase(first);
+                    merged.mergeOriginsBBase(first, cap);
+                    used[seed] = 1;
+                    bool grew = true;
+                    while (grew) {
+                        grew = false;
+                        for (int32_t i = 0; i < count; ++i) {
+                            if (used[i]) continue;
+                            const EquivalenceClassView next{inputs[i].ptr, inputs[i].len};
+                            NameId common = 0, extra = 0;
+                            for (int32_t m = 0; m < merged.members.size(); ++m) {
+                                const NameId member = merged.members[m];
+                                if (classHasMember(next, member)) {
+                                    if (common == 0) common = member;
+                                } else if (extra == 0) extra = member;
+                            }
+                            if (common == 0) continue;
+                            NameId bridge[2] = {common, extra};
+                            const int32_t bridgeCount = extra == 0 ? 1 : 2;
+                            if (bridgeCount == 2 && compareSpans(mb.nameMap.decodeView(bridge[0]),
+                                mb.nameMap.decodeView(bridge[1])) > 0) std::swap(bridge[0], bridge[1]);
+                            mergeTwoEquivalenceClasses(merged, next, bridge, bridgeCount,
+                                nullptr, 0, mb, StrSpan(scopeText), StrSpan(scopeText));
+                            used[i] = 1;
+                            grew = true;
                         }
-                        if (common == 0) continue;
-                        NameId bridge[2] = {common, extra};
-                        const int32_t bridgeCount = extra == 0 ? 1 : 2;
-                        if (bridgeCount == 2 && compareSpans(mb.nameMap.decodeView(bridge[0]),
-                            mb.nameMap.decodeView(bridge[1])) > 0) std::swap(bridge[0], bridge[1]);
-                        mergeTwoEquivalenceClasses(merged, next, bridge, bridgeCount,
-                            nullptr, 0, mb, StrSpan(scopeText), StrSpan(scopeText));
-                        used[i] = 1;
-                        grew = true;
                     }
                 }
                 // Previously documented equality paths stay available when a
                 // complete component is rebuilt from its application sources.
                 // History is carried only for writing; membership never reads it.
-                const int32_t previousBucket = mb.canonicalEquivalenceClassesMap.lookup(scope);
-                const int32_t previousCount = previousBucket == 0 ? 0 : mb.canonicalEquivalenceClassesMap.runLen(previousBucket);
-                for (int32_t prior = 0; prior < previousCount; ++prior) {
-                    int32_t priorLength = 0;
-                    const char* priorBytes = mb.canonicalEquivalenceClassesMap.peekRecordBytes(previousBucket, prior, priorLength, arena);
-                    const EquivalenceClassView old{priorBytes, priorLength};
-                    bool included = true;
-                    for (int32_t member = 0; member < old.memberCount() && included; ++member) {
-                        bool found = false;
-                        for (int32_t k = 0; k < merged.members.size() && !found; ++k)
-                            found = merged.members[k] == old.memberId(member);
-                        included = found;
+                {
+                    RT_SCOPE_HERE("CLASS_VIEW_PRIOR_ORIGINS");
+                    const int32_t previousBucket = mb.canonicalEquivalenceClassesMap.lookup(scope);
+                    const int32_t previousCount = previousBucket == 0 ? 0 : mb.canonicalEquivalenceClassesMap.runLen(previousBucket);
+                    for (int32_t prior = 0; prior < previousCount; ++prior) {
+                        int32_t priorLength = 0;
+                        const char* priorBytes = mb.canonicalEquivalenceClassesMap.peekRecordBytes(previousBucket, prior, priorLength, arena);
+                        const EquivalenceClassView old{priorBytes, priorLength};
+                        bool included = true;
+                        for (int32_t member = 0; member < old.memberCount() && included; ++member) {
+                            bool found = false;
+                            for (int32_t k = 0; k < merged.members.size() && !found; ++k)
+                                found = merged.members[k] == old.memberId(member);
+                            included = found;
+                        }
+                        // A prior record whose origin lines equal the
+                        // component's leaves them unchanged when merged
+                        // (MergeClassAccum::originLinesEqual).
+                        if (included && !merged.originLinesEqual(old)) merged.mergeOriginsBBase(old, cap);
                     }
-                    if (included) merged.mergeOriginsBBase(old, cap);
                 }
                 assert(merged.members.size() >= 2
                     && "rebuildCanonicalScope: a stored equivalence class has two or more members");
@@ -710,9 +759,12 @@ inline bool rebuildCanonicalScope(Memory& mb, NameId scope,
                 assert(merged.serializeInto(bytes) == length);
                 outputs[outputCount++] = StrSpan(bytes, length);
                 byteCount += length;
-                merged.forEachOriginSorted([&](int64_t key, auto lines) {
-                    exprOriginRunReplace(mb.exprOriginMap, key, lines, cap, arena);
-                });
+                {
+                    RT_SCOPE_HERE("CLASS_VIEW_ORIGIN_WRITE");
+                    merged.forEachOriginSorted([&](int64_t key, auto lines) {
+                        exprOriginRunReplace(mb.exprOriginMap, key, lines, cap, arena);
+                    });
+                }
             }
             std::sort(outputs, outputs + outputCount, [&](StrSpan a, StrSpan b) {
                 const EquivalenceClassView left{a.ptr, a.len}, right{b.ptr, b.len};
@@ -726,75 +778,78 @@ inline bool rebuildCanonicalScope(Memory& mb, NameId scope,
             bool representativeChanged = false;
             NameId chain[ExecutionParameters::MAX_SCOPE_DEPTH];
             const int32_t chainCount = equalityScopeChain(mb, scope, chain);
-            for (int32_t i = 0; i < outputCount; ++i) {
-                const EquivalenceClassView next{outputs[i].ptr, outputs[i].len};
-                bool sameComponent = false;
-                for (int32_t j = 0; j < oldCount && !sameComponent; ++j) {
-                    int32_t length = 0;
-                    const char* previous = mb.canonicalEquivalenceClassesMap.peekRecordBytes(oldBucket, j, length, arena);
-                    const EquivalenceClassView old{previous, length};
-                    if (old.memberCount() != next.memberCount()) continue;
-                    bool sameMembers = true;
-                    for (int32_t k = 0; k < next.memberCount(); ++k)
-                        if (old.memberId(k) != next.memberId(k)) { sameMembers = false; break; }
-                    if (!sameMembers) continue;
-                    sameComponent = length == outputs[i].len && std::memcmp(previous, outputs[i].ptr, length) == 0;
-                }
-                if (!sameComponent) classChanged = true;
-                const NameId normal = chooseCanonicalId(next, mb, scope);
-                const NameId special = firstSpecialMemberId(next, mb);
-                // Whether some member equality of this class is a local row,
-                // computed once for the members without a direct row.
-                int classLocal = -1;
-                for (int32_t k = 0; k < next.memberCount(); ++k) {
-                    const NameId member = next.memberId(k);
-                    const int64_t key = packStatementKey(member, scope);
-                    // The locality the rewrite of this member to its normal
-                    // representative carries (appliedEqualityIsLocal); the
-                    // statement rows it reads change without a class change.
-                    bool local = false;
-                    if (normal != 0 && member != normal) {
-                        RT_SCOPE_HERE("CANONICAL_MEMBER_LOCALITY");
-                        const int direct = directEqualityVerdict(mb, mb.nameMap.decodeView(member),
-                            mb.nameMap.decodeView(normal), chain, chainCount, strings);
-                        if (direct >= 0) {
-                            local = direct == 1;
-                        } else {
-                            if (classLocal < 0)
-                                classLocal = classHasLocalEqualityRow(mb, next, chain, chainCount, strings) ? 1 : 0;
-                            local = classLocal == 1;
+            {
+                RT_SCOPE_HERE("CLASS_VIEW_MEMBERS");
+                for (int32_t i = 0; i < outputCount; ++i) {
+                    const EquivalenceClassView next{outputs[i].ptr, outputs[i].len};
+                    bool sameComponent = false;
+                    for (int32_t j = 0; j < oldCount && !sameComponent; ++j) {
+                        int32_t length = 0;
+                        const char* previous = mb.canonicalEquivalenceClassesMap.peekRecordBytes(oldBucket, j, length, arena);
+                        const EquivalenceClassView old{previous, length};
+                        if (old.memberCount() != next.memberCount()) continue;
+                        bool sameMembers = true;
+                        for (int32_t k = 0; k < next.memberCount(); ++k)
+                            if (old.memberId(k) != next.memberId(k)) { sameMembers = false; break; }
+                        if (!sameMembers) continue;
+                        sameComponent = length == outputs[i].len && std::memcmp(previous, outputs[i].ptr, length) == 0;
+                    }
+                    if (!sameComponent) classChanged = true;
+                    const NameId normal = chooseCanonicalId(next, mb, scope);
+                    const NameId special = firstSpecialMemberId(next, mb);
+                    // Whether some member equality of this class is a local row,
+                    // computed once for the members without a direct row.
+                    int classLocal = -1;
+                    for (int32_t k = 0; k < next.memberCount(); ++k) {
+                        const NameId member = next.memberId(k);
+                        const int64_t key = packStatementKey(member, scope);
+                        // The locality the rewrite of this member to its normal
+                        // representative carries (appliedEqualityIsLocal); the
+                        // statement rows it reads change without a class change.
+                        bool local = false;
+                        if (normal != 0 && member != normal) {
+                            RT_SCOPE_HERE("CANONICAL_MEMBER_LOCALITY");
+                            const int direct = directEqualityVerdict(mb, mb.nameMap.decodeView(member),
+                                mb.nameMap.decodeView(normal), chain, chainCount, strings);
+                            if (direct >= 0) {
+                                local = direct == 1;
+                            } else {
+                                if (classLocal < 0)
+                                    classLocal = classHasLocalEqualityRow(mb, next, chain, chainCount, strings) ? 1 : 0;
+                                local = classLocal == 1;
+                            }
                         }
-                    }
-                    const int64_t selected = packCanonicalMemberRecord(normal, special, local);
-                    const int64_t* prior = mb.lbMemory.canonicalMemberRepresentatives.find(key);
-                    const int64_t previous = prior == nullptr ? 0 : *prior;
-                    const bool normalMoved = prior == nullptr || canonicalRecordNormal(previous) != normal;
-                    const bool specialMoved = prior == nullptr || canonicalRecordSpecial(previous) != special;
-                    int32_t flags = !sameComponent ? 4 : 0;
-                    if (prior == nullptr) flags |= 2;
-                    if (normalMoved) flags |= 1;
-                    if (specialMoved) flags |= 8;
-                    if (prior != nullptr && canonicalRecordLocal(previous) != local) flags |= 16;
-                    if (prior == nullptr || previous != selected) {
-                        mb.lbMemory.canonicalMemberRepresentatives.upsert(key, selected);
-                        if (normalMoved || specialMoved) representativeChanged = true;
-                    }
-                    // A locality-only change concerns the OR caches alone; the
-                    // view's other consumers keep their change set.
-                    const int32_t viewFlags = flags & ~16;
-                    if (viewFlags != 0) {
-                        const int32_t* previousFlags = mb.lbMemory.canonicalClassChanges.find(key);
-                        const int32_t combined = viewFlags | (previousFlags == nullptr ? 0 : *previousFlags);
-                        mb.lbMemory.canonicalClassChanges.upsert(key, combined);
-                        auto& uses = mb.lbMemory.canonicalUses;
-                        assert(uses.version < INT32_MAX);
-                        uses.memberVersions.upsert(key, ++uses.version);
-                        if ((viewFlags & 1) != 0) {
-                            RT_SCOPE_HERE("CANONICAL_COMPARISON_INVALIDATION");
-                            uses.invalidateComparisonMember(scope, mb.nameMap.decodeView(member));
+                        const int64_t selected = packCanonicalMemberRecord(normal, special, local);
+                        const int64_t* prior = mb.lbMemory.canonicalMemberRepresentatives.find(key);
+                        const int64_t previous = prior == nullptr ? 0 : *prior;
+                        const bool normalMoved = prior == nullptr || canonicalRecordNormal(previous) != normal;
+                        const bool specialMoved = prior == nullptr || canonicalRecordSpecial(previous) != special;
+                        int32_t flags = !sameComponent ? 4 : 0;
+                        if (prior == nullptr) flags |= 2;
+                        if (normalMoved) flags |= 1;
+                        if (specialMoved) flags |= 8;
+                        if (prior != nullptr && canonicalRecordLocal(previous) != local) flags |= 16;
+                        if (prior == nullptr || previous != selected) {
+                            mb.lbMemory.canonicalMemberRepresentatives.upsert(key, selected);
+                            if (normalMoved || specialMoved) representativeChanged = true;
                         }
+                        // A locality-only change concerns the OR caches alone; the
+                        // view's other consumers keep their change set.
+                        const int32_t viewFlags = flags & ~16;
+                        if (viewFlags != 0) {
+                            const int32_t* previousFlags = mb.lbMemory.canonicalClassChanges.find(key);
+                            const int32_t combined = viewFlags | (previousFlags == nullptr ? 0 : *previousFlags);
+                            mb.lbMemory.canonicalClassChanges.upsert(key, combined);
+                            auto& uses = mb.lbMemory.canonicalUses;
+                            assert(uses.version < INT32_MAX);
+                            uses.memberVersions.upsert(key, ++uses.version);
+                            if ((viewFlags & 1) != 0) {
+                                RT_SCOPE_HERE("CANONICAL_COMPARISON_INVALIDATION");
+                                uses.invalidateComparisonMember(scope, mb.nameMap.decodeView(member));
+                            }
+                        }
+                        if (flags != 0 && fresh != nullptr) fresh->push_back(CanonicalMemberChange{scope, member, flags});
                     }
-                    if (flags != 0 && fresh != nullptr) fresh->push_back(CanonicalMemberChange{scope, member, flags});
                 }
             }
             if (classChanged && held != nullptr) {
@@ -1062,7 +1117,7 @@ template <class ClassT>
             return false;
         }
 
-private:
+public:
 /// @brief The class of a scope's complete canonical view that holds one
         ///        member — a zero-copy view over its blob.
         ///
@@ -1075,16 +1130,19 @@ private:
         /// (`canonicalMemberRepresentatives`), which the complete-view rebuild
         /// writes together with the bucket, so a miss is a broken contract and
         /// asserts (Rule 19). A page straddle is assembled on @p arena's
-        /// byte-bump tier; the view lives until the caller rewinds it.
+        /// byte-bump tier; the view lives until the caller rewinds it. The
+        /// walk only reads, so it takes a read-only block and no canonicalizer
+        /// state.
         ///
-        /// @param mb       Owning LB — the canonical class store.
+        /// @param mb       Owning LB — the canonical class store, read only.
         /// @param bucketId The scope's bucket id in `canonicalEquivalenceClassesMap`.
         /// @param member   The member's NameMap id.
-        /// @param arena    Gen-scratch arena receiving a straddle copy.
+        /// @param arena    Scratch arena receiving a straddle copy.
         /// @return The class view containing @p member.
         /// @invariant The bucket holds a class with @p member (asserted).
-        /// @see liveCanonicalMemberAt, canonicalFormAtScope — the consumers.
-inline EquivalenceClassView canonicalClassContaining(Memory& mb,
+        /// @see liveCanonicalMemberAt, canonicalFormAtScope,
+        ///      EqualityPropagation::stageReadSpellings — the consumers.
+static inline EquivalenceClassView canonicalClassContaining(const Memory& mb,
             int32_t bucketId, NameId member, ScratchArena& arena) {
             assert(bucketId != 0 && member != 0);
             const int32_t classCount = mb.canonicalEquivalenceClassesMap.runLen(bucketId);
@@ -1117,20 +1175,22 @@ private:
         /// and chosen live. A token in no class of the view, or whose class had
         /// no strong member, returns 0 — exactly the tokens the per-class walk
         /// of `forEachNonCanonicalMemberTokenCore` leaves unchanged. Reads
-        /// only; no interner is minted.
+        /// only; no interner is minted, so it takes a read-only block.
         ///
-        /// @param mb       Owning LB — recorded representatives, weak set, classes.
+        /// @param mb       Owning LB — recorded representatives, weak set, classes; read only.
         /// @param member   The token's NameMap id (nonzero).
         /// @param scope    The scope's NameMap id (nonzero).
         /// @param bucketId The scope's bucket id in `canonicalEquivalenceClassesMap`.
-        /// @param arena    Gen-scratch arena for the class peek of the live choice.
+        /// @param arena    Scratch arena for the class peek of the live choice.
+        /// @param anchorArity The batch anchor's arity, which the live choice's
+        ///                 representative order reads (D-774), positive.
         /// @return The canonical member id (possibly @p member itself), or 0 when
         ///         the token is in no class of the view or its class has no strong member.
         /// @invariant Equals `chooseCanonicalId` over the bucket class holding
         ///            @p member at @p scope, or 0 when there is no such class.
         /// @see canonicalClassContaining, canonicalFormAtScope, chooseCanonicalId.
-inline NameId liveCanonicalMemberAt(Memory& mb, NameId member, NameId scope,
-            int32_t bucketId, ScratchArena& arena) {
+static inline NameId liveCanonicalMemberAt(const Memory& mb, NameId member, NameId scope,
+            int32_t bucketId, ScratchArena& arena, int32_t anchorArity) {
             assert(member != 0 && scope != 0 && bucketId != 0);
             const int64_t* recorded = mb.lbMemory.canonicalMemberRepresentatives.find(
                 packStatementKey(member, scope));
@@ -1138,10 +1198,44 @@ inline NameId liveCanonicalMemberAt(Memory& mb, NameId member, NameId scope,
             const NameId normal = canonicalRecordNormal(*recorded);
             if (normal == 0) return 0;
             if (!mb.intWeakVariables.contains(packStatementKey(normal, scope))) return normal;
-            return chooseCanonicalId(canonicalClassContaining(mb, bucketId, member, arena), mb, scope);
+            return chooseCanonicalId(canonicalClassContaining(mb, bucketId, member, arena), mb, scope, anchorArity);
         }
 
 public:
+/// @brief The class representative the deposit door writes for one name at
+        ///        one scope, or 0 when the name is in no class there.
+        ///
+        /// @details
+        /// The door's per-token rule (`canonicalFormAtScope`) at id level:
+        /// the scope's complete class view (`canonicalEquivalenceClassesMap`)
+        /// and the name's recorded representative (`liveCanonicalMemberAt`,
+        /// chosen live when the recorded member turned weak). A name is
+        /// canonical at the scope when the result is 0 or the name itself,
+        /// so a flat statement is its own canonical form exactly when each
+        /// of its arguments is. Read by the canonical-row assert of the join
+        /// (`JoinFiring::buildRows`) and by the canonical-forms-only cleanup.
+        /// Reads only; a class peek for a live choice rides @p arena and is
+        /// rewound before the return.
+        ///
+        /// @param mb     The logical block, read only.
+        /// @param member The name's NameMap id (nonzero).
+        /// @param scope  The scope's NameMap id (nonzero).
+        /// @param arena  Scratch arena for the class peek of a live choice.
+        /// @return The representative (possibly @p member itself), or 0 when
+        ///         the name is in no class of the scope's view or its class
+        ///         has no strong member.
+        /// @invariant Equals the representative `canonicalFormAtScope`
+        ///            substitutes for the name at the scope.
+        /// @see canonicalFormAtScope, JoinFiring::buildRows.
+NameId representativeAt(const Memory& mb, NameId member, NameId scope,
+                        ScratchArena& arena) const {
+            assert(member != 0 && scope != 0);
+            const int32_t bucketId = mb.canonicalEquivalenceClassesMap.lookup(scope);
+            if (bucketId == 0 || mb.canonicalEquivalenceClassesMap.runLen(bucketId) == 0) return 0;
+            ScratchScope peek(arena);
+            return liveCanonicalMemberAt(mb, member, scope, bucketId, arena, anchorInfo.arity);
+        }
+
 /// @brief The canonical door's rewrite — one statement to its
         ///        class-canonical form under the equivalence classes at its
         ///        complete target-scope view, walking each class with the SAME
@@ -1196,6 +1290,18 @@ public:
         /// result text and justifiers ride @p outArena. No interner mint
         /// happens inside, so `decodeView` spans are I-3-safe throughout.
         ///
+        /// With @p rejectKnownDeposit the deposit door's known-form refusal
+        /// ([I-217](../../docs/agentic_swdd/30_invariants.md#i-217)) runs as
+        /// soon as the canonical text exists: a canonical text known at the
+        /// scope or a strict ancestor (`StatementKnowledge::ancestorKnown`,
+        /// self-inclusive, the predicate Site F applies to the raw text)
+        /// returns at once with its id in `CanonicalForm::knownDeposit`,
+        /// before the applied pairs' class views are located, any level
+        /// merged or any justifier built. The door discards a refused
+        /// deposit, so its equality evidence would never be read. The
+        /// evidence step only reads (no mint, no registry write), so the
+        /// early verdict is exact.
+        ///
         /// @param statement    The statement's full expression bytes.
         /// @param validityName The deposit's scope name.
         /// @param mb           Owning LB — classes, NameMap, kind cache.
@@ -1214,22 +1320,37 @@ public:
         /// @param collectLevels Union proof-support levels when evidence is collected.
         ///                     False retains justifiers and locality but requires a
         ///                     null, empty level buffer for lookup-only consumers.
-        /// @return See `CanonicalForm`; `changed == false` leaves
-        ///         @p lvRun untouched. Text-only results contain no equality bridge.
+        /// @param rejectKnownDeposit Apply the deposit door's ancestor-known
+        ///                     refusal to the canonical text before any evidence
+        ///                     is collected; requires @p collectEvidence. The
+        ///                     door sets it outside compressor mode and replays;
+        ///                     every other caller leaves it false.
+        /// @return See `CanonicalForm`; `changed == false` and a refused
+        ///         deposit (`knownDeposit != 0`) leave @p lvRun untouched. A
+        ///         refused deposit carries the canonical text and no
+        ///         justifier. Text-only results contain no equality bridge.
         /// @invariant A collected member pair always substitutes (every
         ///            token occurrence in the gated shapes is
         ///            `[`/`,`-boundary-delimited), asserted — a silent
         ///            no-op substitution would admit the raw member.
+        /// @invariant `knownDeposit != 0` only with @p rejectKnownDeposit,
+        ///            and then it is the minted id of `text`, known on the
+        ///            scope's chain (self included).
         /// @see forEachNonCanonicalMemberTokenCore — the shared walk core;
         ///      resolveStatementTokens; filterIterationsCore — the refusing twin;
-        ///      addExprToMemoryBlock — the one caller.
+        ///      StatementKnowledge::ancestorKnown — the refusal predicate;
+        ///      addExprToMemoryBlock — the deposit door, the one caller that
+        ///      sets @p rejectKnownDeposit.
 inline CanonicalForm canonicalFormAtScope(
             StrSpan statement, StrSpan validityName, Memory& mb,
             ScratchArena& outArena, int* lvRun, int32_t& levelCount,
             int32_t levelCap, bool rewriteEqualities = false,
-            bool collectEvidence = true, bool collectLevels = true) {
+            bool collectEvidence = true, bool collectLevels = true,
+            bool rejectKnownDeposit = false) {
             assert((collectEvidence && collectLevels)
                 || (lvRun == nullptr && levelCount == 0 && levelCap == 0));
+            assert((collectEvidence || !rejectKnownDeposit)
+                && "canonicalFormAtScope: the known-deposit refusal applies only where evidence is collected");
             CanonicalForm res{};
             res.text = statement;
 
@@ -1278,7 +1399,7 @@ inline CanonicalForm canonicalFormAtScope(
             const auto visit = [&](StrSpan token, NameId tokenId, bool special,
                                    NameKind tier) {
                 if (tokenId == 0) return false;            // never interned -> not a member
-                const NameId canonId = liveCanonicalMemberAt(mb, tokenId, vid, bucketId, gArena);
+                const NameId canonId = liveCanonicalMemberAt(mb, tokenId, vid, bucketId, gArena, anchorInfo.arity);
                 if (canonId == 0) return false;            // no class, or no strong member
                 if (special) {
                     assert(mb.eqClassNameCaches.kindOf(tokenId, mb.nameMap) == tier
@@ -1326,6 +1447,16 @@ inline CanonicalForm canonicalFormAtScope(
             res.text = StrSpan(canon);
             res.changed = true;
             if (!collectEvidence) return res;
+            // The door ends a deposit whose canonical text is known on the
+            // scope's chain (I-217) and would discard its evidence unread.
+            if (rejectKnownDeposit) {
+                const NameId known = mb.nameMap.lookup(res.text);
+                if (known != 0
+                    && StatementKnowledge::ancestorKnown(mb, known, vid, /*includeSelf=*/true)) {
+                    res.knownDeposit = known;
+                    return res;
+                }
+            }
 
             // The {-1} non-derived tier is TRANSPARENT to the union (the
             // enumerateEqClassRewrites sink's discipline): strip the
@@ -1459,6 +1590,7 @@ inline bool isNegatedEquality(StrSpan cand) {
 
 private:
 const ProverParameters& parameters;
+const ce::AnchorInfo& anchorInfo;
 };
 }
 
@@ -1466,7 +1598,10 @@ namespace gl {
 /// @brief Bind the existing canonicalization and history settings.
 /// @details Scope and class storage remain on the supplied logical block.
 /// @param parameters Read-only equivalence and provenance parameters.
+/// @param anchorInfo The batch anchor (its arity bounds the anchor's own
+///                   variables, which represent their classes); must outlive
+///                   this component.
 /// @return Constructed canonicalizer.
-inline Canonicalizer::Canonicalizer(const ProverParameters& parameters)
- : parameters(parameters) {}
+inline Canonicalizer::Canonicalizer(const ProverParameters& parameters, const ce::AnchorInfo& anchorInfo)
+ : parameters(parameters), anchorInfo(anchorInfo) {}
 } // namespace gl

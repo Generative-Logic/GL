@@ -1,0 +1,8 @@
+(in[i1,M])	main	equality1	(in[i1_copy,M])	main	(=[i1_copy,i1])	main
+(=[i1_copy,i1])	main	symmetry of equality	(=[i1,i1_copy])	main
+(in[i1_copy,M])	main	implication	(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m̃,M̃](interval[N,+,i0,m̃,M̃])(in[m̃,M̃])))	main	(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	(interval[N,+,i0,i1_copy,M])	main
+(>[N,i0,s,+,*,i1,i2,id](AnchorGauss[N,i0,s,+,*,i1,i2,id])(>[m,M](interval[N,+,i0,m,M])(in[m,M])))	main	theorem
+(interval[N,+,i0,i1_copy,M])	main	equality1	(interval[N,+,i0,i1,M])	main	(=[i1,i1_copy])	main
+(=[i1,i1_copy])	main	variable copy
+(interval[N,+,i0,i1,M])	main	task formulation
+(AnchorGauss[N,i0,s,+,*,i1,i2,id])	main	task formulation

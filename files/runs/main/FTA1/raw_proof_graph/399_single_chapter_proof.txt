@@ -1,0 +1,15 @@
+(preorder[1,4,6,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,11,10])(preorder[1,4,6,11]))))	main	!(preorder[1,4,9,10])	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in3[force_lev_2_0,10,9,4])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10,11](in3[9,10,11,4])(>[]!(preorder[1,4,11,10])(preorder[1,4,6,11]))))	main	theorem
+!(preorder[1,4,9,10])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](strictOrder[1,4,9,10])!(preorder[1,4,10,9])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(strictOrder[1,4,10,9])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(strictOrder[1,4,10,9])	main	implication	(>[](preorder[u_1,u_4,u_10,u_9])(>[]!(=[u_10,u_9])(strictOrder[u_1,u_4,u_10,u_9])))	main	!(=[10,9])	main	(preorder[1,4,10,9])	main
+(>[](preorder[u_1,u_4,u_10,u_9])(>[]!(=[u_10,u_9])(strictOrder[u_1,u_4,u_10,u_9])))	main	expansion	(implication6109[1,4,10,9])	main
+(implication6109[1,4,10,9])	main	reformulation for integration and	(&(preorder[1,4,10,9])!(=[10,9]))_integration_goal	main
+(&(preorder[1,4,10,9])!(=[10,9]))_integration_goal	main	expansion for integration	(strictOrder[1,4,10,9])_integration_goal	main
+!(=[10,9])	main	symmetry of inequality	!(=[9,10])	main
+!(=[9,10])	main	task formulation
+(preorder[1,4,10,9])	main	task formulation
+(in3[force_lev_2_0,10,9,4])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,4])(in3[8,7,9,4])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[10,force_lev_2_0,9,4])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in3[10,force_lev_2_0,9,4])	main	disintegration	!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[10,force_lev_2_0,9,4]))	main
+!(>[force_lev_2_0](in[force_lev_2_0,1])!(in3[10,force_lev_2_0,9,4]))	main	expansion	(preorder[1,4,10,9])	main

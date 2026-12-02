@@ -1,32 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
+#include <functional>
 #include "proof/prover_mail_usage.hpp"
 #include "proof/proof_run_reporter.hpp"
 #include "proof/prover_initialization.hpp"
-#include "proof/phase2_backend.hpp"
 #include "proof/phase2_executor.hpp"
 #include "proof/proof_barrier.hpp"
 
@@ -38,7 +21,6 @@
 #include "proof/theorem_publisher.hpp"
 #include "proof/proof_grid_builder.hpp"
 #include "proof/or_theorem_builder.hpp"
-#include "proof/or_candidate_progress.hpp"
 #include "proof/or_elimination_builder.hpp"
 #include "proof/counterexample_filter.hpp"
 #include "inference/encoded_expression_normalizer.hpp"
@@ -48,6 +30,7 @@
 #include "logical_block/contradiction_demand.hpp"
 #include "logical_block/implication_subproofs.hpp"
 #include "logical_block/rejected_source_replay.hpp"
+#include "logical_block/if_scope_identity.hpp"
 #include "inference/hash_rule_installer.hpp"
 #include "logical_block/compact_rule_processor.hpp"
 #include "logical_block/statement_memory.hpp"
@@ -76,6 +59,8 @@
 #include "infra/hashburst_dump.hpp"
 #include "memory.hpp"
 #include "filter.hpp"
+#include "infra/kernel_timing.hpp"
+#include "infra/history_mode.hpp"
 #include "compilation_state.hpp"
 #include "compiler/expression_parser.hpp"
 #include "compiler/compilation_normalizer.hpp"
@@ -88,7 +73,7 @@
 #include "inference/hash_rule_classifier.hpp"
 #include "inference/hash_request_generator.hpp"
 #include "inference/hash_rule_evaluator.hpp"
-#include "inference/burst_sink.hpp"
+#include "inference/burst_stop_line.hpp"
 #include "logical_block/logic_block_identity.hpp"
 #include "logical_block/statement_knowledge.hpp"
 #include "logical_block/deferred_ancestor_admission.hpp"
@@ -128,7 +113,6 @@
 #include "compiler/compilation_reuse.hpp"
 #include "compiler/definition_expansion.hpp"
 #include "proof/worker_context.hpp"
-#include "proof/or_candidate.hpp"
 #include "proof/variable_copy_detector.hpp"
 #include "infra/rt_tracker.hpp"
 #include "infra/hashburst_dump.hpp"
@@ -138,6 +122,7 @@
 #include "simple_map_store.hpp"
 #include "memory_infra/or_implication_match_index.hpp"
 #include "memory_infra/temporary_witness_store.hpp"
+#include "logical_block/shared_fact_intake.hpp"
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -147,6 +132,7 @@
 #include <mutex>
 #include <atomic>
 #include <optional>
+#include <tuple>
 #include <unordered_set>
 
 namespace gl {
@@ -167,28 +153,37 @@ namespace gl {
         friend struct tests::ProverFixture;
     private:
         ProverParameters parameters;
-        Phase2Backend phase2Backend;
-        // Filter artifact directory; the batch driver redirects shortcut output.
-        std::filesystem::path filteredConjecturesDirectory =
-            gl::projectRoot() / "files" / "theorems";
-        // Smaller profile for explicit test fixtures; production FTA replay uses full.
-        bool phase2ShortcutProfile{ false };
+        // The counterexample filter's folder: it reads mirror_pairs.txt and
+        // writes filtered_conjectures.txt there. The batch drivers set the
+        // batch's theorems folder (run_modes::fullRun, ceOnlyRun); the run's
+        // main theorems folder below the output root until then.
+        std::filesystem::path filteredConjecturesDirectory = gl::outputFolder("theorems");
+        // The batch's trackHistory while the compressor forces history on
+        // (setCompressionMode), and whether it currently does.
+        bool trackHistoryOutsideCompression{ true };
+        bool banDisintegrationOutsideCompression{ false };
+        bool warmUpOutsideCompression{ false };
+        bool compressionForcedHistory{ false };
+        size_t compressionThresholdValue = 0;
+        double intermittentCompressionSeconds = 0.0;
+        uint32_t intermittentCompressionCount = 0;
+        // Pass 2 of the conjecture filter over the batch's seams
+        // (runIntermittentConjectureFilter): wall seconds, included in
+        // intermittentCompressionSeconds, and retired conjectures.
+        double intermittentConjectureFilterSeconds = 0.0;
+        std::size_t intermittentConjecturesRetired = 0;
         // Observation-only wall time over the complete Phase 2 scheduler window.
         // Each proveKernel call adds exactly one barrier-to-barrier measurement;
         // no proof branch reads either value.
         double phase2CumulativeSeconds{ 0.0 };
         uint64_t phase2MeasuredIterations{ 0 };
-        // Burst stamp of the CUDA Phase 2 measurement each active LB records at
-        // the end of its phase 1 (Memory::phase2MeasurementEpoch); advanced once
-        // per proveKernel call, before phase 1.
-        uint64_t phase2MeasurementEpoch{ 0 };
-
-
-
-        // Observation-only GPU filter/sort capacity census. The Phase 2 sweep
-        // resets these counters before dispatch; request generators and stump
-        // producers add their actual examined and retained statement counts.
+        // Observation-only wall times of the last proveKernel call (setup,
+        // phase windows, barrier steps), written as its [KERNEL-SEAMS] line.
         // No proof branch reads them.
+        KernelTiming lastKernelTiming;
+        // Counterexample-filter passes run by this process (one per fact
+        // file); numbers the [CE-PASS] / [CE-CLONE] lines.
+        int cePassCount{ 0 };
 
 
 
@@ -208,8 +203,6 @@ namespace gl {
 
         // Root logical block for theorem proving.
         Memory body;
-        // Root for counter-example filtering memory
-        Memory ceBody;
         std::vector< std::tuple<int, uint64_t, int>> updateGlobalTuples;
         std::vector< std::tuple<std::string, std::string, std::string, std::string >> globalTheoremList;
         // Companion membership set for globalTheoremList — the sink dedup.
@@ -226,11 +219,13 @@ namespace gl {
         // revertVacuousGlobalTheorems: a producer whose self-or-ancestor
         // carries mainContradiction retracts its rows.
         std::vector<const Memory*> globalTheoremProducers;
-        // Theorems retracted by the vacuous-reversion sweep this batch, in
-        // retraction order — the seed set the post-batch vacuity
-        // classification writes to the `vacuous_theorems.txt` artifact and
-        // the taint-closure filter reads.
-        std::vector<std::string> retractedVacuousTheorems;
+        // Rows retracted by the vacuous-reversion sweep this batch, whole
+        // (theorem, method, both auxiliary columns), in retraction order.
+        // `fullRun` lists them in the `vacuous_theorems.txt` artifact and,
+        // after the proved-theorem save, adds them to the proof-graph list,
+        // so a proof that used a vacuous theorem keeps a resolvable citation
+        // (D-668).
+        std::vector<std::tuple<std::string, std::string, std::string, std::string>> retractedVacuousTheorems;
         // All theorems ever proved (unpruned) — used for proof graph generation
         // so proof stacks can reference non-essential theorems
         std::vector< std::tuple<std::string, std::string, std::string, std::string >> fullTheoremList;
@@ -292,7 +287,6 @@ namespace gl {
         // order-preserving; construction-built config state, never iterated
         // in-tree (point find only), so no observable order exists.
         std::map<int64_t, std::vector<std::vector<int> > > allMappingsAna;
-        std::map<int, std::vector<std::vector<int> > > allPermutationsAna;
         Dependencies globalDependencies;
 		std::vector<ContradictionItem> contradictionTable;
 
@@ -300,15 +294,44 @@ namespace gl {
 		///        mirror-refutation pass (D-229).
 		///
 		/// @details
-		/// Filled single-threaded in `runCeFilterOnly` from
-		/// `files/theorems/mirror_pairs.txt` via `loadMirrorPairs` (only when
-		/// `parameters.mirror_refutation` is on), read-only afterwards by
+		/// Filled single-threaded by `loadMirrorPartners` (from
+		/// `runCeFilterOnly`, only when the filter runs and
+		/// `parameters.mirror_refutation` is on) with the `mirror_pairs.txt`
+		/// of the counterexample filter's folder
+		/// (`filteredConjecturesDirectory`), read-only afterwards by
 		/// `applyMirrorRefutations` inside each `filterConjecturesWithCE`
 		/// pass. Keys and values are verbatim `conjectures.txt` lines; both
 		/// directions of every pair are present.
 		MirrorPartnerMap mirrorPartnerMap;
 
-		bool ceFilteringActive = false;
+		/// @brief The fact join's firings per conjecture over every
+		///        counterexample pass of the batch (D-714).
+		///
+		/// @details
+		/// Cleared by `runCeFilterOnly` before the first pass; each
+		/// `filterConjecturesWithCE` pass adds every judged conjecture's
+		/// count (`ContradictionItem::firings`) after its rounds;
+		/// `runCeFilterOnly` reads it for the never-fired filter.
+		/// Keys are verbatim `conjectures.txt` lines.
+		std::unordered_map<std::string, int64_t> ceFiringsByConjecture;
+
+		/// @brief The conjectures the fact join held out: those it does not
+		///        read.
+		///
+		/// @details
+		/// The join does not judge them (`Prover::runCeFactJoinRound`), so it
+		/// can neither refute nor fire them. Cleared by `runCeFilterOnly` before
+		/// the first pass; each `filterConjecturesWithCE` pass adds every
+		/// conjecture its join rounds held out, on the pass's own thread
+		/// after each round; the never-fired filter keeps these survivors
+		/// (`dropNeverFiredSurvivors`). Keys are verbatim `conjectures.txt`
+		/// lines.
+		std::unordered_set<std::string> ceHeldOutConjectures;
+
+		// The counterexample pass's sorted fact rows and their names, joined
+		// with every conjecture that is a chain of atoms
+		// (D-854, D-852).
+		CeFactJoin ceFactJoin;
 
 
 
@@ -316,21 +339,21 @@ namespace gl {
         CompiledDefinitionRegistry definitions;
         IntegrationInstructionBuilder integrationBuilder{definitions};
         UnaryRuleMemory unaryMemory{definitions};
-        Canonicalizer canonicalizer{parameters};
+        Canonicalizer canonicalizer{parameters, anchorInfo};
         CanonicalTemplateMatcher canonicalTemplates{canonicalizer};
         RejectedSourceMemory rejectedSources{parameters, canonicalizer, canonicalTemplates};
         HashRuleClassifier hashRuleClassifier{definitions};
-        ImplicationMultiplier implicationMultiplier{definitions, parameters, ceFilteringActive};
+        ImplicationMultiplier implicationMultiplier{definitions, parameters};
         AdmissionPolicy admissionPolicy{definitions, parameters};
-        AdmissionMarkerBuilder admissionMarkers{definitions, admissionPolicy, parameters, allPermutationsAna};
+        AdmissionMarkerBuilder admissionMarkers{definitions, admissionPolicy, parameters};
         ce::AnchorInfo anchorInfo;
         LogicBlockIdentity blockIdentity{parameters, anchorInfo};
+        IfScopeIdentity ifScopeIdentity{canonicalizer, definitions, parameters, anchorInfo};
         HashRequestGenerator requestGenerator{parameters};
-        HashRuleEvaluator ruleEvaluator{parameters, definitions, admissionPolicy, blockIdentity};
+        HashRuleEvaluator ruleEvaluator{parameters, definitions, admissionPolicy, blockIdentity, ifScopeIdentity, bracketOpeningProcessor};
         std::string anchorID_;
 
         std::vector<Memory*> permanentBodies;
-        std::vector<Memory*> permanentBodiesCE;
         unsigned logicalCores;
 
         // New mail system (D-137), STATIFIED onto the dedicated
@@ -389,19 +412,15 @@ namespace gl {
 
         // LB-tree routing edges (D-152), STATIFIED onto
         // the never-deloaded LB-body pool: SimpleMapStore replaces the per-LB heap
-        // member Memory::simpleMap. Two instances — the main proof tree (this->body)
-        // and the CE-filter tree (ceBody) can coexist, so each rides its own store,
-        // cleared at its own teardown (destroyGrid / filterConjecturesWithCE). Both
-        // arenas draw from the never-deloaded lbMemory() pool (the skeleton-interner
-        // precedent); the dirty flags satisfy the container constructors but are
-        // never read (no deload image). Each arena is declared before its store so
-        // the cold containers destruct before the arena whose pages they hold.
+        // member Memory::simpleMap. One instance for the proof tree (this->body),
+        // cleared at its teardown (destroyGrid). The arena draws from the
+        // never-deloaded lbMemory() pool (the skeleton-interner precedent); the
+        // dirty flag satisfies the container constructors but is never read (no
+        // deload image). The arena is declared before the store so the cold
+        // containers destruct before the arena whose pages they hold.
         LbArena simpleMapArena{ &lbMemory() };
         DirtyState simpleMapDirty = DirtyState::Clean;
         SimpleMapStore simpleMapStore{ &simpleMapArena, &simpleMapDirty };
-        LbArena ceSimpleMapArena{ &lbMemory() };
-        DirtyState ceSimpleMapDirty = DirtyState::Clean;
-        SimpleMapStore ceSimpleMapStore{ &ceSimpleMapArena, &ceSimpleMapDirty };
 
         // Scratch arena for the discharge-path compaction (LbArena::compactPages):
         // drawn from the never-deloaded LB-body pool, NOT the deloadable pool it
@@ -439,8 +458,9 @@ namespace gl {
         // The background memory custodian (D-159).
         // Alive exactly for the span of one prove() call — created and
         // started before the first kernel iteration, quiesced + stopped
-        // after the last (the StewardScope guard inside prove()). CUDA CE
-        // batches use the same prove scope; destroyGrid never sees it non-null.
+        // after the last (the StewardScope guard inside prove()). The
+        // counterexample batches use the same prove scope; destroyGrid never
+        // sees it non-null.
         // proveKernel's barrier asserts its presence.
         std::unique_ptr<MemorySteward> steward;
 
@@ -482,16 +502,15 @@ namespace gl {
 
         /// The load-time compiled forms of the batch's external theorems
         /// (the exact strings `prove2` broadcast after
-        /// `precompileStructuralOperators`). Exported post-run to
+        /// `StructuralCompiler::compileLoadedTheorem`), followed by every installed
+        /// spelling that is none of them (`broadcastTheorems`' return: the
+        /// rule of the compact an external compiled to, whose premise order
+        /// is the registry entry's). Exported post-run to
         /// `precompiled_external_theorems.txt` so the processed graph's
-        /// external registry carries the compiled twins of base-form
-        /// externals — chapter citations use the run's compiled names,
-        /// which the verifier's origin check matches only textually.
+        /// external registry carries every spelling a chapter can cite for
+        /// a base-form external — chapter citations use the run's compiled
+        /// names, which the verifier's origin check matches only textually.
         std::vector<std::string> precompiledExternalsExport;
-
-
-        std::vector<OrCandidate> orCandidates;
-        mutable std::mutex orCandidatesMutex;
 
         // OR pairs from head switch: (existence compiled, companion compiled)
         std::vector<std::pair<std::string, std::string>> orPairsFromHeadSwitch;
@@ -606,6 +625,20 @@ namespace gl {
         /// @see `constructOrEliminationInRun` — sole reader/writer.
         std::vector<std::array<std::string, 4>> orElimPendingPairs;
 
+        /// @brief What the in-run pre-split merge seam's last license probe
+        /// read: the row texts at its start and the registry's entry count.
+        ///
+        /// @details
+        /// `constructOrEliminationInRun` skips its probe loop while no pair
+        /// is filed, no row text outside the record appears and the
+        /// registry's entry count is unchanged: every parked pair was
+        /// probed against those rows and that registry and found no
+        /// license (D-685). Never cleared during a
+        /// batch; single-threaded phase-4 seam access only.
+        ///
+        /// @see `constructOrEliminationInRun` — sole reader/writer.
+        OrEliminationProbeRecord orElimProbeRecord;
+
         /// @brief Merge-pair ledger: sorted (variant, variant) pair → the
         /// merged theorem string.
         ///
@@ -672,9 +705,6 @@ public:
         /// Body in `prover.cpp`. Construction does not run the pipeline.
         /// @param anchorID Short anchor name (e.g. `"Peano"`, `"Gauss"`,
         ///                 `"IncubatorPeano"`).
-        /// @param selectedPhase2Backend Optional command-line test override.
-        ///        When absent, `ProverParameters::use_gpu` selects CUDA or
-        ///        processor execution from the batch config.
         /// @param glBinaryFile Optional per-batch `GL_binary_<Tag>.json` whose
         ///        entries and counters seed the compiled registry before the
         ///        core map is compiled (cross-batch persistent naming; the
@@ -691,7 +721,6 @@ public:
         ///        configuration and passes it to later fixtures.
         Prover(
             std::string anchorID,
-            std::optional<Phase2Backend> selectedPhase2Backend = std::nullopt,
             std::optional<std::filesystem::path> glBinaryFile = std::nullopt,
             const PrecompiledDefinitions* precompiledDefinitions = nullptr);
 private:
@@ -729,7 +758,7 @@ private:
         // existential. See D-60 and
         // G-42.
         DefinitionExpansion definitionExpansion{this->definitions.configurations(), this->definitions.entries()};
-        CompilationReuse compilationReuse{definitions, allPermutationsAna};
+        CompilationReuse compilationReuse{definitions};
         StructuralCompiler structuralCompiler{definitions, compilationReuse, definitionExpansion,
             orRuleCompiler, existenceRuleCompiler, supportingRuleCompiler, integrationRuleCompiler};
         ScopeTypeResolver scopeTypes{definitions, structuralCompiler, canonicalizer, anchorInfo};
@@ -758,11 +787,14 @@ private:
         /// (Rule 14 — relocated here unchanged, follows its bracketed code)
         /// and runs the pre-burst
         /// `standardProcessing` (`PRE_FIXPOINT_MAIL_ABSORB`): empties the
-        /// per-burst `workingMemory` / `intExternalStatements` staging and
+        /// per-burst mailed rule pool / `intExternalStatements` staging and
         /// refills them from this cycle's
         /// `mailIn` + `nextIterationInternalMail`. After this phase the LB's
         /// request-generation inputs are current; the phase may discharge the
-        /// LB (flip `isActive`) via the absorb's `dischargeToBeProved`.
+        /// LB (flip `isActive`) via the absorb's `dischargeToBeProved` or
+        /// contradiction sweep. A contradiction block whose contradiction the
+        /// sweep registers does no further work in this burst
+        /// (D-816).
         ///
         /// `PHASE13_DEEP_TIMING` attributes claim/load, routing pull, external
         /// and internal origin/statement absorption, equivalence processing,
@@ -819,10 +851,21 @@ private:
         /// reaction, each sanitize/drain seam, quiescence bookkeeping, and the
         /// working-set claim/release into contention-free per-worker rows.
         ///
+        /// A contradiction block whose contradiction is registered
+        /// (`Memory::contradictionRegistered`) does no further proof work
+        /// (D-816): when phase 1 registered
+        /// it, this phase binds no exclusion and runs neither standard
+        /// processing nor the revivals (joint-parked premises, output-parked
+        /// instructions); when this phase's standard processing registers it,
+        /// that call returns after the contradiction sweep and the revivals
+        /// and the excluded branches' wipe check are skipped. The maintenance
+        /// steps and the EXIT dump run in every case.
+        ///
         /// @param body   The LB being stepped.
         /// @param coreId Worker core id (routes `standardProcessing`).
         /// @return (void)
         /// @see `performElemPhase1`, `performElemPhase2` — the other phases.
+        /// @see `Memory::contradictionRegistered`.
         void performElemPhase3(Memory& body, unsigned coreId);
 
 
@@ -830,11 +873,78 @@ private:
         // Parallel kernel
         void proveKernel(const std::vector<Memory*>& bodies);
 
+        /// @brief Run one burst of a join batch in two sweeps: phase 1 of every
+        ///        block, then phase 2 and phase 3 of each block back to back.
+        ///
+        /// @details
+        /// The barriered burst sweeps the active blocks four times (phase 1, the
+        /// phase-2 executor, the phase-2 finalize, phase 3), so under a low RAM limit
+        /// a block evicted behind one sweep is loaded again for each later one, and
+        /// the firing records of all blocks exist at once. A block of a join batch
+        /// fires as one unsplit part that reads only its own block, so its phase 2
+        /// needs no sweep of its own: the second sweep here fires the block, applies
+        /// its records and runs its phase 3 on one worker
+        /// (`Phase2Executor::runJoinBlock`, then `performElemPhase3`). A block is
+        /// loaded twice per burst and only the records of the blocks in work exist.
+        ///
+        /// Phase 1 of every block ends before any block's phase 2, and the demand-built rule
+        /// registry is read in phase 2 up to its count after phase 1. Every other
+        /// state a phase reads is the block's own or is written only at the barrier
+        /// (I-28), so the result equals the barriered burst's.
+        ///
+        /// The two sweeps have one wall time each. The second is split into phase 2
+        /// and phase 3 by the worker time each took, so the batch's phase figures
+        /// stay comparable with the barriered burst's.
+        ///
+        /// @param active        The burst's active blocks, in burst order; not empty.
+        /// @param workers       Number of worker threads; worker `s` uses slot `s`.
+        /// @param phase1Seconds Receives the wall time of the first sweep.
+        /// @param phase2Seconds Receives phase 2's share of the second sweep's wall
+        ///                      time.
+        /// @param phase3Seconds Receives phase 3's share of the second sweep's wall
+        ///                      time.
+        /// @param tailStarted   Receives the moment the second sweep began.
+        /// @param ph1           Per-block phase-1 time (runtime measurement builds).
+        /// @param ph2           Per-block firing time (runtime measurement builds).
+        /// @param fin           Per-block finalize time (runtime measurement builds).
+        /// @param ph3           Per-block phase-3 time (runtime measurement builds).
+        /// @return Nothing.
+        /// @invariant The batch runs the join engine on the processor and is no
+        ///            compressor; every worker has joined on return; the phase-2
+        ///            totals (`phase2CumulativeSeconds`, `phase2MeasuredIterations`)
+        ///            advanced by one burst.
+        /// @see proveKernel, Phase2Executor::runJoinBlock.
+        void executeJoinBurst(const std::vector<Memory*>& active, unsigned workers,
+            double& phase1Seconds, double& phase2Seconds, double& phase3Seconds,
+            std::chrono::steady_clock::time_point& tailStarted
+#if RT_MEASUREMENT
+            , std::vector<int64_t>& ph1, std::vector<int64_t>& ph2,
+            std::vector<int64_t>& fin, std::vector<int64_t>& ph3
+#endif
+        );
+
 public:
 
-        // Keep ONLY this prove()
-        void prove(int numberIterations,
-            const std::vector<Memory*>& bodies);
+        /// @brief Completed proof iterations and a requested between-iteration compression.
+        struct ProofProgress {
+            int completedIterations = 0;
+            bool compressionRequested = false;
+        };
+
+        /// @brief Run complete proof iterations, optionally yielding at a compression seam.
+        /// @details Every returned iteration includes its barrier and deactivation sweep.
+        /// The steward is stopped before return. Resumption keeps the batch burst counter
+        /// and supplies the next diagnostic iteration index; auxiliary proof runs do not yield.
+        /// @param numberIterations Number of remaining iterations, nonnegative.
+        /// @param bodies Logical blocks participating in this proof run.
+        /// @param compressionReady Optional normal-batch predicate tested after each iteration;
+        ///        true stops the call after that iteration, for a compression seam, an
+        ///        equivalence merge or both (`analyzeExpressions`).
+        /// @param startingIteration Diagnostic index of the first iteration in this call.
+        /// @return Completed iteration count and whether compression requested the return.
+        /// @invariant No partial iteration or live steward escapes the call.
+        ProofProgress prove(int numberIterations, const std::vector<Memory*>& bodies,
+            const std::function<bool()>& compressionReady = {}, int startingIteration = 0);
 private:
 
 
@@ -881,21 +991,302 @@ public:
 
 
 
+        using CompressionStep = std::function<std::vector<std::string>(const std::vector<std::string>&)>;
+        /// @brief Run the standard conjecture batch with optional intermittent compression.
+        /// @details Warm-up and main stages resume their exact remaining iterations.
+        /// Pool snapshots preserve published rows and exclude the existing non-pool tiers.
+        /// @param theorems Generated or supplied conjectures for this batch.
+        /// @param provedTheorems Inputs proved by earlier batches.
+        /// @param externalTheorems External input lemmas.
+        /// @param suppliedConjectures The batch's supplied conjectures (the
+        ///        rows of its `external_conjectures_file`, spelled as
+        ///        @p theorems spells them), which the conjecture filter's
+        ///        fewer-premise test never drops (`runCeFilterOnly`).
+        /// @param compressionStep Optional existing compressor operation supplied by the driver.
+        /// @return Nothing; proof results and the final compression context remain available.
         void analyzeExpressions(const std::vector<std::string>& theorems,
-                                const std::vector<std::string>& provedTheorems,
-                                const std::vector<std::string>& externalTheorems = {});
+            const std::vector<std::string>& provedTheorems,
+            const std::vector<std::string>& externalTheorems,
+            const std::vector<std::string>& suppliedConjectures,
+            const CompressionStep& compressionStep = {});
+
+        /// @brief Find and mark the single-valued relation slots of the
+        ///        batch's configured definitions
+        ///        (D-891).
+        ///
+        /// @details Runs every uniqueness probe of the batch
+        /// (`uniquenessProbes`, `runUniquenessProbes`, `kUniquenessProbeBursts`
+        /// bursts; the probe blocks read no theorem source) and records each
+        /// slot found single-valued on its
+        /// definition's entity (`CompiledDefinitionRegistry::
+        /// recordSingleValuedSlot`). `analyzeExpressions` calls it at the
+        /// batch's start in a batch with weak induction, before the
+        /// counterexample filter and the grid; the admission of the weak step
+        /// block's value witnesses reads the marks. One line
+        /// `Uniqueness probe: N relation slots, M single-valued: <name>:<slot>
+        /// ..., seconds T.` goes to the run log, slots counted from 1.
+        /// @return The number of slots marked.
+        /// @invariant Single-threaded seam before any burst of the batch;
+        ///            compression mode is off on entry and on exit.
+        /// @see uniquenessProbes, runUniquenessProbes,
+        ///      LogicalEntity::singleValuedSlots.
+        int markSingleValuedSlots();
+
+        /// @brief Observation of the batch's compression scheduling and wall time.
+        struct CompressionStatus {
+            int proofBursts;
+            size_t threshold;
+            double seconds;
+            uint32_t count;
+        };
+        /// @brief Read the current compression context for reporting.
+        /// @details Timing is observation-only; only theorem counts schedule compression.
+        /// @return Batch burst count, next threshold, intermediate compression time and count.
+        CompressionStatus compressionStatus() const {
+            return {proofBurstNumber, compressionThresholdValue,
+                intermittentCompressionSeconds, intermittentCompressionCount};
+        }
+        /// @brief Exclude a previously compressed-out input from the final pool.
+        /// @details The shared source keeps the permanent retirement catalog.
+        /// @param theorem Expanded input spelling.
+        /// @return Whether an earlier compression retired this input.
+        bool inputWasCompressedOut(const std::string& theorem) const {
+            return theoremStore.inputRetired(StrSpan(theorem));
+        }
 
         // Wall seconds of the start-up stages of the last `analyzeExpressions`
         // call before the prover run: the deload purge and extent reopen, the
-        // counterexample filter, and the batch preparation (`prepareBatch`).
-        // `run_modes.cpp · fullRun` records them as frame stages beside
-        // `native.prover` (D-533).
+        // uniqueness probe (`markSingleValuedSlots`, 0 in a batch without weak
+        // induction), the counterexample filter, and the batch preparation
+        // (`prepareBatch`). `run_modes.cpp · fullRun` records them as frame
+        // stages beside `native.prover` (D-533).
         struct StartupTimings {
             double extentPurgeSeconds = 0.0;
+            double uniquenessProbeSeconds = 0.0;
             double ceFilterSeconds = 0.0;
             double batchPreparationSeconds = 0.0;
         } startupTimings;
+
+        /// @brief The merge step a batch with the equivalence round hands the
+        ///        prover: given the open conjectures and the rows the session
+        ///        published so far, the rows to retire through the merge rules
+        ///        the session's proofs completed, each as (row, reason, cited)
+        ///        (D-770; `run_modes::equivalenceMergeSteps`
+        ///        builds it on `conj::Conjecturer::sessionMerge`).
+        using EquivalenceMergeStep = std::function<std::vector<std::tuple<std::string, std::string, std::string>>(
+            const std::vector<std::string>&, const std::vector<std::string>&)>;
+
+        /// @brief The rule check of the equivalence merge: given the rows the
+        ///        session published so far, the indices of the members that
+        ///        are merge rules, ascending (`conj::Conjecturer::mergeRuleMembers`
+        ///        over the round's and the session's proved rows).
+        using EquivalenceRuleCheck = std::function<std::vector<std::size_t>(const std::vector<std::string>&)>;
+
+        /// @brief Name the batch's protected conjectures.
+        /// @details A protected conjecture is a goal the batch must keep until
+        /// it is proved: the round's lemma rows in an equivalence round, the
+        /// bridges the round left in a batch's main run
+        /// (D-770). It leaves before its proof only by a
+        /// counterexample or by the forced test of the conjecture filter
+        /// (D-765): the never-fired rule never sees it, the check blocks'
+        /// other verdicts and the fewer-premise test keep it
+        /// (`runCeFilterOnly`), and neither pass 2 nor the equivalence merge
+        /// retires it while it is open (`runIntermittentConjectureFilter`,
+        /// `runIntermittentEquivalenceMerge`). Call before
+        /// `analyzeExpressions` or `runCeFilterOnly`.
+        /// @param rows The protected rows, spelled as the batch's conjectures.
+        /// @return No value.
+        void setProtectedConjectures(const std::vector<std::string>& rows);
+
+        /// @brief Name the batch's bridges that are no conjecture of it: the
+        ///        lemmas the equivalence merge added only as bridges.
+        /// @details Such a lemma is proved without broadcast, for the merge
+        /// alone (D-770): `analyzeExpressions` hands its
+        /// registered and full-bind spellings, and those of its head-switched
+        /// mirror, to `TheoremPublisher::bridgeOnlyConjectures` before the
+        /// grid build (`recordSurvivorSpellings`), so a single-chapter proof,
+        /// a direct proof at the grid build included, lands in the
+        /// proved-not-broadcast tier, an induction proof only closes its goal,
+        /// and the pre-split merge never takes it as a guard variant. A bridge that is also a
+        /// conjecture of the batch is proved and broadcast as usual. Each row
+        /// must be a protected conjecture (asserted by `analyzeExpressions`).
+        /// Call before `analyzeExpressions`.
+        /// @param rows The lemmas added only as bridges, spelled as the
+        ///        batch's conjectures.
+        /// @return No value.
+        void setBridgeOnlyConjectures(const std::vector<std::string>& rows);
+
+        /// @brief The bridge-only lemmas the session proved, each once,
+        ///        sorted: its proved-not-broadcast rows that are bridge-only
+        ///        spellings and the bridge-only lemmas an induction proved
+        ///        (D-770).
+        /// @details `run_modes::fullRun` appends them, after the batch's
+        /// vacuity certificate, to the batch's `compressed_out_theorems.txt`:
+        /// a later batch's lookup of earlier lemmas reads them, and the check
+        /// of the supplied laws (`commutative_laws.assert_laws_proved`) reads
+        /// the whole file; no later batch loads them as rules.
+        /// @return The proved bridge-only lemmas.
+        std::vector<std::string> provedBridgeOnlyRows();
+
+        /// @brief Hand the prover the equivalence merge of a batch's main run.
+        /// @details With both set, `analyzeExpressions` asks @p rules after
+        /// every burst (`equivalenceMergeDue`); when a merge rule is new, a
+        /// proof completed it: the prove loop stops after that burst and
+        /// `runIntermittentEquivalenceMerge` runs with @p step. The rules the
+        /// merge before the run applied, @p rules over no session row, are
+        /// known from the start. The merge is bound to proof events, not to
+        /// compression seams. Without them nothing merges during the run.
+        /// @param rules The rule check (`EquivalenceRuleCheck`).
+        /// @param step The merge step (`EquivalenceMergeStep`).
+        /// @return No value.
+        /// @invariant Both are callable (asserted).
+        void setEquivalenceMerge(EquivalenceRuleCheck rules, EquivalenceMergeStep step);
+
+        /// @brief The rows a merge counts as proved: every published row
+        ///        except the `proved not broadcast` tier (I-198), and the
+        ///        bridge-only lemmas the session proved without broadcast
+        ///        (`provedBridgeOnlyRows`), sorted and unique.
+        /// @details The spelling the round's theorems file has
+        /// (`run_modes::writeRoundTheorems`); read under the theorem-list lock.
+        /// @return The proved rows.
+        std::vector<std::string> publishedProvedRows();
+
+        /// @brief The equivalence merge after a proof event: retire the open
+        ///        conjectures a merge rule the session completed makes twins
+        ///        of a kept row (D-770).
+        ///
+        /// @details
+        /// The open conjectures (`TheoremPublisher::conjectureOpen`) other than
+        /// the protected and the supplied ones (a supplied row is never
+        /// merged, as before the run) and the session's proved rows
+        /// (`publishedProvedRows`) go to the merge step, which names the rows
+        /// to retire (`conj::Conjecturer::sessionMerge`). A row whose goal block
+        /// also holds an open conjecture with the negated head that is not
+        /// retired as well stays open: retiring would settle that sibling as
+        /// disproved through the shared inbox (D-279), as pass 2 guards it. The
+        /// others retire through `TheoremPublisher::retireUselessConjecture`,
+        /// each with one `[CONJ-MERGE] batch=<tag> <point> reason=<twin
+        /// kept=<row> | lemma class=<class>> <row>` line in the run
+        /// diagnostics log; the owed prune is settled at once; one
+        /// `[CONJ-MERGE] <point>` summary line goes to the run log.
+        ///
+        /// @param registered The batch's conjectures as the grid registered
+        ///        them, each once, in registration order.
+        /// @param point The merge's place in the batch for the logs
+        ///        (`proof=<k>`, the k-th merge); not empty.
+        /// @return The number of retired conjectures.
+        /// @invariant Runs single-threaded between `prove` calls of a main
+        ///            batch with a merge step: no steward, no compression
+        ///            mode, no owed sweep on entry or exit; every row the step
+        ///            names is an open conjecture neither protected nor
+        ///            supplied (asserted).
+        /// @see setEquivalenceMerge, runIntermittentConjectureFilter.
+        std::size_t runIntermittentEquivalenceMerge(const std::vector<std::string>& registered,
+                                                    const std::string& point);
 private:
+        /// @brief Record the spellings the grid and the publisher give the
+        ///        batch's protected, supplied and bridge-only survivors
+        ///        (D-770).
+        ///
+        /// @details
+        /// `analyzeExpressions` calls it after compiling the survivors and
+        /// before the grid build, whose direct proofs already consult the
+        /// publisher. A survivor's registered spelling is
+        /// `ProofGridBuilder::canonicalConjecture` of its compiled form, the
+        /// spelling the grid registers. `protectedRegistered_` and
+        /// `suppliedRegistered_` receive the registered spellings of the
+        /// flagged survivors. `TheoremPublisher::bridgeOnlyConjectures`
+        /// receives, for every bridge-only survivor and for its head-switched
+        /// mirror (whose proof would build the same or theorem), the compiled,
+        /// the registered and the full-bind spelling, so every route that
+        /// publishes its proof recognises it; the publisher's bridge-only
+        /// induction record starts empty.
+        ///
+        /// @param survivors The survivors of the conjecture filter, compiled.
+        /// @param protectedRows Per survivor, whether it is protected.
+        /// @param suppliedRows Per survivor, whether it is supplied.
+        /// @param bridgeOnlyRows Per survivor, whether it was added only as a
+        ///        bridge; each such survivor is protected (asserted).
+        /// @return No value.
+        /// @invariant The three flag vectors have one entry per survivor
+        ///            (asserted).
+        /// @see analyzeExpressions, setBridgeOnlyConjectures,
+        ///      TheoremPublisher::publishDirectProof.
+        void recordSurvivorSpellings(const std::vector<std::string>& survivors,
+            const std::vector<bool>& protectedRows, const std::vector<bool>& suppliedRows,
+            const std::vector<bool>& bridgeOnlyRows);
+
+        /// @brief Whether the session's proofs completed a merge rule since
+        ///        the last check (D-770).
+        ///
+        /// @details
+        /// Asks the rule check (`setEquivalenceMerge`) over the rows a merge
+        /// counts as proved (`publishedProvedRows`) on every call, with no
+        /// shortcut on an unchanged list: a bridge-only lemma an induction
+        /// proved, or a tier row upgraded in place, proves a member without
+        /// growing the published list. A rule is new when it is not in
+        /// @p knownRules; @p knownRules becomes the rules found.
+        ///
+        /// @param knownRules The rules known so far, ascending; replaced by
+        ///        the rules found.
+        /// @return Whether a rule outside @p knownRules was found.
+        /// @invariant The rule check is set (asserted); the time it takes is
+        ///            added to `equivalenceRuleCheckSeconds`.
+        /// @see analyzeExpressions, runIntermittentEquivalenceMerge.
+        bool equivalenceMergeDue(std::vector<std::size_t>& knownRules);
+
+        /// @brief The rows that are not protected, in order.
+        /// @details The never-fired rule judges only these
+        /// (`runCeFilterOnly`, D-770).
+        /// @param rows The rows to sift.
+        /// @return The rows of @p rows outside `protectedConjectures_`.
+        /// @see rejoinProtectedRows.
+        std::vector<std::string> unprotectedRows(const std::vector<std::string>& rows) const;
+
+        /// @brief Put the protected rows back beside the rows a filter kept.
+        /// @details The order of @p before is kept: a row stays when it is
+        /// protected or when @p kept holds it (`runCeFilterOnly`,
+        /// D-770).
+        /// @param before The rows before the filter ran on their unprotected part.
+        /// @param kept The unprotected rows the filter kept.
+        /// @return The rows of @p before that are protected or kept.
+        /// @see unprotectedRows.
+        std::vector<std::string> rejoinProtectedRows(const std::vector<std::string>& before,
+            const std::vector<std::string>& kept) const;
+
+        /// @brief The protected rows a counterexample refuted.
+        /// @details The protected rows of @p theorems that @p survivors lacks,
+        /// in the order of @p theorems; `runCeFilterOnly` logs each as
+        /// `[CONJ-BRIDGE] batch=<tag> refuted <row>` (D-770).
+        /// @param theorems The batch's conjectures.
+        /// @param survivors The rows the counterexample filter kept.
+        /// @return The refuted protected rows.
+        /// @see runCeFilterOnly.
+        std::vector<std::string> refutedProtectedRows(const std::vector<std::string>& theorems,
+            const std::vector<std::string>& survivors) const;
+
+        // The batch's protected conjectures (`setProtectedConjectures`), and
+        // their registered spellings (`recordSurvivorSpellings`).
+        std::unordered_set<std::string> protectedConjectures_;
+        std::unordered_set<std::string> protectedRegistered_;
+        // The registered spellings of the batch's supplied conjectures
+        // (`recordSurvivorSpellings`); the merge during the run never offers
+        // them to its step.
+        std::unordered_set<std::string> suppliedRegistered_;
+        // The protected conjectures added only as bridges
+        // (`setBridgeOnlyConjectures`), spelled as the batch's conjectures.
+        std::unordered_set<std::string> bridgeOnlyConjectures_;
+        // The equivalence merge (`setEquivalenceMerge`) and its totals over
+        // the batch: merges run, wall seconds (part of the prover's time),
+        // retired conjectures, and the rule checks after the bursts with
+        // their wall seconds (part of the prover's time too).
+        EquivalenceRuleCheck equivalenceRuleCheck_;
+        EquivalenceMergeStep equivalenceMergeStep_;
+        std::size_t intermittentEquivalenceMerges = 0;
+        double intermittentEquivalenceMergeSeconds = 0.0;
+        std::size_t intermittentEquivalenceRetired = 0;
+        std::size_t equivalenceRuleChecks = 0;
+        double equivalenceRuleCheckSeconds = 0.0;
 
 
 public:
@@ -907,11 +1298,218 @@ public:
         // Honours `parameters.skip_ce_filter` exactly as `analyzeExpressions`
         // does — a `skip_ce_filter=true` config produces no output and prints
         // a warning. When `parameters.mirror_refutation` is on, loads
-        // `mirror_pairs.txt` into `mirrorPartnerMap` before the per-fact-file
-        // loop so every pass can flip the mirrors of CE-refuted conjectures.
+        // `mirror_pairs.txt` from the counterexample filter's folder
+        // (`loadMirrorPartners`) into `mirrorPartnerMap` before the
+        // per-fact-file loop so every pass can flip the mirrors of CE-refuted
+        // conjectures.
         // Idempotent; safe to invoke multiple times.
-        std::vector<std::string> runCeFilterOnly(const std::vector<std::string>& theorems);
+        /// @brief Run the counterexample filter, the never-fired rule and the
+        /// conjecture filter on a batch's conjectures and save the survivors.
+        ///
+        /// @details After the counterexample passes and the never-fired rule,
+        /// a batch whose `redundancy_filter_hash_bursts` is positive runs the
+        /// conjecture filter (`filterRedundantConjectures`,
+        /// D-757): the earlier batches' proved and
+        /// external theorems, precompiled as the compression pool holds them,
+        /// and the batch's anchor bridges among @p theorems are the rules of
+        /// check blocks that drop redundant, forced
+        /// (D-765) and self-cancelling conjectures.
+        /// Its fewer-premise test then drops every survivor that another
+        /// survivor with fewer premises and the same conclusion subsumes
+        /// (`dropSubsumedConjectures`, D-766); it
+        /// never drops a row of @p suppliedConjectures, and an anchor bridge
+        /// takes no part in it (no premise after its anchor).
+        /// Each dropped conjecture goes to the run diagnostics log with its
+        /// reason (`[CONJ-FILTER]`). `filtered_conjectures.txt` holds the
+        /// survivors of all of them.
+        /// @param theorems The batch's conjectures (raw MPL).
+        /// @param provedTheorems The earlier batches' proved theorems.
+        /// @param externalTheorems The batch's external theorems.
+        /// @param suppliedConjectures The batch's supplied conjectures (the
+        ///        rows of its `external_conjectures_file`), spelled as
+        ///        @p theorems spells them.
+        /// @return The surviving conjectures (@p theorems when
+        ///         `skip_ce_filter` is set).
+        /// @invariant With the conjecture filter on, the batch is no
+        ///            incubator, has a proved or external theorem, and every
+        ///            supplied conjecture is one of @p theorems (asserted).
+        /// @see filterRedundantConjectures, dropSubsumedConjectures,
+        ///      dropNeverFiredSurvivors.
+        std::vector<std::string> runCeFilterOnly(const std::vector<std::string>& theorems,
+            const std::vector<std::string>& provedTheorems,
+            const std::vector<std::string>& externalTheorems,
+            const std::vector<std::string>& suppliedConjectures);
+
+        /// @brief Pass 2 of the conjecture filter at one compression seam:
+        ///        retire every open conjecture the batch's lemmas so far
+        ///        show to be useless.
+        ///
+        /// @details
+        /// Pass 1 (`runCeFilterOnly`) judges the conjectures before the grid
+        /// is built, with the earlier batches' lemmas as rules. Many
+        /// conjectures become redundant or self-cancelling only through
+        /// lemmas the batch proves itself, so pass 2 runs at every
+        /// compression seam of `analyzeExpressions`, after the compressor
+        /// (D-758):
+        ///
+        /// 1. The open conjectures are the registered ones whose goal is
+        ///    still worked on (`TheoremPublisher::conjectureOpen`), in
+        ///    registration order.
+        /// 2. `filterRedundantConjectures` judges them in check blocks whose
+        ///    rules are the whole pool the compressor received at this seam
+        ///    plus the batch's anchor bridges, for
+        ///    `redundancy_filter_hash_bursts` bursts.
+        /// 3. A verdict belongs to the premise set: every open conjecture
+        ///    whose premise chain equals that of a dropped one (the other
+        ///    heads of the same goal block, its opposite-head conjecture) is
+        ///    retired with the first verdict in list order
+        ///    (`TheoremPublisher::retireUselessConjecture`). A forced
+        ///    verdict depends on the head too
+        ///    (D-765): in a premise set a full check
+        ///    found forced, an open conjecture whose head equates one of its
+        ///    variables with an anchor value is retired only by a premise or
+        ///    contradictory verdict of the set, and the negation of such a
+        ///    head stays open while that head does
+        ///    (`premiseSetRetirements`).
+        /// 4. The prune the retirement walks owe is settled at once
+        ///    (`ScopeLifecycle::deactivateRecursively`, D-451).
+        ///
+        /// Each retired conjecture goes to the run diagnostics log
+        /// (`[CONJ-FILTER] batch=<tag> pass=2 seam=<k> reason=<r> <row>`);
+        /// one `[CONJ-FILTER] pass=2` summary line per seam goes to the run
+        /// log.
+        ///
+        /// @param pool The theorems the compressor received at this seam,
+        ///        structural operators precompiled; not empty.
+        /// @param registered The batch's conjectures as the grid registered
+        ///        them, each once, in registration order.
+        /// @param anchorBridges The batch's anchor bridges (raw MPL).
+        /// @param seam The seam's number in the batch, from 1.
+        /// @return The number of retired conjectures.
+        /// @invariant Runs single-threaded between `prove` calls of a main
+        ///            batch with the filter on: no steward, no compression
+        ///            mode, no owed sweep on entry or exit (asserted).
+        /// @see TheoremPublisher::conjectureOpen,
+        ///      TheoremPublisher::retireUselessConjecture,
+        ///      filterRedundantConjectures, runCeFilterOnly.
+        std::size_t runIntermittentConjectureFilter(const std::vector<std::string>& pool,
+            const std::vector<std::string>& registered,
+            const std::vector<std::string>& anchorBridges, uint32_t seam);
+
+        /// @brief Run the compile stage a batch runs on its definitions before
+        ///        its first hash burst.
+        ///
+        /// @details
+        /// The definition half of the supplied-conjecture check
+        /// (`run_modes::checkConjecturesRun`, before it reports ready). A
+        /// batch freezes the public names when its proof starts
+        /// (`analyzeExpressions`) and closes the reduced ors of every or of
+        /// its registry before its first burst (`proveKernel` calls
+        /// `OrRuleCompiler::preMintReducedOrs`, which also compiles the
+        /// subset exclusions). The prover's constructor has compiled the
+        /// batch's definitions; this runs the same two steps on them, so a
+        /// definition the batch would stop on (an or without its K-rule
+        /// compacts) stops the check at the same assertion, before any
+        /// conjecture is named.
+        ///
+        /// @return None.
+        /// @invariant Every or of the registry has its K-rule compacts
+        ///            (asserted by `OrRuleCompiler::preMintReducedOrs`).
+        /// @see checkSuppliedConjectures, proveKernel,
+        ///      OrRuleCompiler::preMintReducedOrs.
+        void checkDefinitionCompile();
+
+        /// @brief Compile supplied conjectures exactly as the batch compiles them,
+        ///        naming each conjecture once it has compiled.
+        ///
+        /// @details
+        /// The supplied-conjecture check of the MPL editor's Compile and of
+        /// the start of every run (`run_modes::checkConjecturesRun`, reached
+        /// through `gl_quick.exe --check-conjectures`). Like
+        /// `analyzeExpressions`, it freezes the public names and compiles
+        /// each conjecture through `StructuralCompiler::compileConjecture`;
+        /// it then runs the batch's later compile stages on it: the spelling
+        /// the grid registers (`ProofGridBuilder::canonicalConjecture`), the
+        /// head-switched mirror the grid adds to the pool
+        /// (`OrTheoremBuilder::headSwitchOne`) with its spelling, and the
+        /// reduced-or closure of the registry the first burst runs
+        /// (`OrRuleCompiler::preMintReducedOrs`). After each conjecture it
+        /// writes `[check-conjectures] compiled <k>` (k counted from 1) and
+        /// flushes, so a reader learns which conjecture stopped the compiler:
+        /// a conjecture a batch would stop on stops the process at the same
+        /// assertion, before its line.
+        ///
+        /// @param conjectures The conjectures, numbered as a batch reads them,
+        ///        in order.
+        /// @param out Receives one line per compiled conjecture.
+        /// @return None.
+        /// @invariant At least one conjecture (asserted).
+        /// @see analyzeExpressions, StructuralCompiler::compileConjecture,
+        ///      ProofGridBuilder::prepareBatch, checkDefinitionCompile.
+        void checkSuppliedConjectures(const std::vector<std::string>& conjectures, std::ostream& out);
+
+        /// @brief Name anonymous definition bodies through the batch's own
+        ///        compiler: the compact of a definition the registry holds, or
+        ///        a new numbered entity with its complete rule lists.
+        ///
+        /// @details
+        /// The naming step of the reverse compiler
+        /// (`run_modes::reverseNamesRun`, reached through `gl_quick.exe
+        /// --reverse-names`). A body is an anonymous MPL definition body whose
+        /// free variables are its parameters: the truth table of a recovered
+        /// gate (a negated conjunction, compiled as an or), the gate structure
+        /// of a recovered module (a chain of existences, one witness each), a
+        /// conjunction or an implication. Like `checkSuppliedConjectures` it
+        /// freezes the public names; then it compiles each body through
+        /// `StructuralCompiler::compileExpression`. A body canonically equal to
+        /// a definition of the registry returns that definition's compact, its
+        /// arguments mapped onto the body's variables, the first public name
+        /// before any numbered one (`CompilationReuse::excludeRepetitions`,
+        /// I-226, I-323); any other body mints a numbered entity (`or<N>`,
+        /// `and<N>`, `existence<N>`, `implication<N>`) with the rules its mint
+        /// compiles. The reduced-or closure, the subset exclusions and the
+        /// supporting families a batch adds before its first burst follow at
+        /// once (`OrRuleCompiler::preMintReducedOrs`, I-185), so every entity
+        /// of the registry is complete after each body. A later body may apply
+        /// a name an earlier body returned.
+        ///
+        /// After each body it writes the line `<k>\t<status>\t<compact>` (k
+        /// counted from 1) and flushes. The status is `existing` when the
+        /// compact's operator was in the registry before the first body was
+        /// compiled, `new` otherwise. A body the compiler cannot compile stops
+        /// the process at the compiler's assertion, before its line, so a
+        /// reader learns which body stopped it.
+        ///
+        /// @param bodies The anonymous bodies, in order.
+        /// @param out Receives one line per compiled body.
+        /// @return None.
+        /// @invariant At least one body (asserted). Each body compiles to one
+        ///            positive compact naming a registered entity, and applies
+        ///            only operators the registry holds: compiling it registers
+        ///            no new atomic operator (asserted).
+        /// @see checkSuppliedConjectures, checkDefinitionCompile,
+        ///      StructuralCompiler::compileExpression,
+        ///      CompilationReuse::excludeRepetitions,
+        ///      OrRuleCompiler::preMintReducedOrs.
+        void reverseNames(const std::vector<std::string>& bodies, std::ostream& out);
 private:
+        /// @brief Load the batch's mirror pairs into `mirrorPartnerMap` for the
+        ///        counterexample filter's mirror-refutation pass (D-229).
+        ///
+        /// @details
+        /// Reads `mirror_pairs.txt` from the counterexample filter's folder,
+        /// `filteredConjecturesDirectory`: the batch's theorems folder below the
+        /// output root, where its conjecturer writes the file. A shortcut's output
+        /// root is the run's shortcut folder, where the capture and the replayed
+        /// batch's preparation put the file. `loadMirrorPairs` asserts that the file
+        /// exists. The map is replaced with both directions of every pair and the
+        /// number of partner keys is printed. `runCeFilterOnly` calls it once, before
+        /// its fact-file passes, only when the filter runs (`!skip_ce_filter`) and
+        /// `parameters.mirror_refutation` is on; the map is read-only afterwards.
+        ///
+        /// @return No value; a missing file asserts in `loadMirrorPairs`.
+        /// @see runCeFilterOnly, loadMirrorPairs, applyMirrorRefutations
+        void loadMirrorPartners();
 
 
 
@@ -937,6 +1535,45 @@ private:
         std::vector<std::string> filterConjecturesWithCE(
             const std::vector<std::string>& conjectures,
             const std::vector<std::string>& simpleFacts);
+
+        /// @brief Judge the conjectures of one counterexample round by the
+        ///        fact join, on the calling thread and the parked workers of
+        ///        the fact join's pool.
+        ///
+        /// @details
+        /// The participants read each conjecture from its text, ask whether
+        /// it is an opening lemma, judge it by `CeFactJoin::judge` and format
+        /// its `[CE-CLONE]` line; the calling thread then marks the
+        /// contradiction table, adds the firings and writes the round's lines
+        /// with one call. A conjecture the join does not read and an opening
+        /// lemma are marked held out. A pool worker keeps its scratch blocks
+        /// for the next executor task on its slot to release. The
+        /// participants are the calling thread and up to one worker of
+        /// `ceJoinWorkerPool()` per further chunk of eight conjectures; the
+        /// round creates no thread. No heap container: scratch
+        /// memory, the stack and a stack buffer only.
+        ///
+        /// @param conjectures The pass's conjectures.
+        /// @param indices     The round's conjecture indices, each at most
+        ///                    once.
+        /// @param count       How many indices; 0 returns at once.
+        /// @param passFirings Per conjecture of the pass, the conclusions
+        ///                    fired; the round sets its own entries.
+        /// @param passHeldOut Per conjecture of the pass, nonzero when held
+        ///                    out; the round sets its own entries.
+        /// @param passCensus  The pass's census: `joined`, `unread`,
+        ///                    `inlineRounds`, `poolRounds` and
+        ///                    `joinSeconds` grow.
+        /// @return Nothing.
+        /// @invariant The fact join is active, the contradiction table holds
+        ///            a row per conjecture and @p indices names each
+        ///            conjecture at most once (asserted); called from the
+        ///            pass's own thread, never from a worker.
+        /// @see filterConjecturesWithCE, CeFactJoin, ceReadJoinRule,
+        ///      ParkedWorkerPool.
+        void runCeFactJoinRound(const std::vector<std::string>& conjectures,
+                                const std::size_t* indices, std::size_t count,
+                                int64_t* passFirings, char* passHeldOut, CePassCensus& passCensus);
 
 
 
@@ -1069,27 +1706,28 @@ private:
 
 
         AdmissionMemory admissionMemory{admissionPolicy, anchorInfo, canonicalTemplates, deferredAncestorAdmissionsMutex, deferredAncestorPages, definitions, parameters, scopeTypes, steward, integrationProcessor, rejectedSourceReplay, equivalenceQueries};
-        IntegrationProcessor integrationProcessor{admissionPolicy, canonicalTemplates, canonicalizer, definitions, integrationBuilder, parameters, scopeTypes, admissionMemory, disintegrationProcessor, hashRuleInstaller, implicationSubproofs, rejectedSourceReplay, statementMemory, unaryIntegrationProcessor, compactRuleProcessor};
+        IntegrationProcessor integrationProcessor{admissionPolicy, canonicalTemplates, canonicalizer, definitions, integrationBuilder, parameters, scopeTypes, admissionMemory, disintegrationProcessor, hashRuleInstaller, implicationSubproofs, rejectedSourceReplay, statementMemory, unaryIntegrationProcessor, compactRuleProcessor, equivalenceQueries};
         ImplicationSubproofs implicationSubproofs{canonicalTemplates, canonicalizer, definitions, integrationBuilder, parameters, equivalenceQueries, statementMemory, rejectedSourceReplay};
         ContradictionDemand contradictionDemand{definitions, parameters, integrationProcessor, implicationSubproofs};
-        RejectedSourceReplay rejectedSourceReplay{admissionPolicy, anchorInfo, canonicalTemplates, canonicalizer, definitions, parameters, rejectedSources, admissionMemory, caseLedger, proofHistory, watchProcessor};
-        HashRuleInstaller hashRuleInstaller{admissionMarkers, allPermutationsAna, hashRuleClassifier, implicationMultiplier, parameters, unaryMemory, admissionMemory};
-        CompactRuleProcessor compactRuleProcessor{canonicalizer, parameters, disintegrationProcessor, hashRuleInstaller, statementMemory, integrationBuilder, rejectedSourceReplay};
-        StatementMemory statementMemory{admissionPolicy, canonicalizer, definitions, parameters, admissionMemory, caseLedger, caseProcessor, compactRuleProcessor, disintegrationProcessor, equalityPropagation, equivalenceProcessor, equivalenceQueries, integrationProcessor, orImplicationProcessor, proofHistory, unaryIntegrationProcessor, watchProcessor};
+        BracketOpeningProcessor bracketOpeningProcessor{definitions, anchorInfo, canonicalizer};
+        RejectedSourceReplay rejectedSourceReplay{admissionPolicy, anchorInfo, canonicalTemplates, canonicalizer, definitions, parameters, rejectedSources, admissionMemory, caseLedger, proofHistory, watchProcessor, hashRuleClassifier};
+        HashRuleInstaller hashRuleInstaller{admissionMarkers, hashRuleClassifier, implicationMultiplier, parameters, unaryMemory, admissionMemory};
+        CompactRuleProcessor compactRuleProcessor{canonicalizer, parameters, disintegrationProcessor, hashRuleInstaller, statementMemory, integrationBuilder, rejectedSourceReplay, bracketOpeningProcessor};
+        StatementMemory statementMemory{admissionPolicy, canonicalizer, definitions, parameters, admissionMemory, caseLedger, caseProcessor, compactRuleProcessor, disintegrationProcessor, equalityPropagation, equivalenceProcessor, equivalenceQueries, integrationProcessor, orImplicationProcessor, proofHistory, unaryIntegrationProcessor, watchProcessor, bracketOpeningProcessor};
         EquivalenceProcessor equivalenceProcessor{canonicalTemplates, canonicalizer, parameters, rejectedSources, caseLedger, caseProcessor, compactRuleProcessor, equalityPropagation, equivalenceAdmissionRewriter, rejectedSourceReplay, watchProcessor};
-        EqualityPropagation equalityPropagation{admissionPolicy, allMappingsAna, canonicalizer, ceFilteringActive, parameters, caseProcessor, proofHistory, statementMemory, watchProcessor};
+        EqualityPropagation equalityPropagation{admissionPolicy, allMappingsAna, canonicalizer, parameters, caseProcessor, proofHistory, statementMemory, watchProcessor, definitions, anchorInfo};
         EquivalenceAdmissionRewriter equivalenceAdmissionRewriter{canonicalTemplates, canonicalizer, parameters, rejectedSources, caseLedger, proofHistory, rejectedSourceReplay, watchProcessor};
-        WatchProcessor watchProcessor{canonicalTemplates, canonicalizer, ceFilteringActive, parameters, caseLedger, caseProcessor, proofHistory};
+        WatchProcessor watchProcessor{canonicalTemplates, canonicalizer, parameters, caseLedger, caseProcessor, proofHistory};
         CaseLedger caseLedger{canonicalTemplates, canonicalizer, definitions};
         CaseProcessor caseProcessor{admissionPolicy, anchorInfo, canonicalTemplates, canonicalizer, definitions, parameters, caseLedger, equivalenceQueries, proofHistory};
-        DisintegrationProcessor disintegrationProcessor{admissionPolicy, canonicalTemplates, canonicalizer, ceFilteringActive, definitions, existenceRuleCompiler, hashRuleClassifier, integrationBuilder, parameters, rejectedSources, admissionMemory, caseLedger, caseProcessor, rejectedSourceReplay, statementMemory};
-        OrImplicationProcessor orImplicationProcessor{blockIdentity, canonicalizer, ceFilteringActive, definitions, hashRuleClassifier, parameters, caseLedger, caseProcessor, disintegrationProcessor, proofHistory, watchProcessor};
+        DisintegrationProcessor disintegrationProcessor{admissionPolicy, canonicalTemplates, canonicalizer, definitions, existenceRuleCompiler, hashRuleClassifier, integrationBuilder, parameters, rejectedSources, admissionMemory, caseLedger, caseProcessor, rejectedSourceReplay, statementMemory, scopeTypes};
+        OrImplicationProcessor orImplicationProcessor{blockIdentity, canonicalizer, definitions, hashRuleClassifier, parameters, caseLedger, caseProcessor, disintegrationProcessor, proofHistory, watchProcessor};
         ProofHistory proofHistory{parameters};
-        UnaryIntegrationProcessor unaryIntegrationProcessor{canonicalTemplates, canonicalizer, parameters, unaryMemory, hashRuleInstaller, rejectedSourceReplay, integrationProcessor};
-        GoalProcessor goalProcessor{canonicalizer, contradictionTable, definitions, inductionMemoryBlocks, inductionMemoryBlocksMutex, parameters, updateGlobalMutex, updateGlobalSingleChapterMutex, updateGlobalSingleChapterPages, updateGlobalTuples, blockKeyReader, caseProcessor, implicationSubproofs, proofHistory, scopeLifecycle, statementMemory};
+        UnaryIntegrationProcessor unaryIntegrationProcessor{canonicalTemplates, canonicalizer, parameters, unaryMemory, hashRuleInstaller, rejectedSourceReplay, integrationProcessor, definitions};
+        GoalProcessor goalProcessor{canonicalizer, definitions, inductionMemoryBlocks, inductionMemoryBlocksMutex, parameters, updateGlobalMutex, updateGlobalSingleChapterMutex, updateGlobalSingleChapterPages, updateGlobalTuples, blockKeyReader, caseProcessor, implicationSubproofs, proofHistory, scopeLifecycle, statementMemory};
         ScopeLifecycle scopeLifecycle{body, deactivationSweepOwed, definitions, globalDependencies, pendingSubtreeDeactivations, pendingSubtreeDeactivationsMutex, pendingTwinDeactivations, pendingTwinDeactivationsMutex, simpleMapStore, anchorScopeQueries};
         InductionUsefulness inductionUsefulness{canonicalizer, definitions, proofBurstNumber};
-        LogicBlockOperations logicBlockOperations{blockIdentity, ceFilteringActive, contradictionTable, parameters, rejectedSources, blockMailProcessor, caseProcessor, equalityPropagation, equivalenceProcessor, goalProcessor, implicationSubproofs, inductionUsefulness, orImplicationProcessor, statementMemory, unaryIntegrationProcessor, watchProcessor, contradictionDemand, rejectedSourceReplay
+        LogicBlockOperations logicBlockOperations{blockIdentity, parameters, rejectedSources, blockMailProcessor, caseProcessor, equalityPropagation, equivalenceProcessor, goalProcessor, implicationSubproofs, inductionUsefulness, orImplicationProcessor, statementMemory, unaryIntegrationProcessor, watchProcessor, contradictionDemand, rejectedSourceReplay, ifScopeIdentity
 #if PHASE13_DEEP_TIMING
 , phase13TimingRows
 #endif
@@ -1098,26 +1736,30 @@ private:
 , phase13TimingWorkers
 #endif
 };
-        BlockMailProcessor blockMailProcessor{blockIdentity, body, definitions, mailLog, parameters, permanentBodies, simpleMapStore, structuralCompiler, proofHistory};
+        TheoremStore theoremStore{lbStore, statementMemory, integrationProcessor, parameters, proofBurstNumber};
+        BlockMailProcessor blockMailProcessor{blockIdentity, body, definitions, mailLog, parameters, permanentBodies, simpleMapStore, structuralCompiler, proofHistory, theoremStore};
         AnchorScopeQueries anchorScopeQueries{definitionExpansion};
         EquivalenceQueries equivalenceQueries{canonicalTemplates, canonicalizer};
         BlockKeyReader blockKeyReader{};
 
-        OrCandidateProgress orCandidateProgress{orCandidates, orCandidatesMutex};
-        TheoremPublisher theoremPublisher{anchorScopeQueries, body, definitionExpansion, definitions, dependenciesMutex, fullTheoremList, globalDependencies, globalTheoremList, globalTheoremProducers, globalTheoremStrings, orInRunScannedRows, parameters, pendingCompactionMutex, pendingCompactionQueue, proofHistory, retractedVacuousTheorems, scopeLifecycle, simpleMapStore, steward, structuralCompiler, theoremListMutex, updateGlobalSingleChapterPages, orCandidateProgress, orInRunCompanions};
-        ProofGridBuilder proofGridBuilder{admissionMemory, anchorInfo, anchorScopeQueries, blockIdentity, body, definitions, hashRuleInstaller, inductionUsefulness, integrationProcessor, lbStore, mailLog, parameters, permanentBodies, scopeTypes, simpleMapStore, statementMemory, theoremPublisher};
-        OrTheoremBuilder orTheoremBuilder{definitions, fullTheoremList, globalTheoremList, orBuiltByPair, orCandidates, orCandidatesMutex, orInRunScannedRows, orPairsFromHeadSwitch, orRuleCompiler, parameters, proofHistory, theoremListMutex, theoremPublisher, orInRunCompanions, scopeLifecycle, deactivationSweepOwed};
-        OrEliminationBuilder orEliminationBuilder{definitions, fullTheoremList, globalTheoremList, orElimBuiltByPair, orElimCitedOrByMerged, orElimGuardIndex, orElimInRunScannedRows, orElimPendingPairs, orRuleCompiler, parameters, proofHistory, theoremListMutex, theoremPublisher};
-        CounterexampleFilter counterexampleFilter{anchorInfo, ceBody, ceSimpleMapStore, definitions, filteredConjecturesDirectory, hashRuleInstaller, inductionMemoryBlocks, lbStore, parameters, permanentBodiesCE, statementMemory, updateGlobalTuples};
+        TheoremPublisher theoremPublisher{anchorScopeQueries, body, definitionExpansion, definitions, dependenciesMutex, fullTheoremList, globalDependencies, globalTheoremList, globalTheoremProducers, globalTheoremStrings, orInRunScannedRows, parameters, pendingCompactionMutex, pendingCompactionQueue, proofHistory, retractedVacuousTheorems, scopeLifecycle, simpleMapStore, steward, structuralCompiler, theoremListMutex, updateGlobalSingleChapterPages, orInRunCompanions};
+        ProofGridBuilder proofGridBuilder{admissionMemory, anchorInfo, anchorScopeQueries, blockIdentity, body, definitions, hashRuleInstaller, inductionUsefulness, integrationProcessor, lbStore, mailLog, parameters, permanentBodies, scopeTypes, simpleMapStore, statementMemory, theoremPublisher, theoremStore};
+        OrTheoremBuilder orTheoremBuilder{definitions, fullTheoremList, globalTheoremList, orBuiltByPair, orInRunScannedRows, orPairsFromHeadSwitch, orRuleCompiler, parameters, proofHistory, theoremListMutex, theoremPublisher, orInRunCompanions, scopeLifecycle, deactivationSweepOwed};
+        OrEliminationBuilder orEliminationBuilder{definitions, fullTheoremList, globalTheoremList, orElimBuiltByPair, orElimCitedOrByMerged, orElimGuardIndex, orElimInRunScannedRows, orElimPendingPairs, orElimProbeRecord, orRuleCompiler, parameters, proofHistory, theoremListMutex, theoremPublisher};
+        CounterexampleFilter counterexampleFilter{anchorInfo, filteredConjecturesDirectory};
         EncodedExpressionNormalizer encodedExpressionNormalizer{};
 
         ProofReconstructor proofReconstructor{simpleMapStore, exportTheoremUsage, exportCurrentChapterTheorem};
         ProofGraphWriter proofGraphWriter{body, globalTheoremList, globalTheoremStrings, globalTheoremProducers, definitions, simpleMapStore, cachedProofStacks, exportTheoremUsage, exportCurrentChapterTheorem, orElimCitedOrByMerged, compilationPersistence, theoremPublisher, proofReconstructor};
 
-        Phase2Executor phase2Executor{parameters, phase2Backend, phase2CumulativeSeconds, phase2MeasuredIterations, phase2MeasurementEpoch, ceFilteringActive, requestGenerator, ruleEvaluator, anchorID_, logicalCores, steward, admissionMemory, anchorInfo, definitions};
-        ProofBarrier proofBarrier{parameters, body, updateGlobalTuples, inductionMemoryBlocks, ceFilteringActive, definitions, mailLog, rollingMailHistoryEnabled, peakDeloadableMailOutBytes, simpleMapStore, dischargeScratch, pendingCompactionQueue, pendingDischarge, steward, structuralCompiler, orRuleCompiler, deactivationSweepOwed, admissionMemory, proofHistory, scopeLifecycle, blockMailProcessor, anchorScopeQueries, theoremPublisher, orTheoremBuilder, orEliminationBuilder};
+        Phase2Executor phase2Executor{parameters, phase2CumulativeSeconds, phase2MeasuredIterations, requestGenerator, ruleEvaluator, anchorID_, logicalCores, steward, admissionMemory, canonicalizer};
+        // Phase 1 of the blocks below the anchor of a batch with shared anchor
+        // facts: the anchor facts a block needs, delivered into its inbox
+        // (D-868).
+        SharedFactIntake sharedFactIntake{parameters, canonicalizer, mailLog};
+        ProofBarrier proofBarrier{parameters, body, updateGlobalTuples, inductionMemoryBlocks, definitions, mailLog, rollingMailHistoryEnabled, peakDeloadableMailOutBytes, simpleMapStore, dischargeScratch, pendingCompactionQueue, pendingDischarge, steward, structuralCompiler, orRuleCompiler, deactivationSweepOwed, admissionMemory, proofHistory, scopeLifecycle, blockMailProcessor, anchorScopeQueries, theoremPublisher, orTheoremBuilder, orEliminationBuilder, theoremStore};
 
-        ProverInitialization proverInitialization{parameters, phase2Backend, body, allMappingsAna, allPermutationsAna, globalDependencies, definitions, anchorInfo, anchorID_, permanentBodies, logicalCores, structuralCompiler, supportingRuleCompiler, compilationPersistence, compilationReuse};
+        ProverInitialization proverInitialization{parameters, body, allMappingsAna, globalDependencies, definitions, anchorInfo, anchorID_, permanentBodies, logicalCores, structuralCompiler, supportingRuleCompiler, compilationPersistence, compilationReuse};
 
         ProofRunReporter proofRunReporter{permanentBodies, globalTheoremList};
 
@@ -1174,18 +1816,58 @@ StatementMemory& statements() { return statementMemory; }
 /// @details Exposes the existing parameters without permitting arbitrary external mutation.
 /// @return Read-only configuration for this prover lifetime.
 const ProverParameters& configuration() const { return parameters; }
+/// @brief Read the batch anchor's description.
+/// @details The anchor's name, arity, example expression and definition sets,
+/// built at prover initialization; the compressor reads the name to locate a
+/// theorem's batch-anchor premise (`theoremDemands`).
+/// @return Read-only anchor description for this prover lifetime.
+const ce::AnchorInfo& anchor() const { return anchorInfo; }
 /// @brief Set the compressor execution flags together.
-/// @details Performs the original two assignments in order at the compressor entry or exit boundary.
+/// @details Saves the batch disintegration policy on entry and restores it on
+/// exit, so compression can finish before further batch proof bursts. Compression
+/// uses its ordinary quiescence policy even when entered during batch warm-up,
+/// and restores the batch warm-up flag on exit.
+/// The compressor reads the history of its own blocks
+/// (maintainer, 2026-11-04: "Compressor is excluded from this disabling"), so
+/// entering turns `trackHistory` and the process history switch on whatever
+/// the batch configured, and leaving restores the batch's value.
 /// @param enabled Whether compression is entering its hash-burst phase.
 /// @return No value.
-void setCompressionMode(bool enabled) { parameters.compressor_mode = enabled; parameters.ban_disintegration = enabled; }
-/// @brief Select the existing phase-two shortcut reporting mode.
-/// @details Applies the caller selection before proof execution.
-/// @param enabled Requested reporting mode.
+/// @invariant Entering and leaving alternate (asserted).
+void setCompressionMode(bool enabled) {
+    if (enabled) {
+        assert(!compressionForcedHistory && "setCompressionMode: compression entered twice");
+        banDisintegrationOutsideCompression = parameters.ban_disintegration;
+        warmUpOutsideCompression = warmUpPhase;
+        warmUpPhase = false;
+        parameters.ban_disintegration = true;
+        trackHistoryOutsideCompression = parameters.trackHistory;
+        compressionForcedHistory = true;
+        parameters.trackHistory = true;
+    } else {
+        assert(compressionForcedHistory && "setCompressionMode: compression left without entering");
+        compressionForcedHistory = false;
+        parameters.ban_disintegration = banDisintegrationOutsideCompression;
+        warmUpPhase = warmUpOutsideCompression;
+        parameters.trackHistory = trackHistoryOutsideCompression;
+    }
+    parameters.compressor_mode = enabled;
+    gl::history_mode::setEnabled(parameters.trackHistory);
+}
+/// @brief Name this prover run in its completion lines.
+/// @details The label stands before the colon of the completion report's
+/// `Runtime prover` and `Number proven theorems` lines, so a batch's
+/// equivalence round reads `Runtime prover (equivalence round): ...` and the
+/// run report, which counts one line of each per batch, sees the main run
+/// only (D-763).
+/// @param label The label, empty for a batch's main run.
 /// @return No value.
-void setPhase2ShortcutProfile(bool enabled) { phase2ShortcutProfile = enabled; }
-/// @brief Set the batch destination for filtered conjectures.
-/// @details Uses path assignment before filtering starts.
+void setRunLabel(const std::string& label) { proofRunReporter.setRunLabel(label); }
+/// @brief Set the counterexample filter's folder.
+/// @details The filter reads `mirror_pairs.txt` and writes
+/// `filtered_conjectures.txt` there. The batch drivers set the batch's
+/// theorems folder below the output root (`run_modes::fullRun`, `ceOnlyRun`)
+/// before filtering starts; `gl::outputFolder("theorems")` until then.
 /// @param directory Requested output directory.
 /// @return No value.
 void setFilteredConjecturesDirectory(const std::filesystem::path& directory) { filteredConjecturesDirectory = directory; }
@@ -1206,11 +1888,27 @@ const std::vector<std::string>& precompiledExternals() const { return precompile
 /// @details Uses the existing address-stable logical-block store and its construction operation.
 /// @return New block whose lifetime is released by destroyCompressionBlock.
 Memory* createCompressionBlock() { return lbStore.create<Memory>(); }
+/// @brief Create the compressor's independent shared theorem source.
+/// @details Native batch rules remain intact.
+/// @return Empty owned source, cleared by its caller after node destruction.
+/// @invariant Compression is active and no proof execution lease is outstanding.
+std::unique_ptr<TheoremStore> createCompressionTheoremStore();
+
 /// @brief Release an independent compression logical block.
-/// @details Uses the same logical-block store destruction operation after graph extraction.
+/// @details After graph extraction and steward shutdown, removes this node from
+/// pending discharge work before returning its address to the block store.
+/// Other nodes and batch blocks retain their deferred work.
 /// @param block Live compression block allocated by this prover.
 /// @return No value.
-void destroyCompressionBlock(Memory* block) { lbStore.destroy(block); }
+void destroyCompressionBlock(Memory* block) {
+    assert(block != nullptr && !steward
+        && "compression nodes are destroyed only after their proof scope joins");
+    pendingDischarge.erase(std::remove(pendingDischarge.begin(),
+        pendingDischarge.end(), block), pendingDischarge.end());
+    assert(std::find(pendingDischarge.begin(), pendingDischarge.end(), block)
+        == pendingDischarge.end());
+    lbStore.destroy(block);
+}
 /// @brief Read mail-memory observations after proof execution.
 /// @details Samples the existing counters and collections at the quiescent reporting boundary without exposing mutable stores.
 /// @return Passive mail-usage values for post-run reporting.

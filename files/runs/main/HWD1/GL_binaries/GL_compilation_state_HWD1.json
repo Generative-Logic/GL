@@ -1,0 +1,18 @@
+{
+  "next_counters": {
+    "and": 45,
+    "existence": 48,
+    "implication": 8535,
+    "or": 66
+  },
+  "replacements": {
+    "implication78": {
+      "arguments": [
+        1,
+        2
+      ],
+      "target": "subset"
+    }
+  },
+  "schema": 1
+}

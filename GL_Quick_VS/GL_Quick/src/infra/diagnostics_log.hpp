@@ -2,21 +2,9 @@
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
 
-This program is free software: you can redistribute it and/or modify it under
-the terms of the GNU Affero General Public License as published by the Free
-Software Foundation, either version 3 of the License, or (at your option) any
-later version.
-
-This program is distributed in the hope that it will be useful, but WITHOUT
-ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
-FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License for more
-details.
-
-You should have received a copy of the GNU Affero General Public License along
-with this program. If not, see <https://www.gnu.org/licenses/>.
-
-Commercial licensing without the AGPLv3 obligations is available:
-https://generative-logic.com/license
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 */
 
 #pragma once
@@ -25,6 +13,7 @@ https://generative-logic.com/license
 #include <filesystem>
 #include <fstream>
 #include <ostream>
+#include <mutex>
 
 namespace gl {
 
@@ -34,8 +23,7 @@ namespace gl {
     /// @details
     /// Returns one process-wide append-mode stream backed by
     /// `.debug/run_diagnostics.log`, opened lazily on first use with the
-    /// `.debug` directory created if absent. The Phase 2 backend telemetry
-    /// (`[GPU-PACKING]`, `[GPU-PHASE2]`, `[GPU-PHASE2-MEMORY]`), the phase
+    /// `.debug` directory created if absent. The phase
     /// wall-time lines (`[PHASE2-TIMING]`, `[PHASE13-TIMING]`,
     /// `[PHASE13-DETAIL]`), and the deload telemetry (`[DELOAD]`) write here
     /// so the main run log keeps only the proof-relevant narrative. The
@@ -43,8 +31,10 @@ namespace gl {
     /// pipeline run's telemetry across all of its prover processes.
     ///
     /// Every emission site is a single-threaded seam (post-join barrier code
-    /// and phase-window closes), so the stream needs no lock. The lines are
-    /// observation only — no prover decision reads them (I-44 discipline).
+    /// and phase-window closes), except the demand-built rule registration
+    /// (`[demand built]`), written by blocks installing rules in parallel,
+    /// which writes its lines under `diagnosticsLogMutex`. The lines are observation only — no prover
+    /// decision reads them (I-44 discipline).
     ///
     /// @return The open append-mode diagnostics stream.
     /// @invariant Opening the stream never fails silently: an unopenable file
@@ -59,6 +49,21 @@ namespace gl {
             return s;
         }();
         return stream;
+    }
+
+    /// @brief The lock of diagnostics lines written by concurrent writers.
+    ///
+    /// @details
+    /// Blocks installing rules in parallel write the `[demand built]` lines,
+    /// and parallel workers write executor telemetry. Each such
+    /// writer holds this mutex for every
+    /// line (or block of lines) it writes, so lines never interleave. The
+    /// single-threaded seams need no lock.
+    ///
+    /// @return The process-wide diagnostics mutex.
+    inline std::mutex& diagnosticsLogMutex() {
+        static std::mutex mutex;
+        return mutex;
     }
 
 }  // namespace gl

@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt)
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Every GL entry point refuses to run with Python's assert statements removed."""
@@ -18,11 +18,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(REPO_ROOT / "python"))
 
 from assertion_guard import require_assertions  # noqa: E402
 
-ENTRY_POINTS = ("main.py", "verifier.py", "incubator_to_simple_facts.py",
-                "proof_export/export_lean.py")
+ENTRY_POINTS = ("main.py", "python/verifier.py", "python/incubator_to_simple_facts.py",
+                "python/proof_export/export_lean.py")
 PROBE = "import assertion_guard; assertion_guard.require_assertions('probe')"
 
 
@@ -30,6 +31,7 @@ def _python(arguments: list[str], **environment: str) -> subprocess.CompletedPro
     """Run the current Python on `arguments` from the repository root."""
     env = {key: value for key, value in os.environ.items() if key != "PYTHONOPTIMIZE"}
     env.update(environment)
+    env["PYTHONPATH"] = str(REPO_ROOT / "python")
     return subprocess.run([sys.executable, *arguments], cwd=REPO_ROOT, env=env,
                           capture_output=True, text=True)
 
@@ -51,7 +53,7 @@ class RequireAssertionsTests(unittest.TestCase):
 
     def test_entry_points_refuse_optimized_python(self) -> None:
         """Run as a user would; a missing check would print the version or help and exit 0."""
-        for arguments in (["main.py", "--version"], ["verifier.py", "--help"],
+        for arguments in (["main.py", "--version"], ["python/verifier.py", "--help"],
                           ["-m", "proof_export.export_lean", "--help"]):
             completed = _python(["-O", *arguments])
             self.assertEqual(completed.returncode, 2, arguments)

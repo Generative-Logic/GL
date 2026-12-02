@@ -1,3 +1,4 @@
+(quotient[N,+,*,a,d,q]) :=
 !(>[r]
 	(in[r,N])
 	(>[t]

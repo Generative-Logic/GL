@@ -1,0 +1,84 @@
+(prime[1,4,5,6,7,11])	main	contradiction	!(preorder[1,4,11,int_0_lev_3_0])	main	(preorder[1,4,11,int_0_lev_3_0])	main	!(prime[1,4,5,6,7,11])	main
+!(preorder[1,4,11,int_0_lev_3_0])	main	implication	(>[]!(=[u_11,u_int_0_lev_3_0])!(preorder[u_1,u_4,u_11,u_int_0_lev_3_0]))	main	!(=[11,int_0_lev_3_0])	main
+(>[]!(=[u_11,u_int_0_lev_3_0])!(preorder[u_1,u_4,u_11,u_int_0_lev_3_0]))	main	disintegration	!(&(preorder[1,4,11,int_0_lev_3_0])!(=[11,int_0_lev_3_0]))	main
+!(&(preorder[1,4,11,int_0_lev_3_0])!(=[11,int_0_lev_3_0]))	main	expansion	!(strictOrder[1,4,11,int_0_lev_3_0])	main
+!(strictOrder[1,4,11,int_0_lev_3_0])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](strictOrder[1,4,9,10])!(strictOrder[1,4,10,9])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(strictOrder[1,4,int_0_lev_3_0,11])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(strictOrder[1,4,int_0_lev_3_0,11])	main	implication	(>[]!(=[u_11,u_int_0_lev_3_0])(strictOrder[u_1,u_4,u_int_0_lev_3_0,u_11]))	main	!(=[11,int_0_lev_3_0])	main
+(>[]!(=[u_11,u_int_0_lev_3_0])(strictOrder[u_1,u_4,u_int_0_lev_3_0,u_11]))	main	expansion	(implication7165[11,int_0_lev_3_0,1,4])	main
+(implication7165[11,int_0_lev_3_0,1,4])	main	disintegration	!(&!(=[11,int_0_lev_3_0])!(strictOrder[1,4,int_0_lev_3_0,11]))	main
+!(&!(=[11,int_0_lev_3_0])!(strictOrder[1,4,int_0_lev_3_0,11]))	main	expansion	(or17[11,int_0_lev_3_0,1,4])	main
+(or17[11,int_0_lev_3_0,1,4])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(or17[10,9,1,4])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,int_0_lev_3_0,11])	main
+(preorder[1,4,int_0_lev_3_0,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,5,9,10])(>[](preorder[1,4,6,10])(preorder[1,4,9,10]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,6,11])	main	(preorder[1,5,int_0_lev_3_0,11])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,5,9,10])(>[](preorder[1,4,6,10])(preorder[1,4,9,10]))))	main	theorem
+(preorder[1,4,6,11])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,7,9])(preorder[1,4,6,9])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,7,11])	main
+(preorder[1,4,7,11])	main	disintegration	(&(&(preorder[1,4,7,11])(preorder[1,4,11,9]))(preorder[1,5,11,9]))	main
+(&(&(preorder[1,4,7,11])(preorder[1,4,11,9]))(preorder[1,5,11,9]))	main	expansion	(and27[1,4,7,11,9,5])	main
+(and27[1,4,7,11,9,5])	main	implication	(>[1](in[1,u_10])(and27[u_1,u_4,u_7,1,u_9,u_5]))	main	(in[11,10])	main
+(>[1](in[1,u_10])(and27[u_1,u_4,u_7,1,u_9,u_5]))	main	implication grouping	(>[1](in[1,u_10])(preorder[u_1,u_4,u_7,1]))	main	(>[1](in[1,u_10])(preorder[u_1,u_4,1,u_9]))	main	(>[1](in[1,u_10])(preorder[u_1,u_5,1,u_9]))	main
+(>[1](in[1,u_10])(preorder[u_1,u_4,u_7,1]))	main	expansion	(implication41[10,1,4,7])	main
+(implication41[10,1,4,7])	main	disintegration	(&(&(&(implication41[10,1,4,7])(implication42[10,1,4,9]))(implication42[10,1,5,9]))(implication6922[1,4,7,9,5,10]))	main
+(&(&(&(implication41[10,1,4,7])(implication42[10,1,4,9]))(implication42[10,1,5,9]))(implication6922[1,4,7,9,5,10]))	main	expansion	(divisorSet[1,4,5,7,9,10])	main
+(divisorSet[1,4,5,7,9,10])	main	task formulation
+(>[1](in[1,u_10])(preorder[u_1,u_4,1,u_9]))	main	expansion	(implication42[10,1,4,9])	main
+(implication42[10,1,4,9])	main	disintegration	(&(&(&(implication41[10,1,4,7])(implication42[10,1,4,9]))(implication42[10,1,5,9]))(implication6922[1,4,7,9,5,10]))	main
+(>[1](in[1,u_10])(preorder[u_1,u_5,1,u_9]))	main	expansion	(implication42[10,1,5,9])	main
+(implication42[10,1,5,9])	main	disintegration	(&(&(&(implication41[10,1,4,7])(implication42[10,1,4,9]))(implication42[10,1,5,9]))(implication6922[1,4,7,9,5,10]))	main
+(in[11,10])	main	disintegration	(&(in[11,10])(implication41[10,1,4,11]))	main
+(&(in[11,10])(implication41[10,1,4,11]))	main	expansion	(minimum[1,4,10,11])	main
+(minimum[1,4,10,11])	main	task formulation
+(preorder[1,5,int_0_lev_3_0,11])	main	disintegration	!(>[int_0_lev_3_0](in[int_0_lev_3_0,1])(>[](preorder[1,5,int_0_lev_3_0,11])(or14[int_0_lev_3_0,6,11])))	main
+!(>[int_0_lev_3_0](in[int_0_lev_3_0,1])(>[](preorder[1,5,int_0_lev_3_0,11])(or14[int_0_lev_3_0,6,11])))	main	expansion	!(implication6931[1,5,11,6])	main
+!(implication6931[1,5,11,6])	main	implication	(>[](preorder[u_1,u_4,u_7,u_11])!(implication6931[u_1,u_5,u_11,u_6]))	main	(preorder[1,4,7,11])	main
+(>[](preorder[u_1,u_4,u_7,u_11])!(implication6931[u_1,u_5,u_11,u_6]))	main	disintegration	!(&(preorder[1,4,7,11])(implication6931[1,5,11,6]))	main
+!(&(preorder[1,4,7,11])(implication6931[1,5,11,6]))	main	expansion	!(prime[1,4,5,6,7,11])	main
+!(prime[1,4,5,6,7,11])	main	task formulation
+!(=[11,int_0_lev_3_0])	main	symmetry of inequality	!(=[int_0_lev_3_0,11])	main
+!(=[int_0_lev_3_0,11])	main	disintegration	(&!(=[int_0_lev_3_0,6])!(=[int_0_lev_3_0,11]))	main
+(&!(=[int_0_lev_3_0,6])!(=[int_0_lev_3_0,11]))	main	expansion	!(or14[int_0_lev_3_0,6,11])	main
+!(or14[int_0_lev_3_0,6,11])	main	disintegration	!(>[int_0_lev_3_0](in[int_0_lev_3_0,1])(>[](preorder[1,5,int_0_lev_3_0,11])(or14[int_0_lev_3_0,6,11])))	main
+(preorder[1,4,11,int_0_lev_3_0])	main	implication	(>[1](in[1,u_10])(preorder[u_1,u_4,u_11,1]))	main	(in[int_0_lev_3_0,10])	main
+(>[1](in[1,u_10])(preorder[u_1,u_4,u_11,1]))	main	expansion	(implication41[10,1,4,11])	main
+(implication41[10,1,4,11])	main	disintegration	(&(in[11,10])(implication41[10,1,4,11]))	main
+(in[int_0_lev_3_0,10])	main	implication	(>[1](preorder[u_1,u_4,u_7,1])(>[](preorder[u_1,u_4,1,u_9])(>[](preorder[u_1,u_5,1,u_9])(in[1,u_10]))))	main	(preorder[1,4,7,int_0_lev_3_0])	main	(preorder[1,4,int_0_lev_3_0,9])	main	(preorder[1,5,int_0_lev_3_0,9])	main
+(>[1](preorder[u_1,u_4,u_7,1])(>[](preorder[u_1,u_4,1,u_9])(>[](preorder[u_1,u_5,1,u_9])(in[1,u_10]))))	main	expansion	(implication6922[1,4,7,9,5,10])	main
+(implication6922[1,4,7,9,5,10])	main	disintegration	(&(&(&(implication41[10,1,4,7])(implication42[10,1,4,9]))(implication42[10,1,5,9]))(implication6922[1,4,7,9,5,10]))	main
+(preorder[1,4,7,int_0_lev_3_0])	main	implication	(>[]!(=[u_6,u_int_0_lev_3_0])(preorder[u_1,u_4,u_7,u_int_0_lev_3_0]))	main	!(=[6,int_0_lev_3_0])	main
+(>[]!(=[u_6,u_int_0_lev_3_0])(preorder[u_1,u_4,u_7,u_int_0_lev_3_0]))	main	expansion	(implication7157[6,int_0_lev_3_0,1,4,7])	main
+(implication7157[6,int_0_lev_3_0,1,4,7])	main	disintegration	!(&!(preorder[1,4,7,int_0_lev_3_0])!(=[6,int_0_lev_3_0]))	main
+!(&!(preorder[1,4,7,int_0_lev_3_0])!(=[6,int_0_lev_3_0]))	main	expansion	(or15[1,4,7,int_0_lev_3_0,6])	main
+(or15[1,4,7,int_0_lev_3_0,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](preorder[1,4,6,9])(or15[1,4,7,9,6])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,6,int_0_lev_3_0])	main
+(preorder[1,4,6,int_0_lev_3_0])	main	implication	(>[]!(=[u_2,u_int_0_lev_3_0])(preorder[u_1,u_4,u_6,u_int_0_lev_3_0]))	main	!(=[2,int_0_lev_3_0])	main
+(>[]!(=[u_2,u_int_0_lev_3_0])(preorder[u_1,u_4,u_6,u_int_0_lev_3_0]))	main	expansion	(implication7157[2,int_0_lev_3_0,1,4,6])	main
+(implication7157[2,int_0_lev_3_0,1,4,6])	main	disintegration	!(&!(preorder[1,4,6,int_0_lev_3_0])!(=[2,int_0_lev_3_0]))	main
+!(&!(preorder[1,4,6,int_0_lev_3_0])!(=[2,int_0_lev_3_0]))	main	expansion	(or15[1,4,6,int_0_lev_3_0,2])	main
+(or15[1,4,6,int_0_lev_3_0,2])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9](in[9,1])(or15[1,4,6,9,2])))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(in[int_0_lev_3_0,1])	main
+(in[int_0_lev_3_0,1])	main	disintegration	!(>[int_0_lev_3_0](in[int_0_lev_3_0,1])(>[](preorder[1,5,int_0_lev_3_0,11])(or14[int_0_lev_3_0,6,11])))	main
+!(=[2,int_0_lev_3_0])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,5,9,10])(>[](preorder[1,4,6,10])!(=[2,9]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,6,11])	main	(preorder[1,5,int_0_lev_3_0,11])	main
+!(=[6,int_0_lev_3_0])	main	symmetry of inequality	!(=[int_0_lev_3_0,6])	main
+!(=[int_0_lev_3_0,6])	main	disintegration	(&!(=[int_0_lev_3_0,6])!(=[int_0_lev_3_0,11]))	main
+(preorder[1,4,int_0_lev_3_0,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,5,9,10])(>[](preorder[1,4,6,10])(preorder[1,4,9,10]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,4,6,9])	main	(preorder[1,5,int_0_lev_3_0,9])	main
+(preorder[1,4,6,9])	main	equality1	(preorder[1,4,it_0_lev_0_0,9])	main	(=[it_0_lev_0_0,6])	main
+(preorder[1,4,it_0_lev_0_0,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorGauss[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,4,9,10])(>[11](preorder[1,4,10,11])(preorder[1,4,9,11]))))	main	(AnchorGauss[1,2,3,4,5,6,7,8])	main	(preorder[1,4,11,9])	main	(preorder[1,4,it_0_lev_0_0,11])	main
+(AnchorGauss[1,2,3,4,5,6,7,8])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorGauss[1,2,3,4,5,6,7,8]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(preorder[1,4,11,9])	main	disintegration	(&(&(preorder[1,4,7,11])(preorder[1,4,11,9]))(preorder[1,5,11,9]))	main
+(preorder[1,4,it_0_lev_0_0,11])	main	equality1	(preorder[1,4,6,11])	main	(=[6,it_0_lev_0_0])	main
+(=[6,it_0_lev_0_0])	main	implication	(>[1](in[1,u_1])(>[2](in2[1,2,u_3])(>[3](in2[1,3,u_3])(=[2,3]))))	main	(in2[2,6,3])	main	(in2[2,it_0_lev_0_0,3])	main	(in[2,1])	main
+(>[1](in[1,u_1])(>[2](in2[1,2,u_3])(>[3](in2[1,3,u_3])(=[2,3]))))	main	expansion	(implication7[1,3])	main
+(implication7[1,3])	main	disintegration	(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main
+(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main	expansion	(fXY[3,1,1])	main
+(fXY[3,1,1])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main	expansion	(NaturalNumbers[1,2,3,4,5])	main
+(NaturalNumbers[1,2,3,4,5])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main	expansion	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(in2[2,6,3])	main	disintegration	(&(&(&(NaturalNumbers[1,2,3,4,5])(in2[2,6,3]))(in2[6,7,3]))(identity[1,8]))	main
+(in2[2,it_0_lev_0_0,3])	main	disintegration	!(>[it_0_lev_0_0](in[it_0_lev_0_0,1])!(in2[2,it_0_lev_0_0,3]))	main
+!(>[it_0_lev_0_0](in[it_0_lev_0_0,1])!(in2[2,it_0_lev_0_0,3]))	main	expansion	(existence0[1,2,3])	main
+(existence0[1,2,3])	main	implication	(>[1](in[1,u_1])(existence0[u_1,1,u_3]))	main	(in[2,1])	main
+(>[1](in[1,u_1])(existence0[u_1,1,u_3]))	main	expansion	(implication6[1,1,3])	main
+(implication6[1,1,3])	main	disintegration	(&(&(&(implication0[3,1])(implication1[3,1]))(implication6[1,1,3]))(implication7[1,3]))	main
+(in[2,1])	main	disintegration	(&(&(&(&(&(&(&(&(&(&(&(&(&(in[2,1])(fXY[3,1,1]))(implication9[1,2,3]))(implication10[1,3]))(fXYZ[4,1,1,1]))(implication21[1,2,4]))(implication22[1,2,4]))(implication23[1,3,4]))(implication24[1,3,4]))(fXYZ[5,1,1,1]))(implication25[1,2,5]))(implication26[2,1,5]))(implication27[1,3,5,4]))(implication28[1,3,5,4]))	main
+(=[it_0_lev_0_0,6])	main	implication	(>[1](in[1,u_1])(>[2](in2[1,2,u_3])(>[3](in2[1,3,u_3])(=[2,3]))))	main	(in2[2,6,3])	main	(in2[2,it_0_lev_0_0,3])	main	(in[2,1])	main
+(preorder[1,5,int_0_lev_3_0,9])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,5,9,10])(>[11](preorder[1,5,10,11])(preorder[1,5,9,11]))))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main	(preorder[1,5,11,9])	main	(preorder[1,5,int_0_lev_3_0,11])	main
+(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(>[9,10](preorder[1,5,9,10])(>[11](preorder[1,5,10,11])(preorder[1,5,9,11]))))	main	theorem
+(preorder[1,5,11,9])	main	disintegration	(&(&(preorder[1,4,7,11])(preorder[1,4,11,9]))(preorder[1,5,11,9]))	main

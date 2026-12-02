@@ -1,3 +1,4 @@
+(nonSequence[N,s,+,ns,n,seq,z0,z1,sn]) :=
 (&
     (limitSequence[N,+,n,ns,seq])
     (&

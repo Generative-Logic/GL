@@ -1,30 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../logical_block/statement_registry_operations.hpp"
 #include "../compiler/compact_expression_syntax.hpp"
 #include "statement_memory.hpp"
 #include "demand_built_rules.hpp"
+#include "../proof/worker_context.hpp"
+#include "bracket_opening_processor.hpp"
 namespace gl {
 /// @brief Bind inputs for statement memory.
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
@@ -45,8 +30,9 @@ namespace gl {
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
 /// @param unaryIntegrationProcessor Borrowed UnaryIntegrationProcessor interface or state; must outlive this component.
 /// @param watchProcessor Borrowed WatchProcessor interface or state; must outlive this component.
+/// @param bracketOpening Borrowed BracketOpeningProcessor (the door's record of the witnesses a forced bracket head mints); must outlive this component.
 /// @return None; construction binds the supplied references.
-StatementMemory::StatementMemory(AdmissionPolicy& admissionPolicy, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, CaseProcessor& caseProcessor, CompactRuleProcessor& compactRuleProcessor, DisintegrationProcessor& disintegrationProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, EquivalenceQueries& equivalenceQueries, IntegrationProcessor& integrationProcessor, OrImplicationProcessor& orImplicationProcessor, ProofHistory& proofHistory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor) : admissionPolicy(admissionPolicy), canonicalizer(canonicalizer), definitions(definitions), parameters(parameters), admissionMemory(admissionMemory), caseLedger(caseLedger), caseProcessor(caseProcessor), compactRuleProcessor(compactRuleProcessor), disintegrationProcessor(disintegrationProcessor), equalityPropagation(equalityPropagation), equivalenceProcessor(equivalenceProcessor), equivalenceQueries(equivalenceQueries), integrationProcessor(integrationProcessor), orImplicationProcessor(orImplicationProcessor), proofHistory(proofHistory), unaryIntegrationProcessor(unaryIntegrationProcessor), watchProcessor(watchProcessor) {}
+StatementMemory::StatementMemory(AdmissionPolicy& admissionPolicy, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, const ProverParameters& parameters, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, CaseProcessor& caseProcessor, CompactRuleProcessor& compactRuleProcessor, DisintegrationProcessor& disintegrationProcessor, EqualityPropagation& equalityPropagation, EquivalenceProcessor& equivalenceProcessor, EquivalenceQueries& equivalenceQueries, IntegrationProcessor& integrationProcessor, OrImplicationProcessor& orImplicationProcessor, ProofHistory& proofHistory, UnaryIntegrationProcessor& unaryIntegrationProcessor, WatchProcessor& watchProcessor, BracketOpeningProcessor& bracketOpening) : admissionPolicy(admissionPolicy), canonicalizer(canonicalizer), definitions(definitions), parameters(parameters), admissionMemory(admissionMemory), caseLedger(caseLedger), caseProcessor(caseProcessor), compactRuleProcessor(compactRuleProcessor), disintegrationProcessor(disintegrationProcessor), equalityPropagation(equalityPropagation), equivalenceProcessor(equivalenceProcessor), equivalenceQueries(equivalenceQueries), integrationProcessor(integrationProcessor), orImplicationProcessor(orImplicationProcessor), proofHistory(proofHistory), unaryIntegrationProcessor(unaryIntegrationProcessor), watchProcessor(watchProcessor), bracketOpening(bracketOpening) {}
 
 // Turn optimizations OFF for just this section
 //#pragma optimize("", off)
@@ -56,7 +42,8 @@ StatementMemory::StatementMemory(AdmissionPolicy& admissionPolicy, Canonicalizer
 /// @details
 /// Every expression that lands in any LB goes through this function:
 /// fresh statements from the prover loop, mail-in deposits from the
-/// hash burst, head emissions from `checkLocalEncodedMemoryStatic`,
+/// hash burst, head emissions of the firing records
+/// (`HashRuleEvaluator::applyFiringRecords`),
 /// and disintegration products from `disintegrateExpr2`. The function
 /// dispatches by expression shape:
 ///
@@ -160,6 +147,10 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
     bool recursionHead,
     ColdMail* convergenceMailOut, int32_t replayKinds, int32_t replayIntegrationDepth,
     bool integrationPremise, bool conjecturePremise) {
+    assert(gl::WorkerContext::seedTaskMayWrite(&memoryBlock)
+        && "addExprToMemoryBlock: a grid-build seed task deposits outside its blocks");
+    assert(status >= 0 && status <= 5 && status != 4
+        && "addExprToMemoryBlock: a deposit route is 0, 1, 2, 3 or 5");
 
     // Two-route or-cohort opening (admission-based ordis; restores the D-32
     // gate READ the sequenced branch had overridden): route (b) is the
@@ -195,12 +186,27 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
     // Fast path: duplicate + validity filter with just nm.encode (no regex, no vector alloc)
     NameId origId = 0;
     NameId valId = 0;
+    // The deposit as it entered, before the canonical rewrite below: a forced
+    // bracket head is recorded under this id (D-881).
+    NameId rawOrigId = 0;
     {
         RT_SCOPE_HERE("DOOR_ENTRY_GATES");
         origId = memoryBlock.nameMap.encode(expr);
+        rawOrigId = origId;
         valId = memoryBlock.nameMap.encode(validityName);
         if (memoryBlock.phase3IgnoresScope(valId)) return;
-        canonicalizer.initializeCanonicalScope(memoryBlock, valId);
+        // A scope at or below a filtered (closed) scope takes no deposit (Site H
+        // below refuses it); its canonical classes are never read, so the door
+        // builds none for it (D-882). Built anyway,
+        // such a zombie view would be rebuilt by every later class refresh of
+        // an ancestor.
+        bool filteredScope = false;
+        for (int32_t ancK = 0, ancN = memoryBlock.nameMap.ancLen(valId);
+             ancK < ancN && !filteredScope; ++ancK) {
+            filteredScope = memoryBlock.intValidityNamesToFilter.contains(
+                memoryBlock.nameMap.ancAt(valId, ancK));
+        }
+        if (!filteredScope) canonicalizer.initializeCanonicalScope(memoryBlock, valId);
 
         // An integration trial scope, the usefulness scope and the scopes
         // below them take part only in firings, equality classes and
@@ -226,14 +232,30 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
         // on it (D-549, I-330).
         assert(!(status == 2 && !gl::ScopeSyntax::canHoldGoal(memoryBlock.nameMap, valId))
             && "addExprToMemoryBlock: a goal enters only main, a subproof or an OR-integration scope");
+        // A hypothesis head arrives in the `_if_` scope of its firing; the
+        // firing itself happened at that scope's parent
+        // (D-723).
+        const NameId firingScope = (recursionHead && gl::ScopeSyntax::isIfScope(memoryBlock.nameMap, valId))
+            ? memoryBlock.nameMap.parentOf(valId) : valId;
         // The induction hypothesis fired in a leaf of an induction tree: this
         // burst's cleanup settles the tree (D-520).
-        if (recursionHead && gl::ScopeSyntax::isInductionScope(memoryBlock.nameMap, valId))
-            memoryBlock.recordInductionFiring(valId);
+        if (recursionHead && gl::ScopeSyntax::isInductionScope(memoryBlock.nameMap, firingScope))
+            memoryBlock.recordInductionFiring(firingScope);
         // Any scope the hypothesis shot at: an ancestor's integration
         // instruction is updated below its scope only after a shot
         // (D-572).
-        if (recursionHead) memoryBlock.lbMemory.hypothesisShots.mint(valId);
+        if (recursionHead) memoryBlock.lbMemory.hypothesisShots.mint(firingScope);
+
+        // Reflexivity in a join batch: `x = x` is true at every scope, so no
+        // statement states it; the join reads such a premise without a row
+        // (D-864). A goal keeps its row. Like a Site-F
+        // refusal, this refusal carries the or-branch resolution signal
+        // (I-174).
+        if (parameters.inference_engine == InferenceEngine::join && status != 2
+            && gl::isReflexiveEquality(expr)) {
+            caseProcessor.stageOrReleaseForRefusedDeposit(memoryBlock, origId, valId);
+            return;
+        }
 
         // Site F — dup suppression via ancestor scan. A known statement at any
         // ancestor scope (including self) means the same fact already holds at a
@@ -252,13 +274,30 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
             return;
         }
 
-        // Site H — ancestor-scan the int validity blacklist. A blacklist entry at
-        // any ancestor scope filters every descendant scope (deeper scopes inherit
-        // the filter because they carry strictly more assumptions).
-        for (int32_t ancK = 0, ancN = memoryBlock.nameMap.ancLen(valId);
-             ancK < ancN; ++ancK) {
-            const NameId anc = memoryBlock.nameMap.ancAt(valId, ancK);
-            if (memoryBlock.intValidityNamesToFilter.contains(anc)) return;
+        // Site H — the int validity blacklist, scanned over every ancestor at the
+        // entry gates (`filteredScope`). A blacklist entry at any ancestor scope
+        // filters every descendant scope (deeper scopes inherit the filter
+        // because they carry strictly more assumptions).
+        if (filteredScope) return;
+
+        // Implied OR or implication (D-771): a
+        // rule-derived OR, or a rule-derived or compiled ground implication
+        // (an OR of its premises' negations and its head), one of whose
+        // disjuncts is already a known statement at this scope or an ancestor
+        // follows from that row. It opens no case (D-438), its rules either
+        // rewrite the row or meet it as a literal contradiction, and while no
+        // rule of the block reads its compact as a premise nothing else reads
+        // it. A disjunct that is true without being a row does not count.
+        // Goals, inert facts, assumptions and premises keep their rows. The
+        // refusal carries the or-branch resolution signal (I-174) like Site F.
+        if (!parameters.compressor_mode && replayKinds == 0
+            && (status == 0 || status == 1 || status == 3)
+            && origin.present
+            && (origin.tag == OriginTag::implication || origin.tag == OriginTag::compilation)
+            && !integrationPremise && !conjecturePremise
+            && caseProcessor.compactStatementImplied(expr, valId, memoryBlock)) {
+            caseProcessor.stageOrReleaseForRefusedDeposit(memoryBlock, origId, valId);
+            return;
         }
     }
 
@@ -268,17 +307,19 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
     // ever multiplied) and anchors (a scope identity, I-53), the text is
     // rewritten under the maintained complete class view at its scope.
     // Raw scope identities remain separate from the deposited text. A
-    // changed deposit: (1) keeps the RAW text's producer history line
-    // (Rule 16 — the canonical form's bridge below terminates on it) and,
-    // for a local status, ships that line to mailOut so a receiver's
-    // chapter walk terminates on it too (the D-286 ship — the raw form
-    // never becomes a delta row, so fillMailOut would never carry it);
-    // (2) ends the deposit when the canonical form is already known at
+    // changed deposit: (1) ends when the canonical form is already known at
     // this scope or a strict ancestor — the same Site-F refusal as for the
-    // raw text, releasing the or-branch resolution signal for BOTH ids
-    // (I-174); (3) otherwise proceeds with the canonical text, its origin
-    // replaced by ONE `equality1` bridge (deps[0] = raw form at this scope,
-    // then each applied `(=[member,canonical])` cited where its row lives)
+    // raw text, tested by canonicalFormAtScope as soon as the canonical
+    // text exists and before it builds any equality evidence, releasing
+    // the or-branch resolution signal for BOTH ids (I-174); (2) otherwise
+    // keeps the RAW text's producer history line (Rule 16 — the canonical
+    // form's bridge below terminates on it) and, for a local status, ships
+    // that line to mailOut so a receiver's chapter walk terminates on it
+    // too (the D-286 ship — the raw form never becomes a delta row, so
+    // fillMailOut would never carry it); (3) proceeds with the canonical
+    // text, its origin replaced by ONE `equality1` bridge (deps[0] = raw
+    // form at this scope, then each applied `(=[member,canonical])` cited
+    // where its row lives)
     // when the canonical form has no history row yet (the I-34 gate), and
     // its level run = the deposit's levels ∪ the applied pairs' class
     // levels. `applyEquiClasses` still multiplies the registered canonical
@@ -316,23 +357,29 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
     if (status != 2 && !parameters.skip_eq_classes
         && !canonicalizer.isEquality(expr) && !canonicalizer.isNegatedEquality(expr)) {
         RT_SCOPE_HERE("DOOR_CANONICALIZE");
+        // Site F's exemptions hold for the canonical text too: a compressor
+        // deposit or a replay is never refused as known.
+        const bool refuseKnownCanonical = !parameters.compressor_mode && replayKinds == 0;
         const CanonicalForm cf = canonicalizer.canonicalFormAtScope(
             expr, validityName, memoryBlock, doorStrArena,
-            doorLevels, doorLevelN, kDoorLevelCap);
+            doorLevels, doorLevelN, kDoorLevelCap, /*rewriteEqualities=*/false,
+            /*collectEvidence=*/true, /*collectLevels=*/true, refuseKnownCanonical);
         if (cf.changed) {
+            // Known canonical form -> the deposit ends here: no row, and
+            // the door writes no history line for the new raw spelling
+            // (nothing will cite it); a mail arrival's line was merged into
+            // exprOriginMap by the absorb before its statement reached the
+            // door and stays as an uncited row. Both ids carry the
+            // or-branch resolution signal. The canonicalizer tested it
+            // before building any equality evidence, so the refused result
+            // carries none.
+            if (cf.knownDeposit != 0) {
+                caseProcessor.stageOrReleaseForRefusedDeposit(memoryBlock, origId, valId);
+                caseProcessor.stageOrReleaseForRefusedDeposit(memoryBlock, cf.knownDeposit, valId);
+                return;
+            }
             for (int32_t k = 0; k < cf.eqN; ++k) {
                 if (cf.eqLocal[k]) rewriteIsLocal = true;
-            }
-            // Known canonical form -> the deposit ends here: no row, no
-            // history line for the new raw spelling (nothing will cite
-            // it), both ids carry the or-branch resolution signal.
-            const NameId canonId = memoryBlock.nameMap.lookup(cf.text);
-            if (!parameters.compressor_mode && canonId != 0
-                && replayKinds == 0
-                && gl::StatementKnowledge::ancestorKnown(memoryBlock, canonId, valId, /*includeSelf=*/true)) {
-                caseProcessor.stageOrReleaseForRefusedDeposit(memoryBlock, origId, valId);
-                caseProcessor.stageOrReleaseForRefusedDeposit(memoryBlock, canonId, valId);
-                return;
             }
             const int originCap = parameters.compressor_mode
                 ? parameters.compressor_max_origins_per_expr
@@ -412,33 +459,7 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
     }
 
 
-    if (status == 4)
-    {
-        // A levels row is never empty and never mixes the non-derived tier
-        // {-1} with real levels (the addStatement door rule; status 4
-        // bypasses that door, so the invariant is pinned here too).
-        assert(involvedLevelCount > 0
-            && ((involvedLevelCount == 1 && involvedLevels[0] == -1)
-                || involvedLevels[0] >= 0)
-            && "status-4 fact load: invalid statement level run");
-        memoryBlock.intLocalEncodedStatementsSet.mint(
-            packStatementKey(ie.originalId, ie.validityId));
-        memoryBlock.intEncodedStatements.push_back(ie);
-        memoryBlock.intLocalEncodedStatements.push_back(ie);
-        memoryBlock.intLocalEncodedStatementsDelta.push_back(ie);
-        memoryBlock.intStatementLevelsMap.assignSetRange(
-            packStatementKey(ie.originalId, ie.validityId),
-            involvedLevels, involvedLevels + involvedLevelCount);
-        upsertStatementKey(memoryBlock.intKnownStatements,
-            packStatementKey(ie.originalId, ie.validityId),
-            /*local=*/true);
-        watchProcessor.recordNegationWatchFor(memoryBlock, ie);
-        watchProcessor.stageWatchArrival(memoryBlock, ie);
-
-        return;
-    }
-
-    // Past the span-native fast paths (Site F/H dedupe, axed-var scan, status-4).
+    // Past the span-native fast paths (Site F/H dedupe, axed-var scan).
     // The deeper deposit paths are span-native now: disintegrateExpr2 /
     // checkForEquivalence / checkNecessityForEquality / prepareIntegration /
     // updateAdmissionMap3 all take StrSpan, and the DisintProducts channels are
@@ -456,14 +477,6 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
         // per-validity inner map to pre-create — entries install on first
         // upsert (the prior empty-map seeding + its assert had no flat analog).
     }
-
-
-    // CE-filter contradiction detection is no longer gated here. A CE LB's
-    // fired heads now enter `intEncodedStatements` like any derived statement (the
-    // path below), so both the post-burst `dischargeContradiction` sweep and the
-    // mid-burst read-only `burstDeactivates` predicate (prover.hpp) see them and
-    // refute the conjecture — handled uniformly with the incubator and
-    // vacuous-truth reactions.
 
 
     if (status == 2) {
@@ -496,6 +509,7 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
         // Packed goal key — origId/valId were encoded at function entry, so
         // the goal write mints nothing new.
         const int64_t pkTBP = packStatementKey(origId, valId);
+        if (valId == NameMap::MAIN_ID) memoryBlock.hadMainGoal = true;
 
         const int32_t tbpExistingId = memoryBlock.intToBeProved.lookup(pkTBP);
         if (tbpExistingId != 0) {
@@ -512,13 +526,23 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
             {
                 RT_SCOPE_HERE("DOOR_GOAL_CHECK_NECESSITY");
                 // A new goal is visited against every chain.
-                integrationProcessor.checkNecessityForEquality(expr, memoryBlock, validityName, 1);
+                integrationProcessor.checkNecessityForEquality(expr, memoryBlock, validityName, 1, 1);
             }
             // A goal shaped like a deferred OR head is an event of its
             // demand-side build (D-597).
             if (DemandBuiltRuleRegistry::instance().hasOrTrigger(expr, DemandBuiltTrigger::Goal)) {
                 memoryBlock.pendingDeferredOrEvents.push_back(pkTBP);
             }
+        }
+        // A goal `x = x` holds by reflexivity. A join batch stores no deposit
+        // of that shape, so the goal's registration writes the row that
+        // closes it (D-866).
+        if (parameters.inference_engine == InferenceEngine::join && gl::isReflexiveEquality(expr)) {
+            StrSpan sides[2];
+            const int32_t sideN = getArgsSpans(expr, sides, 2);
+            assert(sideN == 2);
+            (void)sideN;
+            equivalenceProcessor.registerReflexiveWitness(memoryBlock, sides[0]);
         }
 
         StrSpan argSpans[ExecutionParameters::MAX_ARITY];
@@ -568,8 +592,8 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
             addOriginEncoded(memoryBlock.exprOriginMap, memoryBlock.originInterner, expr, validityName, doorOrigin.tag, doorOrigin.deps, doorOrigin.depN, (parameters.compressor_mode ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr));
         }
 
-        // Statuses 0/1/3/5 reach here (status 2 returned above, status 4
-        // returned earlier). Status 0/1 (local derivations) always
+        // Statuses 0/1/3/5 reach here (status 2 returned above).
+        // Status 0/1 (local derivations) always
         // disintegrate. status 3 (external-mail / non-local absorb) is
         // admitted to disintegrateExpr2 ONLY for the RULE-CARRIER
         // shapes: an implication carrier (a compact "(implication<N>...)"
@@ -626,7 +650,13 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
             // Ordered before checkForEquivalence so a suppressed OR skips
             // the general completed-expression lookup.
             const bool orCompactDeposit = gl::CompactExpressionSyntax::isOrCompactSpan(expr);
-            const bool inheritedOrEligible = status == 3 && orCompactDeposit
+            // An inherited OR is recognized by category, as OR exclusion and
+            // case processing are: a configured definition compiled as
+            // category or (a disjunction under its public name, such as a
+            // logic gate) is eligible like an or<N> compact. The
+            // or-uniqueness gate below stays with the numbered spelling.
+            const bool inheritedOrEligible = status == 3
+                && (orCompactDeposit || definitions.isConfiguredOr(expr))
                 && caseProcessor.hasOrProofWork(memoryBlock);
             const bool statusAllowsDisintegration = status != 3
                 || isCompactImplication || isNegatedExistence
@@ -769,6 +799,19 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
             out.statements.forEachSorted([&](StrSpan evOrig, StrSpan evValidity)
             {
                 RT_SCOPE_HERE("DOOR_STATEMENT_ROW");
+                // No statement of a join batch states `x = x`: a
+                // disintegration product of that shape ends here like such a
+                // deposit at the entry (D-864), with the
+                // same or-branch resolution signal (I-174).
+                if (parameters.inference_engine == InferenceEngine::join
+                    && gl::isReflexiveEquality(evOrig)) {
+                    // Two statements: the mint order is fixed, not left to
+                    // the argument evaluation order.
+                    const NameId refusedId = memoryBlock.nameMap.encode(evOrig);
+                    const NameId refusedScope = memoryBlock.nameMap.encode(evValidity);
+                    caseProcessor.stageOrReleaseForRefusedDeposit(memoryBlock, refusedId, refusedScope);
+                    return;
+                }
                 // A replay does not change an already-known source carrier's locality.
                 // Its newly materialized products still use ordinary local admission.
                 if (replayKinds != 0 && equalSpans(evOrig, expr)
@@ -884,31 +927,12 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
                             arrivingTwinNumbersOnly = hasOnlyNumberFreeArguments(expr,
                                 memoryBlock.nameMap.decodeView(memoryBlock.twinPredecessorId));
                     }
-                    // A product of a forced disintegration (a status-0 seed's
-                    // or a hypothesis shot's) joins the block's forced-product
-                    // list, whatever names it carries and whether or not it
-                    // was known before, together with every row it
-                    // registered; the disintegrated statement itself does not
-                    // (D-522).
-                    const bool forcedProduct = willDisintegrate && (status == 0 || recursionHead)
-                        && !(equalSpans(evOrig, expr) && equalSpans(evValidity, validityName));
-                    if (forcedProduct) {
-                        const NameId productId = memoryBlock.nameMap.lookup(evOrig);
-                        const NameId productScope = memoryBlock.nameMap.lookup(evValidity);
-                        assert(productId != 0 && productScope != 0
-                            && "addExprToMemoryBlock: addStatement encodes every product");
-                        memoryBlock.lbMemory.forcedProducts.mint(
-                            packStatementKey(productId, productScope));
-                    }
                     const unsigned rowStrSlot = (gl::WorkerContext::coreId() >= 0)
                         ? static_cast<unsigned>(gl::WorkerContext::coreId())
                         : scratchArenas().slotCount() - 1;
                     ScratchArena& rowStrArena = scratchArenas().forSlot(rowStrSlot);
                     for (int32_t idx = 0; idx < added.size(); ++idx) {
                         const IntEncodedExpr& addedRow = added[idx];
-                        if (forcedProduct)
-                            memoryBlock.lbMemory.forcedProducts.mint(
-                                packStatementKey(addedRow.originalId, addedRow.validityId));
                         ScratchScope rowStrScope(rowStrArena);
                         const StrSpan addOrigView =
                             memoryBlock.nameMap.decodeView(addedRow.originalId);
@@ -922,7 +946,7 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
                             RT_SCOPE_HERE("DOOR_ADMISSION_INTEGRATION");
                             admissionMemory.updateAdmissionMapIntegration(StrSpan(addExpression), memoryBlock,
                                                           StrSpan(effectiveValidity), arrivingVariables, arrivingLevels,
-                                                          arrivingNumbersOnly, arrivingTwinNumbersOnly);
+                                                          arrivingNumbersOnly, arrivingTwinNumbersOnly, &expr);
                         }
                         // A row at or below the usefulness scope opens no
                         // induction admission (D-521).
@@ -992,11 +1016,22 @@ void StatementMemory::addExprToMemoryBlock(StrSpan expr,
                 });
 
             // The successor of every forced witness this disintegration
-            // minted typed `(1)` in a strong step block, demanded at its
-            // minting scope (D-571).
+            // minted typed `(1)` in a strong step block that indexes a
+            // structure of the expansion, demanded at its minting scope
+            // (D-571, D-739).
             out.successorDemands.forEachSorted([&](StrSpan witness, StrSpan scope) {
                 admissionMemory.fileForcedSuccessorDemand(memoryBlock, witness, scope);
             });
+
+            // A forced bracket head records the witnesses its disintegration
+            // minted: a catcher on one of them forces no further opening
+            // (D-881).
+            if (bracketOpening.forcedBracketHead(memoryBlock, rawOrigId, valId, status)) {
+                out.statements.forEachSorted([&](StrSpan product, StrSpan productValidity) {
+                    (void)productValidity;
+                    bracketOpening.noteBracketWitnesses(memoryBlock, expr, product);
+                });
+            }
 
         }
     }

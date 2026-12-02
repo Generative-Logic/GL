@@ -1,28 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
+#include <array>
+#include <map>
+#include <mutex>
+#include <string_view>
 
 namespace gl {
 
@@ -148,7 +135,8 @@ const LogicalEntity* compiledEntity(const StrSpan& core) const {
         /// implication — a rule carrier, an and element that never gates —
         /// this instance counts as one too. "Configured" is
         /// `expressionsFromConfig` membership; an atomic configured operator
-        /// has no compiled entity. A negated instance `!(…)` is no
+        /// has no compiled entity until an expression compiles it, then one
+        /// of category `atomic`. A negated instance `!(…)` is no
         /// implication. Zero allocation: the name is a span of the input and
         /// both probes are transparent lookups.
         ///
@@ -165,6 +153,36 @@ bool isConfiguredImplication(const StrSpan& expression) const {
                 return false;
             const LogicalEntity* entity = compiledEntity(name);
             return entity != nullptr && entity->category == "implication";
+        }
+/// @brief Whether an expression is a positive instance of a configured
+        ///        definition whose compiled category is `or`.
+        ///
+        /// @details
+        /// A definition whose body is a disjunction (written as a negated
+        /// conjunction of negated parts, such as the logic gates `andGate`,
+        /// `orGate` and `xorGate`) is compiled as category `or` under its
+        /// public name. OR exclusion and case processing go by category, so
+        /// wherever a numbered `(or<N>[…])` counts as an inherited OR (the
+        /// deposit door's status-3 gate in `StatementMemory`), this instance
+        /// counts as one too. "Configured" is `expressionsFromConfig`
+        /// membership; numbered compacts are matched by
+        /// `CompactExpressionSyntax::isOrCompactSpan`. A negated instance
+        /// `!(…)` is no OR. Zero allocation: the name is a span of the input
+        /// and both probes are transparent lookups.
+        ///
+        /// @param expression Span over one flat expression.
+        /// @return `true` exactly for `(name[…])` with `name` configured and
+        ///         compiled as category `or`.
+        /// @see `compiledEntity`, `configuredNames`, `isConfiguredImplication`,
+        ///      `StatementMemory::addExprToMemoryBlock`.
+bool isConfiguredOr(const StrSpan& expression) const {
+            if (expression.len < 3 || expression.ptr[0] != '(') return false;
+            const StrSpan name = extractExpressionSpan(expression);
+            if (expressionsFromConfig.find(std::string_view(name.ptr,
+                    static_cast<std::size_t>(name.len))) == expressionsFromConfig.end())
+                return false;
+            const LogicalEntity* entity = compiledEntity(name);
+            return entity != nullptr && entity->category == "or";
         }
 /// @brief Perform forEachCompiledOr using the registered definitions.
 ///
@@ -273,6 +291,130 @@ int nextVariable() const { return variableCounter; }
 /// @return None.
 void configure(ce::CoreExpressionMap configurations);
 
+/// @brief The joined table of one group of table facts, as the barrier
+///        compiled it (D-807).
+///
+/// @details
+/// `compact` is the joined table's OR compact whose arguments are the
+/// placeholders `tj1`, `tj2`, ... (the group's arguments in the key's
+/// numbering); an empty `compact` is the defined answer "this group has no
+/// join" (more rows than an OR may have, no dropped row combination, fewer
+/// than two rows, or a row without an equality). `arity` is the number of
+/// the group's distinct arguments. `needed` lists the pairs of anchor
+/// arguments, by number, whose inequality the join needs: a dropped row
+/// combination that proves no row of the joined table is impossible only
+/// where the two anchor arguments it joins are different. A join of gates
+/// needs none: a dropped combination gives a wire both constants, and that
+/// makes every equality of a joined row true.
+struct TableJoinEntry {
+    std::string compact;
+    int arity = 0;
+    std::vector<std::pair<int, int>> needed;
+};
+
+/// @brief The largest number of table-join keys one burst may request.
+static constexpr int32_t kMaxTableJoinRequests = 64;
+/// @brief The largest byte length of a table-join key.
+static constexpr int32_t kMaxTableJoinKeyBytes = 1024;
+
+/// @brief Whether a statement is a finite table fact.
+///
+/// @details
+/// A finite table is a positive compiled `or` entity whose every alternative
+/// is a positive equality between two of its parameters or a named
+/// conjunction of such equalities (a hardware gate's truth table: every row
+/// equates each wire with one of two constants). Any other statement is a
+/// defined "no": a negated statement, a statement whose operator is no
+/// compiled `or`, an alternative that is negated or holds anything but
+/// equalities. Pure read of the compile registry; heap-free.
+///
+/// @param statement The statement's text, every argument fixed.
+/// @return True exactly for a finite table fact.
+/// @invariant Read only between single-threaded compilation seams.
+/// @see tableJoin, StructuralCompiler::compileRequestedTableJoins.
+bool isFiniteTable(StrSpan statement) const;
+
+/// @brief Read the joined table compiled for a group key.
+///
+/// @details
+/// The key names a group of table facts that share arguments: the tables in
+/// text order, each as its operator with its arguments numbered by first
+/// appearance across the group, then `|` and the numbers that are anchor
+/// arguments, for example `(andGate[1,2,3,4,5])(xorGate[1,2,3,4,6])|1,2`.
+/// The registry is written only at the barrier
+/// (`StructuralCompiler::compileRequestedTableJoins`) and read without a lock
+/// in bursts. A miss is the defined answer "not compiled yet"; the caller
+/// requests the key (`requestTableJoin`).
+///
+/// @param key The group key.
+/// @return The entry, or `nullptr` when the key was never compiled.
+/// @invariant Zero allocation (transparent lookup).
+/// @see requestTableJoin, TableJoinEntry.
+const TableJoinEntry* tableJoin(StrSpan key) const;
+
+/// @brief Ask the next barrier to compile the joined table of a group key.
+///
+/// @details
+/// Copies the key into a fixed pool under a mutex; a key already waiting is
+/// not stored twice. Workers of different blocks may call this in one burst.
+/// The barrier takes the keys with `takeTableJoinRequests`. Heap-free: the
+/// pool holds `kMaxTableJoinRequests` keys of at most
+/// `kMaxTableJoinKeyBytes` bytes.
+///
+/// @param key The group key, as `tableJoin` reads it.
+/// @return None.
+/// @invariant The key fits the pool's key size and the pool is not full
+///            (both asserted).
+/// @see tableJoin, takeTableJoinRequests.
+void requestTableJoin(StrSpan key) const;
+
+/// @brief Take every waiting table-join key and empty the request pool.
+///
+/// @details
+/// Barrier-seam helper: returns the waiting keys in ascending text order, so
+/// the compile order, and with it every operator number minted for a joined
+/// table, is a function of the set of requested keys alone.
+///
+/// @return The waiting keys, sorted; empty when none waits.
+/// @invariant Single-threaded seam only.
+/// @see requestTableJoin, StructuralCompiler::compileRequestedTableJoins.
+std::vector<std::string> takeTableJoinRequests() const;
+
+/// @brief Record that the uniqueness probe found a slot of a configured
+///        definition single-valued (D-891).
+///
+/// @details
+/// Adds @p slot to the definition entity's `singleValuedSlots`, which stay
+/// ascending and free of repeats. Written at the prover's start
+/// (`Prover::markSingleValuedSlots`), a single-threaded seam before any
+/// burst; the admission of the weak step block's value witnesses reads the
+/// marks without a lock in bursts.
+///
+/// @param name The configured definition's name.
+/// @param slot The zero-based slot.
+/// @return None.
+/// @invariant The definition is configured and has a compiled entity, @p slot
+///            lies within its arity and is typed `P(x(1)(1))`, and each slot
+///            is recorded once (all asserted).
+/// @see LogicalEntity::singleValuedSlots, uniquenessProbes.
+void recordSingleValuedSlot(const std::string& name, int32_t slot);
+
+/// @brief Every slot the uniqueness probe marked single-valued, as
+///        (definition, zero-based slot) in record order
+///        (D-891).
+///
+/// @details
+/// The flat index of the marks on the entities' `singleValuedSlots`, written
+/// with them by `recordSingleValuedSlot`. The admission of the weak step
+/// block's value witnesses (`AdmissionMemory::stepFunctionValueAdmits`) walks
+/// it in bursts to find a known statement that makes a relation a function;
+/// empty in a batch whose probe marked nothing or did not run.
+///
+/// @return The marks, read-only.
+/// @invariant Written only at the prover's start; read without a lock after.
+/// @see recordSingleValuedSlot.
+const std::vector<std::pair<std::string, int32_t>>& singleValuedSlotList() const { return singleValuedSlots; }
+
 private:
 
 
@@ -295,11 +437,30 @@ std::set<std::string, std::less<>> operators;
 std::set<std::string, std::less<>> expressionsFromConfig;
 std::set<std::string> baseExpressionNames;
 std::vector<TypedEqualityEntity> typedEqualityEntities;
+        // The probe's single-valued slots in record order
+        // (D-891).
+std::vector<std::pair<std::string, int32_t>> singleValuedSlots;
 int implCounter = 0;
 int existenceCounter = 0;
 int andCounter = 0;
 int orCounter = 0;
 int variableCounter = 0;
+        // Joined tables by group key (D-807): written at the
+        // barrier only, read lock-free in bursts.
+std::map<std::string, TableJoinEntry, std::less<>> tableJoins;
+        // Request pool of the running burst, guarded by tableJoinRequestMutex.
+        // A registry is copied (precompiled definitions are cached and
+        // restored); a copy gets its own unlocked mutex.
+struct RequestMutex {
+    std::mutex mutex;
+    RequestMutex() = default;
+    RequestMutex(const RequestMutex&) noexcept {}
+    RequestMutex& operator=(const RequestMutex&) noexcept { return *this; }
+};
+mutable RequestMutex tableJoinRequestMutex;
+mutable std::array<std::array<char, kMaxTableJoinKeyBytes>, kMaxTableJoinRequests> tableJoinRequestBytes{};
+mutable std::array<int32_t, kMaxTableJoinRequests> tableJoinRequestLens{};
+mutable int32_t tableJoinRequestCount = 0;
 friend class StructuralCompiler;
 friend class OrRuleCompiler;
 friend class ExistenceRuleCompiler;

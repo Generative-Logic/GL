@@ -1,0 +1,514 @@
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,b]
+		(preorder[N,+,a,b])
+		(>[c,d]
+			(in3[a,c,d,*])
+			(>[e]
+				(in3[b,c,e,*])
+				(preorder[N,+,d,e])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[p,a]
+		(preorder[N,+,p,a])
+		(>[b]
+			(preorder[N,+,a,b])
+			(>[q]
+				(in3[p,p,q,*])
+				(>[n]
+					(in3[a,b,n,*])
+					(preorder[N,+,q,n])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[p,a]
+		(preorder[N,*,p,a])
+		(>[]
+			(preorder[N,+,i1,a])
+			(>[b]
+				(preorder[N,+,a,b])
+				(>[n]
+					(in3[a,b,n,*])
+					(>[q]
+						(in3[p,p,q,*])
+						(preorder[N,+,q,n])
+					)
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,b,u]
+		(residual[a,b,u,+])
+		(>[c,d,v]
+			(in3[c,d,v,+])
+			(>[w]
+				(in3[u,v,w,*])
+				!(>[p]
+					(in3[a,c,p,*])
+					(>[k]
+						(in3[a,d,k,*])
+						(>[m]
+							(in3[b,c,m,*])
+							(>[n]
+								(in3[b,d,n,*])
+								(>[x]
+									(in3[p,k,x,+])
+									(>[y]
+										(in3[m,n,y,+])
+										!(in3[w,y,x,+])
+									)
+								)
+							)
+						)
+					)
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[r,q,t]
+		(residual[r,q,t,+])
+		(>[b]
+			(in3[r,q,b,+])
+			(>[c]
+				(in3[t,b,c,*])
+				(>[d]
+					(in3[r,r,d,*])
+					(>[e]
+						(in3[q,q,e,*])
+						(in3[c,e,d,+])
+					)
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,n,P]
+		(powSeq[N,s,+,i0,i1,a,n,P])
+		(>[m]
+			(in2[n,m,s])
+			(>[Q]
+				(appendToSequence[m,a,P,Q])
+				(powSeq[N,s,+,i0,i1,a,m,Q])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,n,p]
+		(power[N,i0,s,+,*,i1,a,n,p])
+		(>[m]
+			(in2[n,m,s])
+			(>[q]
+				(in3[p,a,q,*])
+				(power[N,i0,s,+,*,i1,a,m,q])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,n,p]
+		(power[N,i0,s,+,*,i1,a,n,p])
+		(>[m]
+			(in2[n,m,s])
+			!(>[q]
+				(in3[p,a,q,*])
+				!(power[N,i0,s,+,*,i1,a,m,q])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,n,p]
+		(power[N,i0,s,+,*,i1,a,n,p])
+		(>[m]
+			(in2[n,m,s])
+			!(>[q]
+				(in[q,N])
+				!(power[N,i0,s,+,*,i1,a,m,q])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a]
+		(in[a,N])
+		(>[n]
+			(in[n,N])
+			!(>[p]
+				(in[p,N])
+				!(power[N,i0,s,+,*,i1,a,n,p])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[X]
+		(EnumerationRelationSet1[i0,i1,X])
+		(>[]
+			(sequence[N,+,i0,i0,X])
+			(>[a]
+				(in[a,N])
+				(powSeq[N,s,+,i0,i1,a,i0,X])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,p]
+		(power[N,i0,s,+,*,i1,a,i0,p])
+		(=[p,i1])
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,m,P]
+		(powSeq[N,s,+,i0,i1,a,m,P])
+		(>[n]
+			(in2[n,m,s])
+			(>[R]
+				(limitSequence[N,+,n,P,R])
+				(powSeq[N,s,+,i0,i1,a,n,R])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,n,P]
+		(powSeq[N,s,+,i0,i1,a,n,P])
+		(>[Q]
+			(powSeq[N,s,+,i0,i1,a,n,Q])
+			(>[i,x]
+				(in2[i,x,P])
+				!(>[y]
+					(in[y,N])
+					!(in2[i,y,Q])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,n,P]
+		(powSeq[N,s,+,i0,i1,a,n,P])
+		(>[Q]
+			(powSeq[N,s,+,i0,i1,a,n,Q])
+			(>[i,x]
+				(in2[i,x,P])
+				(in2[i,x,Q])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,n,P]
+		(powSeq[N,s,+,i0,i1,a,n,P])
+		(>[Q]
+			(powSeq[N,s,+,i0,i1,a,n,Q])
+			(=[P,Q])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,m,Q]
+		(powSeq[N,s,+,i0,i1,a,m,Q])
+		!(>[y]
+			(in[y,N])
+			!(in2[m,y,Q])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[f,p]
+		(fold[N,s,+,*,f,i0,i0,p])
+		(>[x]
+			(in2[i0,x,f])
+			(=[p,x])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[f,m,p]
+		(fold[N,s,+,*,f,i0,m,p])
+		(>[k]
+			(in2[k,m,s])
+			!(>[a]
+				(in[a,N])
+				!(fold[N,s,+,*,f,i0,k,a])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n,m]
+		(in2[n,m,s])
+		(>[Q]
+			(sequence[N,+,i0,m,Q])
+			(>[x]
+				(in2[m,x,Q])
+				(>[f]
+					(fold[N,s,+,*,Q,i0,n,f])
+					(>[g]
+						(in3[f,x,g,*])
+						(fold[N,s,+,*,Q,i0,m,g])
+					)
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n,Q,R]
+		(limitSequence[N,+,n,Q,R])
+		(>[f]
+			(fold[N,s,+,*,Q,i0,n,f])
+			(fold[N,s,+,*,R,i0,n,f])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n,f]
+		(sequence[N,+,i0,n,f])
+		(>[p]
+			(fold[N,s,+,*,f,i0,n,p])
+			(>[q]
+				(fold[N,s,+,*,f,i0,n,q])
+				(=[p,q])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,m,Q]
+		(powSeq[N,s,+,i0,i1,a,m,Q])
+		(>[n]
+			(in2[n,m,s])
+			(>[q]
+				(fold[N,s,+,*,Q,i0,m,q])
+				!(>[c]
+					(fold[N,s,+,*,Q,i0,n,c])
+					!(in3[c,a,q,*])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,m,Q]
+		(powSeq[N,s,+,i0,i1,a,m,Q])
+		(>[n]
+			(in2[n,m,s])
+			(>[c]
+				(fold[N,s,+,*,Q,i0,n,c])
+				(power[N,i0,s,+,*,i1,a,n,c])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,m,q]
+		(power[N,i0,s,+,*,i1,a,m,q])
+		(>[n]
+			(in2[n,m,s])
+			!(>[p]
+				(power[N,i0,s,+,*,i1,a,n,p])
+				!(in3[p,a,q,*])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,m,q]
+		(power[N,i0,s,+,*,i1,a,m,q])
+		(>[n]
+			(in2[n,m,s])
+			(>[p]
+				(power[N,i0,s,+,*,i1,a,n,p])
+				(in3[p,a,q,*])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,n,p]
+		(power[N,i0,s,+,*,i1,a,n,p])
+		(>[q]
+			(power[N,i0,s,+,*,i1,a,n,q])
+			(=[p,q])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,p]
+		(power[N,i0,s,+,*,i1,a,i1,p])
+		(=[p,a])
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n,p]
+		(power[N,i0,s,+,*,i1,i1,n,p])
+		(=[p,i1])
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,m,p]
+		(power[N,i0,s,+,*,i1,a,m,p])
+		(>[n,q]
+			(power[N,i0,s,+,*,i1,a,n,q])
+			(>[k]
+				(in3[m,n,k,+])
+				(>[r]
+					(in3[p,q,r,*])
+					(power[N,i0,s,+,*,i1,a,k,r])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a]
+		(preorder[N,+,i1,a])
+		(>[n,p]
+			(power[N,i0,s,+,*,i1,a,n,p])
+			(preorder[N,+,i1,p])
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[x,y]
+		(in3[x,i2,y,*])
+		(in3[x,x,y,+])
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,m,p]
+		(power[N,i0,s,+,*,i1,a,m,p])
+		(>[k]
+			(in3[m,i2,k,*])
+			(>[r]
+				(in3[p,p,r,*])
+				(power[N,i0,s,+,*,i1,a,k,r])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,m,p]
+		(power[N,i0,s,+,*,i1,a,m,p])
+		(>[n,q]
+			(power[N,i0,s,+,*,i1,p,n,q])
+			(>[k]
+				(in3[m,n,k,*])
+				(power[N,i0,s,+,*,i1,a,k,q])
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a]
+		(in[a,N])
+		(power[N,i0,s,+,*,i1,a,i0,i1])
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[a,n,p]
+		(power[N,i0,s,+,*,i1,a,n,p])
+		(>[b,q]
+			(power[N,i0,s,+,*,i1,b,n,q])
+			(>[c]
+				(in3[a,b,c,*])
+				(>[r]
+					(in3[p,q,r,*])
+					(power[N,i0,s,+,*,i1,c,n,r])
+				)
+			)
+		)
+	)
+)
+
+(>[N,i0,s,+,*,i1,i2,id]
+	(AnchorFTA[N,i0,s,+,*,i1,i2,id])
+	(>[n]
+		(preorder[N,+,i1,n])
+		(power[N,i0,s,+,*,i1,i0,n,i0])
+	)
+)

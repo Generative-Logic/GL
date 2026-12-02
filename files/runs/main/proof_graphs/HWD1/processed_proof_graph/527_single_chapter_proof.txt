@@ -1,0 +1,12 @@
+(in2[n,a,g])	main	equality1	(in2[n_copy,a_copy,g])	main	(=[a_copy,a])	main	(=[n_copy,n])	main
+(in2[n_copy,a_copy,g])	main	implication	(>[x̃,ỹ](or12[x̃,ỹ,f,n,a])(in2[x̃,ỹ,g]))	main	(or12[n_copy,a_copy,f,n,a])	main
+(or12[n_copy,a_copy,f,n,a])	main	implication	(>[x̃](=[x̃,n])(>[ỹ](=[ỹ,a])(or12[x̃,ỹ,f,n,a])))	main	(=[a_copy,a])	main	(=[n_copy,n])	main
+(=[a_copy,a])	main	symmetry of equality	(=[a,a_copy])	main
+(=[a,a_copy])	main	variable copy
+(=[n_copy,n])	main	symmetry of equality	(=[n,n_copy])	main
+(=[n,n_copy])	main	variable copy
+(>[x̃,ỹ](or12[x̃,ỹ,f,n,a])(in2[x̃,ỹ,g]))	main	expansion	(implication6900[f,n,a,g])	main
+(>[x̃](=[x̃,n])(>[ỹ](=[ỹ,a])(or12[x̃,ỹ,f,n,a])))	main	expansion	(implication6900[f,n,a,g])	main
+(implication6900[f,n,a,g])	main	disintegration	(&(implication6899[g,f,n,a])(implication6900[f,n,a,g]))	main
+(&(implication6899[g,f,n,a])(implication6900[f,n,a,g]))	main	expansion	(appendToSequence[n,a,f,g])	main
+(appendToSequence[n,a,f,g])	main	task formulation

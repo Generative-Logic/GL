@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -47,7 +48,7 @@ The pre-fix `prover.cpp::proveKernel` deferred-compaction drain passed the raw `
 
 The cross-branch surface symptom (pre-fix): 690 incube theorems vs 's 1035, with the diff concentrated in addition-by-2 uniqueness `(>[15](in3[2,N,15,4])(=[15,N]))` for N ∈ {6, 7, 9, 10, 11, 12, 13, 14} and their downstream back-reformulations and contradictions. N=2 base case proved on both branches; cascade breaks at the FIRST rung that needs a rule arriving via mail.
 
-**Cause.** The rule arriving via `Mail::statements` carries a `std::set<int>` level set in its tuple. The receiver's `addExprToMemoryBlock(..., status=3, levels=<from mail>,...)` installs the recovered rule in `overallHashMemory` with that level set written into `LocalMemoryValue::levels`. At every firing, the derived statement's `intStatementLevelsMap` entry is `union(rule.levels, premise[i].levels)`. The registration verdict `allLevelsInvolved` at `logical_block/goal_processor.hpp::dischargeToBeProved` checks `levels.size == memoryBlock.level + 1` (primary) or `== memoryBlock.level` with no 0 (alternate). A non-empty deposited set pollutes the union with one extra integer, making `size > level + 1`, turning the verdict false. The rule fires, the head is derived, the goal closes, but the promotion to `globalTheoremList` never happens.
+**Cause.** The rule arriving via `Mail::statements` carries a `std::set<int>` level set in its tuple. The receiver's `addExprToMemoryBlock(..., status=3, levels=<from mail>,...)` installs the recovered rule in `overallHashMemory` with that level set written into the level run of the rule's join record data. At every firing, the derived statement's `intStatementLevelsMap` entry is `union(rule.levels, premise[i].levels)`. The registration verdict `allLevelsInvolved` at `logical_block/goal_processor.hpp::dischargeToBeProved` checks `levels.size == memoryBlock.level + 1` (primary) or `== memoryBlock.level` with no 0 (alternate). A non-empty deposited set pollutes the union with one extra integer, making `size > level + 1`, turning the verdict false. The rule fires, the head is derived, the goal closes, but the promotion to `globalTheoremList` never happens.
 
 The specific past offender was a `for (int i = 0; i <= kySize; ++i) compactLevels.insert(i);` in `prover.cpp::proveKernel`'s D-76 deferred-compaction drain, fixed in [D-77](40_decisions.md#d-77). The retired `Mail::implications` tuple channel always used `std::set<int>` at every insert site — that was the right answer all along.
 
@@ -55,7 +56,7 @@ The specific past offender was a `for (int i = 0; i <= kySize; ++i) compactLevel
 
 1. Trap-from-within the producer LB (one rung above where the cascade visibly breaks). Compare per-burst dumps with the REF baseline.
 2. If `(target_head) | v=main | levels={…}` appears in the producer LB's `statementLevelsMap` with size > `memoryBlock.level + 1`, the gate is silently swallowing the discharge.
-3. Walk back to the rule whose firing produced the head (origin record in `exprOriginMap`). Check the rule's installation level set — look up its compact form `(implication<N>[])` in the LB's `statementLevelsMap`, OR check the chain entry's `LocalMemoryValue::levels` in `overallHashMemory.encodedMap`. If the set contains any integer ≥ `memoryBlock.level + 1`, the source is a non-empty mail deposit.
+3. Walk back to the rule whose firing produced the head (origin record in `exprOriginMap`). Check the rule's installation level set — look up its compact form `(implication<N>[])` in the LB's `statementLevelsMap`, OR check the level run of the rule's join rule record (`LmvBlobView::levelAt` over the record's data in the block's `JoinRuleStore`). If the set contains any integer ≥ `memoryBlock.level + 1`, the source is a non-empty mail deposit.
 
 **Fix.** Pin `Mail::statements` level deposits to `std::set<int>` per [I-51](30_invariants.md#i-51). The receiver computes the right effective level set on its own; the mail-side levels are never additive into the derived-statement union.
 
@@ -67,7 +68,7 @@ The specific past offender was a `for (int i = 0; i <= kySize; ++i) compactLevel
 ### G-49 — Contradiction LBs are extremely sensitive to mail-delivery latency
 
 
-**Manifestation.** `NAME ID OVERFLOW: varId=<N> MAX=16384 …` followed by `Assertion failed: varId < ExecutionParameters::MAX_NAME_IDS, file inference/encoded_expression_normalizer.hpp` (the assert in `makeIntNormalizedKeyWithMap`). Process exits with Windows abort `0xC0000409`. The LB whose `nameMap` overflows is a `__contradiction__(=[a,b])` directly under an anchor LB; the `nameMap.idToName` tail is dominated by combinatorial `(in3[X,Y,Z,N])` expressions covering digit-by-digit substitutions across the anchor's slots × arithmetic operators (`N ∈ {4,5}` for `+` and `*`).
+**Manifestation.** `NAME ID OVERFLOW: varId=<N> MAX=16384 …` followed by `Assertion failed: varId < ExecutionParameters::MAX_NAME_IDS, file inference/encoded_expression_normalizer.hpp` (the assert in `makeIntNormalizedKeyWithMap`). Process exits with Windows abort `0xC0000409`. The LB whose `nameMap` overflows is a `__contradiction__(=[a,b])` directly under an anchor LB; the `nameMap.idToName` tail is dominated by combinatorial `(in3[X,Y,Z,N])` expressions covering digit-by-digit substitutions across the anchor's slots × arithmetic operators (`N ∈ {4,5}` for `+` and `*`). The printed `MAX` is the ceiling of that time; since [D-702](40_decisions.md#d-702) it is 2^30 − 1, so the same runaway would meet the RAM limit or a per-arena limit before this tripwire.
 
 **Cause.** A `__contradiction__(=[a,b])` LB assumes `(=[a,b])` as fuel and propagates `a↔b` across every in-scope expression via the equivalence-class machinery. With ~9 digits and 2 arithmetic operators in scope and a few dozen existence/typing rules absorbed at recent bursts, each unchecked hashburst generates a combinatorial set of `(in3[…])` substitutions. The only pruner is a discharge premise — a raw inequality whose chain with the assumed equality reaches X∧¬X. The discharge premise is proven in a peer LB (typically `__contradiction__(=[c,d])` for some other inequality) and reaches this LB via mail. If the mail-delivery chain adds even one extra burst between the premise being proved and it firing locally, that extra burst of combinatorial substitution can exhaust the per-LB `nameMap.nextId` (`MAX_NAME_IDS = 16384`) before discharge fires.
 
@@ -87,9 +88,11 @@ The specific past offender was a `for (int i = 0; i <= kySize; ++i) compactLevel
 
 **Cause.** D-76 ([2026-05-17](40_decisions.md#d-76)) deferred the compile-and-deposit step out of the parallel proving phase into a single-threaded drain after `pool.join` (to fix an [I-28](30_invariants.md#i-28) data race on `implCounter` / `compiledExpressions` / `repetitionExclusionMap`). The drain runs inside the proving PK but emits the compact form into mailbox slots *after* the workers have finished; the next `smashMail` consolidation makes the compact form visible in receivers' `mailIn.statements` at the *following* PK. The latency is structural — as long as compact-form compilation is deferred for I-28 safety, the one-PK delay is the cost.
 
+**Pull-model mechanics before the fix.** `smashMail` is gone; the delay came from the order inside `ProofBarrier::finish` (`proof/proof_barrier.cpp`): the MailLog commit sweep runs first, the theorem drains (`TheoremPublisher::updateGlobal`, `drainUpdateGlobalSingleChapter`) and the compaction drain run after it and write into the root's `mailOut`, which the next barrier commits. A theorem proved in burst K was therefore pulled in burst K+2, one burst later than ordinary phase mail (pulled in K+1).
+
 **Detect.** Track the per-burst arrival of `(implication<N>[…])` items in a receiver's `mailIn.statements` and the producing PK. On the contradiction LB receives `(implication46[])` at burst 4 (matching producing-PK#3); on main HEAD the equivalent implication tuple arrives at burst 3 via the deleted `mailIn.implications` channel.
 
-**Fix (open).** None applied. Reverting D-76 reintroduces the parallel race. Inline single-threading inside `updateGlobalSingleChapter` would serialise the parallel proving phase. A second-batch compile-and-deposit *during* the parallel phase, with a private per-thread `implCounter` and a post-join coalesce, could in principle reach same-PK delivery — not attempted; deferred to FTA-scale survivability assessment.
+**Fix.** [D-654](40_decisions.md#d-654): under the pull model the delay came from the barrier order (`ProofBarrier::finish` committed mail before the theorem drains and the compaction drain), so the barrier now commits the root's and the incubator anchor LB's mailbox a second time after those drains, and a theorem proved in burst N is pulled in burst N+1 instead of N+2. Compilation stays single-threaded after the join, so D-76's race fix is untouched. Earlier options, not taken: reverting D-76 reintroduces the parallel race; inline single-threading inside `updateGlobalSingleChapter` would serialise the parallel proving phase; a second compile-and-deposit during the parallel phase with a private per-thread `implCounter` would be needed only for delivery inside the proving burst itself.
 
 **Related.** [D-76](40_decisions.md#d-76), [G-49](#g-49), [I-28](30_invariants.md#i-28).
 
@@ -103,7 +106,7 @@ The specific past offender was a `for (int i = 0; i <= kySize; ++i) compactLevel
 
 **Cause.** Pre-lifting, `buildStack` emitted a chapter row for every visited `(expr, validity)` pair using `proved.validityName` verbatim, even when the origin was fetched via the main-fallback. Two recursive calls with the same expression at different deep validities each emitted their own row (the `covered` dedup keyed on the un-shifted pair). Post-lifting, both calls lift to the same `(expr, lifted_v)` and `covered` deduplicates to a single row. Chapters lose the redundant boundary-scope rows and the verifier sees a smaller, cleaner check set.
 
-**Detect.** Verifier reports `K checks, 0 failures` where `K` is consistently smaller than the pre-lifting baseline. The "smaller" is concentrated in chapters that used to have rows at deep scopes; chapters that already lived purely at `main` are unchanged. Spot-check `files/raw_proof_graph/193_check_induction_condition.txt` — the falsified line-102-style rows should be absent or relocated to a shallower ancestor.
+**Detect.** Verifier reports `K checks, 0 failures` where `K` is consistently smaller than the pre-lifting baseline. The "smaller" is concentrated in chapters that used to have rows at deep scopes; chapters that already lived purely at `main` are unchanged. Spot-check `files/runs/main/raw_proof_graph/193_check_induction_condition.txt` — the falsified line-102-style rows should be absent or relocated to a shallower ancestor.
 
 **Fix.** Accept the new baseline. Re-run twice to confirm determinism of the new count. Update any external baseline that referenced the pre-lifting total (CI assertions, regression-document numbers, etc.).
 
@@ -243,6 +246,8 @@ Redirect to a file (`> .debug/my_trap.log 2>&1`), then Read the file.
 <a id="g-9"></a>
 ### G-9 — Trap layered strategy for hash-request generation
 
+**Status (2026-11-30):** retired — the hash-request generation it traps is removed ([D-898](40_decisions.md#d-898), [D-897](40_decisions.md#d-897)); Phase 2 is the join (`JoinFiring::fireBlock`), whose firings reach `HashRuleEvaluator::fireRuleRecord`.
+
 **Manifestation.** A conjecture that should fire a specific rule in a specific LB never seems to produce the emission. Logging every hash-request generation dumps gigabytes.
 
 **Cause.** Hash-request generation is the hottest path. Filtering by coincidence (expression contains "X") misses it if the encoder substitutes names.
@@ -291,8 +296,8 @@ Redirect to a file (`> .debug/my_trap.log 2>&1`), then Read the file.
 **Cause.** `repetitionExclusionMap` in `compiler/compilation_reuse.cpp` was keyed by elements vector only (`std::vector<std::string>`). The lookup in `excludeRepetitions` is category-blind: it ignores the `category` parameter and matches on splitNK alone. Cross-category elements collisions exist between incubator and main allocations — specifically, IncubatorPeano's `implication23` and Peano's `existence2` share elements `[(in[1,u_1]), (in2[1,u_2,u_3])]`. Under approach A, IncubatorPeano's `implication23` lands in `shared.json` first; Peano boots, `loadGlBinary` registers it in `repetitionExclusionMap`; Peano's compiler computes splitNK for `∃x∈N: in2[x,b,c]` and the lookup HITS — returns `implication23`. The body is now treated as an implication-category operator. Disintegration dispatches by `compiledExpressions["implication23"].category == "implication"` → applies implication-disintegration to an existence-shape body. Every proof downstream that needed existence introduction (`or0` chain, predecessor reasoning, rung-1) fails.
 
 **Detect.**
-- Run `python verifier.py` on a clean post-`main.py` state. The verifier's `operator registry consistency` check is the closest existing detector — it flags name collisions but does NOT flag same-name-same-category-different-elements vs same-elements-different-category. The check that actually catches the cross-category-elements case requires walking the elements space across all loaded binaries; build it ad-hoc with the snippet at the bottom of.
-- The visible symptom is **theorem loss** in `files/theorems/theorems.txt` vs a known-good baseline. Per that's the only regression authority — verifier check counts alone do not catch this.
+- Run `python python/verifier.py` on a clean post-`main.py` state. The verifier's `operator registry consistency` check is the closest existing detector — it flags name collisions but does NOT flag same-name-same-category-different-elements vs same-elements-different-category. The check that actually catches the cross-category-elements case requires walking the elements space across all loaded binaries; build it ad-hoc with the snippet at the bottom of.
+- The visible symptom is **theorem loss** in `files/runs/main/proof_graphs/ENT1/theorems/theorems.txt` (the run's view) vs a known-good baseline. Per that's the only regression authority — verifier check counts alone do not catch this.
 
 **Fix.** Make the map key `(elements, category)`:
 
@@ -410,7 +415,7 @@ See [I-3](30_invariants.md#i-3).
 
 **Manifestation.** A `grep` against a source file returns empty, but the pattern is definitely there. Visual inspection confirms.
 
-**Cause.** Every C++ file in `GL_Quick_VS/GL_Quick/src/` carries the AGPL+commercial header with `haftungsbeschränkt` (non-ASCII `ä`). Ripgrep occasionally chokes on the encoding in specific configurations.
+**Cause.** Every C++ file in `GL_Quick_VS/GL_Quick/src/` carries the licence header with `haftungsbeschränkt` (non-ASCII `ä`). Ripgrep occasionally chokes on the encoding in specific configurations.
 
 **Fix.** Fall back to `Read` with line offsets when grep unexpectedly empty.
 
@@ -456,9 +461,11 @@ See [I-3](30_invariants.md#i-3).
 
 **Manifestation.** A new fact file is written by hand, using only `i`-prefixed constants (no `j`-copies). CE filtering mysteriously underfires — some conjectures that should be refuted slip through.
 
-**Cause.** The request generator at stump length 0 (`generateEncodedRequestsStatic`) needs *distinct* fact entries for its rule-firing pattern. Without j-copies (parallel constants), rules that require two different-looking arguments to match never fire on the table.
+**Cause.** The request generator at stump length 0 (then `generateEncodedRequestsStatic`, removed; the counterexample filter is a fact join now) needs *distinct* fact entries for its rule-firing pattern. Without j-copies (parallel constants), rules that require two different-looking arguments to match never fire on the table.
 
-**Fix.** Use the j-copy pattern: every constant appears as `i<k>` and `j<k>`. `incubator_to_simple_facts.py` implements this automatically when regenerating facts.
+**Fix (until 2026-11-25).** The name-copy pattern: every constant under every letter of `fact_variable_kinds`, operator rows with pairwise distinct names.
+
+**Status (2026-11-27, D-852).** Obsolete: the filter runs no request generator. Its fact join lets two variables take one value and one row serve two premises, so a one-name table is its expected input ([`10_pipeline/03_ce_filter.md`](10_pipeline/03_ce_filter.md#one-name-per-number)); `.scripts/ce_filter_oracle.py` checks the join from outside.
 
 ---
 
@@ -504,18 +511,18 @@ See [I-3](30_invariants.md#i-3).
 
 **Cause.** `global_theorem_list.txt` is encoding-sensitive to how the processor renames theorems. Method-label shifts are not theorem losses — they reflect processor's interpretation, which can drift.
 
-**Fix.** The regression-claim source of truth is `files/theorems/theorems.txt` — the set of theorems the prover actually produced. Use `diff` on this file to detect real losses.
+**Fix.** The regression-claim source of truth is `files/runs/main/proof_graphs/ENT1/theorems/theorems.txt` (the run's view, `files/runs/<run>/proof_graphs/<tip>/`) — the set of theorems the prover actually produced. Use `diff` on this file to detect real losses.
 
 ---
 
 <a id="g-37"></a>
 ### G-37 — Incubator verifier needs `--include-globals` for cross-batch theorem refs
 
-**Manifestation.** `python verifier.py files/incubator/processed_proof_graph` reports an `origin failure 1` (and possibly `implication` failures whose `rest[0]` rules can't be resolved). The proof graph itself is sound; the verifier just can't find the cited rule in the loaded registry.
+**Manifestation.** `python python/verifier.py files/runs/main/incubator/processed_proof_graph` reports an `origin failure 1` (and possibly `implication` failures whose `rest[0]` rules can't be resolved). The proof graph itself is sound; the verifier just can't find the cited rule in the loaded registry.
 
-**Cause.** Incubator chapters legitimately cite rules from sibling batches (a rung-1 chapter referencing a Peano-batch axiom such as `existence2`). `run_verifier(base_dir)` loads only `base_dir/global_theorem_list.txt` plus `base_dir/external_theorems.txt`. The Peano rule lives in `files/processed_proof_graph/global_theorem_list.txt` — outside `base_dir`. The inline origin check at the bottom of `verify_chapter` doesn't know about it and rejects.
+**Cause.** Incubator chapters legitimately cite rules from sibling batches (a rung-1 chapter referencing a Peano-batch axiom such as `existence2`). `run_verifier(base_dir)` loads only `base_dir/global_theorem_list.txt` plus `base_dir/external_theorems.txt`. The Peano rule lives in `files/runs/main/processed_proof_graph/global_theorem_list.txt` — outside `base_dir`. The inline origin check at the bottom of `verify_chapter` doesn't know about it and rejects.
 
-**Fix.** Pass the sibling list explicitly: `python verifier.py files/incubator/processed_proof_graph --include-globals files/processed_proof_graph/global_theorem_list.txt`. The flag is repeatable for multi-batch unions. Added by [D-35](40_decisions.md#d-35).
+**Fix.** Pass the sibling list explicitly: `python python/verifier.py files/runs/main/proof_graphs/ENT1/incubator/processed_proof_graph --include-globals files/runs/main/proof_graphs/ENT1/processed_proof_graph/global_theorem_list.txt`. The flag is repeatable for multi-batch unions. Added by [D-35](40_decisions.md#d-35).
 
 ---
 
@@ -732,11 +739,11 @@ The original code skipped such partitions via `if (hasDoubleU) continue;`. Commi
 
 **Manifestation.** A verifier trace-back filter rejects a citation edge that visibly carries the variable being traced. The walker stops, returns a structural-failure verdict, and the chapter is flagged even though the proof is structurally sound.
 
-**Cause.** `_extract_args(expr)` ([`verifier.py`](../../verifier.py)) uses `re.search(r'\[([^\]]*)\]', expr)` which matches **only the first** `[…]` group. For a compound source expression like `!(>[v6](in[v6,N])!(in2[v6,i1_copy,s]))`, the outermost group is `[v6]`; the `i1_copy` nested deeper inside `(in2[v6,i1_copy,s])` is invisible. Filters of the form `lambda src: b in _extract_args(src)` therefore mis-conclude that the source does not carry `b`.
+**Cause.** `_extract_args(expr)` ([`verifier.py`](../../python/verifier.py)) uses `re.search(r'\[([^\]]*)\]', expr)` which matches **only the first** `[…]` group. For a compound source expression like `!(>[v6](in[v6,N])!(in2[v6,i1_copy,s]))`, the outermost group is `[v6]`; the `i1_copy` nested deeper inside `(in2[v6,i1_copy,s])` is invisible. Filters of the form `lambda src: b in _extract_args(src)` therefore mis-conclude that the source does not carry `b`.
 
 **Detection.** A `variable copy` (or other tag) that traces back through compound expressions: trace-back termination at a row that obviously cites the copied variable. The verifier reports a `variable copy` failure with no other apparent cause. Add a temporary print at the trace-back filter to confirm `_extract_args(src)` is dropping the nested arg.
 
-**Fix.** For trace-back filters that need to detect a variable anywhere in a compound expression, use `_extract_all_args` ([`verifier.py`](../../verifier.py)) — added for `check_variable_copy`. The plain `_extract_args` stays correct semantics for the 30+ atom-level callers that genuinely want the outermost group; do not widen it globally. If a new tag's trace-back encounters this issue, add the recursive helper to that filter site only.
+**Fix.** For trace-back filters that need to detect a variable anywhere in a compound expression, use `_extract_all_args` ([`verifier.py`](../../python/verifier.py)) — added for `check_variable_copy`. The plain `_extract_args` stays correct semantics for the 30+ atom-level callers that genuinely want the outermost group; do not widen it globally. If a new tag's trace-back encounters this issue, add the recursive helper to that filter site only.
 
 ---
 
@@ -745,7 +752,7 @@ The original code skipped such partitions via `if (hasDoubleU) continue;`. Commi
 
 **Manifestation.** `verifier.py`'s origin-chain-termination check (DFS at [`verifier.py::check_origin_chain_termination`](../verifier.py)) reports cyclic origin chains within a clique of `equality2`-tagged rows in a chapter. Two or more rows of the form `(=[a,b]) equality2 (=[a,c]) (=[c,b])` and `(=[a,c]) equality2 (=[a,b]) (=[b,c])` mutually depend on each other, with no foundational chain breaking out of the cycle.
 
-Historical case: 3 cyclic rows in `files/processed_proof_graph/22_check_zero.txt` (theorem 12 induction zero-case), verifier output:
+Historical case: 3 cyclic rows in `files/runs/main/processed_proof_graph/22_check_zero.txt` (theorem 12 induction zero-case), verifier output:
 
 ```
 (=[v1,v2]) ns=main
@@ -785,7 +792,7 @@ shape B (chapter-100 swap-cycle, post-gate):
 
 Historical cases:
 
-- **Shape A.** 4 cyclic rows in `files/processed_proof_graph/96_check_zero.txt` (rows 56–57) and `97_check_induction_condition.txt` (rows 72–73). Theorem 96 — Gauss `fold` induction zero-case + step.
+- **Shape A.** 4 cyclic rows in `files/runs/main/processed_proof_graph/96_check_zero.txt` (rows 56–57) and `97_check_induction_condition.txt` (rows 72–73). Theorem 96 — Gauss `fold` induction zero-case + step.
 - **Shape B.** Same theorem, same chapter pair (re-numbered 100/101 after iter cap bumped 29→35). The producer-side gate from [I-34](30_invariants.md#i-34) / [D-48](40_decisions.md#d-48) suppresses shape A within a single LB but does **not** suppress shape B because the two targets are syntactically distinct keys both first-emitted (each target's exprOriginMap entry is empty when its own emission fires). System-level resolution required.
 
 Sibling of [G-38](#g-38) (cyclic `equality2`); same shape category, different emission path. G-38 is on the *cross-pair transitivity* path (`mergeTwoEquivalenceClasses`); G-40 is on the *argument-substitution* path (`applyEquivalenceClass`) with mail-bulk-merge concentrating the cycle vector at the receiver.
@@ -869,18 +876,20 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 <a id="g-52"></a>
 ## G-52 — every LB with any statified content holds at least one whole block
 
-**Symptom.** The static pool exhausts (assert naming `static_pool_bytes`) at an LB count far below `static_pool_bytes / typical-LB-bytes` intuition; `peakBlocksInUse` ≈ live LB count even though most LBs hold a handful of statements.
+**Symptom.** Memory runs short (the pager evicts constantly, at worst the "RAM exhausted" assert) at an LB count far below `RAM limit / typical-LB-bytes` intuition; `peakBlocksInUse` ≈ live LB count even though most LBs hold a handful of statements.
 
-**Mechanism.** The grant unit between the global manager and an LB is a whole block (`static_block_bytes`, default 256 KiB). An LB whose statified containers hold even one element still pins a full block (the arena's first allocation acquires a block). Incubator batches run thousands of small LBs; the CE filter adds one single-use clone per thread plus the template. Pool capacity in LB terms is `static_pool_bytes / static_block_bytes` (default 8192), not a byte budget.
+**Mechanism.** The grant unit between the global manager and an LB is a whole block (`static_block_bytes`, default 256 KiB). An LB whose statified containers hold even one element still pins a full block (the arena's first allocation acquires a block). Incubator batches run thousands of small LBs; the CE filter adds one single-use clone per thread plus the template. Capacity counts whole blocks, not content bytes: the shared RAM budget divided by `static_block_bytes` (65,536 blocks at the 16 GiB default, minus the other pools' shares); every live LB's `Memory` shell also fills one 256 KiB LB-body block of the same limit.
 
-**Spot.** `peakBlocksInUse == totalBlocks` in the exhaustion report while the deload files are tiny.
+**Spot.** The `[RAM-EXHAUSTED]` line shows the main pool holding most of the limit, and the death census printed by the exhaustion reporter shows it spread over many one- and two-block LBs, while the deload files are tiny.
 
-**Fix direction.** Lower `static_block_bytes` (more, smaller blocks — in `parameters.hpp`, all batches) or raise `static_pool_bytes`. Do NOT add a sub-block sharing layer without user approval — cross-LB block sharing breaks the one-owner-per-block model the deload/release lifecycle relies on.
+**Fix direction.** Lower `static_block_bytes` (more, smaller blocks — in `parameters.hpp`, all batches) or raise the run's RAM limit (`GL_RAM_LIMIT_BYTES`). Do NOT add a sub-block sharing layer without user approval — cross-LB block sharing breaks the one-owner-per-block model the deload/release lifecycle relies on.
 
 ---
 
 <a id="g-53"></a>
 ## G-53 — cold HashMemory rides the LB arena but sits outside `LbMemory`'s lifecycle enumeration
+
+**Status (2026-11-30).** `encodedMap`, the map the mechanism below names, is removed ([D-904](40_decisions.md#d-904)); the block keeps one `HashMemory` (the overall memory; the local, local delta and working instances are removed, their rules are pools of the join rule store). Its remaining cold maps ride the same arena and, since the fold into `LbMemory` ([D-147](40_decisions.md#d-147)), are reached by `LbMemory::visitContainers`. The text below is history.
 
 **Symptom.** `LbArena::freePage` asserts "out-of-range vid" with a garbage or stale `vid` on a COLD arena whose page table is empty (`pageTableSize=0`); OR the static pool exhausts during the chapter export of a *small* batch (not the prover). Three faces of one root cause.
 
@@ -904,7 +913,7 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 
 **Spot.** The original `indexPlace` dup-assert firing during a phase-2 burst (`active_bodies` large) in the heaviest batch. To localize the ORIGIN, four consistency asserts are armed in `cold_hash_map.hpp` (`HashMap`): `rebuildIndex` end (`occupiedBuckets == count`), `indexInsert` entry (`id == count`), `mint` (post-insert `lookup(k) == id` round-trip), `resetToFresh` (fully empty). Whichever fires pins the desync to its operation; if the dup recurs with NONE firing, the stale id entered between rebuilds → external corruption or a count-rollback path not yet asserted.
 
-**Fix direction.** Catch it under the armed asserts (intermittent — needs the desync to occur during an instrumented run; stressing deload by shrinking `static_pool_bytes` raises the hit rate), then fix the operation the firing assert names. Pre-existing and DEFERRED (user, 2026-06-26) — the LB-body campaign proceeds; the asserts ride along to catch the origin whenever it next fires.
+**Fix direction.** Catch it under the armed asserts (intermittent — needs the desync to occur during an instrumented run; stressing deload by lowering the run's RAM limit, `GL_RAM_LIMIT_BYTES`, raises the hit rate), then fix the operation the firing assert names. Pre-existing and DEFERRED (user, 2026-06-26) — the LB-body campaign proceeds; the asserts ride along to catch the origin whenever it next fires.
 
 ---
 
@@ -929,9 +938,9 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 
 **Symptom.** A parallel phase-2 hash burst aborts on `LbArena::popTo`'s "forwards past the cursor" guard. The frame that trips it resolved its per-slot arena with `WorkerContext::coreId == -1` (the reserved slot, `scratchArenas.slotCount - 1`), while running on a worker-pool thread that should own a slot of its own. Concurrent sibling scopes rewind the SAME reserved arena, so one scope's `popTo` targets a cursor another scope already moved.
 
-**Mechanism.** Every `WorkerContext::coreId`-resolved per-slot consumer reads the thread-local `WorkerContext::coreId`; when the thread never published it, the resolution falls back to the single reserved slot (`slotCount - 1`). That reserved slot is a SINGLE-THREADED contingency (setup / drains, where `WorkerContext::coreId == -1` legitimately). Two or more pool threads landing on it simultaneously each open/rewind scopes on one arena — a data race on the cursor, surfaced deterministically by `popTo`'s guard. The phase-1, phase-3, and phase-2 FINALIZE workers all publish their slot (`WorkerContext::coreId = static_cast<int>(cid)` / `tIdx`); the phase-2 EXECUTOR worker did not. It was LATENT for as long as the pool existed and harmless while NO `WorkerContext::coreId`-resolved consumer sat on the executor path (the request-generation scratch takes the `coreId` PARAMETER directly, never the thread-local). It was exposed the moment a consumer landed there — `allowedForMail`'s `C5` string-scratch scope, reached from `performElem2` → `checkLocalEncodedMemoryStatic` → `allowedForMail`.
+**Mechanism.** Every `WorkerContext::coreId`-resolved per-slot consumer reads the thread-local `WorkerContext::coreId`; when the thread never published it, the resolution falls back to the single reserved slot (`slotCount - 1`). That reserved slot is a SINGLE-THREADED contingency (setup / drains, where `WorkerContext::coreId == -1` legitimately). Two or more pool threads landing on it simultaneously each open/rewind scopes on one arena — a data race on the cursor, surfaced deterministically by `popTo`'s guard. The phase-1, phase-3, and phase-2 FINALIZE workers all publish their slot (`WorkerContext::coreId = static_cast<int>(cid)` / `tIdx`); the phase-2 EXECUTOR worker did not. It was LATENT for as long as the pool existed and harmless while NO `WorkerContext::coreId`-resolved consumer sat on the executor path (the request-generation scratch takes the `coreId` PARAMETER directly, never the thread-local). It was exposed the moment a consumer landed there — `allowedForMail`'s `C5` string-scratch scope, reached from `performElem2` → `checkLocalEncodedMemoryStatic` (the processor request search, removed since) → `allowedForMail`.
 
-**Second instance — the CE filter worker pool.** `filterConjecturesWithCE`'s workers publish their slot only inside `performElemPhase1` (the burst), yet `addConjectureForCEFiltering` runs FIRST and already reaches `WorkerContext::coreId`-resolved scratch (`addToHashMemory` → `makeNormalizedKeysForAdmission` → `insertRemainingArgsNormKey`, and `disintegrateExpr2`). It was latent until those installers were statified onto the per-slot arenas; then every worker's FIRST conjecture ran on the reserved slot and the concurrent workers raced its byte cursor — here surfacing as a `resolve`-of-unallocated-offset abort inside the `insertRemainingArgsNormKey` RMW (`off > cursor` with `gen == 0`, a straight-line grow-only frame that only a concurrent rewind can invert) rather than a `popTo` abort. Same one-line fix: publish `WorkerContext::coreId = static_cast<int>(coreId)` at the worker-lambda top, before `addConjectureForCEFiltering`.
+**Second instance — the CE filter worker pool.** `filterConjecturesWithCE`'s workers publish their slot only inside `performElemPhase1` (the burst), yet `addConjectureForCEFiltering` runs FIRST and already reaches `WorkerContext::coreId`-resolved scratch (`addToHashMemory` → `makeNormalizedKeysForAdmission` → `insertRemainingArgsNormKey`, and `disintegrateExpr2`). It was latent until those installers were statified onto the per-slot arenas; then every worker's FIRST conjecture ran on the reserved slot and the concurrent workers raced its byte cursor — here surfacing as a `resolve`-of-unallocated-offset abort inside the `insertRemainingArgsNormKey` RMW (`off > cursor` with `gen == 0`, a straight-line grow-only frame that only a concurrent rewind can invert) rather than a `popTo` abort. Same one-line fix: publish `WorkerContext::coreId = static_cast<int>(coreId)` at the worker-lambda top, before `addConjectureForCEFiltering`. The clone route this instance names is removed ([D-852](40_decisions.md#d-852)).
 
 **Spot.** A `popTo` forwards-past-cursor abort whose frame carries `core=-1` inside a worker-pool context (phase-1/2/3 sweep), with every pool thread sharing the reserved slot. Contrast with the reserved slot's legitimate single-threaded users (setup, grid build, compressor, drains) where `-1` is correct.
 
@@ -977,6 +986,8 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 ## G-58 — a statified single-concat RMW asserts when a key's cold run outgrows one arena block
 
 
+**Resolved by [D-702](40_decisions.md#d-702).** A transient arena now takes a byte allocation larger than one block as one contiguous run (`LbArena::allocLarge`), so the single concat on the gen-scratch arena no longer asserts at any run size. The widening branches described below are gone (no code reads `kMaxAdmissionRunBytes`), and `insertRemainingArgsNormKey` was removed with the request search ([D-897](40_decisions.md#d-897)); the remaining-args map itself and its staged flush `flushRemArgsSection` are removed with the hash search state ([D-904](40_decisions.md#d-904)); a new single-concat RMW on a transient arena needs no widening branch. The history below describes the arena of that time.
+
 **Symptom.** A cold-blob-map RMW insert aborts on `total <= ExecutionParameters::kMaxAdmissionRunBytes` (262144, one block). The first to fire is `insertRemainingArgsNormKey` on a Gauss-scale incubator batch (`IncubatorGauss1`); Peano stays well under one block so it never surfaces there.
 
 **Mechanism.** These RMWs peek the existing run into gArena, splice the new record at its sorted position, and build the WHOLE new run as one contiguous `gArena.alloc(total)` buffer for one `assignRun`. An arena alloc may not straddle a block (`LbArena::alloc` asserts `bytes <= blockBytes`), so the single-concat path caps a key's run at one block. The retired heap forms (`std::vector<NormKey>` / `std::set`) had no such ceiling, so a run that legitimately grows past 256 KB — reachable at Gauss scale — crashed only after statification.
@@ -1020,12 +1031,14 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 ---
 
 <a id="g-62"></a>
-## G-62 — `patterns_to_exclude` never sees negated-premise variants
+## G-62 — `patterns_to_exclude` never saw negated-premise or negated-conclusion variants (retired)
+
+**Retired by [D-705](40_decisions.md#d-705).** The call site in `singleThreadCalculationInt` now checks every negated-premise and negated-conclusion variant against `patterns_to_exclude` (`patternInConjecture`), and a pattern with a leading `!` — the run configurator's *Never when negated* slot rule — bars a negated atom only. The text below describes the behaviour before the change.
 
 
-**Symptom.** A `patterns_to_exclude` regex written to bar a conjecture shape has no effect on rows carrying a negated premise: the barred shape's `!(...)`-premise variants appear in `conjectures.txt` even though the regex matches them.
+**Symptom.** A `patterns_to_exclude` regex written to bar a conjecture shape has no effect on rows carrying a negated premise or a negated conclusion: the barred shape's `!(...)` variants appear in `conjectures.txt` even though the regex matches them.
 
-**Mechanism.** `generateNegatedPremiseVariants` runs AFTER the string-lane filter cascade (`patternInConjecture` included) and derives one negated-premise variant per negatable premise from each *surviving* positive row. The variants are emitted without re-entering the filters, so a pattern only ever screens positive base forms. Conversely, a pattern that matches only mixed-polarity text (e.g. one negated plus one positive `=`) is dead config — no candidate carrying that text ever reaches `patternInConjecture`.
+**Mechanism.** `generateNegatedPremiseVariants` and `generateNegatedConclusionVariants` ([D-647](40_decisions.md#d-647)) run AFTER the string-lane filter cascade (`patternInConjecture` included) and derive one negated-premise variant per negatable premise (`allow_negation`), and the negated-conclusion form of the row and of those variants (`allow_negated_conclusion`), from each *surviving* positive row. The variants are emitted without re-entering the filters, so a pattern only ever screens positive base forms. Conversely, a pattern that matches only mixed-polarity text (e.g. one negated plus one positive `=`) is dead config — no candidate carrying that text ever reaches `patternInConjecture`.
 
 **Spot.** Emitted rows whose only difference from a pattern-barred shape is a `!` on one premise; or a pattern whose removal changes nothing in the pool.
 
@@ -1062,7 +1075,7 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 ## G-65 — the base-form writer emitted `!!(...)` for negated existence head elements; latent because final-batch rows were never reloaded
 
 
-**Symptom.** `gl_quick.exe` dies with 0xC0000005 right after `Loaded 0 proved theorems.` when a batch loads external theorems whose rows contain a double negation `!!(...)` — malformed MPL that no parser path normalizes (OPEN-MPL-1: no universal double-negation canonicalizer). The rows came from `files/theorems/theorems.txt` itself.
+**Symptom.** `gl_quick.exe` dies with 0xC0000005 right after `Loaded 0 proved theorems.` when a batch loads external theorems whose rows contain a double negation `!!(...)` — malformed MPL that no parser path normalizes (OPEN-MPL-1: no universal double-negation canonicalizer). The rows came from `files/runs/main/theorems/theorems.txt` itself.
 
 **Cause.** `expandToBaseForm`'s existence branch negated the head element with a blind `"!" +` prefix; an existence whose registered head element already carries `!` (the Gauss `limitSet`/`interval` shapes) produced `!!(...)` — 6 such rows in every generated pool, `main`'s included. Same polarity-blindness class as the or-element bug ([I-175](30_invariants.md#i-175)) — third instance of the family. Latent for months because the affected rows are Gauss-batch rows and Gauss is the final batch: nothing downstream ever reloaded them until the shortcut corpus was refreshed from the base pool.
 
@@ -1108,20 +1121,20 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 
 **Symptom.** A removal (or any code that assumes "this expanded implication is in hash memory under its own text") asserts `ruleInterner.lookup(text) == 0` on an incubator batch (`allow_multiplication` is `true` in `IncubatorPeano1/2` and `IncubatorGauss1/2`, `false` in `Peano` / `Gauss` / `IncubatorGauss3`) although the door recorded the expansion. Observed: `(>[]!(=[u_10,u_6])!(=[u_2,u_2]))` at `main` in the contradiction LB `!(=[10,2])` of IncubatorPeano2, hashburst 4.
 
-**Mechanism.** `addToHashMemory` loops over `multiplyImplication`'s copies and installs each copy under its own `ruleInterner` id (`originalImplicationId` of every LMV = the copy's id; the owner pair of every index entry likewise). With multiplication off the one copy is the text itself. With it on, the discrete partition's copy is `deduplicateBoundVarsScratch(text)`, and the per-copy trivial-head skip (`(=[x,x])` heads) applies to that copy too; every other partition that would equate two `u_` variables is skipped (`hasDoubleU`). A rule with a trivial-equality head whose one-typed variables are all `u_` therefore has ZERO copies — no chain, no owner, no LMV — while the door's index writes (`expandedImplications`, `compactExpansions`, `expansionCarrierCount`) do not depend on the copy count.
+**Mechanism.** `addToHashMemory` loops over `multiplyImplication`'s copies and installs each copy under its own `ruleInterner` id (`originalImplicationId` of every join record's rule data = the copy's id; the owner pair of every index entry likewise). With multiplication off the one copy is the text itself. With it on, the discrete partition's copy is `deduplicateBoundVarsScratch(text)`, and the per-copy trivial-head skip (`(=[x,x])` heads) applies to that copy too; every other partition that would equate two `u_` variables is skipped (`hasDoubleU`). A rule with a trivial-equality head whose one-typed variables are all `u_` therefore has ZERO copies — no chain, no owner, no join record — while the door's index writes (`expandedImplications`, `compactExpansions`, `expansionCarrierCount`) do not depend on the copy count.
 
-**Spot.** `RuleIndexOp::dropSet` empty after a removal enumeration; `hm.originals.count` unchanged by an install; the unit tests `remove_rule_with_multiplied_copies_drops_every_copy` and `zero_copy_rule_removal_is_a_no_op`.
+**Spot.** A removal enumeration that releases no copy (`JoinRuleStore::releaseCopyOwner` never called); `hm.originals.count` unchanged by an install; the unit tests `remove_rule_with_multiplied_copies_drops_every_copy` and `zero_copy_rule_removal_is_a_no_op`.
 
-**Fix direction.** Never look a rule up by its recorded text; run the install's own enumeration (`RuleIndexOp::Remove` stages every copy's pair, the transient probe reads the first copy's chain owner). The install/removal symmetry is the contract — zero copies in, zero out. Whether a zero-copy expansion should be recorded at all (it costs one carrier-index record and is never fireable) is an open design question, not a bug.
+**Fix direction.** Never look a rule up by its recorded text; run the install's own enumeration (`RuleIndexOp::Remove` releases every copy's ownership, the transient probe reads the first copy's ownership). The install/removal symmetry is the contract — zero copies in, zero out. Whether a zero-copy expansion should be recorded at all (it costs one carrier-index record and is never fireable) is an open design question, not a bug.
 
 <a id="g-71"></a>
 ## G-71 — An `equality2` line can be the ONLY well-founded origin of a class-pair equality
 
-**Symptom.** `buildStack` hits its 5M-call tripwire; every class-pair equality of a collapsed class carries exactly `max_origin_per_expr` same-tag `implication` rows and no `equality2` line; a least-fixpoint pass says the chapter goal is not derivable.
+**Symptom.** The chapter walk leaves the chapter goal unsettled and writes a degraded chapter (under the backtracking walker it hit its 5M-call tripwire instead); every class-pair equality of a collapsed class carries exactly `max_origin_per_expr` same-tag `implication` rows and no `equality2` line.
 
 **Cause.** Under the canonical door a rule can re-derive a class equality from canonical premises whose only origin cites that equality (circular); the transitivity line written at the class merge is the one non-circular row, and a tag-based cap policy that treats `equality2` as disposable removes it ([D-325](40_decisions.md#d-325)).
 
-**Rule.** Origin rows are kept in insertion order at the cap; tags say nothing about foundational value. Diagnose derivability with a least-fixpoint pass over `exprOriginMap` before touching the walker.
+**Rule.** Origin rows are kept in insertion order at the cap; tags say nothing about foundational value. An unsettled conclusion means the history derives nothing: the chapter walk is itself the least-fixpoint pass over `exprOriginMap` ([I-365](30_invariants.md#i-365)), so look for the missing or displaced row, not at the walker.
 
 <a id="g-70"></a>
 ## G-70 — An `exprOriginMap` row no longer implies a registered statement
@@ -1134,6 +1147,8 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 
 <a id="g-75"></a>
 ## G-75 — an existence-integration preparation in a block with more than 65,536 rule originals trips the one-block arena assert
+
+**Resolved.** `checkNecessityForEquality` walks a page-tier candidate list ([D-373](40_decisions.md#d-373)), and since [D-702](40_decisions.md#d-702) the one-shot chain index of `prepareIntegrationCore2` (the `chainCount × 4`-byte allocation on the gen-scratch arena, `logical_block/integration_processor.hpp` / `IntegrationProcessor::prepareIntegrationCore2`) is one contiguous run when it passes one block, so the "single arena allocation exceeds a block" assert no longer exists. The text below records the cliff as it was.
 
 **Symptom.** `LbArena::alloc` asserts `bytes <= blockBytes_` ("single arena allocation exceeds a block") from `prepareIntegrationCore2` — the `chainIdx` index over `overallHashMemory.originals` (`chainCount × 4` bytes, one allocation) must fit one `static_block_bytes` block (256 KiB), so any existence-category preparation in a block holding more than 65,536 rule originals aborts the run. The same one-shot index exists in `checkNecessityForEquality` (487,008 bytes at the D2 burst-17 explosion, `ledger/d2_rt_explosion_ledger.md`).
 
@@ -1153,7 +1168,7 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 <a id="g-72"></a>
 ## G-72 — the rule-owner removal assert fires intermittently on CUDA full runs; its context diagnostic is PERMANENT until root-caused (2026-09-01, )
 
-**Status (2026-09-04, release 13, ): CLOSED and de-instrumented.** The defect is root-caused and fixed ([D-336](40_decisions.md#d-336), [D-337](40_decisions.md#d-337), [I-222](30_invariants.md#i-222)); on the maintainer's order every G-72-specific instrument described below is removed: the `G72_LEDGER` switch and `g72Ledger` writer, `dumpRuleKeyFamily` and its test, the `[RULE-OWNER-REMOVE-*]` context prints, and the remove policy's diagnostic-only fields. The two `removeOwnerFromRun` asserts stay exactly as they were. The abort-time minidump handler in `main.cpp` is general crash plumbing (every assert, every batch) and stays. The paragraphs below are the history of the hunt.
+**Status (2026-09-04, release 13, ): CLOSED and de-instrumented.** The defect is root-caused and fixed ([D-336](40_decisions.md#d-336), [D-337](40_decisions.md#d-337), [I-222](30_invariants.md#i-222)); on the maintainer's order every G-72-specific instrument described below is removed: the `G72_LEDGER` switch and `g72Ledger` writer, `dumpRuleKeyFamily` and its test, the `[RULE-OWNER-REMOVE-*]` context prints, and the remove policy's diagnostic-only fields. The two `removeOwnerFromRun` asserts stay exactly as they were. The abort-time minidump handler in `main.cpp` is general crash plumbing (every assert, every batch) and stays. Since 2026-11-30 the remaining-arguments edges, their key builder `remArgsEdgeKeyInto` and the removal door `removeRemainingArgsOwner` are removed with the hash search state ([D-904](40_decisions.md#d-904)). The paragraphs below are the history of the hunt.
 
 **Symptom.** `removeOwnerFromRun: the key is absent` (the Rule-19 assert in `inference/hash_rule_index.hpp::removeOwnerFromRun`) aborts a full mixed-CUDA `main.py` run intermittently — observed once in the Peano main prover around hash burst 9 on this branch, and earlier during 's full-run acceptance. Identical-semantics runs pass either side of a firing, and a passing CUDA run's artifacts are byte-identical to the processor reference.
 
@@ -1190,31 +1205,31 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 <a id="g-80"></a>
 ## G-80 — many workers growing their claimed logic blocks at once outrun the SSD evictions
 
-**Manifests.** Under memory pressure a phase with heavy per-block growth dies on the main-pool exhaustion assert although the death census shows many eligible victims (idle, resident, active) holding most of the pool, few emergency evictions and a few hundred blocks of in-flight dumps; the failing grant is a worker growing its own claimed block. Timing-dependent: instrumentation that slows the workers (for example `MEM_MEASUREMENT`) hides it (`fta_f3_memory_landing_full_01`, IncubatorGauss1 at 6 GiB, burst 0 after the theorem broadcast).
+**Manifests.** Under memory pressure a phase with heavy per-block growth dies on the exhaustion assert ("RAM exhausted" since the shared RAM budget; the main-pool exhaustion assert before it) although the death census shows many eligible victims (idle, resident, active) holding most of the pool, few emergency evictions and a few hundred blocks of in-flight dumps; the failing grant is a worker growing its own claimed block. Timing-dependent: instrumentation that slows the workers (for example `MEM_MEASUREMENT`) hides it (`fta_f3_memory_landing_full_01`, IncubatorGauss1 at 6 GiB, burst 0 after the theorem broadcast).
 
 **Cause.** The planner evicts in the background at SSD speed and the claim-time valve evicts at most one block per claim, before the work starts; growth inside a claim passes no valve. Thirty-two workers each growing by several MiB drain the reserve faster than the executors can dump victims.
 
 **Check.** A grant path that can run many times inside one claim must pass a valve at grant time, not only at claim time.
 
-**Fix.** The grant-time pressure valve ([D-422](40_decisions.md#d-422)): below the emergency floor the granting thread evicts one victim before its grant, throttling growth to the eviction rate.
+**Fix.** The grant-time pressure valve ([D-422](40_decisions.md#d-422)): below the emergency floor the granting thread evicts one victim before its grant, throttling growth to the eviction rate. The valve sits on the shared RAM budget, so a grant from any pool passes it, and a grant that does not fit at all keeps evicting while victims exist ([D-701](40_decisions.md#d-701)).
 
 <a id="g-81"></a>
 ## G-81 — a many-worker window with little work per logic block reloads the deloaded blocks all at once
 
-**Manifests.** Under memory pressure a steward window whose per-block work is tiny (a size census, a flag scan) dies on the main-pool exhaustion assert, and the death census shows `prefetchIssued=0`, `miss` equal to the worker count, no `WorkerOwned` claim and many `Busy` ones (`fta_f3_memory_deload_6g_full_01`, IncubatorGauss1 at 6 GiB, ).
+**Manifests.** Under memory pressure a steward window whose per-block work is tiny (a size census, a flag scan) dies on the exhaustion assert ("RAM exhausted" since the shared RAM budget; the main-pool exhaustion assert before it), and the death census shows `prefetchIssued=0`, `miss` equal to the worker count, no `WorkerOwned` claim and many `Busy` ones (`fta_f3_memory_deload_6g_full_01`, IncubatorGauss1 at 6 GiB, ).
 
 **Cause.** The workers reach the evicted blocks together, faster than the planner can prefetch. A self-loading worker holds its block `Busy` until the load finishes, and each claim's pressure valve reads the free blocks concurrently and evicts at most one victim, so the concurrent reloads overrun the free blocks.
 
-**Check.** Before adding a window, ask whether its work needs the block's content at all; if the value is a pure function of state the block already had while claimed earlier in the burst, record it then (the CUDA packing records at the end of phase 1, `Phase2Executor::recordPhase2Measurement`).
+**Check.** Before adding a window, ask whether its work needs the block's content at all; if the value is a pure function of state the block already had while claimed earlier in the burst, record it then.
 
 **Fix.** Record the value where the block is claimed anyway and read the shell afterwards; a window only for blocks whose work is heavy enough to pace the sweep.
 
 <a id="g-79"></a>
-## G-79 — scratch released only at the processor phase-2 exit is retained for the whole batch on the CUDA route
+## G-79 — scratch released only at the processor phase-2 exit is retained for the whole batch on the GPU route
 
 **Manifests.** The memory census's main-pool purpose table shows `scratch_gen` holding hundreds of MiB at every step, including `outside` and `barrier` when no task runs, while the per-slot byte-tier peak (`genScratchArenas (container tier, peak over slots)`) is a few MiB.
 
-**Cause.** A scratch arena returns blocks to the pool only at `releaseAll`; rewinds and pops free bytes and pages inside held blocks. When the only release sits at `performElem2`'s exit, phases 1 and 3, the phase-2 finalize and the seam slot keep their lifetime high-water, and the CUDA route, which never runs `performElem2`, never releases them at all.
+**Cause.** A scratch arena returns blocks to the pool only at `releaseAll`; rewinds and pops free bytes and pages inside held blocks. When the only release sits at `performElem2`'s exit, phases 1 and 3, the phase-2 finalize and the seam slot keep their lifetime high-water (the removed GPU route, which never ran `performElem2`, never released them at all).
 
 **Check.** Every executor that draws a slot's scratch ends with `releaseSlotScratch`; `proveKernel` releases the seam slot at entry and before the barrier reads the pool count ([I-124](30_invariants.md#i-124)).
 
@@ -1236,6 +1251,8 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 <a id="g-82"></a>
 ## G-82 — a rule removal that replays another install route asserts on an absent key
 
+**Status (2026-11-30).** The keys of the cause below were whole keys and subkeys; those indexes are removed ([D-904](40_decisions.md#d-904)). The replay still visits the owner entries that remain (the records' copy ownership, chains, premise patterns), and the route rule still holds for them.
+
 **Manifests.** `removeOwnerFromRun: the key is absent` while removing a rule that the instance still lists on its first multiplication copy.
 
 **Cause.** `removeRuleFromHashMemory` removes a rule by re-running `addToHashMemory` under `RuleIndexOp::Remove`, and the admission-key passes of that run (`makeNormalizedKeysForAdmission`) depend on the install's route arguments: the ordis2 demand variants need `kOrdis2DemandMinPremises` non-anchor premises for an implication but `kOrdis2DemandMinPremisesIntegration` for an integration rule, and the minimum operator count gates further keys. A replay with the install door's arguments of a rule installed by integration therefore visits keys the install never made. One- and two-premise rules build the same keys on both routes, so the mismatch shows only on longer rules (first seen on a five-premise Case B rule of the former finished-task wipe, [I-284](30_invariants.md#i-284); the class-merge removal of an integration carrier replays the same route).
@@ -1247,18 +1264,20 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 <a id="g-83"></a>
 ## G-83 — reading the shared permutation table by `operator[]` plants an empty entry
 
+**Status (2026-11-30):** RETIRED — the shared permutation table `allPermutationsAna` is removed; the install reads the premise-count bound `sizeAllPermutationsAna` directly, so there is no table to plant an entry in, and the test `integration_implications.compiling_a_long_rule_leaves_the_permutation_table` went with it ([D-904](40_decisions.md#d-904)). The text below is history.
+
 **Manifests.** `addToHashMemory: a premise of an installed copy was never encoded` while installing a rule with more premises than `sizeAllPermutationsAna` (first seen on a nine-premise flat integration rule of `sequence` in the Gauss compressor, run `g3_int2_full_03`).
 
 **Cause.** `allPermutationsAna` is one `std::map` shared by reference between the prover, the hash installer and `CompilationReuse`. `CompilationReuse::excludeRepetitions` read it with `allPermutationsAna[encodedTail.size]` into an unused variable; `operator[]` inserts an empty list for a size the table lacks. Once a compile of a rule with that many premises had run, `addToHashMemory` found the size, iterated zero permutations, encoded no premise and reached the premise-pattern pass that requires every premise encoded. Before [D-503](40_decisions.md#d-503) no compiled implication was that long.
 
-**Check.** `integration_implications.compiling_a_long_rule_leaves_the_permutation_table`.
+**Check.** `integration_implications.compiling_a_long_rule_leaves_the_permutation_table` (deleted with the table).
 
 **Fix.** The dead read is deleted. Read the table with `find` only; a size it lacks takes the installer's no-permutation branch.
 
 <a id="g-84"></a>
 ## G-84 — a dropped replay delivery leaves its receipt pending
 
-**Manifests.** `Assertion failed: minimum >= 0` in `Memory::pendingIntegrationDepth`, reached from the pending-carrier minimum of `RejectedSourceReplay` (`queueParkedExistence`, the branch where every construction kind is already pending). First seen in FTA2 with G4 (Euclid's lemma) added, in the strong step block on p, phase-2 burst 6.
+**Manifests.** `Assertion failed: minimum >= 0` in `Memory::pendingIntegrationDepth`, reached from the pending-carrier minimum of `RejectedSourceReplay` (`queueParkedExistence`, the branch where every construction kind is already pending). First seen in FTA2 with G4 (Euclid's lemma) added, in the strong step block on p, phase-2 burst 6. Since the carrier minimum stops at 0 ([D-813](40_decisions.md#d-813)), a pending carrier without a delivery met once the minimum has reached 0 fails instead in the lowering pass: `Assertion failed: found` in `Memory::lowerPendingIntegrationDepth`.
 
 **Cause.** A source existence known at `main` was queued for replay into an OR-branch scope whose goal was already known there; its receipt in `Memory::existenceReplays` became pending. Phase 3 excluded that entry-resolved branch ([I-232](30_invariants.md#i-232)): the mail absorb skipped the delivery and the input channel was cleared, but nothing retired the receipt. The next revisit of the same source group at that scope asked the pending carrier for its carried integration depth and found no delivery in either internal channel. One absorb dropped 121 such deliveries into the branch. A live excluded branch is wiped in the same phase, which erases its receipts; a branch outside `orLiveBranches` is not, so its stale receipts survive.
 
@@ -1286,7 +1305,72 @@ The hashburst trace expansion in [D-74](40_decisions.md#d-74) and the `nameMap.i
 
 **Fix.** Test the compiled entity's category (`implication`; for a configured definition `CompiledDefinitionRegistry::isConfiguredImplication`), not the name; keep the numbered-name contract only where a numbered compact is required (`compileImplicationToCompact` for mailed implications).
 
+<a id="g-87"></a>
+## G-87 — a view into the block's shared byte dictionary read after an intern
+
+**Cause.** The block's `SharedBytePool` holds its bytes in a `PagedVector<char>` that starts in a sub-page slot. An intern that does not fit moves the bytes to a larger slot (`PagedVector::moveSubPage`) and fills the old slot with the arena poison byte (`LbArena::freeSubPage`, 0xCD), so a view taken before the intern (`SharedBytePool::view`, a shared-mode `BlobCsrValueStore::blobChunk` / `peekBlob`, `forEachBlobContiguous` on a shared map) then reads poison. Seen in FTA discovery step A9: `HashRuleIndex::flushOwnerSection` read a stored premise-pattern mask through such a view, interned a smaller staged mask first, then re-emitted the stored mask from the view; in a fresh induction step block the intern moved the dictionary, the run became `[mask, 0xCD x 8]`, and `premisePatternKeyInto` asserted "a mask bit beyond the argument slots" in warm-up burst 0.
+
+**Check.** `cold_hash_map.shared_rebuild_interns_after_the_emit_pass` (an emitter emits a record new to the pool, then a stored record from its view, over filler counts that move the dictionary at least once).
+
+**Fix.** Copy a stored record before interning anything new into the same dictionary. The generated rebuild door does this for every emitter: in shared mode `RebuildSink::blob` copies the record and writes a placeholder handle, and `RebuildSink::internDeferred` interns the records in emission order after the emit pass ([`09_static_memory.md`](20_core_concepts/09_static_memory.md), *Shared native hash-key payload*). `BlobCsrValueStore::replaceRunGenerated` states the same obligation for its callers.
+
+<a id="g-88"></a>
+## G-88 — incremental link-time code generation keeps an old inlined copy after a layout change
+
+**Cause.** The Release build links with incremental link-time code generation: the linker keeps generated code in `GL_Quick_VS/GL_Quick/intermediate/Release/gl_quick.iobj` and `gl_quick.ipdb` and regenerates only the functions it judges changed. A function of an unchanged translation unit that inlines a function of a changed one can keep its old code. Seen on the Vulkan port: a change in `vulkan_runtime.cpp` grew `VulkanRuntime::Impl` by 0x28 bytes; in the next build the temporary runtime selector's `gpuResidentWorkgroupsPerMultiprocessor` (`gpu_runtime_select.cpp`, unchanged; the selector was removed with the CUDA backend) still read the kernel-name map at the old offset while every other function used the new one, and the run crashed reading a null pointer inside the counterexample filter, which looked like memory corruption. Five turns went to the wrong hypothesis.
+
+**Check.** Disassemble the executable (`dumpbin -disasm`; from Git Bash with `MSYS_NO_PATHCONV=1`) and compare the member offsets that different functions use for the same field; one function with an old offset is the stale copy.
+
+**Fix.** Delete `gl_quick.iobj` and `gl_quick.ipdb` before a build that follows a change of a struct or class layout; compilation stays incremental, the link regenerates every function. When a crash or a wrong value appears right after such a change, check the binary before debugging the code.
+<a id="g-89"></a>
+## G-89 — a gate added to the split's admission but not to the replay check of its parks
+
+**Manifests.** A block that never goes quiescent: it adds no statement, its own internal mail wakes it, and its integration preparation counter (`startIntPi`) rises by one in each absorb. Seen four times, last in rung 1.8 of ENT1 (strong step blocks on a and b, from burst 17, 38.9 s per run).
+
+**Cause.** The split decides whether a witness may be named; the replay check (`RejectedSourceReplay::queueParkedExistence`) decides whether a parked source is woken. Until D-726 each computed the decision itself, so a gate added to the split's admission (D-529's witness-link gate, D-602's connected keys, D-661's batches without admission, I-302's route-5-only slots, D-723's `_if_` gate) left the replay check waking a source the split refuses again; the split parks it, the rendezvous at its end wakes it, and the next absorb repeats.
+
+**Check.** `prover.double_marker_only_park_wakes_only_through_route_five`, `prover.strong_demand_wakes_no_source_parked_below_an_if_scope`, `prover.class_change_that_removes_the_algebra_input_reopens_routes_three_and_four`.
+
+**Fix.** Add every new admission gate or route restriction inside `AdmissionMemory::slotConstituentRoute` or `AdmissionMemory::originalInductionGates`, which both sides call; a property of the slot that the replay check cannot recompute from the park key and source goes onto the park record (as `kRejectedFlagDoubleMarkerOnly` does), and the park rewrite of a class change must keep that record true or drop it where the property ends (`EquivalenceAdmissionRewriter::rewriteParkedExistences`) ([I-384](30_invariants.md#i-384)).
+
+<a id="g-90"></a>
+## G-90 — a loop over the changed-class delta that keeps each snapshot's straddle copy
+
+**Manifests.** `LbArena offset space exhausted (4 GiB per arena)` in `LbArena::allocLarge`, inside `applyEquiClasses`'s pass 1 (RT section `POST_FIXPOINT_MAIL_FLUSH / SP_APPLY_EQUI_CLASSES / AEC_PASS1`), on the per-worker container scratch: allocations of a few hundred kilobytes each, each a little smaller than the one before. Seen in ENT2 row E4's weak step block once its induction hypothesis fired: one class of 113 interval witnesses re-derived about 5,000 of its pairs in one burst, and each merge pushed a full snapshot of 0.3–0.5 MB (runs `d1d_sc_01`..`d1d_sc_08`).
+
+**Cause.** `ChangedClassesBuffer::classViewAt(i, ScratchArena&)` copies a snapshot that straddles a pool page onto the arena with no rewind, so that an outer view survives a nested apply; the copies stay until the task releases the arena. A loop that views every delta entry without its own scope therefore holds a copy of every straddling snapshot at once: the keep-last pre-pass `EquivalenceProcessor::fillDeltaKeepLastFlags` did, and pass 1's entry loop viewed each entry once more without using the view.
+
+**Check.** The full pipeline at E4's step block; the keep-last verdicts are unchanged (`D-261` tests).
+
+**Fix.** A loop over delta entries opens a `ScratchScope` per entry and keeps nothing from the view past the entry, as `EquivalenceProcessor::buildEquiClassTable` does (the key is minted into a page-tier set first); a loop that needs no snapshot views none.
+
+<a id="g-91"></a>
+## G-91 — a thread created while another thread loads a library begins to run only when the load has ended
+
+**Status (2026-11-30):** retired — the GPU context warm-up, whose library load the new threads waited for, is removed with the GPU route ([D-897](40_decisions.md#d-897)); the fact join's pool stays parked (`ParkedWorkerPool`, started at the parameter load by `startCeJoinWorkerPool`).
+
+
+**Manifests.** A parallel step that creates its threads takes up to seconds longer than its work, once per process and only on the GPU route: its first worker begins late, while the work itself takes microseconds. Seen in the counterexample filter's fact join (`sj_full_02`: FTA1's equivalence-round pass 1.454 s instead of 0.004 s; Peano's second pass once 1.56 s).
+
+**Cause.** On Windows a new thread runs the loader's start-up (the thread notifications of every loaded library) before its first statement, and that waits for a library load in progress on another thread. On the GPU route every batch process starts `gpu::GpuContextWarmup` ([D-554](40_decisions.md#d-554)), whose thread loads the Vulkan runtime and the drivers' libraries, 54 of them on this machine (NVIDIA's `nvoglv64.dll` with its signature check, the shader compilers, Intel's driver), over 0.4 to 2.9 s. Every thread created meanwhile waits for the load in progress, and threads waiting on one load begin together when it ends. Shown by a trap ([D-856](40_decisions.md#d-856)): at each delayed creation the loader lock was held by the warm-up thread; a parked thread woken in the same moments was never delayed.
+
+**Check.** On the GPU route, a step whose wall time is far above its work while `gpu::gpuContextWarmupRunning`; a split-time trap between a thread's creation and its first statement.
+
+**Fix.** Create the threads of a step that may run during the warm-up before the warm-up starts, and park them (`ParkedWorkerPool`, started by `ProverInitialization::initialize` before `GpuContextWarmup`); waking a parked thread needs no loader work. A step that creates its threads per call pays the wait whenever a call falls into a library load.
+
+<a id="g-92"></a>
+## G-92 — an assert on a hot path called a function that takes the pool mutex
+
+
+**Manifests.** Every write onto a task's sealed pages takes about 20 microseconds with 30 workers, although it is a bump allocation and a copy: copying two level integers took 22 microseconds. In IncubatorPeano1 over 0..15 the three writing stages of a firing were 94% of the record writer's time (411 of 437 worker-seconds, queue turn `rt_sf_prof_09`); the phase's effective parallelism stays high, because the workers wait instead of working.
+
+**Cause.** `SealedPageSet::alloc` asks `GlobalMemoryManager::sealedSliceCapacity` on every allocation. That function asserted `initialized`, and `GlobalMemoryManager::initialized` takes the pool's mutex. Asserts are compiled into the release build, so every sealed allocation of every worker took the main pool's mutex.
+
+**Check.** A scope whose time per call is far above its work and does not shrink with the work: put stage timers inside it (`RT_SCOPE_HERE`) before changing anything. In the code: an `assert` on a per-operation path that calls a function taking a lock; `GlobalMemoryManager::initialized` is such a function.
+
+**Fix.** `sealedSliceCapacity` asserts `pool_!= nullptr`, the same condition read as `GlobalMemoryManager::blockBytes` reads it, without the mutex. Measured: the join's phase 2 in IncubatorPeano1 481 to 76 worker-seconds, 18.9 to 6.4 s wall; prover 77.5 to 64.2 s (`rt_sf_prof_10`). The sealed pages are also the output of the hash engine's firing on the processor and of the GPU route's sealing, so every batch is concerned.
+
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

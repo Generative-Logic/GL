@@ -1,0 +1,12 @@
+(preorder[1,4,9,10])	main	implication	(>[]!(=[u_10,u_2])(preorder[u_1,u_4,u_9,u_10]))	main	!(=[10,2])	main
+(>[]!(=[u_10,u_2])(preorder[u_1,u_4,u_9,u_10]))	main	expansion	(implication5241[10,2,1,4,9])	main
+(implication5241[10,2,1,4,9])	main	disintegration	!(&!(=[10,2])!(preorder[1,4,9,10]))	main
+!(&!(=[10,2])!(preorder[1,4,9,10]))	main	expansion	(or9[10,2,1,4,9])	main
+(or9[10,2,1,4,9])	main	implication	(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8,9](in3[7,8,9,5])(or9[9,2,1,4,7])))	main	(AnchorPeano[1,2,3,4,5,6])	main	(in3[9,force_lev_1_0,10,5])	main
+(AnchorPeano[1,2,3,4,5,6])	main	implication	(>[1,2,3,4,5,6,7,8](AnchorFTA[1,2,3,4,5,6,7,8])(AnchorPeano[1,2,3,4,5,6]))	main	(AnchorFTA[1,2,3,4,5,6,7,8])	main
+(AnchorFTA[1,2,3,4,5,6,7,8])	main	task formulation
+(in3[9,force_lev_1_0,10,5])	main	disintegration	!(>[force_lev_1_0](in[force_lev_1_0,1])!(in3[9,force_lev_1_0,10,5]))	main
+!(>[force_lev_1_0](in[force_lev_1_0,1])!(in3[9,force_lev_1_0,10,5]))	main	expansion	(preorder[1,5,9,10])	main
+(preorder[1,5,9,10])	main	task formulation
+!(=[10,2])	main	symmetry of inequality	!(=[2,10])	main
+!(=[2,10])	main	task formulation

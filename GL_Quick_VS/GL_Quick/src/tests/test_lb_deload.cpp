@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the LB deload machinery (`memory_infra/lb_deload.*`)
@@ -256,33 +239,52 @@ TEST(lb_deload, or_equality_support_retains_exact_sources_equalities_and_levels)
     ASSERT_EQ(restored.orSupportEqualities.count(), 0);
 }
 
-TEST(lb_deload, memory_deload_reload_preserves_all_four_hashmemories) {
-    // Regression for the hc-branch 182-check drop: the two transient HashMemory
-    // instances (localHashMemoryDelta / workingMemory) moved onto the cold arena
-    // and must now survive an LB's deload/reload round-trip exactly like the
-    // persistent pair (overall / local). An evicted LB's next-iteration Batch 5
-    // reads the prior cycle's localHashMemoryDelta, so a lossy reload here
-    // silently drops firings. Memory-level path (deloadStaticContainers /
-    // ensureLoaded); the four HashMemory instances are now LbMemory members,
+TEST(lb_deload, memory_deload_reload_preserves_the_premise_patterns_and_every_pool) {
+    // Regression for the hc-branch 182-check drop: the per-burst rule state
+    // (the new local premise patterns, the new local and the mailed pool) rides
+    // the cold arena and must survive an LB's deload/reload round-trip exactly
+    // like the persistent state (the overall memory, the local premise
+    // patterns, the pools of all rules and of the local rules). An evicted
+    // LB's next-iteration Batch 5 reads the prior cycle's new local rules, so a
+    // lossy reload here silently drops firings. Memory-level path
+    // (deloadStaticContainers / ensureLoaded); the overall HashMemory and the
+    // local and new local premise patterns are LbMemory members,
     // dumped/reloaded through lbMemory.visitContainers (D-147).
     const std::filesystem::path dir = freshDir("test_deload_hashmem_all_four");
     gl::Memory m;
     m.setExprKey("(test_deload_hashmem_lb)");
     for (gl::NameId i = 0; i < 8; ++i) ((m).intEncodedStatements).push_back(makeExpr(i));
-    gl::NameId buf[2] = { 7, 9 };
-    const gl::NormKey nk{ 1, std::vector<gl::NameId>(buf, buf + 2) };
-    ((((m).overallHashMemory)).encodedMap).assignRun(
-        nk, std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
-    ((((m).localHashMemory)).encodedMap).assignRun(
-        nk, std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
-    ((((m).localHashMemoryDelta)).encodedMap).assignRun(
-        nk, std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
-    ((((m).workingMemory)).encodedMap).assignRun(
-        nk, std::vector<gl::LocalMemoryValue>{ gl::LocalMemoryValue{} });
-    ASSERT_EQ(((((m).overallHashMemory)).encodedMap).count(), 1);
-    ASSERT_EQ(((((m).localHashMemory)).encodedMap).count(), 1);
-    ASSERT_EQ(((((m).localHashMemoryDelta)).encodedMap).count(), 1);
-    ASSERT_EQ(((((m).workingMemory)).encodedMap).count(), 1);
+    // Each premise-pattern index holds one run, its own owner on one key.
+    const gl::IdVecKey patternKey{ { 7, 9 } };
+    gl::PremisePatternMap* const indexes[3] = { &((m).overallHashMemory).premisePatterns,
+                                                &((m).lbMemory).localPremisePatterns,
+                                                &((m).lbMemory).localDeltaPremisePatterns };
+    for (int32_t k = 0; k < 3; ++k) {
+        (*(indexes[k])).assignRun(
+            patternKey, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(10 + k, 1) } });
+        ASSERT_EQ((*(indexes[k])).count(), 1);
+    }
+    // The block's rule records: one rule in the pool of all rules, the local
+    // and the new local pool, one in the mailed pool.
+    {
+        gl::JoinAtom premise{};
+        premise.nameId = 5;
+        premise.arity = 2;
+        premise.variable[0] = 0;
+        premise.variable[1] = 1;
+        const char ruleData[2] = { 'r', 's' };
+        ((m).joinRules).append(&premise, 1, 2, ruleData, 2, gl::packRuleOwner(3, 1),
+            gl::NameMap::MAIN_ID, gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
+                | gl::JoinRuleStore::kPoolNewLocal, gl::packRuleOwner(5, 1));
+        ((m).joinRules).append(&premise, 1, 2, ruleData, 2, gl::packRuleOwner(4, 1),
+            gl::NameMap::MAIN_ID, gl::JoinRuleStore::kPoolMailed, gl::packRuleOwner(6, 1));
+        // An owner-only record: one rule's ownership of a copy without a head
+        // record, with no atom, no rule data and no pool.
+        ((m).joinRules).appendOwnerOnly(gl::packRuleOwner(7, 1), gl::packRuleOwner(8, 1),
+            gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal | gl::JoinRuleStore::kPoolNewLocal);
+        ASSERT_EQ(((m).joinRules).rules.size(), 3);
+        ASSERT_EQ(((m).joinRules).atoms.size(), 2);
+    }
     // rejectedMapOrdis rides the appended band tags (base+58..61): one parked
     // record must survive the same round-trip.
     ((((m).overallHashMemory)).rejectedMapOrdis).assignRun(
@@ -331,11 +333,50 @@ TEST(lb_deload, memory_deload_reload_preserves_all_four_hashmemories) {
 
     m.ensureLoaded(dir.string());
     ASSERT_TRUE(((m).lbMemory).manager.resident());
-    // All four must come back; the transient pair is the regression target.
-    ASSERT_EQ(((((m).overallHashMemory)).encodedMap).count(), 1);
-    ASSERT_EQ(((((m).localHashMemory)).encodedMap).count(), 1);
-    ASSERT_EQ(((((m).localHashMemoryDelta)).encodedMap).count(), 1);
-    ASSERT_EQ(((((m).workingMemory)).encodedMap).count(), 1);
+    // All three indexes must come back; the new local one is the regression
+    // target.
+    for (int32_t k = 0; k < 3; ++k) {
+        ASSERT_EQ((*(indexes[k])).count(), 1);
+        ASSERT_EQ((*(indexes[k])).lookup(patternKey), 1);
+        ASSERT_EQ((*(indexes[k])).recordAt(1, 0).owner, gl::packRuleOwner(10 + k, 1));
+    }
+    // The rule records come back in every pool; the owner-only record is in
+    // none.
+    ASSERT_EQ(((m).joinRules).rules.size(), 3);
+    ASSERT_EQ(((m).joinRules).atoms.size(), 2);
+    const int32_t pools[4] = { gl::JoinRuleStore::kPoolAll, gl::JoinRuleStore::kPoolLocal,
+                               gl::JoinRuleStore::kPoolNewLocal, gl::JoinRuleStore::kPoolMailed };
+    for (int32_t k = 0; k < 4; ++k) {
+        int32_t inPool = 0;
+        for (int32_t i = 0; i < ((m).joinRules).rules.size(); ++i)
+            if (((m).joinRules).inPool(((m).joinRules).rules[i], pools[k])) ++inPool;
+        ASSERT_EQ(inPool, 1);
+    }
+    {
+        const gl::JoinRuleRecord first = ((m).joinRules).rules[0];
+        ASSERT_EQ(first.owner, gl::packRuleOwner(3, 1));
+        ASSERT_EQ(first.ruleOwner, gl::packRuleOwner(5, 1));
+        ASSERT_EQ(first.ownerPools, gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
+            | gl::JoinRuleStore::kPoolNewLocal);
+        char ruleData[2] = {};
+        ((m).joinRules).copyData(first, ruleData);
+        ASSERT_TRUE(ruleData[0] == 'r' && ruleData[1] == 's');
+    }
+    {
+        const gl::JoinRuleStore& store = (m).joinRules;
+        const gl::JoinRuleRecord ownerOnly = store.rules[2];
+        ASSERT_EQ(ownerOnly.owner, gl::packRuleOwner(7, 1));
+        ASSERT_EQ(ownerOnly.ruleOwner, gl::packRuleOwner(8, 1));
+        ASSERT_EQ(ownerOnly.premiseCount, 0);
+        ASSERT_EQ(ownerOnly.dataLength, 0);
+        ASSERT_EQ(ownerOnly.pools, 0);
+        ASSERT_EQ(ownerOnly.ownerPools, gl::JoinRuleStore::kPoolAll | gl::JoinRuleStore::kPoolLocal
+            | gl::JoinRuleStore::kPoolNewLocal);
+        ASSERT_FALSE(store.alive(ownerOnly));
+        int64_t owners[2] = {};
+        ASSERT_EQ(store.copyRuleOwners(gl::packRuleOwner(7, 1), gl::JoinRuleStore::kPoolNewLocal, owners, 2), 1);
+        ASSERT_EQ(owners[0], gl::packRuleOwner(8, 1));
+    }
     ASSERT_EQ(((((m).overallHashMemory)).rejectedMapOrdis).count(), 1);
     {
         const int32_t rid = ((((m).overallHashMemory)).rejectedMapOrdis).lookup(77);
@@ -493,6 +534,42 @@ TEST(lb_deload, empty_aggregate_roundtrip_writes_header_only_file) {
     ASSERT_EQ(((dst).intEncodedStatements).size(), 0);
 }
 
+// The local and new local premise patterns ride their own tags: a dump and a
+// load carry them, they survive the discharge emptying, and the retired band
+// of the former hash memory instances does not.
+TEST(lb_deload, local_premise_pattern_indexes_roundtrip_and_survive_discharge) {
+    using Tag = gl::LbMemory::ContainerTag;
+    gl::GlobalMemoryManager g;
+    g.init(kDeloadTestCfg);
+    gl::LbMemory source(&g);
+    const gl::IdVecKey key{ { 3, 4 } };
+    source.localPremisePatterns.assignRun(
+        key, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(5, 1) } });
+    source.localDeltaPremisePatterns.assignRun(
+        key, std::vector<gl::RuleOwnerRec>{ { gl::packRuleOwner(6, 1) } });
+    const auto directory = freshDir("test_deload_local_premise_patterns");
+    const auto files = gl::lbdeload::dumpLbMemory(
+        source, "local-premise-patterns", 0, directory, kDeloadTestCfg.blockBytes);
+    gl::LbMemory target(&g);
+    gl::lbdeload::loadLbMemory(target, "local-premise-patterns", files, directory);
+    ASSERT_EQ(target.localPremisePatterns.count(), 1);
+    ASSERT_EQ(target.localPremisePatterns.lookup(key), 1);
+    ASSERT_EQ(target.localPremisePatterns.recordAt(1, 0).owner, gl::packRuleOwner(5, 1));
+    ASSERT_EQ(target.localDeltaPremisePatterns.count(), 1);
+    ASSERT_EQ(target.localDeltaPremisePatterns.lookup(key), 1);
+    ASSERT_EQ(target.localDeltaPremisePatterns.recordAt(1, 0).owner, gl::packRuleOwner(6, 1));
+    for (int32_t tag = static_cast<int32_t>(Tag::LocalPremisePatternsLengths);
+         tag <= static_cast<int32_t>(Tag::LocalDeltaPremisePatternsBlobPool); ++tag)
+        ASSERT_TRUE(gl::LbMemory::survivesDischarge(static_cast<Tag>(tag)));
+    ASSERT_EQ(static_cast<int32_t>(Tag::LocalDeltaPremisePatternsBlobPool)
+        - static_cast<int32_t>(Tag::LocalPremisePatternsLengths), 9);
+    ASSERT_FALSE(gl::LbMemory::survivesDischarge(static_cast<Tag>(151)));
+    ASSERT_FALSE(gl::LbMemory::survivesDischarge(static_cast<Tag>(450)));
+    target.clearDischargeableContainers();
+    ASSERT_EQ(target.localPremisePatterns.count(), 1);
+    ASSERT_EQ(target.localDeltaPremisePatterns.count(), 1);
+}
+
 TEST(lb_deload, closed_or_goal_levels_roundtrip_and_discharge) {
     gl::GlobalMemoryManager g;
     g.init(kDeloadTestCfg);
@@ -593,11 +670,11 @@ TEST(lb_deload, multi_file_split_and_roundtrip) {
     gl::LbMemory src(&g);
     for (gl::NameId i = 0; i < 5; ++i)
         ((src).intEncodedStatements).push_back(makeExpr(i));
-    // 5 * 240 = 1200 payload bytes at 350 bytes per file = 4 parts.
+    // 5 * 308 = 1540 payload bytes at 450 bytes per file = 4 parts.
     const std::filesystem::path dir = freshDir("test_deload_split");
     const std::string chain = "split";
     const std::vector<std::string> files =
-        gl::lbdeload::dumpLbMemory(src, chain, 0, dir, 350);
+        gl::lbdeload::dumpLbMemory(src, chain, 0, dir, 450);
     ASSERT_EQ(files.size(), static_cast<size_t>(4));
     ASSERT_TRUE(files[0].find("_1_of_4.bin") != std::string::npos);
     ASSERT_TRUE(files[3].find("_4_of_4.bin") != std::string::npos);
@@ -750,13 +827,9 @@ TEST(lb_deload, ensure_loaded_for_read_revives_discharged_lb) {
     ASSERT_EQ(((m).originInterner).internedCount(), 2);
 }
 
-TEST(lb_deload, read_only_reload_skips_the_reverse_index_rebuild) {
-    // The read-only door has no request generation after it, so it skips the
-    // four ReverseArgsIndex rebuilds the canonical stream deliberately omits.
-    // On the chapter export's contradiction-twin probe that rebuild dominated
-    // the whole stage. The skip must be marked, not silent: an index left
-    // empty is indistinguishable from one that never recorded a NormKey, so
-    // the probe would answer "no candidates" instead of failing.
+TEST(lb_deload, read_only_reload_restores_origin_history) {
+    // The read-only door reloads a discharged block for the chapter export,
+    // whose walk reads origin history only.
     gl::Memory m;
     m.setExprKey("__contradiction__(=[20,21])");
     ((m).originInterner).encode("!(=[20,21])");
@@ -773,9 +846,9 @@ TEST(lb_deload, read_only_reload_skips_the_reverse_index_rebuild) {
     ASSERT_EQ(((m).originInterner).decode(((m).originInterner).lookup("!(=[20,21])")),
               std::string("!(=[20,21])"));
 
-    // A work-path reload DOES rebuild. It needs its own LB: `ensureLoaded` is
-    // forbidden on a discharged one (I-112), which is exactly why the export
-    // has a separate door.
+    // A work-path reload needs its own LB: `ensureLoaded` is forbidden on a
+    // discharged one (I-112), which is exactly why the export has a separate
+    // door.
     gl::Memory w;
     w.setExprKey("(in3[i0,i1,v1,+])");
     ((w).originInterner).encode("(P)");
@@ -1398,29 +1471,6 @@ TEST(lb_deload, experiment_or_cohorts_roundtrip_and_discharge) {
     ASSERT_TRUE(restored.experimentOrCohorts.empty());
 }
 
-// The forced products (D-522) round-trip and are
-// dischargeable.
-TEST(lb_deload, forced_products_roundtrip_and_discharge) {
-    gl::GlobalMemoryManager manager;
-    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
-    gl::LbMemory source(&manager), restored(&manager);
-    source.forcedProducts.mint(gl::packStatementKey(gl::NameId(21), gl::NameId(1)));
-    source.forcedProducts.mint(gl::packStatementKey(gl::NameId(34), gl::NameId(6)));
-    const auto dir = freshDir("test_deload_forced_products");
-    const std::string chain = "forced-products";
-    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
-    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
-    ASSERT_EQ(restored.forcedProducts.count(), 2);
-    ASSERT_TRUE(restored.forcedProducts.lookup(gl::packStatementKey(gl::NameId(21), gl::NameId(1))) != 0);
-    ASSERT_TRUE(restored.forcedProducts.lookup(gl::packStatementKey(gl::NameId(34), gl::NameId(6))) != 0);
-    ASSERT_TRUE(restored.forcedProducts.lookup(gl::packStatementKey(gl::NameId(21), gl::NameId(6))) == 0);
-    restored.clearDischargeableContainers();
-    ASSERT_TRUE(restored.forcedProducts.empty());
-}
-
-// An integration trial record (D-481)
-// round-trips every field, unused gate slots included, and so does its list
-// of witnesses and expressions; both are dischargeable.
 TEST(lb_deload, integration_trial_records_roundtrip_and_discharge) {
     gl::GlobalMemoryManager manager;
     manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
@@ -1667,4 +1717,117 @@ TEST(lb_deload, one_way_witnesses_roundtrip_and_discharge) {
     ASSERT_TRUE(restored.sizeMarkers.empty());
     restored.clearDischargeableContainers();
     ASSERT_TRUE(restored.oneWayWitnesses.empty());
+}
+
+// The fired goal shots (D-892) round-trip and are
+// dischargeable.
+TEST(lb_deload, goal_shots_roundtrip_and_discharge) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
+    gl::LbMemory source(&manager), restored(&manager);
+    source.goalShots.mint(gl::packInt32Pair(5, 1));
+    source.goalShots.mint(gl::packInt32Pair(9, 4));
+    const auto dir = freshDir("test_deload_goal_shots");
+    const std::string chain = "goal-shots";
+    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
+    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
+    ASSERT_EQ(restored.goalShots.count(), 2);
+    ASSERT_TRUE(restored.goalShots.lookup(gl::packInt32Pair(5, 1)) != 0);
+    ASSERT_TRUE(restored.goalShots.lookup(gl::packInt32Pair(9, 4)) != 0);
+    ASSERT_TRUE(restored.goalDemandInstalls.empty());
+    restored.clearDischargeableContainers();
+    ASSERT_TRUE(restored.goalShots.empty());
+}
+
+// The catch gate rules' catcher keys and the permissions they fired
+// (D-880) round-trip and are dischargeable.
+TEST(lb_deload, catch_gate_tables_roundtrip_and_discharge) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
+    gl::LbMemory source(&manager), restored(&manager);
+    source.catchGateKeys.insertSorted(int32_t{7}, int32_t{3});
+    source.catchGateKeys.insertSorted(int32_t{7}, int32_t{5});
+    source.catchPermissions.insertSorted(gl::packInt32Pair(7, 2), int32_t{11});
+    const auto dir = freshDir("test_deload_catch_gate");
+    const std::string chain = "catch-gate";
+    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
+    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
+    const int32_t keys = restored.catchGateKeys.lookup(int32_t{7});
+    ASSERT_TRUE(keys != 0);
+    ASSERT_EQ(restored.catchGateKeys.runLen(keys), 2);
+    ASSERT_TRUE(restored.catchGateKeys.setContains(int32_t{7}, int32_t{5}));
+    ASSERT_TRUE(restored.catchPermissions.setContains(gl::packInt32Pair(7, 2), int32_t{11}));
+    restored.clearDischargeableContainers();
+    ASSERT_EQ(restored.catchGateKeys.count(), 0);
+    ASSERT_EQ(restored.catchPermissions.count(), 0);
+}
+
+// The inner witnesses of compound operators' integrations
+// (D-886) round-trip and are dischargeable.
+TEST(lb_deload, compound_internal_witnesses_roundtrip_and_discharge) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
+    gl::LbMemory source(&manager), restored(&manager);
+    source.compoundInternalWitnesses.mint(int32_t{3});
+    source.compoundInternalWitnesses.mint(int32_t{17});
+    const auto dir = freshDir("test_deload_compound_internal_witnesses");
+    const std::string chain = "compound-internal-witnesses";
+    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
+    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
+    ASSERT_EQ(restored.compoundInternalWitnesses.count(), 2);
+    ASSERT_TRUE(restored.compoundInternalWitnesses.lookup(int32_t{3}) != 0);
+    ASSERT_TRUE(restored.compoundInternalWitnesses.lookup(int32_t{17}) != 0);
+    ASSERT_TRUE(restored.oneWayWitnesses.empty());
+    restored.clearDischargeableContainers();
+    ASSERT_TRUE(restored.compoundInternalWitnesses.empty());
+}
+
+// The goals integration rules serve
+// (D-777) round-trip and are dischargeable.
+TEST(lb_deload, integration_rule_goals_roundtrip_and_discharge) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
+    gl::LbMemory source(&manager), restored(&manager);
+    source.integrationRuleGoals.insert(gl::packRuleOwner(7, 1), 3);
+    source.integrationRuleGoals.insert(gl::packRuleOwner(9, 4), 5);
+    const auto dir = freshDir("test_deload_integration_rule_goals");
+    const std::string chain = "integration-rule-goals";
+    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
+    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
+    ASSERT_EQ(restored.integrationRuleGoals.count(), 2);
+    ASSERT_EQ(restored.integrationRuleGoals.findOr(gl::packRuleOwner(7, 1), 0), 3);
+    ASSERT_EQ(restored.integrationRuleGoals.findOr(gl::packRuleOwner(9, 4), 0), 5);
+    restored.clearDischargeableContainers();
+    ASSERT_TRUE(restored.integrationRuleGoals.empty());
+}
+
+// The bracket records (the witnesses forced bracket heads minted, the
+// forced bracket heads and the opened brackets, D-881)
+// round-trip and are dischargeable.
+TEST(lb_deload, bracket_records_roundtrip_and_discharge) {
+    gl::GlobalMemoryManager manager;
+    manager.init(gl::StaticMemoryConfig{4 << 20, 1 << 18});
+    gl::LbMemory source(&manager), restored(&manager);
+    source.bracketWitnesses.mint(11);
+    source.bracketWitnesses.mint(3);
+    source.bracketForcedHeads.mint(gl::packInt32Pair(6, 1));
+    source.bracketsOpened.mint(gl::packInt32Pair(8, 1));
+    source.bracketsOpened.mint(gl::packInt32Pair(12, 4));
+    const auto dir = freshDir("test_deload_bracket_records");
+    const std::string chain = "bracket-records";
+    const auto files = gl::lbdeload::dumpLbMemory(source, chain, 0, dir, 1 << 18);
+    gl::lbdeload::loadLbMemory(restored, chain, files, dir);
+    ASSERT_EQ(restored.bracketWitnesses.count(), 2);
+    ASSERT_TRUE(restored.bracketWitnesses.contains(11));
+    ASSERT_TRUE(restored.bracketWitnesses.contains(3));
+    ASSERT_EQ(restored.bracketForcedHeads.count(), 1);
+    ASSERT_TRUE(restored.bracketForcedHeads.contains(gl::packInt32Pair(6, 1)));
+    ASSERT_EQ(restored.bracketsOpened.count(), 2);
+    ASSERT_TRUE(restored.bracketsOpened.contains(gl::packInt32Pair(8, 1)));
+    ASSERT_TRUE(restored.bracketsOpened.contains(gl::packInt32Pair(12, 4)));
+    ASSERT_TRUE(restored.markedPremiseGroups.empty());
+    restored.clearDischargeableContainers();
+    ASSERT_TRUE(restored.bracketWitnesses.empty());
+    ASSERT_TRUE(restored.bracketForcedHeads.empty());
+    ASSERT_TRUE(restored.bracketsOpened.empty());
 }

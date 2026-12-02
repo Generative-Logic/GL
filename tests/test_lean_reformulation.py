@@ -1,7 +1,7 @@
 # Generative Logic: A deterministic reasoning and knowledge generation engine.
 # Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-# Dual-licensed under the GNU Affero General Public License v3 or later
-# and a commercial license — see https://generative-logic.com/license.
+# Licensed under the Business Source License 1.1 — see the LICENSE file.
+# Production use requires a commercial license — see https://generative-logic.com/license.
 # Contributions require CLA — see CONTRIBUTING.md.
 
 """Constructive reformulation across anchor and membership-clause shapes."""
@@ -19,6 +19,7 @@ from proof_export.certificate import (
     _definition_from_expansion,
     _membership_body_key,
     binary_entries_with_overrides,
+    is_occupied_integration_expansion,
 )
 from proof_export.graph import Chapter, Dependency, ProofRow, TheoremRecord, parse_scoped_expression
 from proof_export.lean import _defined_output_proof_term, _membership_transport_term, _render_reformulated_theorem
@@ -458,6 +459,45 @@ class ReformulationBinaryDefinitionTests(unittest.TestCase):
                          ["(limitSequence[u_1,u_2,u_3,u_4,1])", "(=[u_5,1])"])
         self.assertEqual(overrides["existence24"]["definition_source"], "reformulation_action")
         self.assertIs(entries["existence24"], overrides["existence24"])
+
+
+class OccupiedIntegrationExpansionTests(unittest.TestCase):
+    """The occupied integration form of D-503 fixes the existence's witness: no definition is read from it.
+
+    Run hwd15_full1 (HWD rung 1.5, 2026-11-24) stopped in the FTA certificate on such a row of row 1.5's proof:
+    `_definition_from_expansion` asserted that the witness d₃ is bound.
+    """
+
+    # mac[+,*,p,d,w,e] := exists t: d*w = t and p + t = e, as GL_binary_HWD1.json holds it.
+    MAC = {"arity": 6, "category": "existence", "elements": ["(in3[u_4,u_5,1,u_2])", "(in3[u_3,1,u_6,u_1])"],
+           "signature": "(mac[u_1,u_2,u_3,u_4,u_5,u_6])"}
+    OCCUPIED = "(>[](in3[y₁,d,d₃,*])(in3[e₂,d₃,e₄,+]))"
+    ONE_LEVEL = "!(>[t](in3[y₁,d,t,*])!(in3[e₂,t,e₄,+]))"
+    GOAL = "(mac[+,*,e₂,y₁,d,e₄])"
+
+    def row(self, expansion, tag="expansion for integration"):
+        return ProofRow(27, parse_scoped_expression(expansion), "main", tag,
+                        (Dependency(parse_scoped_expression(self.GOAL), "main"),))
+
+    def test_a_fixed_witness_marks_the_occupied_form(self):
+        source = parse_mpl(self.GOAL)
+        self.assertTrue(is_occupied_integration_expansion(self.row(self.OCCUPIED), source))
+        self.assertFalse(is_occupied_integration_expansion(self.row(self.ONE_LEVEL), source))
+        # Only integration rows: an ordinary expansion with an unbound name stays an error of
+        # `_definition_from_expansion`.
+        self.assertFalse(is_occupied_integration_expansion(self.row(self.OCCUPIED, "expansion"), source))
+        with self.assertRaises(AssertionError):
+            _definition_from_expansion(self.row(self.OCCUPIED, "expansion"))
+
+    def test_the_overrides_keep_gl_definition_beside_an_occupied_row(self):
+        theorem = TheoremRecord(1, parse_mpl("(>[a](P[a])(Q[a]))"), "single chapter proof", "-1",
+                                (Chapter(Path("581_single_chapter_proof.txt"), 581, "main", (self.row(self.OCCUPIED),)),))
+        with tempfile.TemporaryDirectory(prefix="occupied_binary_") as directory:
+            path = Path(directory) / "GL_binary.json"
+            path.write_text(json.dumps({"mac": self.MAC}), encoding="utf-8")
+            _, overrides, entries = binary_entries_with_overrides((), [(None, theorem)], path)
+        self.assertNotIn("mac", overrides)
+        self.assertEqual(entries["mac"]["elements"], self.MAC["elements"])
 
 
 if __name__ == "__main__":

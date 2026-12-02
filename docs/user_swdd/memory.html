@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 
 User-oriented SwDD — Chapter 6: Static memory (statification).
 -->
@@ -13,7 +14,7 @@ User-oriented SwDD — Chapter 6: Static memory (statification).
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>GL Prover User SwDD — 6 · Static memory</title>
 <meta name="copyright" content="© 2025-2026 Generative Logic UG">
-<meta name="license" content="AGPL-3.0-or-later">
+<meta name="license" content="BUSL-1.1">
 <meta name="robots" content="noindex, nofollow, noai, noimageai">
 <link rel="stylesheet" href="assets/swdd.css">
 </head>
@@ -38,7 +39,6 @@ User-oriented SwDD — Chapter 6: Static memory (statification).
       <ul>
         <li><a href="prover.html#life">Life of a run</a></li>
         <li><a href="prover.html#cycles">Cycles</a></li>
-        <li><a href="prover.html#cuda-filter-classes">CUDA filter classes</a></li>
         <li><a href="prover.html#enter">How a theorem enters</a></li>
         <li><a href="prover.html#status">Status modes</a></li>
         <li><a href="prover.html#deactivate">Deactivation cascade</a></li>
@@ -48,7 +48,7 @@ User-oriented SwDD — Chapter 6: Static memory (statification).
     <li><a href="substrate.html">The substrate</a>
       <ul>
         <li><a href="substrate.html#lb">Logic blocks</a></li>
-        <li><a href="substrate.html#hash">Hash engine</a></li>
+        <li><a href="substrate.html#hash">Rule store &amp; join</a></li>
         <li><a href="substrate.html#mail">Mail</a></li>
         <li><a href="substrate.html#scope">Scope &amp; validity</a></li>
         <li><a href="substrate.html#compile">Compilation</a></li>
@@ -63,7 +63,7 @@ User-oriented SwDD — Chapter 6: Static memory (statification).
         <li><a href="mechanisms.html#integ">Integration</a></li>
         <li><a href="mechanisms.html#branch">Branching &amp; contradiction</a></li>
         <li><a href="mechanisms.html#induct">Induction</a></li>
-        <li><a href="mechanisms.html#fan5">Request-generation fan-out</a></li>
+        <li><a href="mechanisms.html#fan5">Rule-pool fan-out</a></li>
         <li><a href="mechanisms.html#cascade">Pending-rejection cascade</a></li>
       </ul>
     </li>
@@ -108,7 +108,7 @@ User-oriented SwDD — Chapter 6: Static memory (statification).
         <li><a href="compilation.html#names">The five name families</a></li>
         <li><a href="compilation.html#counters">Counters &amp; registry</a></li>
         <li><a href="compilation.html#namemap">NameMap &amp; scopes</a></li>
-        <li><a href="compilation.html#encoded">EncodedExpression → IntNormalizedKey</a></li>
+        <li><a href="compilation.html#encoded">EncodedExpression → integer key</a></li>
         <li><a href="compilation.html#pool">The static-memory floor</a></li>
         <li><a href="compilation.html#fail">Failure modes</a></li>
       </ul>
@@ -141,11 +141,23 @@ User-oriented SwDD — Chapter 6: Static memory (statification).
       <ul>
         <li><a href="auxiliary.html#engine">Same engine, two modes</a></li>
         <li><a href="auxiliary.html#ce">Counterexample filter</a></li>
-        <li><a href="auxiliary.html#j">The j-copy trick</a></li>
+        <li><a href="auxiliary.html#j">One name, fact-row search</a></li>
         <li><a href="auxiliary.html#comp">Compressor — throwaway trees</a></li>
         <li><a href="auxiliary.html#p1">Phase 1 — dependency graphs</a></li>
         <li><a href="auxiliary.html#p2">Phase 2 — greedy elimination</a></li>
         <li><a href="auxiliary.html#out">What lands on disk</a></li>
+      </ul>
+    </li>
+    <li><a href="hardware.html">Hardware compiler</a>
+      <ul>
+        <li><a href="hardware.html#what">What it does</a></li>
+        <li><a href="hardware.html#close">A close translation</a></li>
+        <li><a href="hardware.html#table">Truth tables</a></li>
+        <li><a href="hardware.html#structure">Structures</a></li>
+        <li><a href="hardware.html#refuse">What it refuses</a></li>
+        <li><a href="hardware.html#files">The two files</a></li>
+        <li><a href="hardware.html#view">The hardware view</a></li>
+        <li><a href="hardware.html#reverse">Reverse compilation</a></li>
       </ul>
     </li>
   </ol>
@@ -153,8 +165,8 @@ User-oriented SwDD — Chapter 6: Static memory (statification).
 
 <main>
 <h1><span class="num">6 ·</span> Static memory (statification)</h1>
-<p>The host reservation starts on a 4,096-byte boundary so complete transfer blocks can be registered with CUDA. This physical alignment does not change pool capacity or the virtual offsets stored by the prover.</p>
-<p>The reservation is address space only. A block is committed before use. At the end of each prover iteration, each of the four original pools keeps the first 64 MiB of its returned-block queue for reuse and decommits excess backing. A later grant recommits the same address. Live blocks, recycle order, capacity and the exhaustion assert are unchanged. The independent GPU-host pool retains its committed backing for reuse. Current commitment is reported separately from lifetime peaks. Releasing unused backing also lets later peak snapshots identify active allocations more clearly; recommitting released pages adds operating-system work when they are reused.</p>
+<p>The host reservation starts on a 4,096-byte boundary. This physical alignment does not change pool capacity or the virtual offsets stored by the prover.</p>
+<p>The reservation is address space only. A block is committed before use. At the end of each prover iteration, each of the four original pools keeps the first 64 MiB of its returned-block queue for reuse and decommits excess backing. A later grant recommits the same address. Live blocks, recycle order, capacity and the exhaustion assert are unchanged. Current commitment is reported separately from lifetime peaks. Releasing unused backing also lets later peak snapshots identify active allocations more clearly; recommitting released pages adds operating-system work when they are reused.</p>
 <figure><svg viewBox="0 0 780 142" role="img" aria-label="Returned pool blocks retain a small warm reserve; excess backing is decommitted and recommitted before reuse"><g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="10" y="25" width="220" height="90" rx="8"/><path d="M230 70 H275"/><rect x="275" y="25" width="220" height="90" rx="8"/><path d="M495 70 H540"/><rect x="540" y="25" width="230" height="90" rx="8"/></g><g fill="currentColor" text-anchor="middle" font-size="14"><text x="120" y="53">Returned blocks</text><text x="120" y="82">Existing recycle order</text><text x="385" y="53">Four pools: 64 MiB each</text><text x="385" y="82">Retain for reuse</text><text x="655" y="53">Excess: reserved only</text><text x="655" y="82">Recommit before grant</text></g></svg></figure>
 <p class="lede">How the prover's per-LB containers move off the heap and onto a
 fixed memory hierarchy: one reservation at program start, carved into blocks,
@@ -217,36 +229,45 @@ slots and head maps. The revision avoids revisiting old records for a new
 posting. Raw images preserve this derived store; canonical reload rebuilds it.</p>
 
 <ul class="inv">
-<li><b>One main reservation, plus three small stand-alone pools.</b> Almost all
+<li><b>One main reservation, plus further pools — all on one RAM limit.</b> Almost all
 statified storage comes from a single allocation made at program start — never
 freed during the run, never grown. The software model of the MPU's fixed SRAM.
-Three <em>further</em>, smaller reservations sit beside it, each with its own
-exhaustion assert and never depleting the main pool. The <b>persistent pool</b>
+<em>Further</em> reservations sit beside it, and none takes the main pool's
+blocks, but all of them draw on <b>one shared RAM budget</b>: the run's RAM limit,
+a plain run setting (16&nbsp;GiB by default). Every block any pool hands out is
+charged to that one budget, so growth of an always-resident pool leaves less room
+for the main pool, and the pager starts writing logic blocks to SSD earlier. The <b>persistent pool</b>
 backs the never-deloaded goal registry — keeping it always resident, so the
 deactivation logic can read it even when an LB's main storage has been written out
 to disk (removing a source of run-to-run nondeterminism). The <b>mail pool</b>
 backs the cross-block mail log, global blob ids, and transient <code>mailIn</code>
 staging. Outgoing <code>mailOut</code> staging and its per-block interner live in
-the main deloadable pool instead. The mail pool is never written to disk and plays
-no part in any deload decision. If every block
+the main deloadable pool instead. The mail pool is never written to disk; through
+the shared RAM budget its size still moves the pager's free count. If every block
 was active when the grid completed, delivered blob/reference pages and the
 matching global mail-id table are reset after each cycle; if any block started
 dormant, full history and that id table stay available for its later catch-up.
-Routing, cumulative counts, and cursors remain resident in both modes, and the
-mail content never competes with the main pool. The
+Routing, cumulative counts, and cursors remain resident in both modes. The
 <b>LB-body pool</b> holds the logic-block objects themselves — every block used to
 be a separate heap allocation; now each is placement-constructed into a fixed-size
 slot carved from this pool and never moved, so the many pointers between blocks
-stay valid for the object's whole life. It too is never written to disk, and its
+stay valid for the object's whole life. Three slots share one 512&nbsp;KiB pool block. A slot also holds the first part of its block's page table (4&nbsp;MiB of pages), so a small block needs no table of its own. The pool is never written to disk: a block's slot is the one part of it that always stays in RAM, and its
 blocks return to the pool when a run's analyzer is torn down, so several analyzers
-in one process reuse it. The independent GPU-host allocator adds a fourth extra reservation, described below, for GPU-owned host storage.</li>
+in one process reuse it. The <b>contiguous-run pool</b> adds a fourth extra reservation, for temporary buffers larger than one block and for the chunks of the growing rule registry (described below); it charges the same RAM budget.</li>
 <li><b>No observable dependence on physical placement.</b> Which physical block a
 container's data lands in is invisible to every proof decision and every exported
 artefact — the virtual-offset arena (§<a href="#virtual">6.3</a>) is what makes
 that claim checkable.</li>
-<li><b>Exhaustion is an assert, not a fallback.</b> If the pool runs out, the run
-stops at the allocation site with a message naming the config knob. There is no
-emergency heap allocation — a silent fallback would un-prove the static claim.</li>
+<li><b>Two legal memory failures, both asserts, never a fallback.</b> A run may stop
+on memory in exactly two ways. <b>RAM exhausted</b>: a pool asks for a block, the
+RAM limit has no room left, and the pager can move nothing more to SSD — the
+always-resident memory plus the working set need more than the limit.
+<b>SSD exhausted</b>: the files on SSD would pass the SSD deload limit, the second
+plain run setting (50&nbsp;GiB by default).
+Each stops the run at the request with a line that names the numbers. There is no emergency heap allocation — a
+silent fallback would un-prove the static claim. A structure that grows past one
+block spreads over several instead of stopping the run; the few capacity limits
+that remain are listed with the <a href="#contiguous-run-pool">contiguous-run pool</a>.</li>
 </ul>
 
 <!-- ===================== 6.2 HIERARCHY ===================== -->
@@ -267,18 +288,19 @@ emergency heap allocation — a silent fallback would un-prove the static claim.
 <p>
 Three levels — pool carved into <b>blocks</b>, blocks carved into fixed-size
 <b>pages</b> — and then the per-LB containers pack their elements contiguously
-into pages drawn from the LB's arena. The sizes are fixed compile-time constants
-in <code>parameters.hpp</code> (identical for every batch, never read from a
-config); <code>isValidStaticMemoryConfig</code> asserts that the pool is a whole
-multiple of the block and the block a power of two, and
-<code>isValidStaticPageConfig</code> that the block is a whole multiple of a
-power-of-two page (so an index resolves by one shift and one mask);
-<code>initStaticMemory</code> then makes the one reservation.
+into pages drawn from the LB's arena. The block and page sizes are fixed
+compile-time constants in <code>parameters.hpp</code> (identical for every batch,
+never read from a config). The pool's size is not a constant at all: it is the
+run's <b>RAM limit</b>, shared by every pool. <code>isValidStaticMemoryConfig</code>
+asserts that the RAM limit is a whole multiple of the block and the block a power
+of two, and <code>isValidStaticPageConfig</code> that the block is a whole multiple
+of a power-of-two page (so an index resolves by one shift and one mask);
+<code>initBudgetedPools</code> then sets the RAM budget and makes the reservations.
 </p>
 
 <table>
-<tr><th>Level</th><th>Sizing constant (parameters.hpp)</th><th>Owner</th><th>Unit handed down</th></tr>
-<tr><td>Pool</td><td><code>static_pool_bytes</code> (6&nbsp;GiB)</td><td><code>GlobalMemoryManager</code> — one per process</td><td>block</td></tr>
+<tr><th>Level</th><th>Size</th><th>Owner</th><th>Unit handed down</th></tr>
+<tr><td>Pool</td><td>the RAM limit, a run setting (16&nbsp;GiB by default), one budget shared by the five pools</td><td><code>GlobalMemoryManager</code> — one per pool</td><td>block</td></tr>
 <tr><td>Block</td><td><code>static_block_bytes</code> (256&nbsp;KiB, a power of two)</td><td><code>LbArena</code> — one per LB</td><td>page</td></tr>
 <tr><td>Page</td><td><code>static_page_bytes</code> (2&nbsp;KiB, a power of two)</td><td>the paged containers, via the arena's page tier</td><td>elements (packed contiguously, addressed by page id)</td></tr>
 </table>
@@ -289,8 +311,8 @@ power-of-two page (so an index resolves by one shift and one mask);
 
   <!-- pool -->
   <rect x="20" y="16" width="720" height="124" rx="10" fill="#1C1F2B" stroke="#EF9F27" stroke-width="2"/>
-  <text x="380" y="38" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">GlobalMemoryManager — ONE reservation at program start (static_pool_bytes, 6 GiB)</text>
-  <text x="380" y="55" fill="#8B8FA5" font-size="9.5" text-anchor="middle">never freed, never grown — the software model of the MPU's fixed SRAM · mutex inside acquireBlock</text>
+  <text x="380" y="38" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">GlobalMemoryManager — ONE reservation at program start (sized from the RAM limit, 16 GiB by default)</text>
+  <text x="380" y="55" fill="#8B8FA5" font-size="9.5" text-anchor="middle">never freed, never grown · every committed block charged to the RAM budget all five pools share · mutex inside acquireBlock</text>
   <g font-size="9">
     <rect x="40"  y="68" width="60" height="34" rx="5" fill="#262938" stroke="#5DCAA5"/><text x="70"  y="88" fill="#5DCAA5" text-anchor="middle">LB A</text>
     <rect x="108" y="68" width="60" height="34" rx="5" fill="#262938" stroke="#5DCAA5"/><text x="138" y="88" fill="#5DCAA5" text-anchor="middle">LB A</text>
@@ -338,7 +360,7 @@ power-of-two page (so an index resolves by one shift and one mask);
   </g>
   <text x="380" y="424" fill="#8B8FA5" font-size="8.5" text-anchor="middle">a two-level page directory indexes the elements · operator[] = shift + mask → pageAt · overflowing it is a loud assert, never silent corruption</text>
 
-  <text x="380" y="458" fill="#8B8FA5" font-size="10.5" text-anchor="middle">Pool exhaustion is a loud assert naming static_pool_bytes — never a fallback heap allocation.</text>
+  <text x="380" y="458" fill="#8B8FA5" font-size="10.5" text-anchor="middle">A commit past the RAM limit, once nothing more can move to SSD, is the loud "RAM exhausted" assert — never a fallback heap allocation.</text>
 </svg>
 <figcaption><b>One reservation, blocks, per-LB pages.</b> The global manager
 dispenses blocks under a mutex (LBs request mid-sweep, in parallel); each LB's
@@ -355,12 +377,78 @@ telemetry that turns the pool size from guesswork into a measured number.
 </p>
 
 <div class="key">
-<b>Exhaustion policy.</b> When <code>acquireBlock</code> finds the pool empty, the
-run <b>asserts, naming <code>static_pool_bytes</code></b> — the operator's fix is
-one <code>parameters.hpp</code> edit and a rebuild. A fallback heap allocation here would be worse than the crash:
-it would silently convert "all prover memory is static" from an invariant into a
-hope, and the MPU sizing data would be fiction.
+<b>Exhaustion policy.</b> Before a block request would leave the shared budget
+nearly empty, the requesting thread first evicts one idle logic block to SSD; a
+request that still does not fit keeps evicting while idle blocks remain. Only when
+nothing more can move does the run <b>assert "RAM exhausted"</b>, with one line
+giving the limit and each pool's share — the operator's fix is a larger RAM limit
+in the run settings, no rebuild. The SSD side has its own limit: every file the
+deload writes is counted before the write, and passing the limit is the
+<b>"SSD exhausted"</b> assert. A fallback heap allocation here would be worse than
+the crash: it would silently convert "all prover memory is static" from an
+invariant into a hope, and the MPU sizing data would be fiction.
 </div>
+
+<figure>
+<svg viewBox="0 0 760 330" role="img" aria-label="Five memory pools charge one RAM budget, the run's RAM limit; the pager moves idle logic blocks from the main pool to SSD, where every deload file counts against the SSD deload limit; RAM exhausted and SSD exhausted are the two legal memory failures">
+  <defs><marker id="b-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <text x="380" y="22" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">One RAM limit for five pools · one SSD limit for every deload file</text>
+
+  <!-- pools -->
+  <g font-size="10">
+    <rect x="16" y="40" width="196" height="28" rx="6" fill="#262938" stroke="#5DCAA5"/><text x="114" y="58" fill="#F0E8DC" text-anchor="middle">Main pool · deloadable</text>
+    <rect x="16" y="74" width="196" height="28" rx="6" fill="#262938" stroke="#B084EB"/><text x="114" y="92" fill="#F0E8DC" text-anchor="middle">Persistent · always resident</text>
+    <rect x="16" y="108" width="196" height="28" rx="6" fill="#262938" stroke="#B084EB"/><text x="114" y="126" fill="#F0E8DC" text-anchor="middle">Mail · always resident</text>
+    <rect x="16" y="142" width="196" height="28" rx="6" fill="#262938" stroke="#B084EB"/><text x="114" y="160" fill="#F0E8DC" text-anchor="middle">LB-body · always resident</text>
+    <rect x="16" y="176" width="196" height="28" rx="6" fill="#262938" stroke="#B084EB"/><text x="114" y="194" fill="#F0E8DC" text-anchor="middle">Contiguous-run · always resident</text>
+  </g>
+  <g stroke="#8B8FA5" stroke-width="1.2">
+    <path d="M212 54 H258"/><path d="M212 88 H258"/><path d="M212 122 H258"/><path d="M212 156 H258"/><path d="M212 190 H258"/>
+  </g>
+  <text x="235" y="258" fill="#8B8FA5" font-size="9" text-anchor="middle">every committed block charged</text>
+
+  <!-- budget -->
+  <rect x="258" y="40" width="226" height="202" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="371" y="64" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">RAM budget</text>
+  <text x="371" y="82" fill="#F0E8DC" font-size="10" text-anchor="middle">= the RAM limit (run setting,</text>
+  <text x="371" y="96" fill="#F0E8DC" font-size="10" text-anchor="middle">16 GiB by default)</text>
+  <text x="371" y="124" fill="#8B8FA5" font-size="9.5" text-anchor="middle">free memory for the pager =</text>
+  <text x="371" y="138" fill="#8B8FA5" font-size="9.5" text-anchor="middle">limit − every pool's use</text>
+  <text x="371" y="166" fill="#8B8FA5" font-size="9.5" text-anchor="middle">a request near the floor first</text>
+  <text x="371" y="180" fill="#8B8FA5" font-size="9.5" text-anchor="middle">evicts one idle logic block</text>
+  <text x="371" y="208" fill="#8B8FA5" font-size="9.5" text-anchor="middle">pool reservations are address</text>
+  <text x="371" y="222" fill="#8B8FA5" font-size="9.5" text-anchor="middle">space only — none fills first</text>
+
+  <!-- pager arrow -->
+  <path d="M484 100 H540" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#b-ar)"/>
+  <text x="512" y="90" fill="#8B8FA5" font-size="9" text-anchor="middle">pager</text>
+  <text x="512" y="118" fill="#8B8FA5" font-size="9" text-anchor="middle">idle blocks</text>
+
+  <!-- SSD -->
+  <rect x="542" y="40" width="202" height="160" rx="10" fill="#1C1F2B" stroke="#5DCAA5" stroke-width="2"/>
+  <text x="643" y="64" fill="#5DCAA5" font-size="12" font-weight="bold" text-anchor="middle">SSD · .deload/</text>
+  <text x="643" y="86" fill="#F0E8DC" font-size="9.5" text-anchor="middle">raw extent file</text>
+  <text x="643" y="102" fill="#F0E8DC" font-size="9.5" text-anchor="middle">canonical images · registry</text>
+  <text x="643" y="126" fill="#8B8FA5" font-size="9.5" text-anchor="middle">every byte counted before</text>
+  <text x="643" y="140" fill="#8B8FA5" font-size="9.5" text-anchor="middle">it is written</text>
+  <text x="643" y="166" fill="#EF9F27" font-size="10" text-anchor="middle">SSD deload limit (run setting,</text>
+  <text x="643" y="181" fill="#EF9F27" font-size="10" text-anchor="middle">50 GiB by default)</text>
+
+  <!-- failures -->
+  <rect x="96" y="272" width="300" height="46" rx="8" fill="#20232F" stroke="#D14D41" stroke-width="1.5"/>
+  <text x="246" y="292" fill="#F0E8DC" font-size="10.5" font-weight="bold" text-anchor="middle">RAM exhausted</text>
+  <text x="246" y="308" fill="#8B8FA5" font-size="9.5" text-anchor="middle">no room in the limit and nothing more can move</text>
+  <rect x="444" y="272" width="300" height="46" rx="8" fill="#20232F" stroke="#D14D41" stroke-width="1.5"/>
+  <text x="594" y="292" fill="#F0E8DC" font-size="10.5" font-weight="bold" text-anchor="middle">SSD exhausted</text>
+  <text x="594" y="308" fill="#8B8FA5" font-size="9.5" text-anchor="middle">the deload files would pass the SSD limit</text>
+  <path d="M371 242 V272" stroke="#8B8FA5" stroke-width="1.2" stroke-dasharray="3 2"/>
+  <path d="M643 200 V272" stroke="#8B8FA5" stroke-width="1.2" stroke-dasharray="3 2"/>
+</svg>
+<figcaption><b>One RAM limit, one SSD limit, the two legal failures.</b> All five pools
+draw on the one RAM budget, so the always-resident pools' growth makes the pager
+move logic blocks to SSD sooner. Every file under <code>.deload/</code> counts
+against the SSD deload limit. These two limits are plain run settings.</figcaption>
+</figure>
 
 <!-- ===================== 6.3 VIRTUAL ===================== -->
 <h3>Derived hash bucket occupancy</h3>
@@ -377,7 +465,7 @@ hope, and the MPU sizing data would be fiction.
 <p>Origin-string identifiers and hashes stay stable while leading bytes are shared within sorted groups of sixteen keys. Each key adds an eight-byte predecessor/prefix record. Decoding writes into caller-owned temporary storage; no cache eviction can invalidate another live result. Comparisons walk suffix segments directly. Packing uses temporary full-key storage at a quiescent worker boundary and keeps the existing format when complete page costs would grow. Its containers use general worker scratch, whose existing release returns backing at worker exit. Canonical output remains full original strings. Only origin strings use this format.</p>
 <svg viewBox="0 0 760 230" role="img" aria-label="Sixteen-key restart groups decode into explicit caller-owned scratch; packing workspace releases at worker exit"><g fill="none" stroke="#5DCAA5" stroke-width="2"><rect x="15" y="20" width="330" height="110" rx="8"/><rect x="410" y="20" width="330" height="110" rx="8"/><path d="M345 75 H410"/></g><g fill="currentColor" text-anchor="middle" font-size="14"><text x="180" y="48">Stable identifiers and hashes</text><text x="180" y="77">Full restart + 15 prefix/suffix keys</text><text x="180" y="106">Eight metadata bytes per key</text><text x="575" y="48">Caller-owned decoded strings</text><text x="575" y="77">Explicit scratch lifetime</text><text x="575" y="106">Canonical output: full original bytes</text></g><g fill="none" stroke="#5DCAA5" stroke-width="2"><path d="M180 130 V175"/><rect x="15" y="175" width="725" height="40" rx="6"/></g><text x="377" y="201" fill="currentColor" text-anchor="middle" font-size="14">Packing workspace uses general scratch; released at worker exit</text></svg>
 <h3 id="native-shared-keys">Shared native keys and record payloads</h3>
-<p>Each logic block shares identical native hash-key bytes, normalized-key values, and page-contained encoded rule and owner records. Larger records retain private paged storage. Each table keeps its own identifiers, membership, ordered runs and owner lists; replacing a record changes only that table's reference. Sharing storage therefore leaves scope and inference unchanged.</p>
+<p>Within each logic block the premise-pattern indexes — the one for all rules and the two for its local and newly local rules — share identical key bytes and page-contained owner records. Larger records retain private paged storage. Each index keeps its own identifiers, membership, ordered runs and owner lists; replacing a record changes only that index's reference. Sharing storage therefore leaves scope and inference unchanged.</p>
 <svg viewBox="0 0 760 160" role="img" aria-label="Independent native tables share immutable payload within one logic block and retain their existing canonical byte format">
 <g fill="none" stroke="#5DCAA5" stroke-width="2"><rect x="12" y="14" width="222" height="116" rx="8"/><rect x="269" y="14" width="222" height="116" rx="8"/><rect x="526" y="14" width="222" height="116" rx="8"/><path d="M234 72 H269 M491 72 H526"/></g>
 <g fill="#F0E8DC" text-anchor="middle" font-size="13"><text x="123" y="40">Independent native tables</text><text x="123" y="66">Local identifiers and owners</text><text x="123" y="92">Separate membership and runs</text><text x="380" y="40">One pool per logic block</text><text x="380" y="66">Keys and immutable records</text><text x="380" y="92">Shared immutable bytes</text><text x="637" y="40">Existing canonical streams</text><text x="637" y="66">Same bytes and row order</text><text x="637" y="92">Sharing rebuilt on reload</text></g></svg>
@@ -706,19 +794,21 @@ blocks and a floor-only drain would find no victim at all while the workers keep
 consuming memory. The consequence the design leans
 on: a run whose memory never dips below the reserve evicts <b>nothing</b>,
 therefore reloads nothing, therefore runs exactly as it did before — full speed,
-zero disk traffic. The current 12&nbsp;GiB cap gives the heavy incubator
-batches ample resident headroom; historical 8&nbsp;GiB comparison runs kept the pager
-mostly idle. If the working set <i>itself</i> cannot fit the
-pool, that is a genuinely too-small pool and the run stops at a loud assert on
-the next block request — never a silent wait (a dedicated stuck-detector also
-turns any unexpected worker wait longer than thirty seconds into an assert). In
-a genuine squeeze — free blocks below a small <b>emergency floor</b> (half
-of the reserve) — <i>every</i> worker handshake, not just one that needs a
-reload, may evict one block inline; a counted event the telemetry reports so a
-steward that cannot keep up shows up as an alarm, not a wall. The same floor
-guards every block request: a request that would drop below it first evicts one
-idle block behind the cursor, so workers that grow their blocks quickly are
-slowed to the speed of the SSD instead of running the pool empty.
+zero disk traffic. "Free" here means free under the run's RAM limit: the main
+pool's free blocks are capped by what the shared RAM budget still holds, so when
+the always-resident pools (goal registry, mail, logic-block objects) grow, the reserve shrinks and the pager starts evicting sooner. If the
+working set <i>itself</i>, together with the always-resident memory, cannot fit
+the RAM limit, the limit is genuinely too small and the run stops with the
+"RAM exhausted" assert on the next block request — never a silent wait (a
+dedicated stuck-detector also turns any unexpected worker wait longer than thirty
+seconds into an assert). In a genuine squeeze — free blocks below a small
+<b>emergency floor</b> (half of the reserve) — <i>every</i> worker handshake, not
+just one that needs a reload, may evict one block inline; a counted event the
+telemetry reports so a steward that cannot keep up shows up as an alarm, not a
+wall. The same floor guards every block request of every pool: a request that
+would drop below it first evicts one idle block behind the cursor, so workers that
+grow their blocks quickly — and the always-resident pools — are slowed to the
+speed of the SSD instead of running the RAM limit empty.
 </p>
 <p>
 An LB that was <b>deactivated</b> this iteration is the one special case:
@@ -727,7 +817,8 @@ the <b>discharge protocol</b> — its membership records are captured into tiny 
 sets (what the post-prove readers actually ask), its statement containers are
 emptied, and a reshuffle returns its <b>statement</b> blocks to the pool on the spot with
 <b>zero I/O</b> (the tables the chapter export reads — the cold string tables of
-§<a href="#strings">6.7</a>, the hash memories and the origin history — survive). It
+§<a href="#strings">6.7</a>, the hash memory, the join's rule records, the local
+premise-pattern indexes and the origin history — survive). It
 then joins a <b>pending-discharge queue</b>. In a main batch the steward writes those
 survivors as one canonical image in the background right after that barrier, returns
 the blocks and releases their physical memory: a finished block never holds RAM again,
@@ -750,17 +841,9 @@ fragmented or which physical blocks they sat in. The dump <i>is</i> the canonica
 across runs and hosts. This is the format the <b>discharge</b> drain and the
 chapter-export reads use, where that comparability matters.
 </p>
-<p><b>GPU execution pages through SSD like the processor.</b> Both routes keep
-the default <code>allow_ssd_deload</code> permission and page through the
-working-set steward. The GPU route runs a chunk of logic blocks at a time: each
-block notes its size figures at the end of its first phase, while it is still in
-memory, so the chunks are planned without touching any block; the route then
-reads each block under a claim while it projects and schedules the chunk, and
-keeps the steward's window open while the device output grows the memory pool,
-so idle blocks can be written to SSD at any point. Only the
-counterexample filter's short-lived clones stay resident.
-(<code>allow_ssd_deload: false</code> in a configuration pins a batch
-resident.)</p>
+<p>Every batch keeps the default <code>allow_ssd_deload</code> permission and pages
+through the working-set steward, so idle blocks can be written to SSD at any point
+(<code>allow_ssd_deload: false</code> in a configuration pins a batch resident).</p>
 <p>
 The working-set pager's <b>evictions</b> — the hot loop above — instead use a
 <b>raw arena image</b>: a near-memcpy byte copy of the LB's live memory pages,
@@ -782,8 +865,8 @@ The raw images share <b>one file, held open for the whole batch</b>. Opening,
 truncating, and closing a fresh file per eviction cost a fixed <b>~50&nbsp;milliseconds</b>
 — nearly independent of the image size, and dominated by filesystem metadata and
 the virus scanner's scan-on-close of each new file — times thousands of tiny-LB
-evictions a phase. So instead GL <b>preallocates a single data file</b> and gives
-each LB a fixed <b>slab</b> inside it (the smallest power-of-two multiple of a
+evictions a phase. So instead GL <b>keeps a single data file open</b> — it starts at
+256&nbsp;MiB and grows in 256&nbsp;MiB steps — and gives each LB a fixed <b>slab</b> inside it (the smallest power-of-two multiple of a
 pool block that fits the image). A re-dump of the same LB <b>overwrites its slab
 in place</b> — a single positioned write into the already-open file, at
 memory-copy speed with no per-eviction open or close; only an LB that outgrows
@@ -794,12 +877,14 @@ state is the tiny slab bookkeeper, touched a handful of times per LB. The file's
 slab offsets are not reproducible run-to-run (allocation order varies), but — like
 the raw bytes themselves — offsets never reach the proof output, so nothing about
 the result changes. The whole file is emptied and its slabs recycled at the start
-of each batch. This drops the per-eviction cost from tens of milliseconds to a
+of each batch, and closing it truncates it to zero bytes. Every byte this file
+and the other deload files occupy counts against the run's SSD deload limit before
+it is written. This drops the per-eviction cost from tens of milliseconds to a
 couple, turning the eviction stream from metadata-bound back into copy-bound.
 </p>
 
 <figure>
-<svg viewBox="0 0 760 170" role="img" aria-label="One kernel iteration: phase 1 reload, phase 2 read-only hashburst, phase 3 absorb, end-of-iteration deload back to SSD">
+<svg viewBox="0 0 760 170" role="img" aria-label="One kernel iteration: phase 1 reload, phase 2 read-only join, phase 3 absorb, end-of-iteration deload back to SSD">
   <defs><marker id="dt-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
   <g font-size="10.5">
     <rect x="14" y="40" width="160" height="62" rx="8" fill="#262938" stroke="#5DCAA5"/>
@@ -809,7 +894,7 @@ couple, turning the eviction stream from metadata-bound back into copy-bound.
     <path d="M174 71 L196 71" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#dt-ar)"/>
     <rect x="196" y="40" width="160" height="62" rx="8" fill="#262938" stroke="#5DCAA5"/>
     <text x="276" y="62" fill="#5DCAA5" font-weight="bold" text-anchor="middle">phase 2</text>
-    <text x="276" y="78" fill="#F0E8DC" font-size="9.5" text-anchor="middle">hashburst</text>
+    <text x="276" y="78" fill="#F0E8DC" font-size="9.5" text-anchor="middle">join</text>
     <text x="276" y="92" fill="#8B8FA5" font-size="9" text-anchor="middle">read-only on statements</text>
     <path d="M356 71 L378 71" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#dt-ar)"/>
     <rect x="378" y="40" width="160" height="62" rx="8" fill="#262938" stroke="#5DCAA5"/>
@@ -823,7 +908,7 @@ couple, turning the eviction stream from metadata-bound back into copy-bound.
     <text x="653" y="88" fill="#F0E8DC" font-size="9.5" text-anchor="middle">pending queue (background dump)</text>
   </g>
   <path d="M653 106 L653 128 L94 128 L94 106" fill="none" stroke="#8B8FA5" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#dt-ar)"/>
-  <text x="380" y="122" fill="#8B8FA5" font-size="9.5" text-anchor="middle">the steward pages across all phases, on the processor and the GPU route alike</text>
+  <text x="380" y="122" fill="#8B8FA5" font-size="9.5" text-anchor="middle">the steward pages across all phases</text>
   <text x="380" y="156" fill="#8B8FA5" font-size="10" text-anchor="middle">Touching a deloaded container anywhere outside the enumerated reload points asserts.</text>
 </svg>
 <figcaption><b>RAM as a working-set cache.</b> The steward's planner plans and
@@ -940,10 +1025,13 @@ static, and what remains is the accepted boundary below.
 </div>
 
 <p>
-Pool sizing follows the telemetry, not folklore: <code>peakBlocksInUse</code>
-after a representative run is the measured high-water mark. An undersized pool
-asserts loudly at the exact allocation that crossed the line (by design); an
-oversized one merely wastes commit charge until the number is dialled in.
+Memory sizing is one run setting, the RAM limit, checked against the telemetry,
+not folklore: each pool's <code>peakBlocksInUse</code> after a representative run
+is its measured high-water mark, and the system load status file, when a run asks
+for one, reports the budget's use and the SSD bytes about once per second. A limit too small for the always-resident memory plus
+the working set stops the run loudly with "RAM exhausted" at the exact request
+that crossed the line (by design); a larger one costs only address space, since
+memory is committed block by block as it is used.
 </p>
 
 <h2 id="strings">6.7 &nbsp;String statification — scratch, sealed, cold</h2>
@@ -959,7 +1047,9 @@ strings campaign sorts every such string into one of three classes by
 <b>One backing pool, distinct allocation lifetimes.</b> Cold per-LB storage and
 per-worker scratch use <code>LbArena</code> (§<a href="#hierarchy">6.2</a>).
 Small sealed handoffs lease exclusive slices from shared pool blocks; larger
-contiguous records use private arena blocks. Cold content deloads and compacts.
+contiguous records use private arena blocks, and a scratch or sealed allocation
+larger than one block takes one contiguous run of blocks from the
+<a href="#contiguous-run-pool">contiguous-run pool</a>. Cold content deloads and compacts.
 Scratch and sealed allocations retain stable pointers until their respective
 release boundaries. Each task owns its sealed payload and poisoning range,
 and a shared backing block returns only after its last live slice is released.
@@ -1054,35 +1144,15 @@ Static memory done: the <a href="#why">motivation</a>, the
 <a href="#hierarchy">hierarchy</a>, the <a href="#virtual">page tier</a>,
 the <a href="#aggregate">aggregate</a>, the <a href="#deload">SSD round-trip</a>,
 the <a href="#scope">scope boundary</a>, and the
-<a href="#strings">string classes</a>. The compilation-side static floor,
-<code>ChunkPool</code> (<a href="compilation.html#pool">§8.7</a>), predates the
-strings campaign and stays as is. Next:
+<a href="#strings">string classes</a>. The compilation chapter's view of the
+same static floor is <a href="compilation.html#pool">§8.7</a>. Next:
 <a href="provenance.html">provenance</a>.
 </div>
 
-<section id="request-frontier-deload"><h2>Request frontiers can spill to disk</h2>
-<p>When a GPU frontier level exceeds device storage, the host retains at most
-32 MiB of row payload in each of two tails. Earlier rows move to ordered disk
-prefixes and return through bounded transfer buffers. Stable pruning removes
-stopped calls without reloading the whole level or regenerating requests.</p>
-<figure><svg viewBox="0 0 760 148" role="img" aria-label="GPU request frontier spills through bounded host storage to disk">
-<g fill="none" stroke="#5DCAA5" stroke-width="2"><rect x="15" y="22" width="195" height="75" rx="8"/><rect x="280" y="22" width="200" height="75" rx="8"/><rect x="550" y="22" width="195" height="75" rx="8"/><path d="M210 59 H280 M480 59 H550"/></g>
-<g fill="currentColor" text-anchor="middle" font-size="13"><text x="112" y="48">GPU frontier buffers</text><text x="112" y="73">current level + children</text><text x="380" y="48">Host resident tails</text><text x="380" y="73">32 MiB payload each</text><text x="647" y="48">Ordered disk prefixes</text><text x="647" y="73">bounded reads and writes</text><text x="380" y="126">Same request identities, ordering and completed-level stopping</text></g>
-</svg><figcaption>Rows return through bounded transfer buffers; page slack, metadata and transfer scratch are additional bounded storage.</figcaption></figure>
-<p>This storage is separate from logic-block paging. It follows the same deload
-permission; counterexample filtering and explicitly resident-only batches keep
-their existing behavior. File errors stop the run, and so does a deload that
-would pass 50 GiB (the request spill and the logic-block extent together): a
-runaway stops before it fills the disk. Request disk traffic and
-resident storage are measured separately from GPU-to-host transfers.</p></section>
-
-<section id="bounded-host-projection"><h2>Bounded host construction for GPU projection</h2><p>Each GPU chunk contains complete logic-block task families. The independent GPU-host pool supplies consecutive construction windows targeting 32 MiB of column storage; an individually larger block receives its exact measured window. One set of construction threads serves the chunk. When the budget permits two windows, upload overlaps construction of the next window. Otherwise one window is reused after its upload completes. If even one window plus retained input and later output support exceeds the budget, the planner selects fewer complete families. Uploaded source ordinals and name/rule lookups remain for scheduling and sealing. The upload thread releases each window as soon as its upload and sealing copy finish; no projection image is deloaded.</p><svg viewBox="0 0 900 180" role="img" aria-label="Bounded host windows feed a complete device image and retain host sealing lookups"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="15" y="40" width="240" height="95" rx="8"/><rect x="330" y="15" width="550" height="65" rx="8"/><rect x="330" y="100" width="550" height="60" rx="8"/><path d="M255 65 H300 V48 H330 M255 110 H300 V130 H330"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="135" y="70">One or two pool windows</text><text x="135" y="95">Overlap only when budgeted</text><text x="135" y="120">Release after upload</text><text x="605" y="42">Complete immutable GPU image</text><text x="605" y="65">Whole-block chunks; unchanged inference</text><text x="605" y="125">Retained names, rules and source ordinals</text><text x="605" y="148">Schedule and seal after complete upload</text></g></svg></section>
-
-
 <section id="shared-canonical-dependencies"><h2>Shared canonical dependency edges</h2><p>One stored dependency connects an exact scoped member to an exact scoped record. Both traversal directions point into the same recyclable edge node; its insertion revision preserves the order in which changed dependencies are revisited. Deletion unlinks both directions before reuse. Logical proof records, scopes and equality observations stay unchanged.</p><svg viewBox="0 0 900 140" role="img" aria-label="Member and record head tables share one ordered dependency edge"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="15" y="25" width="230" height="70" rx="8"/><rect x="315" y="15" width="270" height="90" rx="8"/><rect x="655" y="25" width="230" height="70" rx="8"/><path d="M245 60 H315 M585 60 H655"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="130" y="63">Scoped member heads</text><text x="450" y="43">One exact dependency pair</text><text x="450" y="68">Revision + two linked orders</text><text x="450" y="91">44 payload bytes per live edge</text><text x="770" y="63">Scoped record heads</text></g></svg></section>
-<section id="sealed-output-slices"><h2>Exclusive sealed slices share backing blocks</h2><p>Each sealed output retains its own immutable record chain and lifetime. Small outputs lease separate slices of the same physical block; the block returns to the main pool when its last slice is released. Larger contiguous allocations keep their ordinary private blocks. No peer may read, overwrite or poison another output's slice.</p><svg viewBox="0 0 900 150" role="img" aria-label="Exclusive sealed slices share backing blocks"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="20" y="15" width="300" height="50" rx="8"/><rect x="20" y="85" width="300" height="50" rx="8"/><rect x="470" y="30" width="410" height="90" rx="8"/><path d="M320 40 H390 V65 H470 M320 110 H390 V85 H470"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="170" y="46">Output A: exclusive slice</text><text x="170" y="116">Output B: exclusive slice</text><text x="675" y="65">One physical pool block</text><text x="675" y="94">Release after the last slice</text></g></svg></section>
+<section id="sealed-output-slices"><h2>Exclusive sealed slices share backing blocks</h2><p>Each sealed output retains its own immutable record chain and lifetime. Small outputs lease separate slices of the same physical block; the block returns to the main pool when its last slice is released. Larger contiguous allocations keep their ordinary private blocks; one larger than a block is one contiguous run from the contiguous-run pool. No peer may read, overwrite or poison another output's slice.</p><svg viewBox="0 0 900 150" role="img" aria-label="Exclusive sealed slices share backing blocks"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="20" y="15" width="300" height="50" rx="8"/><rect x="20" y="85" width="300" height="50" rx="8"/><rect x="470" y="30" width="410" height="90" rx="8"/><path d="M320 40 H390 V65 H470 M320 110 H390 V85 H470"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="170" y="46">Output A: exclusive slice</text><text x="170" y="116">Output B: exclusive slice</text><text x="675" y="65">One physical pool block</text><text x="675" y="94">Release after the last slice</text></g></svg></section>
 
-<section id="shared-rule-value-payloads"><h2>Share immutable rule value bytes across independent maps</h2><p>Independent hash memories retain their own rule membership and owner lists. Byte-identical page-contained records share immutable payload; replacing a record changes only the writer's reference. Larger records stay in private paged storage and retain the full size contract. Collection removes only unreferenced shared data and obsolete private payload.</p><svg viewBox="0 0 900 150" role="img" aria-label="Share immutable rule value bytes across independent maps"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="20" y="15" width="300" height="50" rx="8"/><rect x="20" y="85" width="300" height="50" rx="8"/><rect x="470" y="30" width="410" height="90" rx="8"/><path d="M320 40 H390 V65 H470 M320 110 H390 V85 H470"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="170" y="46">Overall map: own membership</text><text x="170" y="116">Working map: own membership</text><text x="675" y="65">Immutable record bytes</text><text x="675" y="94">Large records: private pages</text></g></svg></section>
+<section id="shared-rule-value-payloads"><h2>Share immutable key bytes across the block's indexes</h2><p>The block's premise-pattern indexes retain their own membership and owner lists. Byte-identical page-contained records share immutable payload; replacing a record changes only the writer's reference. Larger records stay in private paged storage and retain the full size contract. Collection removes only unreferenced shared data and obsolete private payload.</p><svg viewBox="0 0 900 150" role="img" aria-label="Share immutable key bytes across the block's indexes"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="20" y="15" width="300" height="50" rx="8"/><rect x="20" y="85" width="300" height="50" rx="8"/><rect x="470" y="30" width="410" height="90" rx="8"/><path d="M320 40 H390 V65 H470 M320 110 H390 V85 H470"/></g><g fill="currentColor" font-size="15" text-anchor="middle"><text x="170" y="46">All-rules patterns: own membership</text><text x="170" y="116">Local indexes: own membership</text><text x="675" y="65">Immutable record bytes</text><text x="675" y="94">Large records: private pages</text></g></svg></section>
 
 <section id="resident-snapshot"><h2>Dissecting one resident-memory snapshot</h2>
 <p>Ordinary runs retain process peaks and phase counters. The old per-structure iteration aggregate and its report writers are retired. Detailed reports use one explicit mode per run: <code>GL_PEAK_MODE=scan</code> locates the position, <code>GL_PEAK_MODE=capture</code> captures it, and leaving the setting unset disables both. Neither mode starts a second run automatically.</p>
@@ -1090,35 +1160,56 @@ resident storage are measured separately from GPU-to-host transfers.</p></sectio
 <svg viewBox="0 0 900 180" role="img" aria-label="Scan mode locates a peak; capture mode captures Y; all disjoint structure leaves sum to Y"><g fill="none" stroke="#8B8FA5" stroke-width="2"><rect x="10" y="30" width="255" height="90" rx="8"/><rect x="322" y="30" width="255" height="90" rx="8"/><rect x="635" y="30" width="255" height="90" rx="8"/><path d="M265 75 H322 M577 75 H635"/></g><g fill="currentColor" font-size="16" text-anchor="middle"><text x="137" y="62">Run 1 (scan): peak X</text><text x="137" y="91">Save execution position</text><text x="450" y="62">Run 2 (capture): snapshot Y</text><text x="450" y="91">Save pages and frozen state</text><text x="762" y="62">Named structures and fields</text><text x="762" y="91">All leaves sum exactly to Y</text><text x="450" y="156">Payload, directories, padding and retained free memory are separate owners.</text></g></svg>
 <p>The collector waits for background writers without releasing their retained buffers. It saves resident pages before walking container metadata, so inspection cannot add its page faults to the captured total. The external collector briefly holds the batch threads still, records their stacks, and can retain a raw memory dump for later inspection. Directory and data-page observation runs only during the armed capture traversal; ordinary page reads perform no observer work. Named structures take precedence over the pools and heaps backing them. Exact byte ranges split a Windows page between different structures when necessary. The retained dump and matching structure layouts allow later inspection of the same state, including inline fields and retained scratch storage. The tree distinguishes exact arithmetic from identified ownership. An explicitly unresolved remainder keeps the totals exact while showing where the owner is still unknown. Saved live task buffers and exclusive sealed slices can also be decoded later, without rerunning the proof or counting borrowed storage twice.</p></section>
 
-<section id="gpu-host-pool-foundation">
-<h2>Independent GPU-host pool</h2>
-<p>The GPU-host allocator provides its own 4 GiB address-space reservation,
-with 256 KiB blocks and 2 KiB pages. Memory is committed when used, and returned blocks stay available for reuse. Its ownership directory counts against the same
-budget. Large contiguous column leases and paged request storage can share this
-reservation without consuming logical-block pool capacity.</p>
-<figure aria-label="Independent GPU-host ownership"><svg viewBox="0 0 760 110" role="img">
-<rect x="10" y="10" width="300" height="80" rx="8" fill="#17364b"/>
-<text x="25" y="38" fill="white" font-size="16">Logical-block pools</text>
-<text x="25" y="65" fill="white" font-size="13">Existing budgets and eviction</text>
-<rect x="340" y="10" width="410" height="80" rx="8" fill="#23584b"/>
-<text x="355" y="38" fill="white" font-size="16">GPU-host reservation: 4 GiB</text>
-<text x="355" y="65" fill="white" font-size="13">Directory + projections + schedules + request pages</text>
-</svg></figure>
-<p>Live ranges never move. Transfer registration ends before a lease returns to
-its pool. Projection windows, construction scratch, retained lookups, schedules,
-GPU task directories and output downloads use this reservation.
-The planner counts simultaneously live storage, including block rounding and
-scratch directories. It first tries two upload windows, then one, then fewer
-complete logical blocks. A single block that does not fit stops with an assertion. Output download
-storage starts after upload windows have returned their leases. Final proof
-records retain their existing storage. Request-frontier disk spilling keeps its
-own permission and cache policy; projection windows never spill.</p>
-<figure aria-label="GPU-host lifetime and capacity choices"><svg viewBox="0 0 760 126" role="img">
-<text x="20" y="25" fill="#5DCAA5" font-size="13">4 GiB independent budget → metadata + fixed retained input + peak live stage</text>
-<text x="20" y="54" fill="#5DCAA5" font-size="13">Construction: 2 upload windows → 1 window → fewer complete logical blocks</text>
-<text x="20" y="83" fill="#5DCAA5" font-size="13">Upload completes → release windows → output downloads + request support</text>
-<text x="20" y="112" fill="#8B8FA5" font-size="12">No projection deload; existing request spill permission remains unchanged.</text>
-</svg></figure>
+<section id="contiguous-run-pool">
+<h2>Contiguous-run pool — buffers larger than one block</h2>
+<p>Most memory is handed out in 256&nbsp;KiB blocks, and a structure that keeps
+growing simply takes more blocks or pages. A <i>temporary</i> buffer is
+different: a sort index over a long list, a flag array or a copy of a long record
+must be one contiguous piece of memory, and it used to be limited to one block.
+The <b>contiguous-run pool</b> removes that limit. When a scratch or sealed
+allocation needs more than one block, the arena takes one run of consecutive
+blocks from this pool and appends it to its own block list, so the buffer is
+still a single contiguous object: no caller changes, the same bytes. The run goes
+back to the pool in one piece when the arena rewinds past it or releases its
+blocks. The pool reserves twice the RAM limit of address space, so a run that
+fits the budget almost always finds room, and like every pool it charges the
+shared RAM budget.</p>
+<p>The same pool holds the chunks of the process-wide registry of demand-built
+rules: its records live in chunks of doubling size that never move, so worker
+threads keep reading them without a lock while the registry grows. A logic
+block's own memory never takes a run: its byte area stays empty, so its SSD image
+is unchanged.</p>
+<figure>
+<svg viewBox="0 0 760 150" role="img" aria-label="A scratch or sealed arena holds two ordinary blocks; an allocation of 600 KiB takes one run of three consecutive blocks from the contiguous-run pool, appended to the arena's block list, so the buffer is one contiguous object">
+  <defs><marker id="r-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5DCAA5"/></marker></defs>
+  <text x="380" y="20" fill="#EF9F27" font-size="12" font-weight="bold" text-anchor="middle">A buffer larger than one block = one run of consecutive blocks</text>
+  <rect x="16" y="36" width="300" height="76" rx="10" fill="#1C1F2B" stroke="#5DCAA5" stroke-width="2"/>
+  <text x="166" y="54" fill="#5DCAA5" font-size="10.5" font-weight="bold" text-anchor="middle">scratch or sealed arena — byte area</text>
+  <g font-size="9">
+    <rect x="30" y="64" width="80" height="34" rx="4" fill="#262938" stroke="#5DCAA5"/><text x="70" y="85" fill="#F0E8DC" text-anchor="middle">block · live</text>
+    <rect x="118" y="64" width="80" height="34" rx="4" fill="#262938" stroke="#5DCAA5"/><text x="158" y="85" fill="#F0E8DC" text-anchor="middle">block · live</text>
+    <rect x="206" y="64" width="96" height="34" rx="4" fill="#20232F" stroke="#3A3D4A" stroke-dasharray="3 2"/><text x="254" y="85" fill="#8B8FA5" text-anchor="middle">alloc(600 KiB)</text>
+  </g>
+  <path d="M316 81 H372" stroke="#5DCAA5" stroke-width="1.5" marker-end="url(#r-ar)"/>
+  <rect x="376" y="36" width="368" height="76" rx="10" fill="#3A2E16" stroke="#EF9F27" stroke-width="2"/>
+  <text x="560" y="54" fill="#EF9F27" font-size="10.5" font-weight="bold" text-anchor="middle">contiguous-run pool (2 × RAM limit of address space)</text>
+  <g font-size="9">
+    <rect x="392" y="64" width="110" height="34" fill="#262938" stroke="#EF9F27"/><text x="447" y="85" fill="#F0E8DC" text-anchor="middle">block</text>
+    <rect x="502" y="64" width="110" height="34" fill="#262938" stroke="#EF9F27"/><text x="557" y="85" fill="#F0E8DC" text-anchor="middle">block</text>
+    <rect x="612" y="64" width="116" height="34" fill="#262938" stroke="#EF9F27"/><text x="670" y="85" fill="#F0E8DC" text-anchor="middle">block</text>
+  </g>
+  <text x="380" y="134" fill="#8B8FA5" font-size="10" text-anchor="middle">appended to the arena's block list · one pointer, one contiguous object · returned whole at rewind or release</text>
+</svg>
+<figcaption><b>Any size, still one piece.</b> The arena keeps its ordinary blocks
+and appends the run; later small allocations continue in the run's last block. A
+logic block's own deloadable arena never takes a run.</figcaption>
+</figure>
+<p><b>Limits that remain.</b> The integration maps, the shared theorem store and
+the rule registry no longer have fixed counts, and the name-id ceiling now lies
+beyond what one logic block's memory can hold. A few capacity limits remain: an
+interned string or key must fit one 2&nbsp;KiB page; one logic
+block's arena addresses at most 4&nbsp;GiB of bytes and about 8&nbsp;GiB of live
+pages; and a contiguous run can fail to find addresses under extreme fragmentation.</p>
 </section>
 
 <div class="pager">
@@ -1128,13 +1219,145 @@ own permission and cache policy; projection windows never spill.</p>
 
 <div class="foot">
 <b>License.</b> Generative Logic prover reference. © 2025-2026 Generative Logic UG
-(haftungsbeschränkt). Dual-licensed under the <b>GNU Affero General Public License
-v3 or later</b> and a <b>commercial license</b>; this document and the proof
-artefacts it describes inherit the same terms — commercial terms at
+(haftungsbeschränkt). Licensed under the <b>Business Source License 1.1</b>;
+production use requires a <b>commercial license</b>. This document and the
+published proof artifacts carry the same license — commercial terms at
 <a href="https://generative-logic.com/license">generative-logic.com/license</a>.
 </div>
 
 <section id="conjunction-refutation-state"><h2>Supporting rules use ordinary memory</h2><p>Prepared templates live in the compiled registry. Unary owners install direct composed helpers; their intermediate rules remain proof documentation only. Other owners install their guarded helpers. Installed rules use the existing compact, rule and mail storage. Equality rewriting, reload, copying and scope cleanup follow the ordinary compact lifecycle.</p><p>No dedicated OR/contrapositive occurrence store, matching receipts, descendant replay queue or equality wakeup index is needed. Direct support for actual OR alternatives also travels through ordinary mail.</p><svg viewBox="0 0 920 155" role="img" aria-label="Supporting rules use ordinary memory"><rect x="10" y="20" width="280" height="76" rx="9" fill="#eaf1fb" stroke="#678"/><text x="150" y="52" text-anchor="middle" fill="#172635">Compiled registry</text><text x="150" y="77" text-anchor="middle" fill="#172635">Prepared helper templates</text><rect x="320" y="20" width="280" height="76" rx="9" fill="#eaf1fb" stroke="#678"/><text x="460" y="52" text-anchor="middle" fill="#172635">Ordinary compact storage</text><text x="460" y="77" text-anchor="middle" fill="#172635">Installed rules and proof history</text><rect x="630" y="20" width="280" height="76" rx="9" fill="#eaf1fb" stroke="#678"/><text x="770" y="52" text-anchor="middle" fill="#172635">Ordinary lifecycle</text><text x="770" y="77" text-anchor="middle" fill="#172635">Rewrite, reload and scope cleanup</text><path d="M290 57 H320 M600 57 H630" stroke="#678" stroke-width="2"/><text x="460" y="135" text-anchor="middle" fill="currentColor">Supporting-rule preparation adds no separate per-block matching store.</text></svg></section>
+
+<section id="shared-theorem-image"><h2>Shared theorem store and reader ownership</h2>
+<p>Rebuilding local deductions keeps shared inputs in the shared source. Local
+routing and shared ownership are separate bits in the existing unary-rule record,
+so its size stays unchanged. An independent local installation of the same rule
+retains its private index and is restored normally.</p>
+
+<p>Each compressor node keeps its own theorem text as the exclusion identity.
+The shared store keeps that ownership once, on its rule records and its
+originals chains, charged to the existing pools; each reader selects its exclusion
+without copying rule indexes.
+Each shared rule record also names its installing original: when two theorems
+produce identical records, excluding one removes only its own occurrences.
+Native annotations use the source block's existing memory pool.</p>
+
+<p>A copy's owners live on its rule records: its head record, its admission-marker
+records, and, for a copy with more premises than a head record takes, an owner-only
+record. The compressor's shared source keeps them once, so each node can exclude its
+own theorem. The readers apply the same exclusion wherever they
+match the shared rules. A shared copy with another original owner remains usable.</p>
+<svg viewBox="0 0 800 90" role="img" aria-label="Compressor source keeps copy owners once on its rule records; each reader excludes its own theorem">
+<rect x="15" y="15" width="330" height="58" rx="8" fill="#e7f0fa" stroke="#345"/>
+<text x="30" y="40" fill="#123">Shared rule records + copy owners</text>
+<text x="30" y="61" fill="#123">Head, marker and owner-only records</text>
+<path d="M345 44 H410" stroke="#345" stroke-width="2"/>
+<rect x="410" y="15" width="375" height="58" rx="8" fill="#eef7ee" stroke="#345"/>
+<text x="425" y="40" fill="#123">Reader: exclude only its own theorem</text>
+<text x="425" y="61" fill="#123">Keep other owners and their record counts</text>
+</svg>
+
+<p>At publication, theorem index writes share one staging window per stream.
+Every touched stream is flushed before mail becomes visible. Readers see the same
+complete store, while installation avoids a separate index flush for each lemma.
+The staging uses the existing memory pools and retains theorem order.</p>
+<p>A firing reads its rule from the shared store, while its facts, scope and
+substitutions remain in the reading block: the join matches the store's rules against
+the reader's own rows, and the firing record names the reading block's own proof
+history.</p>
+<svg viewBox="0 0 800 110" role="img" aria-label="Shared rule data is evaluated against block context and emits block-owned provenance">
+<g fill="none" stroke="#8B8FA5"><rect x="10" y="10" width="225" height="80" rx="8"/>
+<rect x="285" y="10" width="230" height="80" rx="8"/><path d="M235 50 H285 M515 50 H565"/></g>
+<g fill="currentColor" font-size="13" text-anchor="middle"><text x="122" y="43">One shared rule store</text>
+<text x="122" y="68">Rule body + source identifier</text><text x="400" y="43">Reading block context</text>
+<text x="400" y="68">Facts, scopes, substitutions</text><text x="675" y="43">Evaluated result</text>
+<text x="675" y="68">Block-owned proof source</text></g></svg>
+<h3>Refilling without a second arrival</h3>
+<p>Compression can withdraw an arrived theorem from the active shared indexes. Its
+original arrival segment, identifiers, copy ownership and proof history remain in
+source-owned storage. Surviving indexes are rebuilt in publication order under a
+new store identity. A late reader records
+a withdrawn input and its history without creating unary support or admission demands.
+Already composed rules and independent local installations remain usable. Future
+composition and admission transfer require an active support; a withdrawn shared-only
+input cannot create new derived state. A new independent support wakes an equivalent
+cached rule. The threshold controller rebuilds the surviving indexes between complete proof iterations.</p>
+<svg viewBox="0 0 800 105" role="img" aria-label="Permanent arrival records feed rebuilt surviving indexes">
+<rect x="10" y="15" width="300" height="70" rx="8" fill="#17324d"/>
+<text x="160" y="44" text-anchor="middle" fill="white">Permanent arrivals and proof history</text>
+<text x="160" y="66" text-anchor="middle" fill="white">Original segments and copy ownership</text>
+<path d="M320 50 H455" stroke="#68b8df" stroke-width="3"/>
+<text x="388" y="35" text-anchor="middle" fill="currentColor">Kept inputs</text>
+<rect x="465" y="15" width="325" height="70" rx="8" fill="#245840"/>
+<text x="628" y="44" text-anchor="middle" fill="white">Refilled shared indexes</text>
+<text x="628" y="66" text-anchor="middle" fill="white">Same memory pools, renewed store identity</text>
+</svg>
+<p>One source-owned publication catalog also remembers inputs removed before
+broadcast. Their compact identity and segment are assigned only when the normal
+broadcast happens. Several spellings can share one compact; a surviving published
+spelling keeps it active. Repeated arrival never revives a withdrawn compact.</p>
+<p>A reader keeps an eight-byte source-identity stamp beside its arrival cursors.
+When it next runs after a refill, it refreshes premise eligibility before receiving
+facts. Other blocks stay unloaded, and unchanged source identities avoid repeated
+refresh work.</p>
+<p>The proof loop can yield after a complete iteration, stop its memory steward,
+and return the exact number of iterations consumed. Compression preserves the
+batch's burst age and warm-up state; the caller can resume only the remaining
+iterations. Pool snapshots can preview vacuous-theorem exclusions without changing
+the batch's published rows or proof-export history. Threshold scheduling uses this boundary before refilling the shared store and resuming the batch.</p>
+
+<h3>Discovery followed by supplied goals</h3>
+<p>An incubator family can feed a numbered first batch. Fact conversion reads
+that first batch's actual anchor configuration and keeps the family's fact files.</p>
+<svg viewBox="0 0 1220 95" role="img" aria-label="Incubator facts feed FTA1 discovery; its compressed lemmas feed FTA2 supplied goals; ENT1 proves its supplied goals on the pool FTA2 leaves">
+<rect x="5" y="10" width="235" height="75" rx="8" fill="#17324d"/>
+<text x="122" y="52" text-anchor="middle" fill="white">IncubatorFTA1 facts</text>
+<path d="M245 48 H285" stroke="#68b8df" stroke-width="3"/>
+<rect x="290" y="10" width="285" height="75" rx="8" fill="#245840"/>
+<text x="432" y="40" text-anchor="middle" fill="white">FTA1: generated conjectures</text>
+<text x="432" y="64" text-anchor="middle" fill="white">Intermittent + final compression</text>
+<path d="M580 48 H620" stroke="#68b8df" stroke-width="3"/>
+<rect x="625" y="10" width="270" height="75" rx="8" fill="#17324d"/>
+<text x="760" y="40" text-anchor="middle" fill="white">FTA2: supplied conjectures</text>
+<text x="760" y="64" text-anchor="middle" fill="white">Compression disabled</text>
+<path d="M900 48 H940" stroke="#68b8df" stroke-width="3"/>
+<rect x="945" y="10" width="270" height="75" rx="8" fill="#17324d"/>
+<text x="1080" y="40" text-anchor="middle" fill="white">ENT1: supplied conjectures</text>
+<text x="1080" y="64" text-anchor="middle" fill="white">Compression disabled</text>
+</svg>
+<p>All three batches retain the automatic commutativity proof obligations. FTA2 reads
+the compressed pool produced by FTA1; ENT1, the first batch of elementary number
+theory, reads the pool FTA2 leaves. The compression threshold and final-pool
+policy are unchanged. Proof processing and Lean certification use the final batch's configuration and compiled registry for that anchor, so the combined book of the anchor reads ENT1's registry, and ENT1 keeps every definition FTA2 uses.</p>
+
+<p>Shared theorem storage is the default. Ordinary runs need no environment switch; the private and shadow implementations are retained only for unit-test comparisons.</p>
+
+<h3>Compression during a running batch</h3>
+<p>The first threshold is the larger of twice the received theorem count and the
+configured minimum, 50 by default. At that threshold, the proof loop finishes its
+current iteration, stops the memory steward and compresses the eligible pool. If
+fewer than three quarters survive, the threshold stays; otherwise it doubles.</p>
+<svg viewBox="0 0 900 115" role="img" aria-label="Complete iteration, compress, refill within the same budget, and resume">
+<rect x="5" y="25" width="180" height="65" rx="8" fill="#17324d"/>
+<text x="95" y="52" text-anchor="middle" fill="white">Complete iteration</text>
+<text x="95" y="74" text-anchor="middle" fill="white">Pool reaches threshold</text>
+<path d="M190 58 H228" stroke="#68b8df" stroke-width="3"/>
+<rect x="235" y="25" width="160" height="65" rx="8" fill="#245840"/>
+<text x="315" y="63" text-anchor="middle" fill="white">Compress pool</text>
+<path d="M400 58 H438" stroke="#68b8df" stroke-width="3"/>
+<rect x="445" y="25" width="220" height="65" rx="8" fill="#245840"/>
+<text x="555" y="52" text-anchor="middle" fill="white">Refill shared indexes</text>
+<text x="555" y="74" text-anchor="middle" fill="white">Same memory pools</text>
+<path d="M670 58 H708" stroke="#68b8df" stroke-width="3"/>
+<rect x="715" y="25" width="180" height="65" rx="8" fill="#17324d"/>
+<text x="805" y="52" text-anchor="middle" fill="white">Resume remaining</text>
+<text x="805" y="74" text-anchor="middle" fill="white">proof iterations</text>
+</svg>
+<p>Arrival segments and proof history remain unchanged. Published rows stay intact
+until the normal export stage, and batch-end compression still runs. Logs show each pool,
+survivor count and threshold, with intermediate compression time reported separately
+as part of the total prover wall time. In the standard FTA run, FTA1 generates conjectures with intermittent and final compression; FTA2 receives that compressed pool and proves supplied goals with compression off.</p>
+</section>
+
 </main>
 
 </body>

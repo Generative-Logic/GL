@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -35,8 +18,6 @@
 #include <type_traits>
 
 namespace gl {
-
-    template <typename T> class SealedSpanBuilder;
 
     /// @brief Intrusive link header of one record on a `SealedPageSet`'s
     ///        record chain — a single forward pointer, nothing else.
@@ -392,7 +373,7 @@ namespace gl {
     /// @details
     /// The mid-burst consumer shape: a producer that appends records and,
     /// between appends, reads back exactly the records it has not yet
-    /// visited (the `BurstSink::consume` early-exit scan). A whole-chain
+    /// visited (the join's early-exit scan, `JoinFiring::fireBlock`). A whole-chain
     /// walk per read-back would be O(n²) across a burst; the cursor is
     /// O(1) amortized — it remembers the last node handed out and resumes
     /// at its `next`. Resumption across appends is sound because appending
@@ -581,8 +562,7 @@ namespace gl {
     /// `alignof(T) - 1` and aligns the run base up — the view is then a real
     /// aligned `const T*`, indexable and iterable like any array. The whole
     /// run must fit one page (the `SealedString` one-page limit, asserted in
-    /// `SealedPageSet::alloc`). A builder may fill this same owned run across
-    /// multiple device downloads without publishing a partial view.
+    /// `SealedPageSet::alloc`).
     ///
     /// @invariant `data()` is readable for exactly `size()` elements until the
     ///            owning set is freed; `operator[]` / iteration assert the set
@@ -590,7 +570,6 @@ namespace gl {
     /// @see `SealedString` (the byte sibling), `SealedPageSet`.
     template <typename T>
     class SealedSpan {
-        friend class SealedSpanBuilder<T>;
     public:
         static_assert(std::is_trivially_copyable<T>::value,
             "SealedSpan<T> requires a trivially copyable element type — the "
@@ -694,87 +673,6 @@ namespace gl {
         const T* ptr_ = nullptr;
         int32_t len_ = 0;
         const SealedPageSet* owner_ = nullptr;
-    };
-
-    /// @brief Assemble one immutable span from consecutive downloaded fragments.
-    ///
-    /// @details
-    /// The complete destination is reserved once on the caller's filling page
-    /// set. Each append copies already-decided content, and finish publishes a
-    /// read-only span only after every reserved element has arrived.
-    template <typename T>
-    class SealedSpanBuilder {
-        SealedPageSet* owner_;
-        T* destination_{ nullptr };
-        int32_t count_{ 0 };
-        int32_t written_{ 0 };
-        bool finished_{ false };
-
-    public:
-        /// @brief Reserve the exact final span before receiving fragments.
-        ///
-        /// @details
-        /// Uses the existing aligned single-span ownership contract. Zero
-        /// elements represent a complete empty stream and need no allocation.
-        ///
-        /// @param set Owning page set, still filling.
-        /// @param count Exact final number of elements, nonnegative.
-        /// @return An unpublished span builder with no consumed elements.
-        SealedSpanBuilder(SealedPageSet& set, int32_t count)
-            : owner_(&set), count_(count) {
-            static_assert(std::is_trivially_copyable<T>::value);
-            assert(set.filling());
-            assert(count >= 0);
-            if (count == 0) return;
-            const uint64_t bytes = static_cast<uint64_t>(count) * sizeof(T) + alignof(T) - 1;
-            assert(bytes <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()));
-            char* raw = set.alloc(static_cast<int32_t>(bytes));
-            const auto aligned = (reinterpret_cast<std::uintptr_t>(raw) + alignof(T) - 1)
-                & ~static_cast<std::uintptr_t>(alignof(T) - 1);
-            destination_ = reinterpret_cast<T*>(aligned);
-        }
-
-        SealedSpanBuilder(const SealedSpanBuilder&) = delete;
-        SealedSpanBuilder& operator=(const SealedSpanBuilder&) = delete;
-
-        /// @brief Copy the next consecutive fragment into reserved storage.
-        ///
-        /// @details
-        /// Source buffers can be reused immediately after the copy. An empty
-        /// fragment is a defined no-op; overrun and append-after-finish assert.
-        ///
-        /// @param source Complete fragment data; null only for zero elements.
-        /// @param count Fragment element count, within remaining reservation.
-        /// @return Nothing.
-        void append(const T* source, int32_t count) {
-            assert(!finished_ && owner_->filling());
-            assert(count >= 0 && count <= count_ - written_);
-            if (count == 0) return;
-            assert(source != nullptr);
-            std::memcpy(destination_ + written_, source,
-                static_cast<std::size_t>(count) * sizeof(T));
-            written_ += count;
-        }
-
-        /// @brief Publish the completely assembled immutable span once.
-        ///
-        /// @details
-        /// Incomplete publication is an invalid write-state assertion. The page
-        /// set remains filling so other records can finish before Phase 2 ends.
-        ///
-        /// @return Immutable view of every assembled element.
-        SealedSpan<T> finish() {
-            assert(!finished_ && owner_->filling());
-            assert(written_ == count_);
-            finished_ = true;
-            SealedSpan<T> result;
-            if (count_ > 0) {
-                result.ptr_ = destination_;
-                result.len_ = count_;
-                result.owner_ = owner_;
-            }
-            return result;
-        }
     };
 
 }

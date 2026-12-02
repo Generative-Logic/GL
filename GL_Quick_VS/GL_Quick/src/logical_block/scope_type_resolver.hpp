@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../memory.hpp"
 #include "../compiler/compiled_definition_registry.hpp"
@@ -47,7 +30,7 @@ public:
 /// @return Constructed scope type resolver.
 ScopeTypeResolver(const CompiledDefinitionRegistry& definitions, StructuralCompiler& structuralCompiler, Canonicalizer& canonicalizer, const ce::AnchorInfo& anchorInfo);
 
-private:
+public:
 /// @brief `=`'s configured definition set — the starting point of every
         ///        definition-set inference.
         ///
@@ -57,19 +40,20 @@ private:
         /// from the config (slot 1) instead of spelling `(1)` keeps the config
         /// the single source.
         ///
+        /// @param definitions The configured and compiled definitions.
         /// @return A span over the config label (stable: the config is never
         ///         mutated during a burst, I-137).
         /// @invariant Asserts when `=` or its slot 1 has no configured label.
         /// @see resolvedLabel, VarTypeTable.
-inline StrSpan equalityStartLabel() const {
-            const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(StrSpan("=", 1));
+static StrSpan equalityStartLabel(const CompiledDefinitionRegistry& definitions) {
+            const ce::CoreExpressionConfig* cfg = definitions.coreConfig(StrSpan("=", 1));
             assert(cfg != nullptr && "equalityStartLabel: `=` has no config entry");
             const std::pair<std::string, bool>* ds = gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, 1);
             assert(ds != nullptr && "equalityStartLabel: `=` slot 1 has no definition set");
             return StrSpan(ds->first);
         }
 
-private:
+public:
 /// @brief The definition set a table node resolves to.
         ///
         /// @details
@@ -77,16 +61,17 @@ private:
         /// fixed the group (the starting point — a defined part of the typing
         /// rule, not a failure fallback).
         ///
+        /// @param definitions The configured and compiled definitions.
         /// @param table The inference table.
         /// @param index A valid node index of @p table.
         /// @return The resolved definition-set label.
         /// @see VarTypeTable::labelOf, equalityStartLabel.
-inline StrSpan resolvedLabel(VarTypeTable& table, int32_t index) const {
+static StrSpan resolvedLabel(const CompiledDefinitionRegistry& definitions, VarTypeTable& table, int32_t index) {
             const StrSpan label = table.labelOf(index);
-            return label.len > 0 ? label : equalityStartLabel();
+            return label.len > 0 ? label : equalityStartLabel(definitions);
         }
 
-private:
+public:
 /// @brief Whether a span is one flat operator application
         ///        `(name[a,b,...])` — the only leaf shape the typing reads.
         ///
@@ -97,7 +82,7 @@ private:
         ///
         /// @param s The candidate leaf.
         /// @return True for a flat operator application.
-        /// @see typeLeafInto.
+        /// @see typeLeafInto, ImplicationMultiplier::typeExpression.
 static bool isFlatOperatorLeaf(StrSpan s) {
             if (s.len < 4 || s.ptr[0] != '(' || s.ptr[s.len - 1] != ')'
                 || s.ptr[s.len - 2] != ']') return false;
@@ -114,32 +99,74 @@ static bool isFlatOperatorLeaf(StrSpan s) {
             return open > 1;
         }
 
-private:
+public:
+/// @brief Whether a core is typed through its compiled elements rather
+        ///        than through its configuration's slots.
+        ///
+        /// @details
+        /// I-267 types a leaf through its configuration when the configuration
+        /// fixes at least one slot. A core without a config entry (an unnamed
+        /// predicate of a supplied row, D-643), a core whose config entry
+        /// carries no definition set (an or of
+        /// `OrRuleCompiler::findOrMintOrOperator`, configured with arity and
+        /// signature only) and a generic compact (`typedThroughElements`:
+        /// only `=` reaches one of its formals, so its configured `(1)` slot
+        /// is only the typing of the compact alone) are typed through their
+        /// compiled elements instead, so their arguments take the types their
+        /// parts and their context give them. Any other configuration keeps
+        /// the slot typing.
+        ///
+        /// The caller passes the configuration it already looked up, so the
+        /// typing reads the registry once per leaf.
+        ///
+        /// @param cfg The core's configuration (`coreConfig`), or `nullptr`
+        ///            when the core has none.
+        /// @return True when @p cfg is `nullptr`, carries no definition set or
+        ///         is marked `typedThroughElements`.
+        /// @invariant Allocates nothing.
+        /// @see typeLeafInto.
+static bool typesThroughElements(const ce::CoreExpressionConfig* cfg) {
+            return cfg == nullptr || cfg->definitionSets.empty() || cfg->typedThroughElements;
+        }
+
+public:
 /// @brief Type one flat MPL leaf into an inference table.
         ///
         /// @details
         /// The typing rule of `=` (I-267), applied to one
         /// leaf (a leading `!` is stripped — polarity does not change types):
         /// - `(=[a,b])` joins `a` and `b`, fixing neither;
-        /// - an operator with a config entry fixes each argument to its
-        ///   slot's definition set (a slot without one fixes nothing);
-        /// - a compiled compact without a config entry is typed through its
-        ///   compiled elements: they are typed into a local table in the
+        /// - an operator whose config entry carries definition sets fixes
+        ///   each argument to its slot's definition set (a slot without one
+        ///   fixes nothing);
+        /// - a compiled compact without a config entry, whose config entry
+        ///   carries no definition set (`typesThroughElements`: an or of the
+        ///   or-mint site has arity and signature only), or a generic compact
+        ///   (`typedThroughElements`) is typed through its compiled elements: they are typed into a local table in the
         ///   compact's own variable space, then each formal's label fixes the
         ///   matching actual argument, and formals joined inside the compact
         ///   join their actual arguments.
-        /// An operator with neither a config entry nor a compiled entity
+        /// A core typed through its elements without a compiled entity
         /// asserts. Every argument is registered, fixed or not. The tables are
         /// stack arrays and all names are spans into caller-stable text, so
         /// the routine allocates nothing and is safe on the burst paths.
         ///
+        /// The same routine configures the compacts at compile time
+        /// (`StructuralCompiler::extendCoreExpressionMap`), so a compact's
+        /// configured slot agrees with the typing through its elements for
+        /// every formal something fixes there; a formal nothing fixes is
+        /// configured `=`'s starting label (1) and marks the compact
+        /// `typedThroughElements`.
+        ///
+        /// @param definitions The configured and compiled definitions.
         /// @param leaf  One flat operator application, optionally negated.
         /// @param table The inference table receiving the leaf's constraints.
         /// @param depth Compact nesting depth (0 at the caller; asserts at 16).
         /// @invariant `I-267`; allocates nothing.
-        /// @see VarTypeTable, resolvedLabel, findDefinitionSet.
-inline void typeLeafInto(StrSpan leaf, VarTypeTable& table,
-                                 int32_t depth = 0) const {
+        /// @see VarTypeTable, resolvedLabel, findDefinitionSet,
+        ///      StructuralCompiler::extendCoreExpressionMap.
+static void typeLeafInto(const CompiledDefinitionRegistry& definitions, StrSpan leaf,
+                                 VarTypeTable& table, int32_t depth = 0) {
             assert(depth < 16 && "typeLeafInto: compact nesting exceeds 16");
             StrSpan body = leaf;
             if (body.len >= 2 && body.ptr[0] == '!' && body.ptr[1] == '(')
@@ -156,8 +183,8 @@ inline void typeLeafInto(StrSpan leaf, VarTypeTable& table,
                 return;
             }
 
-            const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(core);
-            if (cfg != nullptr) {
+            const ce::CoreExpressionConfig* cfg = definitions.coreConfig(core);
+            if (!typesThroughElements(cfg)) {
                 for (int32_t i = 0; i < argN; ++i) {
                     const int32_t node = table.add(args[i]);
                     const std::pair<std::string, bool>* ds = gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, i + 1);
@@ -166,12 +193,12 @@ inline void typeLeafInto(StrSpan leaf, VarTypeTable& table,
                 return;
             }
 
-            const LogicalEntity* le = this->definitions.compiledEntity(core);
-            assert(le != nullptr && "typeLeafInto: operator has neither a config entry nor a compiled entity");
+            const LogicalEntity* le = definitions.compiledEntity(core);
+            assert(le != nullptr && "typeLeafInto: a core typed through its elements has a compiled entity");
             VarTypeTable local;
             for (const std::string& element : le->elements) {
                 if (element.empty()) continue;
-                typeLeafInto(StrSpan(element), local, depth + 1);
+                typeLeafInto(definitions, StrSpan(element), local, depth + 1);
             }
             StrSpan formals[ExecutionParameters::MAX_ARITY];
             const int32_t formalN = getArgsSpans(StrSpan(le->signature), formals,
@@ -225,10 +252,10 @@ public:
 inline int32_t sameDefinitionSetArguments(StrSpan part, StrSpan witness,
                                                   StrSpan* out, int32_t cap) const {
             VarTypeTable table;
-            typeLeafInto(part, table);
+            typeLeafInto(this->definitions, part, table);
             const int32_t w = table.indexOf(witness);
             if (w < 0) return 0;
-            const StrSpan label = resolvedLabel(table, w);
+            const StrSpan label = resolvedLabel(this->definitions, table, w);
             StrSpan args[ExecutionParameters::MAX_ARITY];
             const int32_t argN = getArgsSpans(part, args, ExecutionParameters::MAX_ARITY);
             int32_t n = 0;
@@ -239,7 +266,7 @@ inline int32_t sameDefinitionSetArguments(StrSpan part, StrSpan witness,
                 if (repeated) continue;
                 const int32_t node = table.indexOf(args[i]);
                 assert(node >= 0 && "sameDefinitionSetArguments: an argument was not typed");
-                if (!equalSpans(resolvedLabel(table, node), label)) continue;
+                if (!equalSpans(resolvedLabel(this->definitions, table, node), label)) continue;
                 assert(n < cap && "sameDefinitionSetArguments: argument count exceeds capacity");
                 out[n++] = args[i];
             }
@@ -247,18 +274,16 @@ inline int32_t sameDefinitionSetArguments(StrSpan part, StrSpan witness,
         }
 
 public:
-/// @brief The definition set of one argument of a flat expression
-        ///        (D-522).
+/// @brief The definition set of one argument of a flat expression.
         ///
         /// @details
         /// Types @p part on its own by position, exactly as
         /// `sameDefinitionSetArguments` does (`typeLeafInto`: a configured
         /// operator fixes each argument to its slot's definition set, a compiled
         /// compact types through its elements, an `=` joins its two arguments),
-        /// and returns the resolved definition set of @p argument. The
-        /// witness-history check reads the definition set of an admitted
-        /// witness from its existence and of an ancestor's argument from the
-        /// ancestor's leaf. An argument that @p part does not mention has no
+        /// and returns the resolved definition set of @p argument (the
+        /// successor demand of a forced witness reads its definition set,
+        /// D-571). An argument that @p part does not mention has no
         /// definition set here and yields the empty span — a defined answer,
         /// not a failure.
         ///
@@ -268,13 +293,13 @@ public:
         ///         stable for the batch), or empty.
         /// @invariant Allocates and mints nothing.
         /// @see sameDefinitionSetArguments, typeLeafInto, resolvedLabel,
-        ///      AdmissionMemory::witnessHistoryRefuses.
+        ///      AdmissionMemory::witnessDefinitionSet.
 inline StrSpan definitionSetOf(StrSpan part, StrSpan argument) const {
             VarTypeTable table;
-            typeLeafInto(part, table);
+            typeLeafInto(this->definitions, part, table);
             const int32_t node = table.indexOf(argument);
             if (node < 0) return StrSpan();
-            return resolvedLabel(table, node);
+            return resolvedLabel(this->definitions, table, node);
         }
 
 private:
@@ -284,7 +309,7 @@ private:
         /// Strips the `__contradiction__` prefix of a contradiction LB and any
         /// suffix after the leading balanced expression (recursion block #2
         /// appends `_induction_<recN>_`). A key without a leading `(` or `!(`
-        /// — the root sentinel, a compressor node, a counterexample clone —
+        /// — the root sentinel or a compressor node —
         /// stands for no expression and yields the empty span (a defined
         /// answer: such an LB has no key arguments).
         ///
@@ -364,7 +389,7 @@ inline int32_t buildLbVarDefinitionSetsRecord(const Memory& lb, char* buf) const
             if (own.len == 0) return 0;
 
             VarTypeTable table;
-            for (int32_t i = leafN - 1; i >= 0; --i) typeLeafInto(leaves[i], table);
+            for (int32_t i = leafN - 1; i >= 0; --i) typeLeafInto(this->definitions, leaves[i], table);
 
             StrSpan args[ExecutionParameters::MAX_ARITY];
             const int32_t argN = getArgsSpans(own, args, ExecutionParameters::MAX_ARITY);
@@ -376,7 +401,7 @@ inline int32_t buildLbVarDefinitionSetsRecord(const Memory& lb, char* buf) const
                 if (repeated) continue;
                 const int32_t node = table.indexOf(args[i]);
                 assert(node >= 0 && "buildLbVarDefinitionSetsRecord: key argument was not typed");
-                appendVarDefSetPair(buf, len, args[i], resolvedLabel(table, node));
+                appendVarDefSetPair(buf, len, args[i], resolvedLabel(this->definitions, table, node));
             }
             return len;
         }
@@ -439,11 +464,11 @@ inline void assignTheoremVarDefinitionSets(Memory& lb, const StrSpan* leaves,
             assert(leadingExpressionOfKey(lb.exprKeyView()).len == 0
                 && "assignTheoremVarDefinitionSets: LB key has its own arguments");
             VarTypeTable table;
-            for (int32_t i = 0; i < n; ++i) typeLeafInto(leaves[i], table);
+            for (int32_t i = 0; i < n; ++i) typeLeafInto(this->definitions, leaves[i], table);
             char buf[kMaxVarDefSetsRecordBytes];
             int32_t len = 0;
             for (int32_t i = 0; i < table.size(); ++i)
-                appendVarDefSetPair(buf, len, table.namesView()[i], resolvedLabel(table, i));
+                appendVarDefSetPair(buf, len, table.namesView()[i], resolvedLabel(this->definitions, table, i));
             lb.setVarDefSets(StrSpan(buf, len));
         }
 
@@ -507,8 +532,10 @@ private:
         /// subproof by `(implicationN[actuals])`, an OR-case branch by the OR
         /// instance `(orN[actuals])`. The compiled element is typed in its own
         /// variable space with the shared typing rule: its formals are seeded
-        /// by its config slots (when it has a config entry) and its compiled
-        /// elements are typed through `typeLeafInto`. The group of
+        /// by its config slots (when it is typed through its slots, not
+        /// `typesThroughElements`) and its compiled elements are typed through
+        /// `typeLeafInto`. A generic compact's configured `(1)` therefore seeds
+        /// nothing: its formals' groups take the types of their actuals. The group of
         /// @p elementVar then resolves:
         /// - to its fixed label;
         /// - else, when the group holds formals, to the type of a formal's
@@ -545,13 +572,13 @@ inline StrSpan elementVarLabel(StrSpan instance, StrSpan elementVar,
             const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(core);
             for (int32_t i = 0; i < formalN; ++i) {
                 const int32_t node = local.add(formals[i]);
-                if (cfg == nullptr) continue;
+                if (typesThroughElements(cfg)) continue;
                 const std::pair<std::string, bool>* ds = gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, i + 1);
                 if (ds != nullptr) local.fix(node, StrSpan(ds->first));
             }
             for (const std::string& element : le->elements) {
                 if (element.empty()) continue;
-                typeLeafInto(StrSpan(element), local);
+                typeLeafInto(this->definitions, StrSpan(element), local);
             }
 
             const int32_t node = local.indexOf(elementVar);
@@ -566,7 +593,7 @@ inline StrSpan elementVarLabel(StrSpan instance, StrSpan elementVar,
                 if (label.len > 0) return label;
             }
             if (groupHasFormal) return StrSpan();
-            return resolvedLabel(local, node);
+            return resolvedLabel(this->definitions, local, node);
         }
 
 private:
@@ -811,10 +838,10 @@ void ensureTypedEqualityEntityForTheorem(const StrSpan* leaves, int32_t n) {
             const StrSpan head = leaves[n - 1];
             if (!startsWithSpan(head, "(=[", 3)) return;
             VarTypeTable table;
-            for (int32_t i = 0; i < n; ++i) typeLeafInto(leaves[i], table);
+            for (int32_t i = 0; i < n; ++i) typeLeafInto(this->definitions, leaves[i], table);
             StrSpan args[ExecutionParameters::MAX_ARITY];
             getArgsSpans(head, args, ExecutionParameters::MAX_ARITY);
-            const StrSpan label = resolvedLabel(table, table.indexOf(args[0]));
+            const StrSpan label = resolvedLabel(this->definitions, table, table.indexOf(args[0]));
             if (!equalSpans(label, StrSpan("(1)", 3))) structuralCompiler.ensureTypedEqualityEntity(label);
         }
 
@@ -927,13 +954,13 @@ inline int32_t findDigitArgs(StrSpan theorem,
                                                        ExecutionParameters::MAX_ARITY);
                     const bool isEq = equalSpans(core, StrSpan("=", 1));
                     if (isEq && !eqTyped) {
-                        for (int32_t k = 0; k < chainN; ++k) typeLeafInto(chain[k], eqTypes);
+                        for (int32_t k = 0; k < chainN; ++k) typeLeafInto(this->definitions, chain[k], eqTypes);
                         eqTyped = true;
                     }
                     for (int idx : cfg->inputIndices) {
                         if (idx >= 0 && idx < argsN) {
                             if (isEq && !equalSpans(
-                                    resolvedLabel(eqTypes, eqTypes.indexOf(args[idx])),
+                                    resolvedLabel(this->definitions, eqTypes, eqTypes.indexOf(args[idx])),
                                     StrSpan("(1)", 3)))
                                 continue;
                             // Any other input counts only when its definition
@@ -1067,6 +1094,60 @@ inline int32_t findDigitArgs(const std::string& theorem,
                                      const ce::AnchorInfo& anchor,
                                      StrSpan* out, int32_t cap) {
             return findDigitArgs(StrSpan(theorem), anchor, out, cap);
+        }
+
+/// @brief Whether a variable occurs, anywhere in a theorem, at a slot that
+        ///        its element's interface marks as never inducted on.
+        ///
+        /// @details
+        /// The induction-slot mark (D-795):
+        /// an MPL interface may mark a slot `"induction": false`, and the
+        /// compile lists the marked slots of each definition entry in its
+        /// batch config (`no_induction`,
+        /// `CoreExpressionConfig::noInductionIndices`). A variable that occupies
+        /// such a slot in any premise or in the head of @p theorem is never an
+        /// induction variable, weak or strong: the grid build skips its triads
+        /// (`ProofGridBuilder::addTheoremToMemory`). Every other variable keeps
+        /// today's selection; `findDigitArgs` itself is unchanged, so the goal
+        /// admission climb (`AdmissionMemory::goalAdmissionBlock`) is not
+        /// affected.
+        ///
+        /// The chain is disintegrated into zero-copy spans over @p theorem
+        /// (`ce::disintegrateImplicationSpans`). An element without a core
+        /// configuration (a compiled existence head) marks no slot, and a
+        /// negated element marks the same slots as its positive core.
+        ///
+        /// @param theorem   The conjecture (span source; must outlive the call).
+        /// @param candidate The variable name.
+        /// @return True when some element of @p theorem holds @p candidate at a
+        ///         marked slot.
+        /// @invariant Allocates nothing on the heap; a marked slot lies inside
+        ///            the element's arguments (asserted).
+        /// @see findDigitArgs, occursOutsideInputSlot, coreConfig.
+bool occursAtNoInductionSlot(StrSpan theorem, StrSpan candidate) const {
+            StrSpan chain[64];
+            int32_t chainN = 0;
+            StrSpan headSpan;
+            ce::disintegrateImplicationSpans(theorem, headSpan,
+                [&](StrSpan keySpan, const StrSpan*, int32_t) {
+                    assert(chainN < 64 && "occursAtNoInductionSlot: implication chain exceeds 64");
+                    chain[chainN++] = keySpan;
+                });
+            assert(chainN < 64 && "occursAtNoInductionSlot: implication chain exceeds 64");
+            chain[chainN++] = headSpan;
+            for (int32_t e = 0; e < chainN; ++e) {
+                const StrSpan core = extractExpressionUniversalSpan(chain[e]);
+                const ce::CoreExpressionConfig* cfg = this->definitions.coreConfig(core);
+                if (cfg == nullptr) continue;
+                StrSpan args[ExecutionParameters::MAX_ARITY];
+                const int32_t argsN = getArgsSpans(chain[e], args, ExecutionParameters::MAX_ARITY);
+                for (const int idx : cfg->noInductionIndices) {
+                    assert(idx >= 0 && idx < argsN
+                        && "occursAtNoInductionSlot: a marked slot lies outside the element's arguments");
+                    if (equalSpans(args[idx], candidate)) return true;
+                }
+            }
+            return false;
         }
 private:
 const CompiledDefinitionRegistry& definitions;

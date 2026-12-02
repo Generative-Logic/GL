@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -31,30 +14,23 @@
 
 namespace gl {
 
-    /// @brief Whole-process memory census of one batch — the process,
-    ///        heap, device and CUDA host-arena side of the memory playbook.
+    /// @brief Whole-process memory census of one batch — the process and
+    ///        heap side of the memory playbook.
     ///
     /// @details
-    /// The four static pools report their own peaks and, since the pool
+    /// The static pools report their own peaks and, since the pool
     /// attribution, which consumer filled them (`GlobalMemoryManager::
     /// attribution`). Everything outside the pools was unmeasured: the malloc
-    /// heap (among others the CUDA route's fixed-capacity host projection
-    /// arenas, which are `std::vector` columns), the page-locked upload staging,
-    /// the CUDA driver's own host memory, and the device reservation itself.
-    /// This namespace closes that gap with three always-on, cheap instruments:
+    /// heap above all. This namespace closes that gap with an always-on, cheap
+    /// instrument:
     ///
     /// - **Process samples per prover step.** `markPhase` (called at the
     ///   prover's single-threaded seams) reads the operating system's working
     ///   set and private bytes, and — when the build links mimalloc — the
     ///   heap's committed bytes, and folds them into the maxima of the step
     ///   that is ending; `sampleNow` folds an extra sample into the current step
-    ///   at a known intra-step high point (the CUDA projection). It also keeps
-    ///   the main pool's attribution step in lock-step (`setAttributionPhase`).
-    /// - **CUDA host-arena bytes per chunk.** `noteGpuChunk` keeps the per-field
-    ///   maxima of the chunk's host projection, projection shards, task,
-    ///   schedule and sealing arenas, and pinned staging.
-    /// - **Device totals.** `noteGpuDevice` records the card's total, the free
-    ///   bytes before the fixed reservation, and the reservation.
+    ///   at a known intra-step high point. It also keeps the main pool's
+    ///   attribution step in lock-step (`setAttributionPhase`).
     ///
     /// `writeReport` prints the census once per batch to the diagnostics log
     /// and as markdown tables to the run's memory log, beside the existing pool
@@ -62,7 +38,7 @@ namespace gl {
     ///
     /// @invariant Nothing here is a proof input (Rule 16): no prover, deload or
     ///            steward decision reads a census value.
-    /// @invariant `markPhase` / `sampleNow` / `noteGpuChunk` take one internal
+    /// @invariant `markPhase` / `sampleNow` take one internal
     ///            mutex and fixed-size state only — no heap on the sampling
     ///            path.
     /// @see `docs/agentic_swdd/_meta/memory_measurement.md`,
@@ -142,54 +118,8 @@ namespace gl {
         ///        without switching the step.
         ///
         /// @details
-        /// Used at a known intra-step high point — after the CUDA route
-        /// merged its host projection shards and before it releases them.
-        /// Thread-safe (one mutex).
+        /// Used at a known intra-step high point. Thread-safe (one mutex).
         void sampleNow();
-
-        /// @brief Host bytes one CUDA chunk's arenas reserve.
-        ///
-        /// @details
-        /// `projection` is the largest concurrent construction-window and
-        /// retained-image column footprint. `shards` counts separately owned
-        /// shard columns (zero for slices). `tasks` / `filterSchedule` /
-        /// `growthSchedule` / `sealing` count the other fixed-capacity host
-        /// arenas, and `pinned` counts page-locked upload staging.
-        struct GpuChunkHostBytes {
-            uint64_t projection = 0;
-            uint64_t shards = 0;
-            uint64_t tasks = 0;
-            uint64_t filterSchedule = 0;
-            uint64_t growthSchedule = 0;
-            uint64_t sealing = 0;
-            uint64_t pinned = 0;
-        };
-
-        /// @brief Fold one CUDA chunk's host-arena bytes into the batch
-        ///        maxima.
-        ///
-        /// @details
-        /// Keeps each field's maximum over chunks, the maximum of the per-chunk
-        /// accounting sum, and the chunk count. The sum is an upper bound when
-        /// construction and sealing peak at different times; process samples
-        /// measure actual concurrent residency. Thread-safe (one mutex).
-        ///
-        /// @param bytes The chunk's host-arena bytes.
-        void noteGpuChunk(const GpuChunkHostBytes& bytes);
-
-        /// @brief Record the device's memory totals once.
-        ///
-        /// @details
-        /// Called when the CUDA route builds its fixed device reservation. A
-        /// repeated call with the same values is accepted (the reservation is
-        /// process-wide); different values assert.
-        ///
-        /// @param totalBytes           Device total.
-        /// @param freeBeforePoolBytes  Device free before the reservation.
-        /// @param budgetBytes          The fixed reservation: the working budget
-        ///                             plus the dedicated frontier-store blocks.
-        void noteGpuDevice(uint64_t totalBytes, uint64_t freeBeforePoolBytes,
-                           uint64_t budgetBytes);
 
         /// @brief Per-step maxima of the process samples.
         ///
@@ -213,27 +143,6 @@ namespace gl {
         /// @return A copy taken under the census mutex.
         PhaseMaxima phaseMaxima();
 
-        /// @brief Batch maxima of the CUDA host arenas and the device totals.
-        ///
-        /// @details
-        /// `maxOfEach` holds each field's own maximum over chunks (reached in
-        /// possibly different chunks); `maxChunkTotal` is the largest
-        /// single-chunk sum. `deviceSeen` is false on a processor-route batch.
-        struct GpuMaxima {
-            int64_t chunks = 0;
-            GpuChunkHostBytes maxOfEach{};
-            uint64_t maxChunkTotal = 0;
-            bool deviceSeen = false;
-            uint64_t deviceTotalBytes = 0;
-            uint64_t deviceFreeBeforePoolBytes = 0;
-            uint64_t deviceBudgetBytes = 0;
-        };
-
-        /// @brief Snapshot the CUDA maxima and device totals.
-        ///
-        /// @return A copy taken under the census mutex.
-        GpuMaxima gpuMaxima();
-
         /// @brief Print the batch census: diagnostics lines and markdown
         ///        tables.
         ///
@@ -243,7 +152,7 @@ namespace gl {
         /// `[pool-phase]` line per main-pool step that ran, one
         /// `[process-memory]` line (lifetime process and heap peaks, pool
         /// reservation and touched bytes), one `[process-phase]` line per
-        /// sampled step, and one `[gpu-memory]` line when the CUDA route ran.
+        /// sampled step.
         /// Writes the same content as markdown tables to `markdown` (the run's
         /// `.debug/memory_<descriptor>.log`). Called once per batch from the
         /// run-mode teardown. Asserts the streams stay good (Rule 19).
@@ -256,7 +165,7 @@ namespace gl {
         ///
         /// @details
         /// Restores the process-start state — current step `Outside`, zero
-        /// maxima, no device record — so a unit test can run an independent
+        /// maxima — so a unit test can run an independent
         /// scenario. Not called by the pipeline. Does not touch the pools.
         void resetForTest();
 

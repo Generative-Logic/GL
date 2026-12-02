@@ -1,3 +1,4 @@
+(EnumerationRelationSet1[a,b,X]) :=
 (&
 	(>[x,y]
 		(in2[x,y,X])

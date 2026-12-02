@@ -1,0 +1,3 @@
+!(=[9,10])	main	disintegration	(&(preorder[1,4,9,10])!(=[9,10]))	main
+(&(preorder[1,4,9,10])!(=[9,10]))	main	expansion	(strictOrder[1,4,9,10])	main
+(strictOrder[1,4,9,10])	main	task formulation

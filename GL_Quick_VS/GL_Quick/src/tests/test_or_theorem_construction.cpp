@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for `gl::OrTheoremBuilder::constructOrTheoremsFromPairs` —
@@ -37,6 +20,7 @@
 
 #include "../prover.hpp"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -181,6 +165,163 @@ TEST(or_theorem_construction, both_nestings_compile_to_one_three_element_or) {
     const std::string right = ea.structuralCompiler.compileExpression(
         "!(&!(preorder[1,4,9,10])(&!(=[9,10])!(preorder[1,4,10,9])))");
     ASSERT_TRUE(right == left);
+}
+
+namespace {
+
+// The base atoms of a compiled instance: an instance of an and-category
+// entity is replaced by its elements (the entity's u_ tokens mapped to the
+// instance's arguments), recursively; any other instance, a negated one
+// included, is one atom.
+std::vector<std::string> conjunctionAtoms(gl::tests::ProverFixture& ea, const std::string& instance) {
+    if (instance.front() == '!') return {instance};
+    const auto& entries = ea.definitions.entries();
+    const auto found = entries.find(instance.substr(1, instance.find('[') - 1));
+    if (found == entries.end() || found->second.category != "and") return {instance};
+    const std::vector<std::string> formal = ce::getArgs(found->second.signature);
+    const std::vector<std::string> actual = ce::getArgs(instance);
+    std::map<std::string, std::string> substitution;
+    for (std::size_t i = 0; i < formal.size(); ++i) substitution[formal[i]] = actual[i];
+    std::vector<std::string> atoms;
+    for (const std::string& element : found->second.elements) {
+        for (const std::string& atom : conjunctionAtoms(ea, ce::replaceKeysInString(element, substitution))) {
+            atoms.push_back(atom);
+        }
+    }
+    return atoms;
+}
+
+// The disjuncts of a compiled or instance in disjunct order, each as its
+// sorted base atoms in the instance's own arguments.
+std::vector<std::vector<std::string>> orDisjuncts(gl::tests::ProverFixture& ea, const std::string& instance) {
+    const auto& entity = ea.definitions.entries().at(instance.substr(1, instance.find('[') - 1));
+    const std::vector<std::string> formal = ce::getArgs(entity.signature);
+    const std::vector<std::string> actual = ce::getArgs(instance);
+    std::map<std::string, std::string> substitution;
+    for (std::size_t i = 0; i < formal.size(); ++i) substitution[formal[i]] = actual[i];
+    std::vector<std::vector<std::string>> disjuncts;
+    for (const std::string& element : entity.elements) {
+        std::vector<std::string> atoms = conjunctionAtoms(ea, ce::replaceKeysInString(element, substitution));
+        std::sort(atoms.begin(), atoms.end());
+        disjuncts.push_back(atoms);
+    }
+    return disjuncts;
+}
+
+// A public predicate configured as a definition file configures it, then compiled.
+std::string compileDefinition(gl::tests::ProverFixture& ea, const std::string& name, const std::string& parameters,
+                              int arity, const std::string& body) {
+    ce::CoreExpressionConfig config;
+    config.signature = "(" + name + "[" + parameters + "])";
+    config.arity = arity;
+    config.definition = body;
+    gl::CompiledDefinitionFixture::coreExpressionMap(ea.definitions)[name] = config;
+    return ea.structuralCompiler.compileExpression(config.signature);
+}
+
+// The four rows of the and gate's truth table, each as its sorted atoms.
+const std::vector<std::vector<std::string>> kAndGateRows = {
+    {"(=[a,i0])", "(=[b,i0])", "(=[c,i0])"},
+    {"(=[a,i0])", "(=[b,i1])", "(=[c,i0])"},
+    {"(=[a,i1])", "(=[b,i0])", "(=[c,i0])"},
+    {"(=[a,i1])", "(=[b,i1])", "(=[c,i1])"}};
+
+const std::string kRow1 = "!(&(=[a,i0])(&(=[b,i0])(=[c,i0])))";
+const std::string kRow2 = "!(&(=[a,i0])(&(=[b,i1])(=[c,i0])))";
+const std::string kRow3 = "!(&(=[a,i1])(&(=[b,i0])(=[c,i0])))";
+const std::string kRow4 = "!(&(=[a,i1])(&(=[b,i1])(=[c,i1])))";
+
+}  // namespace
+
+// A truth-table body written right-nested, as the HWD ladder writes its
+// gates, compiles to the public or of its four rows: each disjunct the
+// conjunction of the row's equalities in their true polarity (I-175), and
+// one K-rule per row at the mint (D-309).
+TEST(negated_conjunction, right_nested_truth_table_is_the_or_of_its_rows) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string body = "!(&" + kRow1 + "(&" + kRow2 + "(&" + kRow3 + kRow4 + ")))";
+    const std::string compiled = compileDefinition(ea, "andGateTest", "i0,i1,a,b,c", 5, body);
+    ASSERT_EQ(compiled, std::string("(andGateTest[i0,i1,a,b,c])"));
+    const auto& entity = ea.definitions.entries().at("andGateTest");
+    ASSERT_EQ(entity.category, std::string("or"));
+    ASSERT_TRUE(orDisjuncts(ea, compiled) == kAndGateRows);
+    ASSERT_EQ(entity.implications.size(), std::size_t(4));
+}
+
+// The same rows nested to the left give the same or: the same disjuncts in
+// the same order and the same K-rule count.
+TEST(negated_conjunction, left_nested_truth_table_equals_the_right_nested_one) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string body = "!(&(&(&" + kRow1 + kRow2 + ")" + kRow3 + ")" + kRow4 + ")";
+    const std::string compiled = compileDefinition(ea, "andGateTest", "i0,i1,a,b,c", 5, body);
+    ASSERT_EQ(ea.definitions.entries().at("andGateTest").category, std::string("or"));
+    ASSERT_TRUE(orDisjuncts(ea, compiled) == kAndGateRows);
+    ASSERT_EQ(ea.definitions.entries().at("andGateTest").implications.size(), std::size_t(4));
+}
+
+// Two negated atoms: the or of the two positive atoms, two K-rules.
+TEST(negated_conjunction, two_disjunct_body) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string compiled = compileDefinition(ea, "bitTest", "i0,i1,a", 3, "!(&!(=[a,i0])!(=[a,i1]))");
+    const auto& entity = ea.definitions.entries().at("bitTest");
+    ASSERT_EQ(entity.category, std::string("or"));
+    const std::vector<std::vector<std::string>> expected = {{"(=[a,i0])"}, {"(=[a,i1])"}};
+    ASSERT_TRUE(orDisjuncts(ea, compiled) == expected);
+    ASSERT_EQ(entity.implications.size(), std::size_t(2));
+}
+
+// A negated conjunction as a conjunct is one disjunct, the conjunction
+// itself: !(&!(&A B)!d) is (A and B) or d, never A' or B' or d.
+TEST(negated_conjunction, negated_conjunction_conjunct_is_one_conjunction_disjunct) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string compiled = compileDefinition(ea, "pairTest", "i0,i1,a,b,c", 5,
+                                                   "!(&!(&(=[a,i0])(=[b,i0]))!(=[c,i1]))");
+    const auto& entity = ea.definitions.entries().at("pairTest");
+    ASSERT_EQ(entity.category, std::string("or"));
+    const std::vector<std::vector<std::string>> expected = {{"(=[a,i0])", "(=[b,i0])"}, {"(=[c,i1])"}};
+    ASSERT_TRUE(orDisjuncts(ea, compiled) == expected);
+    ASSERT_EQ(entity.implications.size(), std::size_t(2));
+}
+
+// A four-row truth table whose rows hold negated equalities: the
+// disjuncts keep the rows' own polarity, and the four K-rules are minted.
+TEST(negated_conjunction, four_disjunct_body_keeps_negated_atoms) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string body = "!(&!(&!(=[a,b])(=[c,i0]))(&!(&(=[a,b])(=[c,i1]))(&!(&!(=[a,c])(=[b,i0]))!(&(=[a,c])(=[b,i1])))))";
+    const std::string compiled = compileDefinition(ea, "tableTest", "i0,i1,a,b,c", 5, body);
+    const auto& entity = ea.definitions.entries().at("tableTest");
+    ASSERT_EQ(entity.category, std::string("or"));
+    const std::vector<std::vector<std::string>> expected = {
+        {"!(=[a,b])", "(=[c,i0])"}, {"(=[a,b])", "(=[c,i1])"}, {"!(=[a,c])", "(=[b,i0])"}, {"(=[a,c])", "(=[b,i1])"}};
+    ASSERT_TRUE(orDisjuncts(ea, compiled) == expected);
+    ASSERT_EQ(entity.implications.size(), std::size_t(4));
+}
+
+// A negated conjunction among the grouped parts of a conjunction becomes a
+// numbered or of the negated conjuncts, with its K-rules; the direct call
+// gives the same or.
+TEST(negated_conjunction, grouped_part_is_a_numbered_or_with_its_k_rules) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string conjunction = ea.structuralCompiler.compileExpression("(&(in[x,N])!(&(=[x,a])(=[x,b])))");
+    const auto& owner = ea.definitions.entries().at(conjunction.substr(1, conjunction.find('[') - 1));
+    ASSERT_EQ(owner.category, std::string("and"));
+    const std::vector<std::string> formal = ce::getArgs(owner.signature);
+    const std::vector<std::string> actual = ce::getArgs(conjunction);
+    std::map<std::string, std::string> substitution;
+    for (std::size_t i = 0; i < formal.size(); ++i) substitution[formal[i]] = actual[i];
+    std::string orInstance;
+    for (const std::string& element : owner.elements) {
+        const std::string instance = ce::replaceKeysInString(element, substitution);
+        const auto& entity = ea.definitions.entries().at(instance.substr(1, instance.find('[') - 1));
+        if (entity.category == "or") orInstance = instance;
+    }
+    ASSERT_FALSE(orInstance.empty());
+    ASSERT_EQ(orInstance.rfind("(or", 0), std::size_t(0));
+    const std::vector<std::vector<std::string>> expected = {{"!(=[x,a])"}, {"!(=[x,b])"}};
+    ASSERT_TRUE(orDisjuncts(ea, orInstance) == expected);
+    ASSERT_EQ(ea.definitions.entries().at(orInstance.substr(1, orInstance.find('[') - 1)).implications.size(),
+              std::size_t(2));
+    ASSERT_EQ(ea.structuralCompiler.compileNegatedConjunction("!(&(=[x,a])(=[x,b]))", ""), orInstance);
 }
 
 // The in-run seam folds a freshly proved row into its or theorem,
@@ -717,10 +858,10 @@ TEST(or_theorem_construction, for_each_compiled_or_visits_and_stops) {
     ASSERT_EQ(visited, 1);
 }
 
-// A later premise that binds a variable of the head moves the negated head
-// right after that premise, so it is never used before its binder (FTA2 row
-// 10's shape); the swapped premise's own place is dropped. A later binder
-// the head does not mention keeps the swap in place.
+// The negated premise moves behind the later premises before the switch, so
+// the negated head stands last, after every binder (FTA2 row 10's shape,
+// whose later premise binds a variable of the head); a later binder the head
+// does not mention is passed the same way.
 TEST(or_theorem_construction, head_switch_moves_the_new_premise_after_the_binder_it_needs) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     const std::string bound =
@@ -737,6 +878,117 @@ TEST(or_theorem_construction, head_switch_moves_the_new_premise_after_the_binder
         "(>[10](in[10,1])(preorder[1,4,2,9])))))";
     ASSERT_TRUE(ea.orTheoremBuilder.headSwitchOne(unrelated)
         == "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
-           "(>[9](in[9,1])(>[]!(preorder[1,4,2,9])"
-           "(>[10](in[10,1])(=[9,2])))))");
+           "(>[9](in[9,1])(>[10](in[10,1])"
+           "(>[]!(preorder[1,4,2,9])(=[9,2])))))");
+}
+
+namespace {
+using ChainLink = std::tuple<std::string, std::vector<std::string>, std::set<std::string>>;
+const ChainLink kPeanoAnchorLink{"(AnchorPeano[1,2,3,4,5,6])",
+    {"1", "2", "3", "4", "5", "6"}, {"1", "2", "3", "4", "5", "6"}};
+}
+
+// A chain whose negated premises already stand last comes back unchanged,
+// binder lists included, so every theorem written that way keeps its text.
+TEST(or_theorem_construction, move_negated_premises_last_keeps_an_ordered_chain) {
+    const std::vector<ChainLink> chain{
+        kPeanoAnchorLink,
+        {"(in[7,1])", {"7"}, {"1", "7"}},
+        {"!(=[7,2])", {}, {"2", "7"}}};
+    const auto result = gl::moveNegatedPremisesLast(chain, "(preorder[1,4,6,7])");
+    ASSERT_TRUE(result.first == chain);
+    ASSERT_TRUE(result.second == "(preorder[1,4,6,7])");
+}
+
+// A negated premise before a plain one moves behind it, and the variable it
+// bound is bound where the plain premise first uses it: a ≠ 1, 1 ≤ a ⇒ 2 ≤ a
+// is read as 1 ≤ a, a ≠ 1 ⇒ 2 ≤ a.
+TEST(or_theorem_construction, move_negated_premises_last_moves_the_binder_to_its_first_use) {
+    const std::vector<ChainLink> chain{
+        kPeanoAnchorLink,
+        {"!(=[6,7])", {"7"}, {"6", "7"}},
+        {"(preorder[1,4,6,7])", {}, {"1", "4", "6", "7"}}};
+    const std::vector<ChainLink> expected{
+        kPeanoAnchorLink,
+        {"(preorder[1,4,6,7])", {"7"}, {"1", "4", "6", "7"}},
+        {"!(=[6,7])", {}, {"6", "7"}}};
+    const auto result = gl::moveNegatedPremisesLast(chain, "(preorder[1,4,2,7])");
+    ASSERT_TRUE(result.first == expected);
+    ASSERT_TRUE(result.second == "(preorder[1,4,2,7])");
+}
+
+// Several negated premises keep their order behind the plain ones; each
+// variable is bound at its first use in the new order, and a variable only a
+// negated premise uses stays bound there. The variables are renamed in their
+// order of appearance in the new text, the head with them: 8 appears before
+// 7 now, so 8 becomes 7 and 7 becomes 8.
+TEST(or_theorem_construction, move_negated_premises_last_keeps_orders_and_first_uses) {
+    const std::vector<ChainLink> chain{
+        kPeanoAnchorLink,
+        {"!(=[7,2])", {"7"}, {"2", "7"}},
+        {"(in[8,1])", {"8"}, {"1", "8"}},
+        {"!(inSequence[1,9,3])", {"9"}, {"1", "3", "9"}},
+        {"(preorder[1,4,7,8])", {}, {"1", "4", "7", "8"}}};
+    const std::vector<ChainLink> expected{
+        kPeanoAnchorLink,
+        {"(in[7,1])", {"7"}, {"1", "7"}},
+        {"(preorder[1,4,8,7])", {"8"}, {"1", "4", "7", "8"}},
+        {"!(=[8,2])", {}, {"2", "8"}},
+        {"!(inSequence[1,9,3])", {"9"}, {"1", "3", "9"}}};
+    const auto result = gl::moveNegatedPremisesLast(chain, "(=[7,8])");
+    ASSERT_TRUE(result.first == expected);
+    ASSERT_TRUE(result.second == "(=[8,7])");
+}
+
+// The or theorem of a negated premise that binds two variables a later sum
+// uses in reverse order, b + a = 0, a != b => a != 0, is written in
+// first-appearance numbering, so its compact expands to its own text.
+TEST(or_theorem_construction, reshuffled_or_theorem_is_in_first_appearance_numbering) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string parent =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[7,8]!(=[7,8])(>[](in3[8,7,2,4])!(=[2,7]))))";
+    const std::string companion = ea.orTheoremBuilder.headSwitchOne(parent);
+    ASSERT_TRUE(companion
+        == "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+           "(>[7,8](in3[7,8,2,4])(>[](=[2,8])(=[8,7]))))");
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(parent, "single chapter proof", "-1", "-1"));
+    ea.orPairsFromHeadSwitch.push_back({parent, companion});
+    std::set<std::string> consumed;
+    const std::vector<std::string> ors = ea.orTheoremBuilder.constructOrTheoremsFromPairs(consumed);
+    ASSERT_EQ(static_cast<int>(ors.size()), 1);
+    const std::string prefix = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7,8](in3[7,8,2,4])(or";
+    ASSERT_TRUE(ors[0].compare(0, prefix.size(), prefix) == 0);
+}
+
+// The head switch and the fold read the reshuffled chain: a negated premise
+// that binds a variable a later plain premise uses licenses its or theorem,
+// with the plain premise binding the variable; a negated premise that alone
+// uses its variable licenses none.
+TEST(or_theorem_construction, negated_premise_binding_a_shared_variable_builds_its_or) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    const std::string parent =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[7]!(=[6,7])(>[](preorder[1,4,6,7])(preorder[1,4,2,7]))))";
+    const std::string companion = ea.orTheoremBuilder.headSwitchOne(parent);
+    ASSERT_TRUE(companion
+        == "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+           "(>[7](preorder[1,4,6,7])(>[]!(preorder[1,4,2,7])(=[6,7]))))");
+
+    ASSERT_TRUE(ea.theoremPublisher.appendGlobalTheorem(parent, "single chapter proof", "-1", "-1"));
+    ea.orPairsFromHeadSwitch.push_back({parent, companion});
+    std::set<std::string> consumed;
+    const std::vector<std::string> ors = ea.orTheoremBuilder.constructOrTheoremsFromPairs(consumed);
+    ASSERT_EQ(static_cast<int>(ors.size()), 1);
+    const std::string prefix = "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](preorder[1,4,6,7])(or";
+    ASSERT_TRUE(ors[0].compare(0, prefix.size(), prefix) == 0);
+    const std::string suffix = "[6,7,1,4,2])))";
+    ASSERT_TRUE(ors[0].size() > suffix.size()
+        && ors[0].compare(ors[0].size() - suffix.size(), suffix.size(), suffix) == 0);
+    ASSERT_TRUE(consumed.count(parent) == 1);
+
+    const std::string alone =
+        "(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])"
+        "(>[7]!(inSequence[1,7,3])(=[2,7])))";
+    ASSERT_TRUE(ea.orTheoremBuilder.headSwitchOne(alone).empty());
 }

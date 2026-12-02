@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Twin tests for the view-based string operations (string
@@ -50,6 +33,7 @@
 
 #include "../compiler.hpp"
 #include "../memory_infra/str_ops.hpp"
+#include "../memory_infra/replacement_key_index.hpp"
 #include "../memory_infra/witness_names.hpp"
 
 #include <cstring>
@@ -302,6 +286,25 @@ TEST(str_ops, contains_span_twin) {
     const std::string empty;
     ASSERT_TRUE(gl::containsSpan(gl::StrSpan(empty), gl::StrSpan(empty)));
     ASSERT_FALSE(gl::containsSpan(gl::StrSpan(empty), gl::StrSpan(hay)));
+}
+
+// containsUnnegatedSpan — a goal that occurs only negated is not stated by the
+// row: the strictOrder expansion keeps its history when (=[9,10]) is
+// disproved; an occurrence at the start or after another byte counts.
+TEST(str_ops, contains_unnegated_span) {
+    const std::string goal = "(=[9,10])";
+    ASSERT_FALSE(gl::containsUnnegatedSpan(gl::StrSpan(std::string("(&(preorder[1,4,9,10])!(=[9,10]))")),
+                                           gl::StrSpan(goal)));
+    ASSERT_FALSE(gl::containsUnnegatedSpan(gl::StrSpan(std::string("!(=[9,10])")), gl::StrSpan(goal)));
+    ASSERT_TRUE(gl::containsUnnegatedSpan(gl::StrSpan(goal), gl::StrSpan(goal)));
+    ASSERT_TRUE(gl::containsUnnegatedSpan(gl::StrSpan(std::string("(&(preorder[1,4,9,10])(=[9,10]))")),
+                                          gl::StrSpan(goal)));
+    ASSERT_TRUE(gl::containsUnnegatedSpan(gl::StrSpan(std::string("(&!(=[9,10])(=[9,10]))")),
+                                          gl::StrSpan(goal)));
+    ASSERT_FALSE(gl::containsUnnegatedSpan(gl::StrSpan(std::string("(=[9,1])")), gl::StrSpan(goal)));
+    // A negated goal is matched as written: its own `!` is part of the needle.
+    ASSERT_TRUE(gl::containsUnnegatedSpan(gl::StrSpan(std::string("(&(in[9,1])!(=[9,10]))")),
+                                          gl::StrSpan(std::string("!(=[9,10])"))));
 }
 
 // startsWithSpan — prefix twin of the heap `startsWith(std::string, pfx, n)`
@@ -758,6 +761,118 @@ TEST(str_ops, collected_arena) {
     ASSERT_EQ(keys[0], "S1");
     ASSERT_EQ(keys[1], "S2");
     ASSERT_EQ(keys[2], "S3");
+}
+
+TEST(str_ops, replace_keys_changes_indexed_matches_linear) {
+    // The indexed test answers what the linear one answers for pair sets with
+    // duplicate keys and keys that are prefixes of other keys, on texts with
+    // nested brackets, empty tokens and a trailing token without delimiter.
+    gl::GlobalMemoryManager m;
+    m.init(kStrOpsTestCfg);
+    gl::ScratchArena a;
+    a.bind(&m);
+    uint32_t state = 5u;
+    const auto next = [&](uint32_t bound) {
+        state = state * 1103515245u + 12345u;
+        return static_cast<int>((state >> 16) % bound);
+    };
+    const std::vector<std::string> pool = { "x", "x1", "x12", "u_x1", "u_x12", "y", "12", "1" };
+    for (int round = 0; round < 40; ++round) {
+        std::vector<std::string> keys, values;
+        for (int k = 1 + next(6); k > 0; --k) {
+            keys.push_back(pool[static_cast<std::size_t>(next(static_cast<uint32_t>(pool.size())))]);
+            values.push_back(next(4) == 0 ? keys.back() : pool[static_cast<std::size_t>(next(static_cast<uint32_t>(pool.size())))]);
+        }
+        std::vector<gl::StrReplacement> pairs;
+        for (std::size_t k = 0; k < keys.size(); ++k)
+            pairs.push_back(gl::StrReplacement{ gl::StrSpan(keys[k]), gl::StrSpan(values[k]) });
+        const gl::ReplacementKeyIndex index(&a, pairs.data(), static_cast<int32_t>(pairs.size()));
+        for (int t = 0; t < 60; ++t) {
+            std::string text = next(2) ? "(p[" : "!(q[";
+            for (int arg = next(5); arg >= 0; --arg) {
+                const int kind = next(5);
+                if (kind == 0) text += "(r[" + pool[static_cast<std::size_t>(next(8))] + "])";
+                else if (kind == 1) text += "";
+                else text += pool[static_cast<std::size_t>(next(8))];
+                if (arg > 0) text += ",";
+            }
+            if (next(6) != 0) text += "])";
+            ASSERT_EQ(gl::replaceKeysChangesIndexed(gl::StrSpan(text), pairs.data(), index),
+                      gl::replaceKeysChanges(gl::StrSpan(text), pairs.data(), static_cast<int32_t>(pairs.size())));
+        }
+    }
+}
+
+TEST(str_ops, collected_arena_key_chains_match_a_full_scan) {
+    // The per-key record chains give exactly what a scan of every record in
+    // insertion order gives: implications, children, the ensure marker and the
+    // distinct keys, for pseudo-random records of all four kinds over keys that
+    // repeat and interleave, and for keys never inserted.
+    gl::GlobalMemoryManager m;
+    m.init(kStrOpsTestCfg);
+    gl::ScratchArena a;
+    a.bind(&m);
+    gl::CollectedArena collected(&a);
+
+    struct Rec { int kind; std::string key, x, y; };
+    std::vector<Rec> oracle;
+    uint32_t state = 12345u;
+    const auto next = [&](uint32_t bound) {
+        state = state * 1103515245u + 12345u;
+        return static_cast<int>((state >> 16) % bound);
+    };
+    for (int i = 0; i < 400; ++i) {
+        Rec r{ next(4), "K" + std::to_string(next(23)), "x" + std::to_string(next(7)), "" };
+        if (r.kind == 0) r.y = "v" + std::to_string(next(3));
+        if (r.kind == 3 && next(2) == 0) r.y = "w" + std::to_string(next(3));
+        if (r.kind == 0) collected.insertImpl(gl::StrSpan(r.key), gl::StrSpan(r.x), gl::StrSpan(r.y));
+        else if (r.kind == 1) collected.insertChild(gl::StrSpan(r.key), gl::StrSpan(r.x));
+        else if (r.kind == 2) collected.ensureKey(gl::StrSpan(r.key));
+        else collected.insertOrIntent(gl::StrSpan(r.key), gl::StrSpan(r.x), gl::StrSpan(r.y));
+        oracle.push_back(r);
+    }
+
+    for (int k = 0; k < 25; ++k) {   // K23 and K24 are never inserted
+        const std::string key = "K" + std::to_string(k);
+        std::vector<std::string> wantImpls, wantKids, gotImpls, gotKids;
+        bool wantEnsured = false;
+        for (const Rec& r : oracle) {
+            if (r.key != key) continue;
+            if (r.kind == 0) wantImpls.push_back(r.x + "|" + r.y);
+            if (r.kind == 1) wantKids.push_back(r.x);
+            if (r.kind == 2) wantEnsured = true;
+        }
+        collected.forImpls(gl::StrSpan(key), [&](const gl::StrSpan& o, const gl::StrSpan& v) {
+            gotImpls.push_back(o.toStdString() + "|" + v.toStdString());
+        });
+        collected.forChildren(gl::StrSpan(key), [&](const gl::StrSpan& c) {
+            gotKids.push_back(c.toStdString());
+        });
+        ASSERT_TRUE(gotImpls == wantImpls);
+        ASSERT_TRUE(gotKids == wantKids);
+        ASSERT_EQ(collected.isEnsured(gl::StrSpan(key)), wantEnsured);
+    }
+
+    std::vector<std::string> wantKeys, gotKeys;
+    for (const Rec& r : oracle)
+        if (std::find(wantKeys.begin(), wantKeys.end(), r.key) == wantKeys.end()) wantKeys.push_back(r.key);
+    collected.forEachKey([&](const gl::StrSpan& k) { gotKeys.push_back(k.toStdString()); });
+    ASSERT_TRUE(gotKeys == wantKeys);
+
+    // A walk visits only the records present when it starts: an implication
+    // appended to the same key from inside the callback is not visited.
+    const std::string key0 = oracle[0].key;
+    int present = 0;
+    for (const Rec& r : oracle) if (r.key == key0 && r.kind == 0) ++present;
+    int visited = 0;
+    collected.forImpls(gl::StrSpan(key0), [&](const gl::StrSpan&, const gl::StrSpan&) {
+        ++visited;
+        collected.insertImpl(gl::StrSpan(key0), gl::StrSpan("late"), gl::StrSpan("v0"));
+    });
+    ASSERT_EQ(visited, present);
+    int after = 0;
+    collected.forImpls(gl::StrSpan(key0), [&](const gl::StrSpan&, const gl::StrSpan&) { ++after; });
+    ASSERT_EQ(after, 2 * present);
 }
 
 TEST(str_ops, disintegrate_scratch_twins) {
@@ -1836,6 +1951,25 @@ TEST(str_ops, witness_name_occurrences_assign_outer_depth) {
     ASSERT_EQ(gl::matchWitnessNameAt(gl::StrSpan(source), 0, value), -1);
 }
 
+// An inner witness of a compound operator's integration counts at its depth
+// minus one; one at depth zero contributes nothing. The predicate is asked
+// for the integration names only, bare (D-886).
+TEST(str_ops, compound_inner_witness_depth) {
+    const std::string source = "(in3[force_lev_0_3,u_int_1_lev_0_1,int_0_lev_0_2,it_4_lev_0_4])";
+    const auto inner = [](gl::StrSpan name) { return name.toStdString() == "int_1_lev_0_1"; };
+    ASSERT_EQ(gl::assignedIntegrationDepth(gl::StrSpan(source)), 2);
+    ASSERT_EQ(gl::assignedIntegrationDepth(gl::StrSpan(source), inner), 1);
+    const std::string shallow = "(in3[int_0_lev_0_5,3,4,5])";
+    ASSERT_EQ(gl::assignedIntegrationDepth(gl::StrSpan(shallow)), 1);
+    ASSERT_EQ(gl::assignedIntegrationDepth(gl::StrSpan(shallow), [](gl::StrSpan) { return true; }), 0);
+    std::vector<std::string> asked;
+    gl::assignedIntegrationDepth(gl::StrSpan(source), [&](gl::StrSpan name) {
+        asked.push_back(name.toStdString());
+        return false;
+    });
+    ASSERT_TRUE((asked == std::vector<std::string>{ "int_1_lev_0_1", "int_0_lev_0_2" }));
+}
+
 // An original expression qualifies for an induction admission only with
 // decimal or `rec` arguments (I-285).
 TEST(str_ops, only_number_arguments_accept_decimals_and_rec) {
@@ -1880,6 +2014,20 @@ TEST(str_ops, repeated_argument_finds_two_equal_arguments) {
         ASSERT_FALSE(gl::hasRepeatedArgument(gl::StrSpan(distinct)));
 }
 
+// An expression names an argument when one of its flat top-level arguments,
+// a `u_` prefix stripped, equals it as a whole; a witness-free shot head names
+// no witness (D-793).
+TEST(str_ops, names_argument_compares_whole_arguments) {
+    const std::string witnessText = "__gl_temporary_witness_0_1";
+    const gl::StrSpan witness(witnessText);
+    for (const std::string naming : {"(limitSequence[u_1,u_4,u_rec,u_7,__gl_temporary_witness_0_1])",
+            "!(in2[u___gl_temporary_witness_0_1,2,3])", "(=[__gl_temporary_witness_0_1,4])"})
+        ASSERT_TRUE(gl::namesArgument(gl::StrSpan(naming), witness));
+    for (const std::string free : {"(in2[2,6,force_lev_1_0])", "(preorder[1,4,2,rec])",
+            "(in2[__gl_temporary_witness_0_12,2,3])", "(p)", "(x__gl_temporary_witness_0_1[1,2])"})
+        ASSERT_FALSE(gl::namesArgument(gl::StrSpan(free), witness));
+}
+
 // One argument is a number when it is a decimal token or `rec` after a `u_`
 // prefix is stripped (I-285, D-471).
 // A number is a decimal, `rec` or `rec2` (D-581);
@@ -1912,6 +2060,31 @@ TEST(str_ops, witness_name_canonical_preference_uses_numeric_depth) {
 }
 
 
+TEST(str_ops, anchor_variables_are_the_numbers_up_to_the_anchor_arity) {
+    // The FTA anchor has 8 slots: 1 to 8 are its variables, 9 and later
+    // theorem variables, and no other name qualifies
+    // (D-774).
+    for (const char* name : {"1", "2", "6", "8"})
+        ASSERT_TRUE(gl::isAnchorVariableName(gl::StrSpan(name, static_cast<int32_t>(std::strlen(name))), 8));
+    for (const char* name : {"0", "9", "10", "12", "2_copy", "x2", "it_0_lev_1_5", "u_2", "123456789012"})
+        ASSERT_FALSE(gl::isAnchorVariableName(gl::StrSpan(name, static_cast<int32_t>(std::strlen(name))), 8));
+}
+
+TEST(str_ops, representative_order_puts_anchor_variables_first) {
+    // A class holding the anchor's 2 (its 0) is written 2, not 10; two
+    // theorem variables keep the lexical order ("10" before "9"); special
+    // names stay behind ordinary ones (D-774).
+    const std::vector<std::string> order = {"2", "7", "10", "12", "2_copy", "9", "a",
+        "force_lev_2_1", "int_0_lev_8_1", "it_0_lev_0_0"};
+    for (size_t i = 0; i < order.size(); ++i) {
+        ASSERT_EQ(gl::compareRepresentativeNames(gl::StrSpan(order[i]), gl::StrSpan(order[i]), 8), 0);
+        for (size_t j = i + 1; j < order.size(); ++j) {
+            ASSERT_TRUE(gl::compareRepresentativeNames(gl::StrSpan(order[i]), gl::StrSpan(order[j]), 8) < 0);
+            ASSERT_TRUE(gl::compareRepresentativeNames(gl::StrSpan(order[j]), gl::StrSpan(order[i]), 8) > 0);
+        }
+    }
+}
+
 TEST(str_ops, disintegration_witness_helpers_keep_classes_distinct) {
     for (const std::string name : {"force_lev_4_12", "int_2_lev_4_12"}) {
         ASSERT_TRUE(gl::isDisintegrationWitnessShape(gl::StrSpan(name)));
@@ -1943,4 +2116,60 @@ TEST(str_ops, witness_shape_can_skip_identity_decoding) {
     gl::scanDisintegrationWitnessOccurrences(gl::StrSpan("force_lev_999999999999_1 int_2_lev_999999999999_1"),
         [&](int32_t, int32_t) { ++count; });
     ASSERT_EQ(count, 2);
+}
+
+// replaceKeysChanges answers exactly whether replaceKeysScratch changes a
+// text: canonical inputs, boundary edges, nested arguments, u_ tokens, keys
+// mapped to themselves and values that only reorder bytes.
+TEST(str_ops, replace_keys_changes_matches_replace_keys_scratch) {
+    gl::GlobalMemoryManager m;
+    m.init(kStrOpsTestCfg);
+    gl::ScratchArena a;
+    a.bind(&m);
+    const std::vector<std::pair<std::string, std::map<std::string, std::string>>> cases = {
+        { "(in2[i0,v1,s])", { { "v1", "a" } } },
+        { "(in2[i0,v2,s])", { { "v1", "a" } } },
+        { "(p[x,x,x])", { { "x", "yy" } } },
+        { "(in3[i0,i1,v1,+])", { { "i0", "zero" }, { "i1", "" }, { "v1", "w" } } },
+        { "(=[a,b])", {} },
+        { "(pv1[v1x,av1])", { { "v1", "Z" } } },
+        { "v1,[v1]", { { "v1", "Z" } } },
+        { "v1,[v2]", { { "v1", "Z" } } },
+        { "(p[abc])", { { "a", "A" }, { "ab", "B" } } },
+        { "(p[v1,v])", { { "v", "A" }, { "v1", "B" } } },
+        { "(p[a,v1", { { "v1", "Z" } } },
+        { "(in2[(s[a]),N])", { { "(s[a])", "marker" } } },
+        { "(f[u_10,(g[u_6,10]),6])", { { "10", "6" }, { "u_10", "u_6" } } },
+        { "(f[u_7,(g[u_8,9]),5])", { { "10", "6" }, { "u_10", "u_6" } } },
+        { "(f[a,b])", { { "a", "a" } } },
+        { "(f[a,b])", { { "a", "a" }, { "b", "c" } } },
+        { "(f[ab,b])", { { "ab", "a" }, { "b", "bb" } } },
+        { "", { { "a", "b" } } },
+    };
+    for (const auto& c : cases) {
+        std::vector<gl::StrReplacement> pairs;
+        for (const auto& kv : c.second)
+            pairs.push_back(gl::StrReplacement{ gl::StrSpan(kv.first), gl::StrSpan(kv.second) });
+        gl::ScratchScope frame(a);
+        const gl::StrSpan source(c.first);
+        const gl::ScratchString out = gl::replaceKeysScratch(a, source, pairs.data(),
+            static_cast<int32_t>(pairs.size()));
+        const bool expected = !gl::equalSpans(source, gl::StrSpan(out));
+        ASSERT_EQ(gl::replaceKeysChanges(source, pairs.data(), static_cast<int32_t>(pairs.size())), expected);
+    }
+}
+
+// A positive equality of one name with itself is reflexive; one of two names,
+// a negated equality and any other predicate are not
+// (D-864).
+TEST(str_ops, reflexive_equality_is_one_name_twice) {
+    const auto reflexive = [](const std::string& text) {
+        return gl::isReflexiveEquality(gl::StrSpan(text));
+    };
+    ASSERT_TRUE(reflexive("(=[a,a])"));
+    ASSERT_TRUE(reflexive("(=[it_0_lev_2_7,it_0_lev_2_7])"));
+    ASSERT_FALSE(reflexive("(=[a,b])"));
+    ASSERT_FALSE(reflexive("(=[a,aa])"));
+    ASSERT_FALSE(reflexive("!(=[a,a])"));
+    ASSERT_FALSE(reflexive("(in[a,a])"));
 }

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -147,6 +130,34 @@ namespace gl {
         int32_t at(int32_t i) const {
             assert(i >= 0 && i < capacity_ && "PagedHashIndex::at out of range");
             return *reinterpret_cast<const int32_t*>(slotPtr(i));
+        }
+
+        /// @brief Copy the slots `[at, at + n)` into a foreign contiguous
+        ///        buffer, one `memcpy` per page span.
+        ///
+        /// @details
+        /// The page-span read mirror of `PagedVector::copyRunTo`: slot `i` lands
+        /// at `dst[i - at]`, so a whole-index copy is the flat open-addressing
+        /// array the probe walks (ids, `0` = empty). A sub-page array is one
+        /// contiguous span. @p dst must not alias this index's pages. A pure read.
+        ///
+        /// @param at  First slot; `at + n <= capacity()`.
+        /// @param n   Slot count; `>= 0`.
+        /// @param dst Destination for `n` slots; written only when `n > 0`.
+        /// @return Nothing.
+        /// @see at, PagedVector::copyRunTo.
+        void copyRunTo(int32_t at, int32_t n, int32_t* dst) const {
+            assert(n >= 0 && at >= 0 && static_cast<int64_t>(at) + n <= capacity_
+                && "PagedHashIndex::copyRunTo outside the slots");
+            int32_t done = 0;
+            while (done < n) {
+                const int32_t slot = at + done;
+                const int32_t toPageEnd = (mask_ + 1) - (slot & mask_);
+                const int32_t take = std::min(toPageEnd, n - done);
+                std::memcpy(dst + done, slotPtr(slot),
+                    static_cast<std::size_t>(take) * sizeof(int32_t));
+                done += take;
+            }
         }
 
         /// @brief Write slot `i` IN PLACE — the operation `PagedVector` forbids.

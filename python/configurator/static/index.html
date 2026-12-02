@@ -1,0 +1,57 @@
+<!doctype html>
+<!--
+Generative Logic: A deterministic reasoning and knowledge generation engine.
+Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GL run configurator</title>
+<link rel="icon" href="gl-logo.png">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="readable.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><img src="gl-logo.png" alt=""><span>Generative Logic</span></div>
+  <nav class="views" aria-label="Views">
+    <button id="view-run" class="view active" aria-current="page" title="The run: its batches, MPLs and parameters, and Run">Run</button>
+    <button id="view-mpls" class="view" title="The run's MPL folder: definitions, interfaces, notations, Compile">MPL editor</button>
+  </nav>
+  <div class="menu-wrap">
+    <button id="menu-button" class="small" aria-haspopup="true" aria-expanded="false" aria-controls="menu">&#9776; Menu</button>
+    <div id="menu" class="menu" role="menu" hidden>
+      <button id="new-run" role="menuitem">New run…</button>
+      <button id="save-folder" role="menuitem">Save run to folder…</button>
+      <button id="load-folder" role="menuitem">Load run from folder…</button>
+      <button id="delete-run" role="menuitem">Delete run…</button>
+    </div>
+  </div>
+  <label class="muted">Run <select id="run-select" aria-label="Run"></select></label>
+  <button id="save-button" class="small" disabled title="Save every change since the last save (Ctrl+S)">Saved</button>
+  <button id="undo-button" class="small" disabled title="Undo the last change, one at a time (Ctrl+Z)">&#8630; Undo</button>
+  <button id="redo-button" class="small" disabled title="Redo the change Undo took back (Ctrl+Y or Ctrl+Shift+Z)">&#8631; Redo</button>
+  <button id="undo-all-button" class="small" disabled title="Undo every change since the last save">Undo all</button>
+  <span id="status" class="status"></span>
+  <span class="spacer"></span>
+  <select id="run-mode" aria-label="Run mode" title="Full run (the whole tree, or the ticked branch) or the shortcut (the last batches of a branch, ticked on the tree)"><option value="full">Full run</option></select>
+  <button id="run-button" class="run" title="Run this run's batches (main.py --run)">&#9654; Run</button>
+  <button id="stop-button" class="stop" hidden title="Stop the run and every process it started">&#9632; Stop</button>
+</header>
+<div class="layout">
+  <nav class="side" id="side" aria-label="Run parts"></nav>
+  <main id="main"></main>
+</div>
+<section id="panel" class="panel" aria-label="Problems and console"></section>
+<button id="system-load" class="system-load" type="button" data-id="system-load-corner" hidden aria-haspopup="dialog" aria-controls="system-load-popup"></button>
+<dialog id="system-load-popup" class="system-load-popup" data-id="system-load-popup" aria-labelledby="system-load-title"></dialog>
+<dialog id="dialog"></dialog>
+<script src="common.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

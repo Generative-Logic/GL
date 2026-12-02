@@ -1,28 +1,12 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../prover.hpp"
+#include "../infra/join_mode.hpp"
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -50,41 +34,75 @@ inline const PrecompiledDefinitions* precompiledDefinitionsFor(
     return it == records.end() ? nullptr : it->second.get();
 }
 
-struct ProverFixture : Prover {
+// The process-wide join switch as it was before a fixture's prover loaded
+// its batch (which sets it), put back when the fixture ends, so a unit test
+// leaves it as it found it. A base of `ProverFixture` declared before
+// `Prover`: it is built before the parameter load and destroyed after the
+// prover.
+struct JoinModeRestore {
+    bool joinBatch = gl::join_mode::enabled();
+    ~JoinModeRestore() {
+        gl::join_mode::setEnabled(joinBatch);
+    }
+};
+
+struct ProverFixture : JoinModeRestore, Prover {
     // Selects a fresh compile even when the anchor has a record.
     struct FreshCompile {};
 
     // Installs the anchor's recorded compile when there is one; otherwise
     // compiles and, without a compiled-registry input, records the result.
     explicit ProverFixture(std::string anchorID,
-                           std::optional<Phase2Backend> selectedPhase2Backend = std::nullopt,
                            std::optional<std::filesystem::path> glBinaryFile = std::nullopt)
-        : Prover(anchorID, selectedPhase2Backend, glBinaryFile,
+        : Prover(anchorID, glBinaryFile,
                  precompiledDefinitionsFor(anchorID, glBinaryFile)) {
         auto& records = precompiledDefinitionRecords();
         if (!glBinaryFile.has_value() && records.find(anchorID) == records.end()) {
             records.emplace(anchorID, std::make_unique<const PrecompiledDefinitions>(
                 PrecompiledDefinitions{ definitions, compilationReuse.state() }));
         }
+        holdUnsplitBlocksAndKnownHeads();
     }
 
     // Compiles the configured definitions even when the anchor has a record;
     // records nothing.
-    ProverFixture(FreshCompile, std::string anchorID,
-                  std::optional<Phase2Backend> selectedPhase2Backend = std::nullopt)
-        : Prover(anchorID, selectedPhase2Backend) {}
+    ProverFixture(FreshCompile, std::string anchorID)
+        : Prover(anchorID) { holdUnsplitBlocksAndKnownHeads(); }
 
     // Installs the given recorded compile; records nothing.
     ProverFixture(const PrecompiledDefinitions& recorded, std::string anchorID)
-        : Prover(anchorID, std::nullopt, std::nullopt, &recorded) {}
+        : Prover(anchorID, std::nullopt, &recorded) { holdUnsplitBlocksAndKnownHeads(); }
+
+    // Selects the prover exactly as its parameter load leaves it.
+    struct AsLoaded {};
+    ProverFixture(AsLoaded, std::string anchorID)
+        : Prover(anchorID, std::nullopt,
+                 precompiledDefinitionsFor(anchorID, std::nullopt)) {}
+
+    // A fixture runs its batch as the parameter load leaves it (a batch that
+    // is no join batch matches by the restricted join and writes join rule
+    // records), except that no block is
+    // split into parts and no known head is dropped: a unit test's result
+    // then does not depend on the work statistic or on the heads a block
+    // already knows. A test that needs either turns it on itself.
+    void holdUnsplitBlocksAndKnownHeads() {
+        parameters.join_block_split = false;
+        parameters.join_drop_known_heads = false;
+    }
+
+    // Phases 1 and 3 and a join block publish the calling thread's worker
+    // slot (`WorkerContext::setCoreId`). A test that runs them on its own
+    // thread gets the thread's slot back here, so a later test in the same
+    // worker runs on the pass's own thread (core id -1), as a pipeline pass does.
+    ~ProverFixture() { WorkerContext::setCoreId(savedCoreId); }
+
+    // The test thread's worker slot when the fixture was made.
+    const int savedCoreId = WorkerContext::coreId();
 
     using Prover::parameters;
-    using Prover::phase2Backend;
     using Prover::filteredConjecturesDirectory;
-    using Prover::phase2ShortcutProfile;
     using Prover::phase2CumulativeSeconds;
     using Prover::phase2MeasuredIterations;
-    using Prover::phase2MeasurementEpoch;
 #if PHASE13_DEEP_TIMING
     using Prover::phase13TimingRows;
 #endif
@@ -92,7 +110,6 @@ struct ProverFixture : Prover {
     using Prover::phase13TimingWorkers;
 #endif
     using Prover::body;
-    using Prover::ceBody;
     using Prover::updateGlobalTuples;
     using Prover::globalTheoremList;
     using Prover::globalTheoremStrings;
@@ -106,11 +123,13 @@ struct ProverFixture : Prover {
     using Prover::deferredAncestorPages;
     using Prover::updateGlobalSingleChapterPages;
     using Prover::allMappingsAna;
-    using Prover::allPermutationsAna;
     using Prover::globalDependencies;
     using Prover::contradictionTable;
     using Prover::mirrorPartnerMap;
-    using Prover::ceFilteringActive;
+    using Prover::loadMirrorPartners;
+    using Prover::ceFactJoin;
+    using Prover::ceHeldOutConjectures;
+    using Prover::runCeFactJoinRound;
     using Prover::definitions;
     using Prover::integrationBuilder;
     using Prover::unaryMemory;
@@ -122,12 +141,13 @@ struct ProverFixture : Prover {
     using Prover::admissionPolicy;
     using Prover::admissionMarkers;
     using Prover::anchorInfo;
+    using Prover::bracketOpeningProcessor;
     using Prover::blockIdentity;
+    using Prover::ifScopeIdentity;
     using Prover::requestGenerator;
     using Prover::ruleEvaluator;
     using Prover::anchorID_;
     using Prover::permanentBodies;
-    using Prover::permanentBodiesCE;
     using Prover::logicalCores;
     using Prover::mailArena;
     using Prover::mailDirty;
@@ -142,12 +162,10 @@ struct ProverFixture : Prover {
     using Prover::lastSweptCount;
     using Prover::lastSkippedCount;
     using Prover::lbStore;
+    using Prover::theoremStore;
     using Prover::simpleMapArena;
     using Prover::simpleMapDirty;
     using Prover::simpleMapStore;
-    using Prover::ceSimpleMapArena;
-    using Prover::ceSimpleMapDirty;
-    using Prover::ceSimpleMapStore;
     using Prover::dischargeScratch;
     using Prover::pendingCompactionQueue;
     using Prover::pendingDischarge;
@@ -158,8 +176,6 @@ struct ProverFixture : Prover {
     using Prover::exportTheoremUsage;
     using Prover::exportCurrentChapterTheorem;
     using Prover::precompiledExternalsExport;
-    using Prover::orCandidates;
-    using Prover::orCandidatesMutex;
     using Prover::orPairsFromHeadSwitch;
     using Prover::orInRunScannedRows;
     using Prover::orBuiltByPair;
@@ -167,6 +183,7 @@ struct ProverFixture : Prover {
     using Prover::orElimInRunScannedRows;
     using Prover::orElimGuardIndex;
     using Prover::orElimPendingPairs;
+    using Prover::orElimProbeRecord;
     using Prover::orElimBuiltByPair;
     using Prover::orElimCitedOrByMerged;
     using Prover::dependenciesMutex;
@@ -216,7 +233,6 @@ struct ProverFixture : Prover {
     using Prover::inductionUsefulness;
     using Prover::proofGridBuilder;
     using Prover::orTheoremBuilder;
-    using Prover::orCandidateProgress;
     using Prover::orEliminationBuilder;
     using Prover::counterexampleFilter;
     using Prover::encodedExpressionNormalizer;
@@ -228,8 +244,19 @@ struct ProverFixture : Prover {
     using Prover::proofRunReporter;
     using Prover::performElemPhase1;
     using Prover::performElemPhase3;
+    using Prover::executeJoinBurst;
     using Prover::proveKernel;
     using Prover::filterConjecturesWithCE;
     using Prover::startsWithStr;
+    using Prover::protectedRegistered_;
+    using Prover::suppliedRegistered_;
+    using Prover::bridgeOnlyConjectures_;
+    using Prover::intermittentEquivalenceRetired;
+    using Prover::equivalenceRuleChecks;
+    using Prover::recordSurvivorSpellings;
+    using Prover::equivalenceMergeDue;
+    using Prover::unprotectedRows;
+    using Prover::rejoinProtectedRows;
+    using Prover::refutedProtectedRows;
 };
 }

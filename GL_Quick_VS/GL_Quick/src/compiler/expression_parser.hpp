@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../compiler.hpp"
 
@@ -66,6 +49,30 @@ static std::vector<std::string> listLastRemovedArgs(const std::string& expr);
 /// @param startInt Next compiler variable number.
 /// @return Rewritten expression, next counter and chosen variable name.
 static std::tuple<std::string, int, std::string> renameLastRemoved(const std::string& expr, int startInt);
+
+/// @brief Replace each negated implication that binds no variable in a list
+///        of compile subexpressions by the parts it states.
+///
+/// @details
+/// `!(>[](B)(C))` denies an implication that binds nothing: it states `B`
+/// and not `C`, a conjunction without a witness. An existence binds exactly
+/// one witness (`renameLastRemoved`), so such an entry cannot compile as an
+/// existence. Each one is replaced, at its place in the list, by the groomed
+/// (`groomExpr`) and smoothened (`smoothenExpr`) parts of the conjunction
+/// `(&B C')`, where `C'` is `C` with its leading negation toggled; the parts
+/// are examined again, so a part that is itself such a negation is replaced
+/// as well. Every other entry (an existence `!(>[x]...)`, an implication, a
+/// conjunction, an or, an atom) is kept as it is. The caller,
+/// `StructuralCompiler::compileExpression`, compiles a list of more than one
+/// entry as one conjunction entity, so the negated implication compiles to
+/// the conjunction of its premise and its negated conclusion.
+///
+/// @param subexprs Groomed and smoothened subexpressions, in order.
+/// @return The list with each negated implication that binds no variable
+///         replaced by its parts, every other entry unchanged and in order.
+/// @invariant No entry of the result starts with `!(>[]`.
+/// @see StructuralCompiler::compileExpression, renameLastRemoved.
+static std::vector<std::string> splitNegatedImplicationsWithoutBinder(const std::vector<std::string>& subexprs);
 
 private:
 

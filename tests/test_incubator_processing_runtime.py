@@ -52,8 +52,8 @@ class IncubatorProcessingTests(unittest.TestCase):
                                    _build_fname_list, set(), Path('missing'))
 
     def test_chapter_citation_precedes_consumer_and_keeps_exact_bundles(self):
-        producer = '(>[N,x](AnchorIncubator3[N])(R[x]))'
-        consumer = '(>[N,x](AnchorIncubator3[N])(Q[x]))'
+        producer = '(>[N,x](AnchorIncubator3[N])(>[](R[x])(R[x])))'
+        consumer = '(>[N,x](AnchorIncubator3[N])(>[](R[x])(Q[x])))'
         registry = [[consumer, 'single chapter proof', '-1'],
                     [producer, 'single chapter proof', '-1']]
         groups = _build_fname_list(registry)

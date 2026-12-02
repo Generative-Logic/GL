@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the integration-side admission reshuffle — deferring
@@ -68,7 +51,7 @@ TEST(admission_integration_reshuffle, drain_replays_deferred_prepare_integration
 
     // Stage two deferred prepareIntegration calls — marker-form in3 expressions
     // with their bare argument sets (marker removed, sorted-unique sealed form),
-    // exactly as the marker branch in checkLocalEncodedMemoryStatic stages them.
+    // exactly as the marker branch of HashRuleEvaluator::fireRuleRecord stages them.
     gl::SealedPageSet pages;
     pages.bind(&gl::staticMemory());
     const auto s = [&pages](const std::string& v) {
@@ -81,10 +64,12 @@ TEST(admission_integration_reshuffle, drain_replays_deferred_prepare_integration
     const gl::SealedString args2Arr[3] = { s("4"), s("c"), s("d") };
     const auto args2 =
         gl::SealedSpan<gl::SealedString>::copyFrom(pages, args2Arr, 3);
+    // The firing rule's copy, owned by no integration rule: a root premise.
+    const int32_t copy = m.ruleInterner.encode(std::string("(ordinaryCopy)"));
     ((m).deferredIntegrationPreps).push_back(
-        gl::DeferredIntegrationPrep{ s("(in3[a,marker,b,4])"), args1, s("main") });
+        gl::DeferredIntegrationPrep{ s("(in3[a,marker,b,4])"), args1, s("main"), copy });
     ((m).deferredIntegrationPreps).push_back(
-        gl::DeferredIntegrationPrep{ s("(in3[c,marker,d,4])"), args2, s("main") });
+        gl::DeferredIntegrationPrep{ s("(in3[c,marker,d,4])"), args2, s("main"), copy });
 
     // Replays prepareIntegration once per record, in firing order; must not
     // throw and must not consume its own buffer.
@@ -118,10 +103,11 @@ TEST(admission_integration_reshuffle, drain_skips_a_premise_whose_unique_value_i
     };
     const gl::SealedString knownArr[3] = { s("4"), s("a"), s("b") };
     const gl::SealedString openArr[3] = { s("4"), s("b"), s("d") };
+    const int32_t copy = m.ruleInterner.encode(std::string("(ordinaryCopy)"));
     m.deferredIntegrationPreps.push_back(gl::DeferredIntegrationPrep{ s("(in3[a,b,marker,4])"),
-        gl::SealedSpan<gl::SealedString>::copyFrom(pages, knownArr, 3), s("main") });
+        gl::SealedSpan<gl::SealedString>::copyFrom(pages, knownArr, 3), s("main"), copy });
     m.deferredIntegrationPreps.push_back(gl::DeferredIntegrationPrep{ s("(in3[d,b,marker,4])"),
-        gl::SealedSpan<gl::SealedString>::copyFrom(pages, openArr, 3), s("main") });
+        gl::SealedSpan<gl::SealedString>::copyFrom(pages, openArr, 3), s("main"), copy });
 
     ea.admissionMemory.drainDeferredIntegrationPreps(m);
 

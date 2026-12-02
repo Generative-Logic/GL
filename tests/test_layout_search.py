@@ -1,7 +1,7 @@
 """Independent full-score oracle for incremental graph arrangement search."""
 import itertools,random,unittest
 from functools import cache
-from proof_processing import order_scope_rows,order_main_scope_rows,citation_key
+from proof_processing import order_scope_rows,order_main_scope_rows,citation_key,theorem_givens
 from proof_layout import layout_score
 from proof_layout_search import LayoutState,search_layout
 
@@ -26,7 +26,7 @@ class LayoutSearchTests(unittest.TestCase):
     def test_scope_order_cache_does_not_alias_rows_or_ignore_options(self):
         from unittest.mock import patch
         import proof_processing as module
-        theorem = '(>[N](AnchorPeano[N])(in[x,N]))'
+        theorem = '(>[N,x](AnchorPeano[N])(>[](A[x])(in[x,N])))'
         rows = [['(B[x])', 'main', 'implication', '(A[x])', 'main'],
                 ['(A[x])', 'main', 'task formulation']]
         with patch.object(module, 'order_scope_rows', wraps=module.order_scope_rows) as actual:
@@ -230,8 +230,9 @@ class LayoutSearchTests(unittest.TestCase):
               ["(B[x])","main","task formulation"],["(A[x])","main","task formulation"]]
         result=order_scope_rows(rows,set(),cache(citation_key),group_search=True)
         self.assertEqual(result[0],rows[0]);self.assertCountEqual(result,rows)
-        theorem="(>[N](AnchorPeano[N])(in[x,N]))"
-        self.assertEqual(order_main_scope_rows([[theorem]],{'a':rows},[['a']],set(),group_search=True)['a'],result)
+        theorem="(>[N,x](AnchorPeano[N])(>[](A[x])(>[](B[x])(in[x,N]))))"
+        pinned=order_scope_rows(rows,set(),cache(citation_key),group_search=True,givens=theorem_givens(theorem))
+        self.assertEqual(order_main_scope_rows([[theorem]],{'a':rows},[['a']],set(),group_search=True)['a'],pinned)
         other=theorem.replace('AnchorPeano','AnchorIncubator')
         self.assertEqual(order_main_scope_rows([[other]],{'a':rows},[['a']],set(),group_search=True)['a'],rows)
 

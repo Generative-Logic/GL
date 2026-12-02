@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #include "sealed_pages.hpp"
 
@@ -38,18 +21,19 @@ namespace gl {
     ///
     /// @details
     /// Small allocations pack into exclusive slices of shared backing blocks.
-    /// A larger allocation uses the existing private byte arena and preserves
-    /// the full one-block contiguous allocation contract. Neither path straddles
-    /// its owned storage or writes another set's payload.
+    /// A larger allocation uses the private byte arena, which hands out one
+    /// contiguous run of blocks for an allocation larger than one block.
+    /// Neither path straddles its owned storage or writes another set's
+    /// payload.
     ///
-    /// @param bytes Exact length of the new allocation; > 0, at most one block.
+    /// @param bytes Exact length of the new allocation; > 0.
     /// @return Pointer to `bytes` writable bytes, stable until
     ///         `freePages`.
     char* SealedPageSet::alloc(int32_t bytes) {
         assert(global_ != nullptr && "SealedPageSet::alloc before bind");
         assert(state_ == State::Filling
             && "SealedPageSet::alloc outside the Filling window");
-        assert(bytes > 0 && bytes <= global_->blockBytes());
+        assert(bytes > 0);
         char* out;
         if (bytes <= global_->sealedSliceCapacity()) {
             if (slices_ == nullptr || bytes > slices_->capacity - slices_->used) {

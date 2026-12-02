@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "or_rule_compiler.hpp"
 #include "structural_compiler.hpp"
 #include "existence_rule_compiler.hpp"
@@ -50,13 +33,14 @@ OrRuleCompiler::OrRuleCompiler(CompiledDefinitionRegistry& definitions, Compilat
         /// The registry-dedup-then-mint block of every or-operator mint
         /// (D-268), one or per canonical body (I-323,
         /// D-556). The canonical key of
-        /// @p elems (`CompilationReuse::canonicalReuseKey`: disjunct order
-        /// and `u_` numbering do not matter) finds a public or first, else
+        /// @p elems (`CompilationReuse::registryReuseKey`: disjunct order
+        /// and `u_` numbering do not matter; an or keeps the spelling of its
+        /// disjuncts) finds a public or first, else
         /// the numbered or registered under that body at its mint, its
         /// compilation or its binary load. The retained or may store its
         /// leaves in another order, so a reuse returns its signature's
-        /// argument permutation and records the ordered list for
-        /// `CompilationReuse::compiledOrByElements`. A miss mints
+        /// argument permutation and records the ordered list
+        /// (`CompilationReuse::rememberOrReuse`). A miss mints
         /// `or<orCounter>` with the canonical `(or<N>[u_1,..,u_arity])`
         /// signature, registers `compiledExpressions` (entity resolution),
         /// `coreExpressionMap` (expansion / disintegration) and its canonical
@@ -93,7 +77,7 @@ std::string OrRuleCompiler::findOrMintOrOperator(const std::vector<std::string>&
     }
     std::vector<EncodedExpression> encoded;
     for (const auto& element : elems) encoded.emplace_back(element, "main");
-    const auto canonical = gl::CompilationReuse::canonicalReuseKey(encoded, {});
+    const auto canonical = compilationReuse.registryReuseKey(encoded, {}, "or");
     const CompilationReuseKey key{canonical.first, "or"};
     // A public or has precedence; otherwise the numbered or of the body.
     const CompilationReuseMap& index = compilationReuse.publicEntries().count(key) != 0
@@ -229,7 +213,9 @@ void OrRuleCompiler::flattenRegistryOrLeaves(const LogicalEntity& orLe,
         /// leaves-minus-one lists (u_-renumbered, I-23 dedup) through
         /// `findOrMintOrOperator`. A fresh mint joins the worklist so ITS
         /// reductions exist too — the closure reaches single-elimination
-        /// chains, bounded per entry by `kMaxReducedOrLeaves`.
+        /// chains, bounded per entry by `kMaxReducedOrLeaves`. A case table
+        /// (`LogicalEntity::caseTable`, D-807) is skipped in
+        /// both walks: it keeps its K-rules alone.
         ///
         /// Idempotent: a re-run dedups to zero mints. Runs in compressor
         /// mode too — the mints are a pure function of the or-registry
@@ -254,6 +240,8 @@ void OrRuleCompiler::preMintReducedOrs() {
         const LogicalEntity* le = definitions.compiledEntity(StrSpan(work[w]));
         assert(le != nullptr && le->category == "or"
             && "preMintReducedOrs: queued name must resolve to an or entity");
+        // A case table is split into cases only: no reduced ORs.
+        if (le->caseTable) continue;
         std::vector<std::string> leaves;
         flattenRegistryOrLeaves(*le, leaves);
         const int k = static_cast<int>(leaves.size());
@@ -294,6 +282,11 @@ void OrRuleCompiler::preMintReducedOrs() {
         std::vector<std::string> leaves;
         flattenRegistryOrLeaves(*le, leaves);
         const int32_t k = static_cast<int32_t>(leaves.size());
+        if (le->caseTable) {
+            assert(static_cast<int32_t>(le->implications.size()) == k
+                && "preMintReducedOrs: a case table carries its K-rules alone");
+            continue;
+        }
         if (k >= 3 && static_cast<int32_t>(le->implications.size()) == k) {
             compileOrSubsetExclusions(name);
         }
@@ -467,10 +460,14 @@ void OrRuleCompiler::compileOrSymmetry(const std::string& orName) {
         /// order), so list position `k + n` is the disintegrator's n-th
         /// emission. Per subset: the survivors in parent order are
         /// `u_`-renumbered (`renumberULeaves`, which also reports the parent
-        /// tokens in first-appearance order) and resolved through
-        /// `compiledOrByElements` — a miss asserts (I-185: the closure is
-        /// registered before this runs); the head is
-        /// `(reducedName[parent tokens in that order])`, the premises the
+        /// tokens in first-appearance order) and resolved by their canonical
+        /// body through `findOrMintOrOperator` — nothing is minted there, a
+        /// mint asserts (I-185: the closure registered every canonical body
+        /// before this runs). The reduced or may store the survivors in
+        /// another order or numbering (a reduction registered first by
+        /// another or that shares these leaves), so its argument permutation
+        /// orders the head: `(reducedName[parent tokens in its signature
+        /// order])`, the premises the
         /// excluded leaves negated in parent order; the chain is compiled like
         /// a K-rule (`reconstructImplicationFullBind` →
         /// `compileImplicationToCompact` → `prefixArgumentsWithU`).
@@ -517,18 +514,21 @@ void OrRuleCompiler::compileOrSubsetExclusions(const std::string& orName) {
                 if (!exclMask[j]) reduced.push_back(leaves[j]);
             }
             std::vector<std::string> tokOrder;
-            gl::OrRuleCompiler::renumberULeaves(reduced, &tokOrder);
-            std::vector<StrSpan> canon;
-            canon.reserve(reduced.size());
-            for (const std::string& r : reduced) canon.emplace_back(r);
-            std::vector<int> argumentPositions(tokOrder.size());
-            const std::string* redName =
-                compilationReuse.compiledOrByElements(canon.data(), static_cast<int32_t>(canon.size()),
-                                    argumentPositions.data(), static_cast<int>(argumentPositions.size()));
-            assert(redName != nullptr
-                && "compileOrSubsetExclusions: reduced or missing (I-185 violated)");
+            const int reducedArity = gl::OrRuleCompiler::renumberULeaves(reduced, &tokOrder);
+            // The reduced or by its canonical body. The closure registered
+            // every canonical body (I-185), but a reduction that another or
+            // sharing these leaves registered first keeps that or's element
+            // order and numbering; the canonical lookup finds it whatever
+            // the order and returns the permutation that maps the survivors'
+            // tokens onto its signature (the or theorem builder's head rule).
+            bool minted = false;
+            std::vector<int> argumentPositions;
+            const std::string redName = findOrMintOrOperator(reduced, reducedArity, &minted, &argumentPositions);
+            assert(!minted && "compileOrSubsetExclusions: reduced or missing (I-185 violated)");
+            assert(argumentPositions.size() == tokOrder.size()
+                && "compileOrSubsetExclusions: the reduced or's arity differs from the survivors' token count");
 
-            std::string head = "(" + *redName + "[";
+            std::string head = "(" + redName + "[";
             for (std::size_t s = 0; s < tokOrder.size(); ++s) {
                 if (s > 0) head += ',';
                 head += tokOrder[static_cast<std::size_t>(argumentPositions[s]) - 1];

@@ -1,32 +1,16 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "test_harness.hpp"
 #include "isolated_test_directory.hpp"
 #include "prover_fixture.hpp"
 #include "proof_reconstructor_fixture.hpp"
 #include "../prover.hpp"
 #include "../project_paths.hpp"
+#include "../infra/history_mode.hpp"
 #include <fstream>
 #include <iterator>
 #include <chrono>
@@ -43,22 +27,15 @@ TEST(export_components, reconstruction_state_boundaries) {
     using R = gl::ProofReconstructor;
     using F = gl::tests::ProofReconstructorFixture;
     const gl::ExpressionWithValidity goal("(goal)", "main");
-    R::clearBuildStackPath();
-    ASSERT_FALSE(F::pathContains(goal));
+    R::clearChapterGoals();
+    ASSERT_FALSE(F::goalsContain(goal));
     R::enterChapterGoal(goal);
-    ASSERT_TRUE(F::pathContains(goal));
-    F::seedTraversalState(goal);
-    ASSERT_FALSE(F::traversalStateEmpty());
-    R::beginRootTraversal();
-    ASSERT_TRUE(F::traversalStateEmpty());
-    ASSERT_TRUE(F::pathContains(goal));
+    ASSERT_TRUE(F::goalsContain(goal));
     R::leaveChapterGoal(goal);
-    ASSERT_FALSE(F::pathContains(goal));
+    ASSERT_FALSE(F::goalsContain(goal));
     R::enterChapterGoal(goal);
-    F::seedTraversalState(goal);
-    R::clearBuildStackPath();
-    ASSERT_FALSE(F::pathContains(goal));
-    ASSERT_TRUE(F::traversalStateEmpty());
+    R::clearChapterGoals();
+    ASSERT_FALSE(F::goalsContain(goal));
 }
 
 TEST(export_components, sorts_expression_weights_and_rejects_mismatch) {
@@ -101,8 +78,42 @@ TEST(export_components, writes_synthetic_chapter_and_empty_debug_mapping) {
     ASSERT_TRUE(chapter.is_open());
     const std::string bytes{std::istreambuf_iterator<char>(chapter), std::istreambuf_iterator<char>()};
     ASSERT_EQ(bytes, std::string("(T)\tmain\treformulated from\t(U)\tmain\n"));
-    ASSERT_TRUE(engine.exportTheoremUsage.reaches("(T)", "(U)"));
-    ASSERT_FALSE(engine.exportTheoremUsage.reaches("(U)", "(T)"));
+    ASSERT_EQ(engine.exportTheoremUsage.theoremsReaching("(U)").count("(T)"), std::size_t{1});
+    ASSERT_EQ(engine.exportTheoremUsage.theoremsReaching("(T)").count("(U)"), std::size_t{0});
+}
+
+TEST(export_components, theorem_list_only_writes_one_row_per_theorem_and_no_chapter) {
+    // A batch proving without history (trackHistory off) writes its theorem
+    // list rows exactly as the chapter writer does, and no chapter file.
+    const auto selected = gl::tests::testEnvironment("GL_UNIT_TEST_ONLY");
+    const auto isolatedRoot = gl::tests::testEnvironment("GL_ISOLATED_EXPORT_ROOT");
+    if (!isolatedRoot) {
+        gl::tests::runInIsolatedProject("export_components.theorem_list_only_writes_one_row_per_theorem_and_no_chapter");
+        return;
+    }
+    ASSERT_TRUE(std::filesystem::equivalent(*isolatedRoot, gl::projectRoot()));
+    ASSERT_TRUE(selected.has_value());
+    ASSERT_EQ(*selected, std::string("export_components.theorem_list_only_writes_one_row_per_theorem_and_no_chapter"));
+    gl::tests::ProverFixture engine("Peano");
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto directory = std::filesystem::path(".debug") /
+        ("export_list_only_" + std::to_string(stamp));
+    const std::vector<std::tuple<std::string, std::string, std::string, std::string>> rows = {
+        {"(T)", "single chapter proof", "-1", "-1"}, {"(U)", "induction", "x", "0"}};
+    engine.anchorID_ = "UnitTestListOnly_" + std::to_string(stamp);
+    gl::history_mode::setEnabled(false);
+    engine.proofGraphWriter.writeTheoremListOnly(rows, directory / "list");
+    gl::history_mode::setEnabled(true);
+    std::ifstream list(directory / "list" / "global_theorem_list.txt");
+    ASSERT_TRUE(list.is_open());
+    const std::string bytes{std::istreambuf_iterator<char>(list), std::istreambuf_iterator<char>()};
+    ASSERT_EQ(bytes, std::string("(T)\tsingle chapter proof\t-1\n(U)\tinduction\tx\n"));
+    int files = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(directory / "list")) {
+        (void)entry;
+        ++files;
+    }
+    ASSERT_EQ(files, 1);
 }
 
 TEST(export_components, vacuous_truth_history_at_main_marks_the_closing_block) {

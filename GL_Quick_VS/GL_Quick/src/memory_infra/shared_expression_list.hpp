@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 #pragma once
 
@@ -36,18 +19,26 @@ namespace gl {
     /// @details Exact byte identity includes every argument and scope field. Slots
     /// remain stable while referenced; zero-reference slots are recycled. The
     /// canonical stream is supplied by the lists, while raw eviction retains
-    /// this arena-backed store and its reference counts together.
+    /// this arena-backed store and its reference counts together. A slot is one
+    /// row of two parallel columns: the record in `values_` and its reference
+    /// count, free-list link and content hash in `meta_`. A paged column holds a
+    /// power-of-two number of rows per page, so at 17 arguments the 256-byte
+    /// record alone filled a 2 KiB page with 8 rows, while the record and its
+    /// bookkeeping in one row (268 bytes) would fit only 4
+    /// (D-875); at 21 arguments the 308-byte record fits 4
+    /// either way (D-860).
     /// @invariant Only live list references keep a record logically present.
+    /// @invariant `values_` and `meta_` have the same size; row `id` of both is slot `id`.
     class SharedExpressionStore {
-        struct Slot {
-            IntEncodedExpr value;
+        struct SlotMeta {
             int32_t references;
             int32_t nextFree;
             uint32_t hash;
         };
         LbArena* arena_;
         DirtyState storageDirty_ = DirtyState::Clean;
-        PagedVector<Slot> slots_;
+        PagedVector<IntEncodedExpr> values_;
+        PagedVector<SlotMeta> meta_;
         PagedHashIndex index_;
         int32_t freeHead_ = -1;
         int32_t live_ = 0;
@@ -75,8 +66,8 @@ namespace gl {
         void rebuild(int32_t capacity) {
             assert(capacity > live_ && (capacity & (capacity - 1)) == 0);
             index_.reset(capacity);
-            for (int32_t id = 0; id < slots_.size(); ++id) {
-                const Slot& row = slots_[id];
+            for (int32_t id = 0; id < meta_.size(); ++id) {
+                const SlotMeta& row = meta_[id];
                 if (row.references == 0) continue;
                 int32_t bucket = static_cast<int32_t>(row.hash & (capacity - 1));
                 while (index_.at(bucket) != 0) bucket = (bucket + 1) & (capacity - 1);
@@ -91,7 +82,7 @@ namespace gl {
         /// @param arena Arena that owns every record and lookup page.
         /// @return Nothing.
         explicit SharedExpressionStore(LbArena* arena)
-            : arena_(arena), slots_(arena, &storageDirty_), index_(arena) {
+            : arena_(arena), values_(arena, &storageDirty_), meta_(arena, &storageDirty_), index_(arena) {
             assert(arena != nullptr);
         }
         SharedExpressionStore(const SharedExpressionStore&) = delete;
@@ -121,11 +112,11 @@ namespace gl {
                 if (entry < 0) {
                     if (vacant < 0) vacant = bucket;
                 } else {
-                    Slot row = slots_[entry - 1];
-                    if (row.hash == code && std::memcmp(&row.value, &copy, sizeof(copy)) == 0) {
+                    SlotMeta row = meta_[entry - 1];
+                    if (row.hash == code && std::memcmp(&values_[entry - 1], &copy, sizeof(copy)) == 0) {
                         assert(row.references > 0 && row.references < std::numeric_limits<int32_t>::max());
                         ++row.references;
-                        slots_.setAt(entry - 1, row);
+                        meta_.setAt(entry - 1, row);
                         return entry - 1;
                     }
                 }
@@ -133,17 +124,19 @@ namespace gl {
             }
             if (vacant >= 0) bucket = vacant;
             else ++occupied_;
-            const Slot row{copy, 1, -1, code};
+            const SlotMeta row{1, -1, code};
             int32_t id;
             if (freeHead_ >= 0) {
                 id = freeHead_;
-                assert(slots_[id].references == 0);
-                freeHead_ = slots_[id].nextFree;
-                slots_.setAt(id, row);
+                assert(meta_[id].references == 0);
+                freeHead_ = meta_[id].nextFree;
+                values_.setAt(id, copy);
+                meta_.setAt(id, row);
             } else {
-                id = slots_.size();
-                assert(id < std::numeric_limits<int32_t>::max() - 1);
-                slots_.push_back(row);
+                id = meta_.size();
+                assert(id < std::numeric_limits<int32_t>::max() - 1 && values_.size() == id);
+                values_.push_back(copy);
+                meta_.push_back(row);
             }
             ++live_;
             index_.set(bucket, id + 1);
@@ -157,8 +150,8 @@ namespace gl {
         /// @param id Live identifier owned by the releasing list.
         /// @return Nothing.
         void drop(int32_t id) {
-            assert(id >= 0 && id < slots_.size());
-            Slot row = slots_[id];
+            assert(id >= 0 && id < meta_.size());
+            SlotMeta row = meta_[id];
             assert(row.references > 0);
             --row.references;
             if (row.references == 0) {
@@ -173,9 +166,10 @@ namespace gl {
                 freeHead_ = id;
                 --live_;
             }
-            slots_.setAt(id, row);
+            meta_.setAt(id, row);
             if (live_ == 0) {
-                slots_.clear();
+                values_.clear();
+                meta_.clear();
                 index_.clear();
                 freeHead_ = -1;
                 occupied_ = 0;
@@ -188,8 +182,8 @@ namespace gl {
         /// @param id Live record identifier.
         /// @return Borrowed record on the resident arena.
         const IntEncodedExpr& at(int32_t id) const {
-            assert(id >= 0 && id < slots_.size() && slots_[id].references > 0);
-            return slots_[id].value;
+            assert(id >= 0 && id < meta_.size() && meta_[id].references > 0);
+            return values_[id];
         }
         /// @brief Count distinct records currently owned by lists.
         ///
@@ -200,12 +194,15 @@ namespace gl {
         ///
         /// @details Includes reusable holes and directory pages retained by the store.
         /// @return Allocated bytes on the owning arena.
-        int64_t liveBytes() const { return peak_snapshot::measure("slots_", slots_, [&] { return slots_.liveBytes(); }) + peak_snapshot::measure("index_", index_, [&] { return index_.liveBytes(); }); }
+        int64_t liveBytes() const { return peak_snapshot::measure("values_", values_, [&] { return values_.liveBytes(); }) + peak_snapshot::measure("meta_", meta_, [&] { return meta_.liveBytes(); }) + peak_snapshot::measure("index_", index_, [&] { return index_.liveBytes(); }); }
         /// @brief Account retained record slots without their page rounding.
         ///
         /// @details Includes metadata and reusable slots; list references are separate.
         /// @return Resident record-content bytes.
-        int64_t residentContentBytes() const { return static_cast<int64_t>(slots_.size()) * sizeof(Slot); }
+        int64_t residentContentBytes() const {
+            return static_cast<int64_t>(values_.size()) * sizeof(IntEncodedExpr)
+                + static_cast<int64_t>(meta_.size()) * sizeof(SlotMeta);
+        }
         /// @brief Account the store's derived lookup pages.
         ///
         /// @details This index is shared by all four lists and counted only once.

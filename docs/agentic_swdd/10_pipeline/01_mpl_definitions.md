@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -13,8 +14,8 @@ and a commercial license — see https://generative-logic.com/license.
 
 > Definition compilation is folded into every `gl_quick.exe` invocation's startup — not a separately orchestrated pipeline stage. (Previously labelled "Stage 1" before the eight-stage refactor.)
 
-> **Input:** `files/definitions/*.mpl` (user-authored MPL) + `files/config/Config<Tag>.json`.
-> **Output:** compiled `CoreExpressionConfig` in-memory; `files/GL_binaries/GL_binary_<Tag>.json` on disk.
+> **Input:** `files/definitions/*.mpl` (user-authored MPL) + `files/runs/main/configs/Config<Tag>.json`.
+> **Output:** compiled `CoreExpressionConfig` in-memory; `GL_binaries/GL_binary_<Tag>.json` below the output root on disk (the batch's subfolder `files/runs/<run>/<batch>/`).
 > **Owner:** `compiler.cpp` / `compiler.hpp` for configuration input; focused classes under `compiler/` for definition compilation.
 > **Pipeline position:** runs once at the start of every `gl_quick.exe` invocation; conjecturer and prover both rely on the compiled output.
 
@@ -88,6 +89,20 @@ Its `compileExpression` operation owns counter use: callers request a compilatio
 without passing counter references. Recursive calls preserve their original order.
 The configured-name snapshot still occurs before generated configurations are added.
 
+A negated conjunction `!(&L R)` compiles in one place,
+`StructuralCompiler::compileNegatedConjunction`
+([D-806](../40_decisions.md#d-806)): it is the
+or of the conjuncts' negations. The conjuncts are collected left to right, a positive
+`&` child split into its own conjuncts (`DefinitionExpansion::collectConjuncts`, so a
+left- and a right-nested chain give one list) and a negated `&` child kept as one
+conjunct; each is negated with double-negation cancellation (`DefinitionExpansion::negate`),
+so every disjunct keeps its true polarity ([I-175](../30_invariants.md#i-175)) and
+`!(&!(&A B)!d)` is `(A and B) or d`. The whole body of a simple predicate gives a public
+or of the predicate's name (the HWD gates `andGate`, `orGate`, `xorGate`: the or of their
+four truth-table rows, each an `and` of three equalities); a grouped part of a body and a
+raw structural or of `theorems.txt` give a numbered `or<N>`. Every such or gets its
+K-rule compacts at its mint (`OrRuleCompiler::compileOrKRules`, [D-309](../40_decisions.md#d-309)).
+
 `compiler/or_rule_compiler.hpp` / `OrRuleCompiler` prepares OR closure, symmetry,
 mutual exclusions and subset exclusions. `compiler/existence_rule_compiler.hpp` /
 `ExistenceRuleCompiler` prepares existence implications. Both request compact
@@ -136,7 +151,7 @@ Every GL batch starts from a set of user-authored MPL definition files. The comp
 2. If the subkey's `full_mpl` field points to a filename, loads that file from `files/definitions/` and parses its MPL body.
 3. If `full_mpl` is itself an inline MPL string, uses that body directly.
 4. Builds a `LogicalEntity` metadata record and a `CoreExpressionConfig` for each definition.
-5. Serialises the whole map as `files/GL_binaries/GL_binary_<Tag>.json`.
+5. Serialises the whole map as `GL_binaries/GL_binary_<Tag>.json` below the output root.
 
 From this point on, the rest of the pipeline refers to definitions by their compiled identity (name + category + signature), not by their source MPL string.
 
@@ -227,9 +242,9 @@ Reads as: "the slots `(N, i0, s, +, *)` form a Peano structure, AND `i1 = s(i0)`
 
 Extends Peano: `i2 = s(i1) = 2`, and `id` is the identity function on `N`. The 8 slots: `N, i0, s, +, *, i1, i2, id`.
 
-#### `AnchorIncubator.mpl` — 14 slots
+#### `AnchorIncubator15.mpl` — 21 slots
 
-14 args: `(AnchorIncubator[N,i0,s,+,*,i1,i2,id,i3,i4,i5,i6,i7,i8])`. The extra slots `i3..i8` pin the constants `3..8`, so the incubator can enumerate ground-level facts over the finite model `{0, 1, 2, 3, 4, 5, 6, 7, 8}`.
+21 args: `(AnchorIncubator15[N,i0,s,+,*,i1,i2,id,i3,i4,i5,i6,i7,i8,i9,i10,i11,i12,i13,i14,i15])`. The extra slots `i3..i15` pin the constants `3..15`, so the incubator can enumerate ground-level facts over the named numerals `0, 1,..., 15`; the natural-number carrier itself is not finite. The 17-slot `AnchorIncubator11.mpl` (`0..11`) and the 14-slot `AnchorIncubator8.mpl` (`0..8`) it replaced stay in the folder, used by no config.
 
 ### `NaturalNumbers.mpl` — the Peano axioms
 
@@ -445,6 +460,9 @@ Defined at [`compiler.hpp`](../../../GL_Quick_VS/GL_Quick/src/compiler.hpp). Fie
 | `definitionSets` | Per-argument type (`(1)`, `P(1)`, `P(x(1)(1))`, …) + whether the arg is "combinable" (used by the conjecturer). |
 | `inputArgs`, `outputArgs` | String-form argument labels from the config. |
 | `inputIndices`, `outputIndices` | Parsed integer indices. |
+| `typedThroughElements` | Set by `StructuralCompiler::extendCoreExpressionMap` on a compiled compact with a formal that only `=` reaches (a generic compact, [I-267](../30_invariants.md#i-267)): that formal's configured `(1)` is the typing of the compact alone; typed together with other leaves the compact is typed through its elements (`ScopeTypeResolver::typesThroughElements`). False for every name of the batch configuration. |
+
+**Which names have one.** Every name of the batch configuration has one. Every compiled compact without one when the definitions finish compiling (minted by this batch's definitions, or loaded with the shared registry of earlier batches) gets one from `StructuralCompiler::extendCoreExpressionMap`, which runs once, at the end of definition compilation: arity, signature and the definition sets the typing rule of `=` gives its formals over its elements ([I-267](../30_invariants.md#i-267): a configured name fixes by its slots, `=` only joins, a formal nothing fixes takes `(1)`; a compact with a formal of that kind is marked `typedThroughElements`), no input or output indices. An or minted later for an or theorem or a reduced-or closure (`OrRuleCompiler::findOrMintOrOperator`) gets arity and signature only, so typing reads its parts as for a compact without one ([I-267](../30_invariants.md#i-267)). A compact first minted while a supplied row compiles (`StructuralCompiler::compileConjecture`, through `compileExpression`) has none; every reader that needs its types or slots reads them through its parts ([I-267](../30_invariants.md#i-267)).
 
 ### `LogicalEntity` — the metadata per definition
 
@@ -469,7 +487,7 @@ The `category` field is the switch that determines how an expression is handled 
 - `atomic` — ground predicates. Stored as-is; hash-engine keys.
 - `or` — ordered signed disjuncts supply exclusion on demand and admitted case branches. Symmetry shares a processing identity while original statements and proof spellings remain distinct.
 - `and` — expanded/disintegrated into its elements. `(&(P1)(P2))` admitted ⇒ P1 admitted + P2 admitted.
-- `existence` — expanded into left (with new bound variable) + right elements. Requires a fresh variable binding on disintegration.
+- `existence` — expanded into left (with new bound variable) + right elements. Requires a fresh variable binding on disintegration. An existence binds exactly one witness (`ExpressionParser::renameLastRemoved` asserts it). A negated implication that binds no variable, `!(>[](B)(C))`, has none: it states `B` and not `C`, and compiles to an `and` of those two parts (`ExpressionParser::splitNegatedImplicationsWithoutBinder`, [D-688](../40_decisions.md#d-688)).
 - `implication` — terminal. Stored as hash-table rules: premise-signature → conclusion-template. A public definition whose whole body is one implication (`primeseq`) is registered under its own name with this category: `StructuralCompiler::compileCoreExpressionMap` forces the definition's signature through `excludeRepetitions`, which returns that full signature, exactly like the single-existence and single-or definitions.
 
 The distinction matters for **every** subsequent stage. A type mismatch in the GL binary (wrong `category` for an expression) silently corrupts the proof graph.
@@ -486,13 +504,11 @@ Each batch has its own config file: `ConfigPeano.json`, `ConfigGauss.json`, `Con
     "definition_sets": { "1": ["(1)", true], "2": ["P(1)", false] },
     "full_mpl": "(in[1,2])",
     "short_mpl": "(in[1,2])",
-    "max_count_per_conjecture": 2,
+    "max_count_per_conjecture": 0,
     "input_args": ["1"],
     "output_args": [],
-    "max_size_expression_before_existence": 5,
-    "max_size_expression_after_existence": 5,
-    "allow_to_constitute_existence": true,
-    "existence_variable_position": 1
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
 },
 "in3": {
     "arity": 4,
@@ -505,8 +521,8 @@ Each batch has its own config file: `ConfigPeano.json`, `ConfigGauss.json`, `Con
     "max_count_per_conjecture": 5,
     "input_args": ["1", "2"],
     "output_args": ["3"],
-    "max_size_expression_before_existence": 5,
-    "max_size_expression_after_existence": 5
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
 },
 "fXYZ": {
     "arity": 4,
@@ -519,8 +535,8 @@ Each batch has its own config file: `ConfigPeano.json`, `ConfigGauss.json`, `Con
     "max_count_per_conjecture": 0,
     "input_args": [],
     "output_args": [],
-    "max_size_expression_before_existence": 5,
-    "max_size_expression_after_existence": 5
+    "max_size_expression_building": 5,
+    "max_size_expression_finished": 5
 }
 ```
 
@@ -532,32 +548,36 @@ Fields explained:
 | `definition_sets` | Per-argument: `[<type>, <combinable>]`. Type is a set-theoretic label: `(1)` means elements of `N` (the anchor's first slot); `P(1)` means subsets of `N`; `P(x(1)(1))` means relations on `N × N`; and so on. The boolean flags whether the argument can participate in conjecturer combination. |
 | `full_mpl` | Either an inline MPL string (for short definitions like `(in[1,2])`) or a filename under `files/definitions/` (for larger bodies). |
 | `short_mpl` | The canonical signature in `u_`-form style — used when the compiler prints the expression in diagnostic output. |
-| `max_count_per_conjecture` | Conjecturer limit: how many copies of this predicate can appear in a single conjecture. Relations like `=` usually cap at 1; operators like `in3` can have more. |
+| `max_count_per_conjecture` | Conjecturer limit: how many copies of this predicate can appear in a single conjecture; `0` keeps it out of generation (Peano: `in` 0, `=` 2, `in3` 5). |
 | `input_args`, `output_args` | Argument-position labels indicating which args are "inputs" (flow from premise to head) vs "outputs" (defined by the expression). Used by `findDigitArgs` / `findImmutableArgs` + admission-map logic. |
-| `max_size_expression_before/after_existence` | Conjecturer size limits. |
-| `allow_to_constitute_existence` | Can this predicate head an existence expression? |
-| `existence_variable_position` | For existence-constituting predicates: which argument position carries the bound variable. |
+| `max_size_expression_building` / `_finished` | Conjecturer size limits. |
 | `allow_negation` | Conjecturer — can this expression appear negated? |
-| `allowed_for_existence` | For existence nodes: which argument positions can carry the bound variable. |
 
 Batch-level fields (outside per-expression records) control things like the anchor name, `min_number_simple_expressions`, `max_number_simple_expressions`, max iteration counts, `max_values_for_def_sets`, and `max_values_for_uncomb_def_sets` — all in the JSON root.
 
 ---
 
-## `files/GL_binaries/GL_binary_<Tag>.json` — the compiled artefact
+## `files/runs/main/GL_binaries/GL_binary_<Tag>.json` — the compiled artefact
 
-The compiler's output, and — since [D-22](../40_decisions.md#d-22) — also one of its **inputs**. Maps expression name to `{arity, category, elements, signature, definedSet}` — plus, on **or and existence entries**, `implications`: for an or, its K mutual-exclusion and subset-exclusion rules as `(implication<N>[u_…])` compacts over the or's own `u_` tokens (K-rules in leaf order, then the subset-exclusion rules in the disintegrator's enumeration order; the argument order is the projection onto the or's tokens — [D-309](../40_decisions.md#d-309)); for a two-element existence, its two existence implications `left → !right` then `right → !left` as compacts over the existence's own tokens ([D-310](../40_decisions.md#d-310)). The writer always writes the key for an or or existence (an empty list included) and never for another category. **And and existence entries** also carry `integration_implications`: the entity's integration set as objects `{"compact": "(implication<N>[u_…])", "kind": "one_level" | "occupied" | "flat" | "or_introduction" | "disjunct_flat", "cites": <index or -1>}` in install order ([D-503](../40_decisions.md#d-503)). The loader reads both keys verbatim and asserts each present exactly for its categories; a binary from an older executable is stale and asserts — a full run regenerates every binary. Generated at every run; **gitignored**.
+The compiler's output, and — since [D-22](../40_decisions.md#d-22) — also one of its **inputs**. Maps expression name to `{arity, category, elements, signature, definedSet}` — plus, on **or and existence entries**, `implications`: for an or, its K mutual-exclusion and subset-exclusion rules as `(implication<N>[u_…])` compacts over the or's own `u_` tokens (K-rules in leaf order, then the subset-exclusion rules in the disintegrator's enumeration order; the argument order is the projection onto the or's tokens — [D-309](../40_decisions.md#d-309)); for a two-element existence, its two existence implications `left → !right` then `right → !left` as compacts over the existence's own tokens ([D-310](../40_decisions.md#d-310)). The writer always writes the key for an or or existence (an empty list included) and never for another category. An or that is a case table, a joined table ([D-807](../40_decisions.md#d-807)), carries `"case_table": true` and lists its K-rules alone; every other entry omits the key. **And and existence entries** also carry `integration_implications`: the entity's integration set as objects `{"compact": "(implication<N>[u_…])", "kind": "one_level" | "occupied" | "flat" | "or_introduction" | "disjunct_flat", "cites": <index or -1>}` in install order ([D-503](../40_decisions.md#d-503)). The loader reads both keys verbatim and asserts each present exactly for its categories; a binary from an older executable is stale and asserts — a full run regenerates every binary. Generated at every run; **gitignored**.
 
-**Cross-batch shared registry.** Spontaneous compact operator names (`implication<N>`, `existence<N>`, `or<N>`, `and<N>`) live in a sibling file `files/GL_binaries/GL_binary_shared.json`. This shared file is the cross-batch source of truth for spontaneous identifiers. Per-batch lifecycle:
+**Cross-batch shared registry.** Spontaneous compact operator names (`implication<N>`, `existence<N>`, `or<N>`, `and<N>`) live in a sibling file `GL_binaries/GL_binary_shared.json` below the output root: a batch's subfolder receives its last precursor's (`run_tree.materialize`) and leaves its own for the batches after it. This shared file is the cross-batch source of truth for spontaneous identifiers. Per-batch lifecycle:
 
 1. **Pre-batch (Python).** [`run_modes.py::_seed_per_batch_binary`](../../run_modes.py) copies `GL_binary_shared.json` into `GL_binary_<Tag>.json` immediately before invoking `gl_quick.exe <Tag>`. On a clean run when shared does not exist yet, an empty `{}` is written. Python is the sole writer of shared and the sole creator of the per-batch file at this step.
-2. **C++ startup.** The `Prover` constructor calls [`loadGlBinary`](../../../GL_Quick_VS/GL_Quick/src/compiler/compilation_persistence.cpp) (`CompilationPersistence::loadGlBinary`) on the per-batch file its `glBinaryFile` parameter names — the batch driver in [`run_modes.cpp`](../../../GL_Quick_VS/GL_Quick/src/run_modes.cpp) passes `files/GL_binaries/GL_binary_<Tag>.json`; a constructor without a file (every unit test) reads nothing and compiles the registry from the config alone. Every entry is inserted into `compiledExpressions`. The loader first installs every definition, then restores public predicates through `registerLoadedNamedCompilation` and finishes argument-correct generated-name retirement through `finalizeCompilationReplacements`. Public predicates therefore participate in normalized reuse. Numbered spontaneous entries get one row keyed like a fresh registration: the canonical form of their stored elements under their category (`CompilationReuse::registerStoredCompilation` → `canonicalReuseKey`, [I-323](../30_invariants.md#i-323)), so a later body is found whatever the order its elements were stored in. The category is part of the key because two structurally-identical bodies under different categories must allocate distinct names — see [D-60](../40_decisions.md#d-60) for the dormant cross-batch collision this guards against. The four shared counter members (`implCounter`, `existenceCounter`, `andCounter`, `orCounter`) are seeded from `max(N) + 1` so newly-allocated names start above the highest already in use.
-3. **C++ shutdown.** `exportCompiledExpressionsJSON` writes the entire `compiledExpressions` map to the same per-batch path. Because shared entries were preloaded, the resulting file contains the inherited shared entries plus this batch's new spontaneous allocations. The path is computed from the running executable through `project_paths.cpp`, `projectRoot` and is identical for every batch (incubator and main alike) — see [D-54](../40_decisions.md#d-54) for the unification of the writer path that previously diverged into `files/incubator/GL_binaries/` for incubator batches.
+2. **C++ startup.** The `Prover` constructor calls [`loadGlBinary`](../../../GL_Quick_VS/GL_Quick/src/compiler/compilation_persistence.cpp) (`CompilationPersistence::loadGlBinary`) on the per-batch file its `glBinaryFile` parameter names — the batch driver in [`run_modes.cpp`](../../../GL_Quick_VS/GL_Quick/src/run_modes.cpp) passes `files/runs/main/GL_binaries/GL_binary_<Tag>.json`; a constructor without a file (every unit test) reads nothing and compiles the registry from the config alone. Every entry is inserted into `compiledExpressions`. The loader first installs every definition, then restores public predicates through `registerLoadedNamedCompilations` (alphabetical, each public name after the public names its body applies, directly or through numbered entities — the order a compile registers them, so every winner and alias is the compile's), then keys the numbered entries, and finishes argument-correct generated-name retirement through `finalizeCompilationReplacements`. Public predicates therefore participate in normalized reuse. Numbered spontaneous entries get one row keyed like a fresh registration: their stored elements as the registry reads them under their category (`CompilationReuse::registerStoredCompilation` → `registryReuseKey`, [I-323](../30_invariants.md#i-323)), so a later body is found whatever the order its elements were stored in; they are keyed after every definition is installed, since an existence key reads the numbered entities its chain applies. The category is part of the key because two structurally-identical bodies under different categories must allocate distinct names — see [D-60](../40_decisions.md#d-60) for the dormant cross-batch collision this guards against. The four shared counter members (`implCounter`, `existenceCounter`, `andCounter`, `orCounter`) are seeded from `max(N) + 1` so newly-allocated names start above the highest already in use.
+3. **C++ shutdown.** `exportCompiledExpressionsJSON` writes the entire `compiledExpressions` map to the same per-batch path. Because shared entries were preloaded, the resulting file contains the inherited shared entries plus this batch's new spontaneous allocations. The path is computed from the running executable through `project_paths.cpp`, `projectRoot` and is identical for every batch (incubator and main alike) — see [D-54](../40_decisions.md#d-54) for the unification of the writer path that previously diverged into `files/runs/main/incubator/GL_binaries/` for incubator batches.
 4. **Post-batch (Python).** [`run_modes.py::_merge_into_shared`](../../run_modes.py) reads the per-batch file and adds any name not already in shared whose `category` is in `{implication, existence, or, and}` (atomic entries are excluded). Applies to EVERY tag — incubator and main alike. The shared file grows monotonically over the run.
 
-**Canonical reuse key.** Every definition, public or numbered, is registered under exactly one key: its body with the premises in canonical order (operator names in string order; inside each same-name group the order whose normalized token sequence is lexicographically smallest, bound variables before `u_` ones, numbers compared numerically; an implication's head last and part of the comparison), normalized in mode 2 (`CompilationNormalizer::canonicalCombination`, `CompilationReuse::canonicalReuseKey`, [D-523](../40_decisions.md#d-523)). A lookup computes the canonical key of the body at hand, so bodies that differ only in premise order and variable names share one name. The stored element order is the one compiled, not the canonical one.
+**Canonical reuse key.** Every definition, public or numbered, is registered under exactly one key: its body as the registry reads it (`CompilationReuse::registryReuseKey`), with the premises in canonical order (operator names in string order; inside each same-name group the order whose normalized token sequence is lexicographically smallest, bound variables before `u_` ones, numbers compared numerically; an implication's head last and part of the comparison), normalized in mode 2 (`CompilationNormalizer::canonicalCombination`, `CompilationReuse::canonicalReuseKey`, [D-523](../40_decisions.md#d-523)). A lookup computes the key of the body at hand, so bodies that differ only in the following share one name ([D-808](../40_decisions.md#d-808)):
+- premise order and variable names;
+- for an `existence`, the order of the witnesses of its chain: the key reads the flattened chain (`CompilationReuse::flattenedExistenceChain`: every positive element applying a numbered `existence<N>` or `and<N>` is replaced, recursively, by that entity's elements, its parameters substituted, its witnesses renamed to fresh bound variables `#<k>`);
+- for an `and` or `existence`, which public name of one entity a body applies: an application of an alias is read as the application of the alias's winner (`CompilationReuse::resolvedAliases`). An `or` and an implication keep every name: the or of an OR theorem must store exactly the disjuncts its proof derived (the verifier's `check_or_theorem` and the Lean certificate compare them literally), and a rule matches and derives the predicates it names (an alias's own integration rule must derive the alias, `IntegrationRuleCompiler::compactOf`).
 
-**Named predicate reuse.** Loaded public definitions retain their normalized reuse identities. The first public registration wins an equivalent body; numbered equivalents are retired with argument-correct reference migration before proof consumers start. The counter high-water marks survive retirement. See `compiler/compilation_reuse.cpp` / `CompilationReuse::registerLoadedNamedCompilation` and `CompilationReuse::finalizeCompilationReplacements`.
+The orientation of an equality is part of every key: a proof states `a = b` and `b = a` as two statements, and an entity built from a proof (the or of an OR theorem, an implication disintegrated from an or) is checked literally against them. Reading equalities unordered in the key was tried and rejected: 28 verifier failures and a failed Lean export on a full run of hwd ([D-808](../40_decisions.md#d-808)).
+
+The stored elements are the ones compiled, in the compiled order and spelling, not the canonical ones: a body that applies `andGate[i1,i0,…]` may be named by an entity that stores `orGate[i0,i1,…]`.
+
+**Named predicate reuse.** Loaded public definitions retain their normalized reuse identities. The first public registration wins an equivalent body; numbered equivalents are retired with argument-correct reference migration before proof consumers start. A later public name with the same key becomes an **alias** of the winner (`CompilationReuse::aliases`, the argument permutation from `CompilationReuse::slotPermutation`): it stays a definition with its own rules, and only the keys of definition bodies read its applications as the winner's. The counter high-water marks survive retirement. See `compiler/compilation_reuse.cpp` / `CompilationReuse::registerCompilationReuse`, `CompilationReuse::registerLoadedNamedCompilations` and `CompilationReuse::finalizeCompilationReplacements`.
 
 **`implication<N>` signature shape.** A spontaneous entry's `signature` is `"(name[u_1,…,u_K])"` where `K` is the count of distinct free (unchangeable) arguments. On this branch the mail-broadcast compaction wrapper (`compileImplicationToCompact`, see [prover chapter](04_prover.md#compileimplicationtocompact)) is the first path that compiles a *fully-bound* implication — a proved theorem binds every variable ([D-75](../40_decisions.md#d-75)), so `K = 0` and the signature is `"(implication<N>[])"` (no arguments). An implication carrying genuinely-free arguments yields `"(implication<N>[u_1,…])"`. The `K = 0` form is well-formed only because `excludeRepetitions` no longer unconditionally strips a trailing comma (it would otherwise emit the malformed `"(implication<N>])"`); see the prover chapter Weaknesses entry.
 
@@ -627,7 +647,7 @@ Take the atomic expression `(in3[a,b,c,+])` — "`a + b = c`".
 1. **Definition-file lookup.** The compiler sees `"in3"` in the config, `full_mpl = "(in3[1,2,3,4])"`. Parsed in place; no separate file.
 2. **Category determination.** `in3`'s body is an atomic predicate with four typed arg positions. `category = atomic`.
 3. **`LogicalEntity` record.** `elements = []`, `arity = 4`, `signature = "(in3[u_0,u_1,u_2,u_3])"`.
-4. **Hash indexing.** On every theorem that contains `in3`, the expression becomes a trie key in the LB's `HashMemory`. The `IntNormalizedKey` form strips the specific arg names and keeps only the structural shape + arg positions.
+4. **Rule indexing.** On every theorem that contains `in3`, the expression becomes a premise atom of the rule's join record in the LB's `JoinRuleStore`. The install's variable numbering (`joinAtomsFromEncoded`) replaces the specific arg names by variable numbers in order of first appearance and keeps only the structural shape + arg positions.
 5. **Usage downstream.** When a theorem like `(>[i0,s,+,i1](AnchorPeano[N,i0,s,+,*,i1])(>[v1](in3[i0,v1,i1,+])(in2[i0,v1,s])))` enters the prover, the `(in3[i0,v1,i1,+])` fragment is a hash-key on admission — every LB with an `in3` rule active gets a chance to fire.
 
 ---
@@ -636,18 +656,19 @@ Take the atomic expression `(in3[a,b,c,+])` — "`a + b = c`".
 
 ### Known & tracked
 
-- **Generated binary identity is run-specific.** `files/GL_binaries/*` contains ignored generated artifacts; each batch rewrites its registry. Pair saved proofs with the matching archived registry rather than assuming the current generated files match `HEAD`. Examples of binary structure in this document are hand-written and verified against the parsing code.
-- **Compiler bug, open: a universal with a nested premise inside a supplied row's existence or conjunction crashes the compile.** The FTA2 I2 draft (2026-10-18) had the head `!(>[p](p|n)!(&(2<=p)(>[d](d|n)(>[](2<=d)(p<=d)))))`. A caller outside [`compiler/structural_compiler.cpp`](../../../GL_Quick_VS/GL_Quick/src/compiler/structural_compiler.cpp), `StructuralCompiler::compileExpression`, compiles the negated body; the negated universal takes the existence branch, its witness `d` is renamed, and the toggled remainder `!(>[](2<=d)(p<=d))` re-enters the existence branch with an empty binder, where the single-witness assertion in [`compiler/expression_parser.cpp`](../../../GL_Quick_VS/GL_Quick/src/compiler/expression_parser.cpp), `ExpressionParser::renameLastRemoved`, fires. The form is valid MPL and must be processed (maintainer, 2026-10-18); the fix is deferred. Mitigation until then: keep such a universal inside a predicate's definition ([MPL cookbook](../03b_mpl_cookbook.md), section 5). Definitions with the same nesting (`prime`, `ordered`) compile.
-- **Bug, open: an existence in a supplied row whose body is a conjunction of several predicates crashes the FTA batch's admission pass.** The FTA2 I4 draft (2026-10-18) had the head `∃k∈N ∃P: sequence ∧ primeseq ∧ ordered ∧ fold`. The integration rule of the head's existence carries the conjunction as a negated numbered OR, `!(or17[…])`; `or17` has a compiled entry but no core configuration, so `AdmissionMarkerBuilder::makeNormalizedKeysForAdmission` asserts (`cfg && "Core expression not found"`; trap-confirmed in run `fta_i4_short_02`). Mechanism by code reading: compiled entities get configurations from `StructuralCompiler::extendCoreExpressionMap`, which runs once at the end of definition compilation; `OrRuleCompiler::findOrMintOrOperator` registers a configuration when it mints, but the OR branch of `StructuralCompiler::compileExpression` mints through `CompilationReuse::excludeRepetitions` without one, so an OR first minted while compiling a conjecture stays unconfigured. Mitigation: bundle the properties in a definition (cookbook section 2, the `nontrivialFactor` pattern); I4 states its head through `hasPrimeFactorization`, a typed existence over the bundle `primeFactorSeq` ([configuration reference](../04_configs.md#fta-prime-factorizations)).
+- **Generated binary identity is run-specific.** `files/runs/<run>/<batch>/GL_binaries/*` contains ignored generated artifacts; each batch writes its registry in its own subfolder. Pair saved proofs with the matching archived registry rather than assuming the current generated files match `HEAD`. Examples of binary structure in this document are hand-written and verified against the parsing code.
+- **An existence binds exactly one witness.** A grouped binder such as `!(>[x,y](P[x,y])!(Q[x,y]))` stops the compiler at the single-witness assertion of [`compiler/expression_parser.cpp`](../../../GL_Quick_VS/GL_Quick/src/compiler/expression_parser.cpp), `ExpressionParser::renameLastRemoved`; an author nests one existence per witness ([MPL cookbook](../03b_mpl_cookbook.md), section 5). In a supplied conjecture the MPL editor's Compile reports it at its place, and a run stops before its first batch ([D-687](../40_decisions.md#d-687)). The negated implication without a binder that the FTA2 I2 draft (2026-10-18) reached this assertion with compiles since 2026-11-11 ([D-688](../40_decisions.md#d-688)).
+- **The MPL editor's native check does not reach the or seam.** Compile and every run start compile the supplied conjectures with `gl_quick.exe --check-conjectures` ([D-687](../40_decisions.md#d-687)), which builds the batch's prover and compiles the rows but never runs `OrRuleCompiler::preMintReducedOrs`. A registry defect that seam asserts on, such as an or without its K-rule compacts, is therefore found only at the run's first burst: the HWD gates before [D-806](../40_decisions.md#d-806) compiled in the editor ("all 53 MPLs and 3 conjectures files of the folder compile") and stopped batch HWD1 of run `hwd` at its first hash burst (2026-11-16). Open; not fixed.
 
 ### Suspected fragility
 
-- **Hand-written anchor definition files.** `AnchorPeano.mpl`, `AnchorGauss.mpl`, `AnchorIncubator.mpl`, `AnchorFTA.mpl` are each a small `and`-tree. The expected slot count (6 / 8 / 14 / TBD) is implicit in the file and hardcoded elsewhere (conjecturer, verifier, rename logic). Changing the slot count requires coordinated edits across files with no cross-check — the compiler does not reject a mismatch until much later in the pipeline.
+- **Hand-written anchor definition files.** `AnchorPeano.mpl`, `AnchorGauss.mpl`, `AnchorIncubator3.mpl`, `AnchorIncubator15.mpl`, `AnchorFTA.mpl` are each a small `and`-tree. The expected slot count (6 / 8 / 9 / 21 / 8) is implicit in the file and hardcoded elsewhere (conjecturer, verifier, rename logic). Changing the slot count requires coordinated edits across files with no cross-check — the compiler does not reject a mismatch until much later in the pipeline.
 - **`full_mpl` string vs file-path duality.** `modifyCoreExpressionMap` decides whether `full_mpl` is inline MPL or a filename based on whether it ends in `.mpl`. A user error (e.g. copying a filename into the inline field without `.mpl` suffix, or an inline string that ends with `.mpl`) can silently corrupt the compilation.
 - **`definition_sets` type labels are stringly-typed.** The labels `(1)`, `P(1)`, `P(x(1)(1))`, `P(x(1)(x(1)(1)))`, … are parsed into structured type trees inside the conjecturer, but there is no single schema definition — they're string-match tested at multiple sites. Adding a new type label requires finding every match-site.
 
 ### Not exercised by tests
 
+- **Public or definitions downstream.** The HWD gates are the first definitions whose whole body is a disjunction; the unit tests of `StructuralCompiler::compileNegatedConjunction` check their compiled form (elements, polarity, K-rule count), while their downstream handling (case splits on a gate premise, the reduced-or closure, verifier, Lean export) is exercised only by batch HWD1 of run `main`.
 - **Public implication definitions downstream.** `primeseq` is the first registered definition whose body is a single implication; until it, the compiler branch for that shape asserted on every input. Its downstream handling (premise disintegration, goal integration, verifier, Lean export) is exercised only by the FTA F7 rows of the full pipeline, not by a dedicated unit test. Exception: an inherited (status-3) instance is a rule carrier like a numbered compact implication, with its own unit tests (`status_gate` suite; [D-467](../40_decisions.md#d-467)).
 - **Malformed MPL error messages.** A definition file with a missing bracket or a typo produces a parse failure deep in the compiler. The error message does not always cite the file or line. A regression test that intentionally breaks each definition file and asserts the specific error is absent.
 - **GL-binary schema stability across versions.** No test verifies that `GL_binary_Peano.json` matches a golden reference across commits. Silent field-name drift would not be detected until downstream code broke.
@@ -677,7 +698,7 @@ Take the atomic expression `(in3[a,b,c,+])` — "`a + b = c`".
 
 Compilation installs no runtime rules. Ordinary disintegration of a unary implication publishes its prepared direct compositions, with checked helper expansion followed by ordinary implication-composition history and compact compilation. The helper remains proof-only and the original implication remains installed. Owners outside the unary-consumer shape publish their guarded helpers as before. Direct OR admission publishes only the concrete alternative's direct rules. See [I-259](../30_invariants.md#i-259).
 
-**When the passes run ([D-524](../40_decisions.md#d-524)).** `compileContrapositionFamilies` runs at the end of every structural compile (and at the registry-completion seam) and calls the two other passes; every call walks the whole registry. A pass records the entity address of every entry while it collects its owners and, after preparing them, marks the entries it added through `SupportingRuleCompiler::forEachEntryWithAdded` — one walk alongside the recorded addresses, the answer a set of the names present gives, without copying a name. The covered-source set behind the uncovered-source assert is built only when a standalone source is incomplete; refutation helpers are found through the map's transparent comparator.
+**When the passes run ([D-524](../40_decisions.md#d-524)).** `compileContrapositionFamilies` runs at the end of every structural compile (and at the registry-completion seam) and calls the two other passes; every call walks the whole registry. `StructuralCompiler::compileSupportingFamilies` runs it with the disintegration-package pass, at the end of `precompileStructuralOperators` and after `compileConjecture` compiled a compound chain element; the grid build receives compiled conjectures and compiles nothing ([D-643](../40_decisions.md#d-643)). A pass records the entity address of every entry while it collects its owners and, after preparing them, marks the entries it added through `SupportingRuleCompiler::forEachEntryWithAdded` — one walk alongside the recorded addresses, the answer a set of the names present gives, without copying a name. The covered-source set behind the uncovered-source assert is built only when a standalone source is incomplete; refutation helpers are found through the map's transparent comparator.
 
 ### Prepared reversals
 
@@ -692,4 +713,4 @@ Compilation installs no runtime rules. Ordinary disintegration of a unary implic
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

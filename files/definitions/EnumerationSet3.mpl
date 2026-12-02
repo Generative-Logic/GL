@@ -1,3 +1,4 @@
+(EnumerationSet3[a,b,c,M]) :=
 (&
 	(>[x]
 		(in[x,M])

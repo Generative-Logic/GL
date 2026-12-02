@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #include "../compiler/definition_expansion.hpp"
 #include "../compiler/compact_expression_syntax.hpp"
 #include "disintegration_processor.hpp"
@@ -32,7 +15,6 @@ namespace gl {
 /// @param admissionPolicy Borrowed AdmissionPolicy interface or state; must outlive this component.
 /// @param canonicalTemplates Borrowed CanonicalTemplateMatcher interface or state; must outlive this component.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param existenceRuleCompiler Borrowed ExistenceRuleCompiler interface or state; must outlive this component.
 /// @param hashRuleClassifier Borrowed HashRuleClassifier interface or state; must outlive this component.
@@ -44,13 +26,17 @@ namespace gl {
 /// @param caseProcessor Borrowed CaseProcessor interface or state; must outlive this component.
 /// @param rejectedSourceReplay Borrowed RejectedSourceReplay interface or state; must outlive this component.
 /// @param statementMemory Borrowed StatementMemory interface or state; must outlive this component.
+/// @param scopeTypes Borrowed ScopeTypeResolver interface or state; must outlive this component. It types an unnamed predicate through its parts for the dry run's definition-set search (I-267).
 /// @return None; construction binds the supplied references.
-DisintegrationProcessor::DisintegrationProcessor(AdmissionPolicy& admissionPolicy, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const bool& ceFilteringActive, const CompiledDefinitionRegistry& definitions, ExistenceRuleCompiler& existenceRuleCompiler, HashRuleClassifier& hashRuleClassifier, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, CaseProcessor& caseProcessor, RejectedSourceReplay& rejectedSourceReplay, StatementMemory& statementMemory) : admissionPolicy(admissionPolicy), canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), ceFilteringActive(ceFilteringActive), definitions(definitions), existenceRuleCompiler(existenceRuleCompiler), hashRuleClassifier(hashRuleClassifier), integrationBuilder(integrationBuilder), parameters(parameters), rejectedSources(rejectedSources), admissionMemory(admissionMemory), caseLedger(caseLedger), caseProcessor(caseProcessor), rejectedSourceReplay(rejectedSourceReplay), statementMemory(statementMemory) {}
+DisintegrationProcessor::DisintegrationProcessor(AdmissionPolicy& admissionPolicy, CanonicalTemplateMatcher& canonicalTemplates, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, ExistenceRuleCompiler& existenceRuleCompiler, HashRuleClassifier& hashRuleClassifier, IntegrationInstructionBuilder& integrationBuilder, const ProverParameters& parameters, RejectedSourceMemory& rejectedSources, AdmissionMemory& admissionMemory, CaseLedger& caseLedger, CaseProcessor& caseProcessor, RejectedSourceReplay& rejectedSourceReplay, StatementMemory& statementMemory, const ScopeTypeResolver& scopeTypes) : admissionPolicy(admissionPolicy), canonicalTemplates(canonicalTemplates), canonicalizer(canonicalizer), definitions(definitions), existenceRuleCompiler(existenceRuleCompiler), hashRuleClassifier(hashRuleClassifier), integrationBuilder(integrationBuilder), parameters(parameters), rejectedSources(rejectedSources), admissionMemory(admissionMemory), caseLedger(caseLedger), caseProcessor(caseProcessor), rejectedSourceReplay(rejectedSourceReplay), statementMemory(statementMemory), scopeTypes(scopeTypes) {}
 
 /// @brief Publish prepared auxiliary compacts through ordinary disintegration.
 /// @details Only template substitution and checked provenance occur here. Each
 /// contrapositive is a registered compact whose normal expansion installs its
-/// own rule. Collected traversal markers break reciprocal activation cycles.
+/// own rule. Each guarded supporting helper is recorded as a `helper
+/// formulation` without dependency: it holds by the definition of the
+/// conjunction it refutes (D-648). Collected
+/// traversal markers break reciprocal activation cycles.
 /// @param instance Fixed-argument source-family instance.
 /// @param ownerKey Current collected statement key.
 /// @param memoryBlock Resident target logic block.
@@ -78,31 +64,34 @@ void DisintegrationProcessor::collectContrapositionProducts(StrSpan instance,
     assert(count == getArgsSpans(instance, actual, ExecutionParameters::MAX_ARITY));
     StrReplacement ownerArguments[ExecutionParameters::MAX_ARITY];
     for (int32_t i = 0; i < count; ++i) ownerArguments[i] = {formal[i], actual[i]};
-    const auto instantiate = [&](const std::string& compactTemplate,
-                                  ScratchString& compact, ScratchString& expanded) {
-        compact = replaceKeysScratch(arena, StrSpan(compactTemplate), ownerArguments, count);
-        const LogicalEntity* entity = this->definitions.compiledEntity(extractExpressionUniversalSpan(StrSpan(compact)));
+    // A template's compact instance, and the full implication text its history
+    // cites. The text is built only for a compact that is published or cited:
+    // a carrier the traversal already started needs neither.
+    const auto compactOf = [&](const std::string& compactTemplate) -> ScratchString {
+        return replaceKeysScratch(arena, StrSpan(compactTemplate), ownerArguments, count);
+    };
+    const auto expand = [&](StrSpan compact) -> ScratchString {
+        const LogicalEntity* entity = this->definitions.compiledEntity(extractExpressionUniversalSpan(compact));
         assert(entity && entity->category == "implication" && entity->elements.size() >= 2
             && entity->elements.size() <= ExecutionParameters::MAX_INSTRUCTION_ELEMENTS);
         StrSpan signatureArguments[ExecutionParameters::MAX_ARITY], instanceArguments[ExecutionParameters::MAX_ARITY];
         const int32_t arity = getArgsSpans(StrSpan(entity->signature), signatureArguments, ExecutionParameters::MAX_ARITY);
-        assert(arity == getArgsSpans(StrSpan(compact), instanceArguments, ExecutionParameters::MAX_ARITY));
+        assert(arity == getArgsSpans(compact, instanceArguments, ExecutionParameters::MAX_ARITY));
         StrReplacement replacements[ExecutionParameters::MAX_ARITY];
         for (int32_t i = 0; i < arity; ++i) replacements[i] = {signatureArguments[i], instanceArguments[i]};
         StrSpan elements[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
         const int32_t elementCount = static_cast<int32_t>(entity->elements.size());
         for (int32_t i = 0; i < elementCount; ++i)
             elements[i] = replaceKeysScratch(arena, StrSpan(entity->elements[i]), replacements, arity);
-        expanded = gl::ImplicationBuilder::reconstructImplicationFullBindScratch(arena, elements, elementCount - 1,
+        return gl::ImplicationBuilder::reconstructImplicationFullBindScratch(arena, elements, elementCount - 1,
             elements[elementCount - 1]);
     };
-    const auto started = [&](StrSpan key) {
-        const int32_t id = collected.strings.lookup(key);
-        if (id == 0) return false;
-        for (int32_t i = 0; i < collected.recs.size(); ++i)
-            if (collected.recs[i].keyId == id && collected.recs[i].kind == 2) return true;
-        return false;
+    const auto instantiate = [&](const std::string& compactTemplate,
+                                  ScratchString& compact, ScratchString& expanded) {
+        compact = compactOf(compactTemplate);
+        expanded = expand(StrSpan(compact));
     };
+    const auto started = [&](StrSpan key) { return collected.isEnsured(key); };
     const int cap = parameters.compressor_mode ? parameters.compressor_max_origins_per_expr
         : parameters.max_origin_per_expr;
     const auto recordHistory = [&](StrSpan expression, OriginTag tag,
@@ -113,18 +102,26 @@ void DisintegrationProcessor::collectContrapositionProducts(StrSpan instance,
         memoryBlock.addMailOutOrigin(expression, validityName, tag, dependencies, n, cap);
     };
     const auto publish = [&](StrSpan compact, StrSpan clean, StrSpan expanded) {
+        RT_SCOPE_HERE("CONTRA_PUBLISH");
         const OriginDep source{expanded, validityName};
-        recordHistory(clean, OriginTag::compilation, &source, 1);
+        {
+            RT_SCOPE_HERE("CONTRA_PUBLISH_HISTORY");
+            recordHistory(clean, OriginTag::compilation, &source, 1);
+        }
         collected.insertChild(ownerKey, clean);
         WorkInstruction instruction(&containers);
         NewVarStore witnesses(&containers);
-        integrationBuilder.prepareIntegrationCore(compact, instruction, memoryBlock, clean, true);
+        {
+            RT_SCOPE_HERE("CONTRA_PUBLISH_PREPARE");
+            integrationBuilder.prepareIntegrationCore(compact, instruction, memoryBlock, clean, true);
+        }
         disintegrateExprCore2(compact, instruction, memoryBlock, iteration,
             collected, witnesses, validityName, trackHistoryLocal, false,
             nullptr, 0, false);
         assert(witnesses.varCount() == 0 && "auxiliary implication expansion minted a witness");
     };
     if (!owner->supportingImplications.empty()) {
+        RT_SCOPE_HERE("CONTRA_SUPPORTING");
         ScratchString sourceCompact, sourceExpanded;
         instantiate(owner->signature, sourceCompact, sourceExpanded);
         const OriginDep ownerDependency{ownerKey, validityName};
@@ -133,34 +130,39 @@ void DisintegrationProcessor::collectContrapositionProducts(StrSpan instance,
         assert(!composed || owner->composedSupportingImplications.size() == owner->supportingImplications.size());
         for (std::size_t i = 0; i < owner->supportingImplications.size(); ++i) {
             ScratchScope helperFrame(arena);
-            ScratchString compact, expanded;
-            instantiate(composed ? owner->composedSupportingImplications[i]
-                : owner->supportingImplications[i], compact, expanded);
+            const ScratchString compact = compactOf(composed ? owner->composedSupportingImplications[i]
+                : owner->supportingImplications[i]);
             const ScratchString carrier = gl::DefinitionExpansion::removeUPrefixScratch(arena, StrSpan(compact));
             if (started(StrSpan(carrier))) continue;
-            const OriginDep source{StrSpan(sourceExpanded), validityName};
+            const ScratchString expanded = expand(StrSpan(compact));
+            // A guarded helper holds by the definition of the conjunction its
+            // conclusion negates; the owner only occasions it, so it cites nothing.
             if (composed) {
                 ScratchString helperCompact, helperExpanded;
                 instantiate(owner->supportingImplications[i], helperCompact, helperExpanded);
-                recordHistory(StrSpan(helperExpanded), OriginTag::expansion, &source, 1);
+                recordHistory(StrSpan(helperExpanded), OriginTag::helperFormulation, nullptr, 0);
                 const OriginDep dependencies[2] = {
                     {StrSpan(helperExpanded), validityName}, {StrSpan(sourceExpanded), validityName}};
                 recordHistory(StrSpan(expanded), OriginTag::implicationComposition, dependencies, 2);
             } else {
-                recordHistory(StrSpan(expanded), OriginTag::expansion, &source, 1);
+                recordHistory(StrSpan(expanded), OriginTag::helperFormulation, nullptr, 0);
             }
             publish(StrSpan(compact), StrSpan(carrier), StrSpan(expanded));
         }
     }
+    RT_SCOPE_HERE("CONTRA_RECORDS");
     for (const auto& record : owner->contrapositives) {
         ScratchScope recordFrame(arena);
         assert(!record.sources.empty());
-        ScratchString sourceCompact, sourceHistory, reverseCompact, reverseHistory;
-        instantiate(record.sourceRule, sourceCompact, sourceHistory);
-        instantiate(record.reverseRule, reverseCompact, reverseHistory);
+        const ScratchString sourceCompact = compactOf(record.sourceRule);
+        const ScratchString reverseCompact = compactOf(record.reverseRule);
         const ScratchString sourceCarrier = gl::DefinitionExpansion::removeUPrefixScratch(arena, StrSpan(sourceCompact));
         const ScratchString reverseCarrier = gl::DefinitionExpansion::removeUPrefixScratch(arena, StrSpan(reverseCompact));
+        ScratchString sourceHistory;
+        bool sourceHistoryBuilt = false;
         if (record.sources.size() > 1 && !started(StrSpan(sourceCarrier))) {
+            sourceHistory = expand(StrSpan(sourceCompact));
+            sourceHistoryBuilt = true;
             assert(record.sources.size() <= ExecutionParameters::kMaxOriginDeps);
             OriginDep dependencies[ExecutionParameters::kMaxOriginDeps];
             for (std::size_t i = 0; i < record.sources.size(); ++i) {
@@ -173,6 +175,8 @@ void DisintegrationProcessor::collectContrapositionProducts(StrSpan instance,
             publish(StrSpan(sourceCompact), StrSpan(sourceCarrier), StrSpan(sourceHistory));
         }
         if (started(StrSpan(reverseCarrier))) continue;
+        if (!sourceHistoryBuilt) sourceHistory = expand(StrSpan(sourceCompact));
+        const ScratchString reverseHistory = expand(StrSpan(reverseCompact));
         const OriginDep source{StrSpan(sourceHistory), validityName};
         recordHistory(StrSpan(reverseHistory), OriginTag::contraposition, &source, 1);
         publish(StrSpan(reverseCompact), StrSpan(reverseCarrier), StrSpan(reverseHistory));
@@ -182,6 +186,10 @@ void DisintegrationProcessor::collectContrapositionProducts(StrSpan instance,
 /// @brief Publish prepared refutation compacts with exact structural history.
 /// @details Every template is instantiated without changing the shared registry.
 /// Structural expansion, compilation and ordinary rule expansion remain distinct.
+/// With @p skipKnown a compact already known at @p scope or a strict ancestor
+/// is left out together with its history rows: a respelled OR source
+/// publishes only what its scope does not see yet
+/// (D-844).
 /// @param mb Owning resident block.
 /// @param conjunction Fully fixed conjunction instance.
 /// @param scope Exact deepest supporting scope.
@@ -189,11 +197,14 @@ void DisintegrationProcessor::collectContrapositionProducts(StrSpan instance,
 /// @param dependencyCount Exactly one supporting citation.
 /// @param levels Sorted nonempty supporting levels.
 /// @param levelCount Number of levels.
+/// @param skipKnown Leave out compacts known at @p scope or above.
 /// @param output Current internal-mail output channel.
-/// @return Void.
-void DisintegrationProcessor::publishConjunctionRefutation(Memory& mb, StrSpan conjunction, NameId scope,
-    const OriginDep* dependencies, int32_t dependencyCount, const int* levels, int32_t levelCount, ColdMail& output) {
+/// @return Number of compacts published.
+int32_t DisintegrationProcessor::publishConjunctionRefutation(Memory& mb, StrSpan conjunction, NameId scope,
+    const OriginDep* dependencies, int32_t dependencyCount, const int* levels, int32_t levelCount,
+    bool skipKnown, ColdMail& output) {
     assert(dependencyCount == 1 && levelCount > 0);
+    int32_t published = 0;
     const auto* entity = this->definitions.compiledEntity(extractExpressionUniversalSpan(conjunction));
     assert(entity != nullptr && entity->category == "and" && entity->conjunctionRefutationsPrepared);
     const unsigned slot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId()) : scratchArenas().slotCount() - 1;
@@ -211,6 +222,10 @@ void DisintegrationProcessor::publishConjunctionRefutation(Memory& mb, StrSpan c
     for (const auto& row : entity->conjunctionRefutations) {
         const ScratchString compactU = replaceKeysScratch(strings, StrSpan(row.second), mapping, arity);
         const ScratchString compact = gl::DefinitionExpansion::removeUPrefixScratch(strings, StrSpan(compactU));
+        if (skipKnown) {
+            const NameId compactId = mb.nameMap.lookup(StrSpan(compact));
+            if (compactId != 0 && gl::StatementKnowledge::ancestorKnown(mb, compactId, scope, true)) continue;
+        }
         const auto* rule = this->definitions.compiledEntity(extractExpressionUniversalSpan(StrSpan(compactU)));
         assert(rule != nullptr && rule->category == "implication" && rule->elements.size() == 2);
         StrSpan ruleFormal[ExecutionParameters::MAX_ARITY], ruleActual[ExecutionParameters::MAX_ARITY];
@@ -222,7 +237,7 @@ void DisintegrationProcessor::publishConjunctionRefutation(Memory& mb, StrSpan c
         const ScratchString head = replaceKeysScratch(strings, StrSpan(rule->elements[1]), substitutions, ruleArity);
         const StrSpan elements[2] = {StrSpan(premise), StrSpan(head)};
         const ScratchString expanded = gl::DefinitionExpansion::expandSignature(StrSpan("implication", 11), StrSpan(compactU), elements, 2, strings);
-        if (parameters.trackHistory && !ceFilteringActive) {
+        if (parameters.trackHistory) {
             addOriginEncoded(mb.exprOriginMap, mb.originInterner, StrSpan(expanded), StrSpan(validity),
                 OriginTag::expansion, dependencies, dependencyCount, cap);
             mb.addMailOutOrigin(StrSpan(expanded), StrSpan(validity), OriginTag::expansion, dependencies, dependencyCount, cap);
@@ -236,7 +251,9 @@ void DisintegrationProcessor::publishConjunctionRefutation(Memory& mb, StrSpan c
         insertInternalStatement(output, mb.nameMap, StrSpan(compact), StrSpan(validity), levels, levelCount);
         setInternalDisintegrationSignal(output, mb.nameMap, StrSpan(compact), StrSpan(validity), false, false, 0);
         mb.mutatedThisBurst = true;
+        ++published;
     }
+    return published;
 }
 
 /// @brief Publish fixed direct refutations for an admitted OR's AND alternatives.
@@ -258,8 +275,7 @@ void DisintegrationProcessor::activateDirectOrRefutations(Memory& mb,
     const ScratchString text = ScratchString::copyFrom(strings, textView.ptr, textView.len);
     const StrSpan scopeView = mb.nameMap.decodeView(statement.validityId);
     const ScratchString scope = ScratchString::copyFrom(strings, scopeView.ptr, scopeView.len);
-    const auto* entity = this->definitions.compiledEntity(extractExpressionUniversalSpan(StrSpan(text)));
-    assert(!statement.negation && entity && entity->category == "or");
+    assert(!statement.negation);
     const int32_t levelRow = mb.intStatementLevelsMap.lookup(
         packStatementKey(statement.originalId, statement.validityId));
     assert(levelRow != 0);
@@ -267,16 +283,105 @@ void DisintegrationProcessor::activateDirectOrRefutations(Memory& mb,
     assert(levelCount > 0 && levelCount <= 256);
     int levels[256];
     for (int32_t i = 0; i < levelCount; ++i) levels[i] = mb.intStatementLevelsMap.valueAt(levelRow, i);
-    StrSpan leaves[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
-    const int32_t count = hashRuleClassifier.flattenRegistryOrLeavesScratch(*entity, StrSpan(text), leaves,
-        ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, strings);
     const OriginDep source{StrSpan(text), StrSpan(scope)};
+    publishOrRefutations(mb, StrSpan(text), statement.validityId, source, levels, levelCount, false, output);
+}
+
+/// @brief Publish the conjunct-refutation compacts of a fixed positive OR at
+///        one scope.
+///
+/// @details
+/// The shared body of `activateDirectOrRefutations` and of the respelled
+/// publication of `OrImplicationProcessor::publishRespelledOrRefutations`
+/// (D-844): the OR's
+/// flattened leaves are read from the compiled registry and every positive
+/// `and` leaf publishes its prepared `!conjunct -> !leaf` compacts at
+/// @p scope through `publishConjunctionRefutation`, each with an `expansion`
+/// row citing @p dependency and a `compilation` row, into @p output. With
+/// @p skipKnown a compact already known at @p scope or a strict ancestor is
+/// left out with its rows. An OR without `and` leaves publishes nothing.
+///
+/// @param mb         Owning resident block.
+/// @param orText     The OR's text, every argument fixed (no `u_`).
+/// @param scope      The scope the compacts are published at.
+/// @param dependency The citation of the OR at @p scope or above.
+/// @param levels     Sorted nonempty supporting levels.
+/// @param levelCount Number of levels.
+/// @param skipKnown  Leave out compacts known at @p scope or above.
+/// @param output     Current internal-mail output channel.
+/// @return Number of compacts published.
+/// @invariant @p orText is a positive compiled OR (asserted); heap-free.
+/// @see unknownOrRefutations, publishConjunctionRefutation.
+int32_t DisintegrationProcessor::publishOrRefutations(Memory& mb, StrSpan orText, NameId scope,
+    const OriginDep& dependency, const int* levels, int32_t levelCount, bool skipKnown, ColdMail& output) {
+    const unsigned slot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId())
+        : scratchArenas().slotCount() - 1;
+    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchScope frame(strings);
+    const auto* entity = this->definitions.compiledEntity(extractExpressionUniversalSpan(orText));
+    assert(orText.len > 0 && orText.ptr[0] == '(' && entity != nullptr && entity->category == "or"
+        && "publishOrRefutations: a positive compiled OR");
+    StrSpan leaves[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+    const int32_t count = hashRuleClassifier.flattenRegistryOrLeavesScratch(*entity, orText, leaves,
+        ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, strings);
+    int32_t published = 0;
     for (int32_t i = 0; i < count; ++i) {
         const auto* part = this->definitions.compiledEntity(extractExpressionUniversalSpan(leaves[i]));
         if (leaves[i].ptr[0] != '(' || part == nullptr || part->category != "and") continue;
-        publishConjunctionRefutation(mb, leaves[i], statement.validityId, &source, 1,
-            levels, levelCount, output);
+        published += publishConjunctionRefutation(mb, leaves[i], scope, &dependency, 1,
+            levels, levelCount, skipKnown, output);
     }
+    return published;
+}
+
+/// @brief Count the conjunct-refutation compacts of a fixed positive OR that
+///        a scope does not see.
+///
+/// @details
+/// The compacts `publishOrRefutations` would publish for @p orText, counted
+/// when no statement with the compact's text is known at @p scope or a
+/// strict ancestor (`StatementKnowledge::ancestorKnown`). A read: nothing is
+/// minted, written or published. Zero means every compact is visible at
+/// @p scope already, or the OR has no `and` leaf.
+///
+/// @param mb     Owning resident block.
+/// @param orText The OR's text, every argument fixed (no `u_`).
+/// @param scope  The scope the compacts would be published at.
+/// @return Number of compacts @p scope does not see.
+/// @invariant @p orText is a positive compiled OR (asserted); mints nothing;
+///            heap-free.
+/// @see publishOrRefutations.
+int32_t DisintegrationProcessor::unknownOrRefutations(Memory& mb, StrSpan orText, NameId scope) {
+    const unsigned slot = gl::WorkerContext::coreId() >= 0 ? static_cast<unsigned>(gl::WorkerContext::coreId())
+        : scratchArenas().slotCount() - 1;
+    ScratchArena& strings = scratchArenas().forSlot(slot);
+    ScratchScope frame(strings);
+    const auto* entity = this->definitions.compiledEntity(extractExpressionUniversalSpan(orText));
+    assert(orText.len > 0 && orText.ptr[0] == '(' && entity != nullptr && entity->category == "or"
+        && "unknownOrRefutations: a positive compiled OR");
+    StrSpan leaves[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+    const int32_t count = hashRuleClassifier.flattenRegistryOrLeavesScratch(*entity, orText, leaves,
+        ExecutionParameters::MAX_INSTRUCTION_ELEMENTS, strings);
+    int32_t unknown = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        const auto* part = this->definitions.compiledEntity(extractExpressionUniversalSpan(leaves[i]));
+        if (leaves[i].ptr[0] != '(' || part == nullptr || part->category != "and") continue;
+        assert(part->conjunctionRefutationsPrepared);
+        // The compact text exactly as publishConjunctionRefutation builds it.
+        const ScratchString fixed = gl::DefinitionExpansion::prefixArgumentsWithUScratch(strings, leaves[i]);
+        StrSpan formal[ExecutionParameters::MAX_ARITY], actual[ExecutionParameters::MAX_ARITY];
+        const int32_t arity = getArgsSpans(StrSpan(part->signature), formal, ExecutionParameters::MAX_ARITY);
+        assert(getArgsSpans(StrSpan(fixed), actual, ExecutionParameters::MAX_ARITY) == arity);
+        StrReplacement mapping[ExecutionParameters::MAX_ARITY];
+        for (int32_t a = 0; a < arity; ++a) mapping[a] = {formal[a], actual[a]};
+        for (const auto& row : part->conjunctionRefutations) {
+            const ScratchString compactU = replaceKeysScratch(strings, StrSpan(row.second), mapping, arity);
+            const ScratchString compact = gl::DefinitionExpansion::removeUPrefixScratch(strings, StrSpan(compactU));
+            const NameId compactId = mb.nameMap.lookup(StrSpan(compact));
+            if (compactId == 0 || !gl::StatementKnowledge::ancestorKnown(mb, compactId, scope, true)) ++unknown;
+        }
+    }
+    return unknown;
 }
 
 
@@ -478,9 +583,27 @@ void DisintegrationProcessor::disintegrateExprCoreView(StrSpan expr,
     // scan over the WorkInstruction's span accessors (hit < 0 == the former
     // instructions.end() sentinel).
     int32_t hit = -1;
-    for (int32_t i = 0; i < instructions.entityCount(); ++i) {
-        ScratchScope signatureFrame(sArena);
-        if (equalSpans(instructions.signature(i, sArena), addedSpan)) { hit = i; break; }
+    {
+        RT_SCOPE_HERE("CORE_HIT_SEARCH");
+        // A view's substitutions keep each signature's text up to its first
+        // `[` or `,` (DisintInstructionView::concreteSignature): an entity
+        // whose concrete text differs there is not the hit and is not
+        // instantiated. An expression without either byte is compared whole.
+        int32_t prefixLength = 0;
+        while (prefixLength < addedSpan.len && addedSpan.ptr[prefixLength] != '['
+               && addedSpan.ptr[prefixLength] != ',')
+            ++prefixLength;
+        const bool prefixKnown = prefixLength < addedSpan.len;
+        for (int32_t i = 0; i < instructions.entityCount(); ++i) {
+            if (prefixKnown) {
+                const StrSpan concrete = instructions.concreteSignature(i);
+                if (concrete.len <= prefixLength
+                    || std::memcmp(concrete.ptr, addedSpan.ptr, static_cast<std::size_t>(prefixLength + 1)) != 0)
+                    continue;
+            }
+            ScratchScope signatureFrame(sArena);
+            if (equalSpans(instructions.signature(i, sArena), addedSpan)) { hit = i; break; }
+        }
     }
 
     // Determine the current statement signature for the map key
@@ -635,6 +758,38 @@ void DisintegrationProcessor::disintegrateExprCoreView(StrSpan expr,
                 const ScratchString conjunct = replaceKeysScratch(sArena,
                     StrSpan(element), substitutions, signatureCount);
                 leaves[leafCount++] = gl::DefinitionExpansion::negateScratch(sArena, StrSpan(conjunct));
+            }
+            if (leafCount == 1) {
+                // A one-element definition (a named "and" whose body is one
+                // expression, `residual`) is an alias of that element, so its
+                // negation is the element's negation
+                // (D-786). The complemented
+                // element is the negation's one product: a child with the
+                // `expansion` origin citing the negated definition, then
+                // disintegrated in its place with the same flags. There is no
+                // other leaf, so no exclusion implication and no D-460 case
+                // split.
+                currentStatement = gl::DefinitionExpansion::removeUPrefixScratch(sArena, addedSpan);
+                const ScratchString leafClean =
+                    gl::DefinitionExpansion::removeUPrefixScratch(sArena, leaves[0]);
+                collected.insertChild(StrSpan(currentStatement), StrSpan(leafClean));
+                if (parameters.trackHistory && trackHistoryLocal) {
+                    const int maxOrigins = parameters.compressor_mode
+                        ? parameters.compressor_max_origins_per_expr : parameters.max_origin_per_expr;
+                    const ScratchString original = gl::DefinitionExpansion::removeUPrefixScratch(sArena, expr);
+                    const OriginDep dependency{StrSpan(original), validityName};
+                    addOriginEncoded(memoryBlock.exprOriginMap, memoryBlock.originInterner,
+                        StrSpan(leafClean), validityName, OriginTag::expansion,
+                        &dependency, 1, maxOrigins);
+                    memoryBlock.addMailOutOrigin(StrSpan(leafClean), validityName,
+                        OriginTag::expansion, &dependency, 1, maxOrigins);
+                }
+                disintegrateExprCoreView(leaves[0], instructions, memoryBlock,
+                    iteration, collected, newVarMap, validityName,
+                    trackHistoryLocal, allowOrDisintegration,
+                    orSeedLevels, orSeedLevelCount, allowOrProbe,
+                    parentWitness, witnessMeta, integrationPremise, conjecturePremise);
+                return;
             }
             assert(leafCount >= 2 && "A conjunction has at least two elements");
             currentStatement = gl::DefinitionExpansion::removeUPrefixScratch(sArena, addedSpan);
@@ -1168,10 +1323,7 @@ void DisintegrationProcessor::disintegrateExprCoreView(StrSpan expr,
         // parking is permitted until its full witness chain is admitted.
         if (witnessMeta != nullptr && !witnessMeta->publishing) {
             assert(witnessMeta != nullptr);
-            collected.recs.push_back(CollectedRec{
-                collected.strings.mint(StrSpan(currentStatement)),
-                collected.strings.mint(entSignature),
-                parentWitness.empty() ? 0 : collected.strings.mint(parentWitness), 3 });
+            collected.insertOrIntent(StrSpan(currentStatement), entSignature, parentWitness);
             return;
         }
         // OR disintegration: flatten every contiguous nested OR now, in this
@@ -1223,9 +1375,11 @@ void DisintegrationProcessor::disintegrateExprCoreView(StrSpan expr,
         // currentStatement was already inserted at top
     }
     if (equalSpans(entCategory, StrSpan("implication", 11))
-        || equalSpans(entCategory, StrSpan("and", 3)))
+        || equalSpans(entCategory, StrSpan("and", 3))) {
+        RT_SCOPE_HERE("CORE_CONTRAPOSITION");
         collectContrapositionProducts(entSignature, StrSpan(currentStatement),
             memoryBlock, collected, validityName, trackHistoryLocal, iteration);
+    }
 }
 
 // Turn optimizations OFF for just this section
@@ -1238,7 +1392,10 @@ void DisintegrationProcessor::disintegrateExprCoreView(StrSpan expr,
 /// D-492): a source with exactly one distinct
 /// algebra-witness input whose slot has a constituent with a visible
 /// double-marker predicate is admitted through route 5 only. Unresolved eligible
-/// sources park for ordinary mail replay; no temporary name or speculative
+/// sources park for ordinary mail replay, except in a batch that admits no
+/// witness (`compressor_mode` or `ban_disintegration`), which stores no park and
+/// only offers the park keys at the rendezvous
+/// (D-661); no temporary name or speculative
 /// witness history enters persistent state.
 /// @param expr Concrete source expression.
 /// @param memoryBlock Owning logic block.
@@ -1255,8 +1412,7 @@ void DisintegrationProcessor::disintegrateExprCoreView(StrSpan expr,
 /// @param replayIntegrationDepth Original assigned depth for replay, or -1 for a new expansion.
 /// @param inheritedSource Preserve a relay carrier's no-cascade status in source parks.
 /// @param recursionHead The source was fired by the installed induction implication
-/// (I-229); requires @p forceDeep. Every published witness enters
-/// `Memory::recursionHeadWitnesses` (I-286).
+/// (I-229); requires @p forceDeep.
 /// @param integrationPremise The source is the deposited premise of an
 /// implication being integrated (D-460).
 /// @param conjecturePremise The source is a conjecture's non-anchor premise
@@ -1288,17 +1444,30 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     CollectedArena discovered(&arena);
     NewVarStore definitions(&arena);
     assert(replayIntegrationDepth >= -1);
+    // The inner witnesses of a compound operator's integration count one
+    // level lower: one compound operator, one depth
+    // (D-886).
+    const auto compoundInternal = [&](StrSpan name) {
+        const int32_t valueId = memoryBlock.valueInterner.lookup(name);
+        return valueId != 0 && memoryBlock.lbMemory.compoundInternalWitnesses.lookup(valueId) != 0;
+    };
     const int32_t integrationDepth = forceDeep ? 0
-        : replayIntegrationDepth >= 0 ? replayIntegrationDepth : assignedIntegrationDepth(expr);
+        : replayIntegrationDepth >= 0 ? replayIntegrationDepth : assignedIntegrationDepth(expr, compoundInternal);
     if (replayIntegrationDepth >= 0 && (replayKinds & 2) != 0)
         assert(integrationDepth <= parameters.maxIntegrationDepth);
     WitnessMetaStore witnesses(arena, integrationDepth, forceDeep);
     WorkInstruction instruction(&arena);
     const ScratchString prefixed = gl::DefinitionExpansion::prefixArgumentsWithUScratch(strings, expr);
-    integrationBuilder.prepareIntegrationCore(StrSpan(prefixed), instruction, memoryBlock, expr, true);
-    disintegrateExprCore2(StrSpan(prefixed), instruction, memoryBlock, iteration,
-        discovered, definitions, validityName, false, false, nullptr, 0, false,
-        StrSpan(), &witnesses);
+    {
+        RT_SCOPE_HERE("DISINT_PREPARE_CORE");
+        integrationBuilder.prepareIntegrationCore(StrSpan(prefixed), instruction, memoryBlock, expr, true);
+    }
+    {
+        RT_SCOPE_HERE("DISINT_DISCOVER");
+        disintegrateExprCore2(StrSpan(prefixed), instruction, memoryBlock, iteration,
+            discovered, definitions, validityName, false, false, nullptr, 0, false,
+            StrSpan(), &witnesses);
+    }
     assert(memoryBlock.startInt == savedStartInt);
     assert(witnesses.count() == definitions.varCount());
     const int32_t count = witnesses.count();
@@ -1309,13 +1478,21 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     uint8_t* disabled = count == 0 ? nullptr : reinterpret_cast<uint8_t*>(
         arena.resolve(arena.alloc(count + 1, 1)));
     if (count != 0) std::memset(disabled, 0, count + 1);
-    // Integration slots admitted through route 5 only: exactly one distinct
-    // algebra-witness input and a constituent with a visible double-marker
-    // predicate (the I-268 exception, D-492).
-    // Nothing else selects them: no cascade, counterexample, trial or relay.
-    uint8_t* doubleOnly = count == 0 ? nullptr : reinterpret_cast<uint8_t*>(
+    // Integration slots with exactly one distinct algebra-witness input that
+    // an exception of I-268 leaves to a narrow route set: bit
+    // `kNarrowDoubleMarker` for route 5 (a constituent that a visible
+    // double-marker key can catch, I-302, D-492), bit `kNarrowStepValue` for
+    // route 7 (the input is the index of an `in2` constituent with the slot at
+    // the value position and a function other than the induction's successor
+    // function, in a weak step block of a batch with single-valued slots,
+    // D-887); both bits ask route 5, then
+    // route 7. Nothing else selects them: no cascade, counterexample, trial
+    // or relay.
+    constexpr uint8_t kNarrowDoubleMarker = 1;
+    constexpr uint8_t kNarrowStepValue = 2;
+    uint8_t* narrowRoutes = count == 0 ? nullptr : reinterpret_cast<uint8_t*>(
         arena.resolve(arena.alloc(count + 1, 1)));
-    if (count != 0) std::memset(doubleOnly, 0, count + 1);
+    if (count != 0) std::memset(narrowRoutes, 0, count + 1);
 
     const auto substitute = [&](StrSpan raw) -> ScratchString {
         const ScratchString clean = gl::DefinitionExpansion::removeUPrefixScratch(strings, raw);
@@ -1366,18 +1543,53 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         return inputN;
     };
     const NameId scopeId = memoryBlock.nameMap.lookup(validityName);
-    // Whether a slot has a constituent whose predicate has a double-marker
-    // key at this scope or a strict ancestor — the condition under which one
-    // algebra-witness input leaves the slot to route 5
-    // (D-492). An unregistered scope has no
-    // keys.
+    // Whether a double-marker key at this scope or a strict ancestor can ever
+    // catch a constituent of the slot: the same predicate, for `in3` the same
+    // operator, and for the strong step's induction keys a scope above every
+    // `_if_` scope. Only then does one algebra-witness input leave the slot to
+    // route 5; otherwise I-268 disables it, and it neither parks nor wakes
+    // (I-302, D-492, D-726). An unregistered scope
+    // has no keys.
     const auto doubleEligible = [&](int32_t id) {
         if (scopeId == 0) return false;
         const int32_t varId = definitions.lookupVar(witnesses.token(id));
         assert(varId != 0);
         for (int32_t j = 0; j < definitions.elemCount(varId); ++j)
-            if (AdmissionMemory::doubleMarkerPredicateVisible(memoryBlock, definitions.elemAt(varId, j), scopeId))
+            if (AdmissionMemory::doubleMarkerKeyCanCatch(memoryBlock, definitions.elemAt(varId, j), scopeId))
                 return true;
+        return false;
+    };
+    // Whether route 7 may ever admit the slot over its one algebra-witness
+    // input: a weak step block of a batch with single-valued slots, and a
+    // constituent `(in2[i,<slot>,F])` whose index i is that input and whose
+    // function F is not the induction's successor function, which route 7
+    // never takes (`AdmissionMemory::isInductionSuccessorFunction`): a slot
+    // with only such constituents is treated as in a batch without marked
+    // slots, so the park flag `kRejectedFlagStepValueOnly` does not follow
+    // either. It reads only what no later event changes; route 7 itself
+    // decides the rest (D-887).
+    const auto stepValueEligible = [&](int32_t id) {
+        if (!memoryBlock.weakStepBlock || this->definitions.singleValuedSlotList().empty()) return false;
+        const StrSpan token = witnesses.token(id);
+        const int32_t varId = definitions.lookupVar(token);
+        assert(varId != 0);
+        for (int32_t j = 0; j < definitions.elemCount(varId); ++j) {
+            const StrSpan element = definitions.elemAt(varId, j);
+            if (!startsWithSpan(element, "(in2[", 5)) continue;
+            StrSpan args[ExecutionParameters::MAX_ARITY];
+            const int32_t n = getArgsSpans(element, args, ExecutionParameters::MAX_ARITY);
+            assert(n == 3 && "disintegrateExpr2: in2 has three arguments");
+            (void)n;
+            for (int32_t a = 0; a < 2; ++a)
+                if (startsWithSpan(args[a], "u_", 2)) args[a] = StrSpan(args[a].ptr + 2, args[a].len - 2);
+            if (!equalSpans(args[1], token)) continue;
+            if (AdmissionMemory::isInductionSuccessorFunction(memoryBlock, args[2])) continue;
+            const int32_t input = witnesses.lookup(args[0]);
+            const bool algebra = input != 0
+                ? witnesses.slot(input).kind == TemporaryWitnessKind::Algebra
+                : classifyWitnessName(args[0], false).kind == WitnessNameKind::Algebra;
+            if (algebra) return true;
+        }
         return false;
     };
     // Inside an integration trial scope or the usefulness scope and below
@@ -1385,14 +1597,19 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     const bool atTrialScope = scopeId != 0
         && gl::ScopeSyntax::atOrBelowRestrictedScope(memoryBlock.nameMap, scopeId);
     // Disable codes: 1 kind not replayed, 2 completed at this scope, 3 over
-    // the integration depth or with an algebra input (one algebra input with
-    // a visible double-marker predicate leaves the slot to route 5 instead:
-    // `doubleOnly`), 4 inherited from a
+    // the integration depth or with an algebra input (one algebra input that
+    // an exception of I-268 covers leaves the slot to its narrow routes
+    // instead: `narrowRoutes`), 4 inherited from a
     // parent disabled for 2 or 3, 5 inside an integration trial or below a
     // witness on trial (covered: the expansion stays structural, nothing
     // parks), 6 an open integration trial already holds the source
     // (covered), 7 the witness opens an integration trial (materialized,
-    // published only at its trial scope; no commit, receipt or park here).
+    // published only at its trial scope; no commit, receipt or park here),
+    // 8 a known statement already names the witness's value at this scope,
+    // directly or with the two inputs of a commutative operator whose law is
+    // in force exchanged (covered: nothing is minted or parked; the source's
+    // completed receipt is written, so a later delivery gets code 2; D-680,
+    // D-804).
     for (int32_t id = 1; id <= count; ++id) {
         if (atTrialScope) {
             disabled[id] = 5;
@@ -1405,8 +1622,11 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
             const int32_t algebraInputs = algebraInputCount(witnesses.source(id));
             if (integrationDepth > parameters.maxIntegrationDepth)
                 disabled[id] = 3;
-            else if (algebraInputs == 1 && doubleEligible(id))
-                doubleOnly[id] = 1;
+            else if (algebraInputs == 1) {
+                narrowRoutes[id] = static_cast<uint8_t>((doubleEligible(id) ? kNarrowDoubleMarker : 0)
+                    | (stepValueEligible(id) ? kNarrowStepValue : 0));
+                if (narrowRoutes[id] == 0) disabled[id] = 3;
+            }
             else if (algebraInputs != 0)
                 disabled[id] = 3;
         }
@@ -1438,30 +1658,31 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     // Slots whose route waits for an enclosing slot (D-482);
     // set by the admission pass.
     uint8_t* blocked = nullptr;
-    const bool trialsAllowed = !atTrialScope && !forceDeep && scopeId != 0 && !ceFilteringActive
+    const bool trialsAllowed = !atTrialScope && !forceDeep && scopeId != 0
         && !containsSpan(validityName, StrSpan("_hypo_", 6));
-    // A recursion-owned admission value serves this expansion only when
-    // the original has numbers as its only arguments
-    // (I-285) and repeats none of them
-    // (D-530).
-    const bool originalAdmitsInduction = hasOnlyNumberArguments(expr) && !hasRepeatedArgument(expr);
-    // The strong step block's induction demand serves this expansion only
-    // when the original's arguments are the lemma's input values, sets and
-    // operators (D-502), none of them repeated
-    // (D-530), and its inputs are the lemma's induction variables
-    // (D-601).
-    assert((memoryBlock.inductionDoubleKey == 0 || memoryBlock.inductionVariableDigitCount > 0)
-        && "disintegrateExpr2: a strong step block records the lemma's induction variables");
-    const bool inductionDigitsAllowed = hasOnlyInductionDigits(expr,
-        memoryBlock.inductionParameterDigits, memoryBlock.inductionParameterDigitCount)
-        && !hasRepeatedArgument(expr)
-        && (memoryBlock.inductionDoubleKey == 0
-            || admissionPolicy.inductionInputsAllowed(expr, memoryBlock.inductionVariableDigits,
-                memoryBlock.inductionVariableDigitCount));
+    // At or below an `_if_` scope the induction hypothesis never fires, so
+    // neither strong demand catches there and no induction scope opens there;
+    // the hypothesis's own chain is refused there by `AdmissionMemory::isAdmitted`
+    // (D-723).
+    // The gates this original sets on the induction admissions here, read
+    // from the decision the replay check of a parked source shares
+    // (D-726): a
+    // recursion-owned admission value serves only an original of numbers
+    // without repetition (I-285, D-530); the strong step block's induction
+    // demands only an original of lemma input values, none repeated, whose
+    // inputs are induction variables, and never at or below an `_if_` scope
+    // (D-502, D-530, D-601, D-723).
+    const OriginalInductionGates inductionGates = [&] {
+        RT_SCOPE_HERE("DISINT_INDUCTION_GATES");
+        return admissionMemory.originalInductionGates(memoryBlock, expr, scopeId);
+    }();
+    const bool originalAdmitsInduction = inductionGates.recursionValues;
+    const bool inductionDigitsAllowed = inductionGates.strongDemands;
     // The admission metrics of one constituent of a slot: its generation,
     // the pattern occurrences, and one secondary count per algebra slot
     // among its arguments.
     const auto admissionMetrics = [&](int32_t id, StrSpan candidate) {
+        RT_SCOPE_HERE("ADMIT_METRICS");
         WitnessAdmissionMetrics metrics{witnesses.slot(id).generation,
             admissionPolicy.countPatternOccurrences(candidate, memoryBlock.overallHashMemory, memoryBlock.nameMap)};
         StrSpan args[ExecutionParameters::MAX_ARITY];
@@ -1474,43 +1695,40 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         return metrics;
     };
     // The admission route of one constituent of a slot, probed without a
-    // commit: 1 the ancestors' admission and 2 an operator input for an
-    // algebra slot, 3 an integration instruction, 4 the integration
-    // admission set and 5 a double-marker demand at the scope or a strict
-    // ancestor otherwise, route 5 alone for a `doubleOnly` slot
-    // (D-492; the strong step's induction demand only for an original of
-    // lemma input values, sets and operators,
-    // D-502); 0 none, or a constituent of
-    // an algebra slot that is not an operator fact. A route-5 answer reports
-    // the key it admitted through in `doubleHit`: the strong step's induction
-    // demand opens an induction scope (D-519). Route 3 counts only an
+    // commit, through the decision the replay check of a parked source
+    // shares (`AdmissionMemory::slotConstituentRoute`,
+    // D-726): 1 the ancestors' admission and 2 an operator input for an
+    // algebra slot, 3 an integration instruction, 4 the integration admission
+    // set, 5 a double-marker demand at the scope or a strict ancestor, 6 a
+    // marked premise group and 7 the value of a single-valued function at the
+    // weak step's index otherwise, the narrow routes alone for a slot an
+    // exception of I-268 covers (D-492, D-887); 0
+    // none. A route-5 answer reports the key it admitted through in
+    // `doubleHit`: the strong step's induction demand opens an induction
+    // scope (D-519). Route 3 counts only an
     // instruction the witness-link gate leaves open for the route's `linked`
-    // arguments (D-529) and its witness history
-    // (D-522).
+    // arguments (D-529) and the copy gate for the
+    // arriving original (D-579).
+    InstructionRoutesGate instructionGate;
+    instructionGate.arriving = &expr;
     const auto probeRoute = [&](int32_t id, StrSpan candidate, StrSpan variable, StrSpan marker,
                                 WitnessAdmissionMetrics& metrics, DoubleMarkerHit* doubleHit,
-                                const StrSpan* linked, int32_t linkedN,
-                                const WitnessHistoryProbe* history) {
-        if (witnesses.slot(id).kind == TemporaryWitnessKind::Algebra) {
-            const StrSpan core = extractExpressionSpan(candidate);
-            if (this->definitions.operatorNames().find(std::string_view(core.ptr, core.len))
-                == this->definitions.operatorNames().end()) return 0;
-            if (admissionMemory.isAdmittedIncludingAncestors(memoryBlock, candidate, variable,
-                    marker, validityName, &metrics, false, originalAdmitsInduction)) return 1;
-            if (admissionPolicy.isAllowedAsOperatorInput(memoryBlock, candidate, variable, &metrics)) return 2;
-            return 0;
-        }
-        if (doubleOnly[id])
-            return admissionMemory.isAdmittedIntegrationDouble(memoryBlock, marker, validityName,
-                inductionDigitsAllowed, doubleHit) ? 5 : 0;
-        if (admissionMemory.isAdmittedIntegration(memoryBlock, candidate, variable, marker, validityName, false,
-                0, linked, linkedN, history))
-            return 3;
-        if (canonicalTemplates.canonicalTemplatePresent(memoryBlock, memoryBlock.overallHashMemory.admissionSetIntegration,
-                memoryBlock.lbMemory.canonicalUses.integrationSetMatches, marker, validityName)) return 4;
-        if (admissionMemory.isAdmittedIntegrationDouble(memoryBlock, marker, validityName,
-                inductionDigitsAllowed, doubleHit)) return 5;
-        return 0;
+                                const StrSpan* linked, int32_t linkedN) {
+        RT_SCOPE_HERE("ADMIT_PROBE_ROUTE");
+        InstructionRoutesGate instructions = instructionGate;
+        instructions.linked = linked;
+        instructions.linkedCount = linkedN;
+        if (witnesses.slot(id).kind == TemporaryWitnessKind::Algebra)
+            return admissionMemory.slotConstituentRoute(memoryBlock, SlotRoutes::algebra, inductionGates,
+                candidate, variable, marker, validityName, &metrics, doubleHit, instructions);
+        const uint8_t narrow = narrowRoutes[id];
+        const SlotRoutes routes = narrow == (kNarrowDoubleMarker | kNarrowStepValue)
+            ? SlotRoutes::doubleMarkerOrStepValue
+            : narrow == kNarrowDoubleMarker ? SlotRoutes::doubleMarkerOnly
+            : narrow == kNarrowStepValue ? SlotRoutes::stepValueOnly
+            : SlotRoutes::integration;
+        return admissionMemory.slotConstituentRoute(memoryBlock, routes, inductionGates,
+            candidate, variable, marker, validityName, &metrics, doubleHit, instructions);
     };
     // The constituents of the slots from `inner` up to its ancestor `outer`
     // in their current spelling (a slot not yet materialized keeps its
@@ -1539,11 +1757,9 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     // else the fill of `top`. Every slot is read in its current spelling, as
     // its facts are: a trial's record pass reads its minted names. An
     // instruction the witness-link gate refuses for the route's `linked`
-    // arguments (D-529) or its witness history
-    // (D-522) has no place.
+    // arguments (D-529) has no place.
     const auto enclosingFill = [&](int32_t d, int32_t top, StrSpan marker,
-                                   const StrSpan* linked, int32_t linkedN,
-                                   const WitnessHistoryProbe* history) {
+                                   const StrSpan* linked, int32_t linkedN) {
         const StrSpan descendant = witnesses.slot(d).permanentId != 0
             ? witnesses.permanent(d) : witnesses.token(d);
         for (int32_t a = witnesses.slot(d).parent; ; a = witnesses.slot(a).parent) {
@@ -1554,7 +1770,7 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
             const StrSpan enclosing = witnesses.slot(a).permanentId != 0
                 ? witnesses.permanent(a) : witnesses.token(a);
             const int32_t fill = admissionMemory.integrationEnclosingFill(memoryBlock, marker, validityName,
-                enclosing, descendant, facts, factN, linked, linkedN, history);
+                enclosing, descendant, facts, factN, linked, linkedN, &expr);
             if (fill == AdmissionMemory::kEnclosingFillNone || a == top) return fill;
         }
     };
@@ -1596,6 +1812,7 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     constexpr int32_t kMaxLinked = ExecutionParameters::MAX_PATH_VARIABLES;
     const bool witnessLinkGate = memoryBlock.recursionAuxyImplId != 0;
     const auto linkedArguments = [&](int32_t id, int32_t j, int32_t top, StrSpan* out) {
+        RT_SCOPE_HERE("ADMIT_LINKED_ARGUMENTS");
         int32_t n = 0;
         if (!witnessLinkGate) return n;
         int32_t s = id;
@@ -1628,37 +1845,6 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         }
         return n;
     };
-    // The witness-history probe of a route (D-522),
-    // only in an induction step block: the existence being disintegrated is
-    // the root of the derivation tree, and every slot the route admits — slot
-    // `id` and each enclosing slot up to `top` — that is not an operator
-    // output contributes its definition set, typed in its existence. A route
-    // whose slots are all operator outputs gets an inactive probe.
-    const auto historyProbe = [&](int32_t id, int32_t top, WitnessHistoryProbe& probe) {
-        probe.start = expr;
-        probe.startScope = validityName;
-        probe.labelN = 0;
-        if (!witnessLinkGate) return;
-        int32_t s = id;
-        while (true) {
-            const int32_t varId = definitions.lookupVar(witnesses.token(s));
-            assert(varId != 0);
-            const StrSpan witness = witnesses.slot(s).permanentId != 0
-                ? witnesses.permanent(s) : witnesses.token(s);
-            bool output = false;
-            StrSpan label;
-            for (int32_t k = 0; k < definitions.elemCount(varId) && !output; ++k) {
-                ScratchScope partScope(strings);
-                const ScratchString part = substitute(definitions.elemAt(varId, k));
-                output = admissionPolicy.isOperatorOutput(StrSpan(part), witness);
-                if (label.len == 0) label = admissionMemory.witnessDefinitionSet(StrSpan(part), witness);
-            }
-            if (!output) probe.addLabel(label);
-            if (s == top) break;
-            s = witnesses.slot(s).parent;
-            assert(s != 0 && "disintegrateExpr2: a slot lies below its enclosing slot");
-        }
-    };
     // The topmost enclosing slot of `id` not admitted yet, or `id` itself:
     // the top of the names an admission of `id` brings along.
     const auto admissionTop = [&](int32_t id) {
@@ -1676,13 +1862,12 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     // come along; an algebra or admission-set route admits a slot only below
     // admitted slots.
     const auto enclosingAdmitted = [&](int32_t id, int route, StrSpan marker,
-                                       const StrSpan* linked, int32_t linkedN,
-                                       const WitnessHistoryProbe* history) {
+                                       const StrSpan* linked, int32_t linkedN) {
         const int32_t top = admissionTop(id);
         if (top == id) return true;
         if (route == 5) return doubleEnclosingLinked(id, top);
         if (route != 3) return false;
-        return enclosingFill(id, top, marker, linked, linkedN, history) != AdmissionMemory::kEnclosingFillNone;
+        return enclosingFill(id, top, marker, linked, linkedN) != AdmissionMemory::kEnclosingFillNone;
     };
     // Whether a slot was prepared from an exactly-one-variable negative
     // implication: the counterexample exception admits it, without a route
@@ -1749,7 +1934,7 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
                     const int32_t s = witnesses.lookup(args[j]);
                     if (s == 0 || disabled[s]) continue;
                     if (newNames[s] || !isNew(s)) hasSelected = true;
-                    else if (!doubleOnly[s]) candidates[pending++] = s;
+                    else if (!narrowRoutes[s]) candidates[pending++] = s;
                 }
                 if (!hasSelected) continue;
                 for (int32_t j = 0; j < pending; ++j) {
@@ -1759,7 +1944,7 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
                 }
             }
             for (int32_t s = top + 1; s < end; ++s) {
-                if (newNames[s] || disabled[s] || doubleOnly[s] || !isNew(s)) continue;
+                if (newNames[s] || disabled[s] || narrowRoutes[s] || !isNew(s)) continue;
                 const int32_t parent = witnesses.slot(s).parent;
                 if (parent == 0 || !newNames[parent] || !counterexampleSlot(s)) continue;
                 mark(s, mark);
@@ -1779,9 +1964,10 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     // in the instruction (D-481); the route is
     // gated when some instruction leaves a gate of one of them unknown. A
     // slot below without a place, an algebra slot below and the admission
-    // set of a slot below admit nothing beyond that slot; the witness's own
-    // admission set (route 4) or double-marker demand (route 5) and an
-    // ungated instruction admit as usual. A double-marker demand of a slot
+    // set or step value (route 7) of a slot below admit nothing beyond that
+    // slot; the witness's own admission set (route 4), double-marker demand
+    // (route 5) or step value (route 7, D-887) and
+    // an ungated instruction admit as usual. A double-marker demand of a slot
     // below, route-5-only slots included, admits the witness ungated when
     // the slots up to it are linked to that slot
     // (D-501), and
@@ -1799,7 +1985,7 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
                 assert(d != id && "disintegrateExpr2: a trial witness is an integration witness");
                 continue;
             }
-            assert((!doubleOnly[d] || d != id) && "disintegrateExpr2: a trial witness is not a route-5-only slot");
+            assert((!narrowRoutes[d] || d != id) && "disintegrateExpr2: a trial witness is no narrow slot");
             const StrSpan variable = witnesses.slot(d).permanentId != 0
                 ? witnesses.permanent(d) : witnesses.token(d);
             const int32_t varId = definitions.lookupVar(witnesses.token(d));
@@ -1808,8 +1994,12 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
                 ScratchScope probeFrame(strings);
                 ScratchScope routeFrame(arena);
                 const ScratchString candidate = substitute(definitions.elemAt(varId, j));
+                // A shot head that names no witness (I-333) is published with the
+                // witness but has no witness position a demand could mark: it is
+                // no route (D-793).
+                if (!namesArgument(StrSpan(candidate), variable)) continue;
                 const ScratchString marker = gl::DefinitionExpansion::makeMarkedExprScratch(strings, StrSpan(candidate), variable);
-                if (!doubleOnly[d] && canonicalTemplates.canonicalTemplatePresent(memoryBlock,
+                if (!narrowRoutes[d] && canonicalTemplates.canonicalTemplatePresent(memoryBlock,
                         memoryBlock.overallHashMemory.admissionSetIntegration,
                         memoryBlock.lbMemory.canonicalUses.integrationSetMatches, StrSpan(marker), validityName)) {
                     assert((record == nullptr || d != id)
@@ -1817,21 +2007,28 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
                     if (d == id) return false;
                     continue;
                 }
-                if (admissionMemory.isAdmittedIntegrationDouble(memoryBlock, StrSpan(marker), validityName,
+                if ((narrowRoutes[d] == 0 || (narrowRoutes[d] & kNarrowDoubleMarker) != 0)
+                    && admissionMemory.isAdmittedIntegrationDouble(memoryBlock, StrSpan(marker), validityName,
                         inductionDigitsAllowed)) {
                     assert((record == nullptr || d != id)
                         && "disintegrateExpr2: a trial witness has no double-marker route");
                     if (d == id || doubleEnclosingLinked(d, id)) return false;
                     continue;
                 }
-                if (doubleOnly[d]) continue;
+                if ((narrowRoutes[d] == 0 || (narrowRoutes[d] & kNarrowStepValue) != 0)
+                    && admissionMemory.stepFunctionValueAdmits(memoryBlock, StrSpan(candidate), variable,
+                        validityName)) {
+                    assert((record == nullptr || d != id)
+                        && "disintegrateExpr2: a trial witness has no step-value route");
+                    if (d == id) return false;
+                    continue;
+                }
+                if (narrowRoutes[d]) continue;
                 StrSpan linked[kMaxLinked];
                 const int32_t linkedN = linkedArguments(d, j, id, linked);
-                WitnessHistoryProbe history;
-                historyProbe(d, id, history);
                 if (!admissionMemory.isAdmittedIntegration(memoryBlock, StrSpan(candidate), variable,
-                        StrSpan(marker), validityName, false, 0, linked, linkedN, &history)) continue;
-                if (d != id && enclosingFill(d, id, StrSpan(marker), linked, linkedN, &history)
+                        StrSpan(marker), validityName, false, 0, linked, linkedN, &expr)) continue;
+                if (d != id && enclosingFill(d, id, StrSpan(marker), linked, linkedN)
                         == AdmissionMemory::kEnclosingFillNone) continue;
                 admissionNames(d, id, minted);
                 int32_t factCapacity = 0;
@@ -1858,7 +2055,7 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
                 }
                 assert(newNames[d] && factN <= factCapacity);
                 const bool routeGated = admissionMemory.integrationTrialGates(memoryBlock, StrSpan(marker),
-                    validityName, variable, others, otherN, facts, factN, record, linked, linkedN, &history);
+                    validityName, variable, others, otherN, facts, factN, record, linked, linkedN, &expr);
                 assert((record == nullptr || routeGated)
                     && "disintegrateExpr2: a trial's routes stay gated while it opens");
                 if (!routeGated) return false;
@@ -1886,10 +2083,11 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     // minted, and the ordinary pass admits them through their routes. Only
     // the opening of a new trial depends on `trialsAllowed`.
     const auto openIntegrationTrials = [&]() {
+        RT_SCOPE_HERE("ADMIT_INTEGRATION_TRIALS");
         if (atTrialScope || scopeId == 0) return;
         for (int32_t id = 1; id <= count; ++id) {
             const TemporaryWitnessSlot value = witnesses.slot(id);
-            if (disabled[id] || doubleOnly[id] || value.parent != 0
+            if (disabled[id] || narrowRoutes[id] || value.parent != 0
                 || value.kind != TemporaryWitnessKind::Integration || value.permanentId != 0) continue;
             const StrSpan source = witnesses.source(id);
             assert(!temporary(source));
@@ -1969,7 +2167,10 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         const TemporaryWitnessSlot value = witnesses.slot(id);
         if (value.permanentId != 0) return;
         if (value.parent != 0) self(value.parent, self);
-        witnesses.materialize(id, memoryBlock.level, memoryBlock.startInt);
+        {
+            RT_SCOPE_HERE("ADMIT_MATERIALIZE");
+            witnesses.materialize(id, memoryBlock.level, memoryBlock.startInt);
+        }
         const int32_t varId = definitions.lookupVar(witnesses.token(id));
         assert(varId != 0);
         for (int32_t j = 0; j < definitions.elemCount(varId); ++j) {
@@ -1983,10 +2184,11 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         if (!temporary(text)) includeStatement(text, includeStatement);
     });
     const auto selectCounterexamples = [&]() {
+        RT_SCOPE_HERE("ADMIT_COUNTEREXAMPLES");
         bool changed = false;
         for (int32_t id = 1; id <= count; ++id) {
             const TemporaryWitnessSlot value = witnesses.slot(id);
-            if (disabled[id] || doubleOnly[id] || value.permanentId != 0) continue;
+            if (disabled[id] || narrowRoutes[id] || value.permanentId != 0) continue;
             if (value.parent != 0 && witnesses.slot(value.parent).permanentId == 0) continue;
             if (!counterexampleSlot(id)) continue;
             // This slot was prepared from an exactly-one-variable negative
@@ -2027,6 +2229,8 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         const NameId chainId = hit.key == memoryBlock.inductionDoubleKey
             ? memoryBlock.inductionDoubleChainId : memoryBlock.inductionProductChainId;
         assert(chainId != 0 && scopeId != 0);
+        assert(!gl::ScopeSyntax::atOrBelowIfScope(memoryBlock.nameMap, scopeId)
+            && "disintegrateExpr2: no induction scope opens at or below an _if_ scope");
         StrSpan args[ExecutionParameters::MAX_ARITY];
         const int32_t n = getArgsSpans(constituent, args, ExecutionParameters::MAX_ARITY);
         assert(hit.markerAt >= 0 && hit.markerAt < n && hit.otherAt >= 0 && hit.otherAt < n
@@ -2075,150 +2279,218 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         }
         return opened;
     };
-    if (forceDeep) {
-        // Inside an integration trial not even a forced witness is minted,
-        // e.g. under an induction head fired there.
-        for (int32_t id = 1; id <= count && !atTrialScope; ++id) {
-            const TemporaryWitnessSlot value = witnesses.slot(id);
-            if (value.kind == TemporaryWitnessKind::Forced
-                && (value.parent == 0 || witnesses.slot(value.parent).permanentId != 0))
-                selectWitness(id, selectWitness);
-        }
-    } else if (!parameters.compressor_mode && !parameters.ban_disintegration) {
-        selectCounterexamples();
-        openIntegrationTrials();
-        // Preserve the previous admission visitation order without allocating
-        // those names. Slot records, not this sorting text, determine their kind.
-        const auto admissionLess = [&](int32_t a, int32_t b) {
-            char left[96], right[96];
-            const auto name = [&](int32_t id, char* bytes) {
-                const auto value = witnesses.slot(id + 1);
-                assert(savedStartInt <= INT_MAX - id);
-                return value.kind == TemporaryWitnessKind::Algebra
-                    ? std::snprintf(bytes, 96, "it_%d_lev_%d_%d", value.generation,
-                        memoryBlock.level, savedStartInt + id)
-                    : std::snprintf(bytes, 96, "int_%d_lev_%d_%d", value.integrationDepth,
-                        memoryBlock.level, savedStartInt + id);
-            };
-            const int ln = name(a, left), rn = name(b, right);
-            return compareSpans(StrSpan(left, ln), StrSpan(right, rn)) < 0;
-        };
-        ChunkSortedOrdinals<decltype(admissionLess)> order(arena, count, 0, admissionLess);
-        int32_t* visit = count == 0 ? nullptr
-            : reinterpret_cast<int32_t*>(arena.resolve(arena.alloc(count * 4, 4)));
-        for (int32_t k = 0; k < count; ++k) visit[k] = order.next() + 1;
-        if (count != 0) {
-            blocked = reinterpret_cast<uint8_t*>(arena.resolve(arena.alloc(count + 1, 1)));
-            std::memset(blocked, 0, count + 1);
-        }
-        // Admit slot id through its first route: 0 no route, 1 admitted, 2 a
-        // route found while an enclosing slot neither is admitted nor fills a
-        // level of it (D-482).
-        const auto admitSlot = [&](int32_t id) {
-            const TemporaryWitnessSlot value = witnesses.slot(id);
-            const int32_t varId = definitions.lookupVar(witnesses.token(id));
-            assert(varId != 0);
-            // The top of the names this admission brings along: the slot
-            // itself or its topmost enclosing slot not admitted before.
-            const int32_t top = admissionTop(id);
-            for (int32_t j = 0; j < definitions.elemCount(varId); ++j) {
-                ScratchScope probeFrame(strings);
-                const ScratchString candidate = substitute(definitions.elemAt(varId, j));
-                const StrSpan variable = value.permanentId != 0
-                    ? witnesses.permanent(id) : witnesses.token(id);
-                const ScratchString marker = gl::DefinitionExpansion::makeMarkedExprScratch(strings, StrSpan(candidate), variable);
-                StrSpan linked[kMaxLinked];
-                const int32_t linkedN = linkedArguments(id, j, top, linked);
-                WitnessHistoryProbe history;
-                historyProbe(id, top, history);
-                WitnessAdmissionMetrics metrics = admissionMetrics(id, StrSpan(candidate));
-                DoubleMarkerHit doubleHit;
-                const int route = probeRoute(id, StrSpan(candidate), variable, StrSpan(marker), metrics,
-                    &doubleHit, linked, linkedN, &history);
-                if (route == 0) continue;
-                if (!enclosingAdmitted(id, route, StrSpan(marker), linked, linkedN, &history)) return 2;
-                selectWitness(id, selectWitness);
-                const ScratchString permanentCandidate = substitute(definitions.elemAt(varId, j));
-                const ScratchString permanentMarker = gl::DefinitionExpansion::makeMarkedExprScratch(strings,
-                    StrSpan(permanentCandidate), witnesses.permanent(id));
-                if (route == 1) {
-                    InductionScopeSink opened;
-                    opened.hypothesisDemands = &out.hypothesisDemands;
-                    const bool accepted = admissionMemory.isAdmittedIncludingAncestors(memoryBlock,
-                        StrSpan(permanentCandidate), witnesses.permanent(id),
-                        StrSpan(permanentMarker), validityName, &metrics, true,
-                        originalAdmitsInduction, &opened);
-                    assert(accepted);
-                    for (int32_t s = 0; s < opened.count; ++s) addInductionPass(top, opened.scopes[s], id);
-                } else if (route == 3) {
-                    // A first fill of a premise-bound copy opens the copy's
-                    // int scope: the subtree of the names this admission brings
-                    // along is published there, unless an instruction that
-                    // opens none accepted the witness here as well
-                    // (D-578).
-                    InductionScopeSink opened;
-                    const bool accepted = admissionMemory.isAdmittedIntegration(memoryBlock,
-                        StrSpan(permanentCandidate), witnesses.permanent(id),
-                        StrSpan(permanentMarker), validityName, true, 0, linked, linkedN, &history, &opened);
-                    assert(accepted);
-                    if (!opened.publishedHere)
-                        for (int32_t s = 0; s < opened.count; ++s) addInductionPass(top, opened.scopes[s], id);
-                } else if (route == 5 && (doubleHit.key == memoryBlock.inductionDoubleKey
-                        || doubleHit.key == memoryBlock.inductionProductKey)) {
-                    assert(doubleHit.key != 0 && "disintegrateExpr2: a route-5 admission names its key");
-                    addInductionPass(top, openStrongInductionScope(StrSpan(permanentCandidate), doubleHit), id);
-                }
-                return 1;
+    {
+        RT_SCOPE_HERE("DISINT_ADMIT");
+        if (forceDeep) {
+            // Inside an integration trial not even a forced witness is minted,
+            // e.g. under an induction head fired there.
+            RT_SCOPE_HERE("ADMIT_FORCED");
+            for (int32_t id = 1; id <= count && !atTrialScope; ++id) {
+                const TemporaryWitnessSlot value = witnesses.slot(id);
+                if (value.kind == TemporaryWitnessKind::Forced
+                    && (value.parent == 0 || witnesses.slot(value.parent).permanentId != 0))
+                    selectWitness(id, selectWitness);
             }
-            return 0;
-        };
-        for (int32_t k = 0; k < count; ++k) {
-            const int32_t id = visit[k];
-            if (disabled[id]) continue;
-            blocked[id] = admitSlot(id) == 2 ? 1 : 0;
-        }
-        // A blocked slot follows once its enclosing slots are admitted: probe
-        // the blocked slots again until a pass admits none.
-        const auto retryBlocked = [&]() {
-            bool admitted = false;
-            bool progress = true;
-            while (progress) {
-                progress = false;
+        } else if (!parameters.compressor_mode && !parameters.ban_disintegration) {
+            selectCounterexamples();
+            openIntegrationTrials();
+            // Preserve the previous admission visitation order without allocating
+            // those names. Slot records, not this sorting text, determine their kind.
+            const auto admissionLess = [&](int32_t a, int32_t b) {
+                char left[96], right[96];
+                const auto name = [&](int32_t id, char* bytes) {
+                    const auto value = witnesses.slot(id + 1);
+                    assert(savedStartInt <= INT_MAX - id);
+                    return value.kind == TemporaryWitnessKind::Algebra
+                        ? std::snprintf(bytes, 96, "it_%d_lev_%d_%d", value.generation,
+                            memoryBlock.level, savedStartInt + id)
+                        : std::snprintf(bytes, 96, "int_%d_lev_%d_%d", value.integrationDepth,
+                            memoryBlock.level, savedStartInt + id);
+                };
+                const int ln = name(a, left), rn = name(b, right);
+                return compareSpans(StrSpan(left, ln), StrSpan(right, rn)) < 0;
+            };
+            int32_t* visit = count == 0 ? nullptr
+                : reinterpret_cast<int32_t*>(arena.resolve(arena.alloc(count * 4, 4)));
+            {
+                RT_SCOPE_HERE("ADMIT_ORDER");
+                ChunkSortedOrdinals<decltype(admissionLess)> order(arena, count, 0, admissionLess);
+                for (int32_t k = 0; k < count; ++k) visit[k] = order.next() + 1;
+            }
+            if (count != 0) {
+                blocked = reinterpret_cast<uint8_t*>(arena.resolve(arena.alloc(count + 1, 1)));
+                std::memset(blocked, 0, count + 1);
+            }
+            // Whether a known statement already names the value of a top-level
+            // algebra witness without inner witnesses, every element holding for
+            // that value (AdmissionMemory::witnessValueKnownAtScope, D-680); a
+            // statement with the two inputs of a commutative operator whose law
+            // is in force exchanged counts as well
+            // (D-804). An element naming another slot
+            // of this expansion is not decided here.
+            const auto knownWitnessValue = [&](int32_t id) {
+                const TemporaryWitnessSlot value = witnesses.slot(id);
+                if (value.parent != 0 || value.kind != TemporaryWitnessKind::Algebra
+                        || value.subtreeEnd != id + 1)
+                    return false;
+                const int32_t varId = definitions.lookupVar(witnesses.token(id));
+                assert(varId != 0);
+                const int32_t elementN = definitions.elemCount(varId);
+                assert(elementN > 0 && elementN <= ExecutionParameters::MAX_INSTRUCTION_ELEMENTS
+                    && "disintegrateExpr2: a witness has between one and the cap of elements");
+                ScratchScope elementFrame(strings);
+                StrSpan elements[ExecutionParameters::MAX_INSTRUCTION_ELEMENTS];
+                for (int32_t j = 0; j < elementN; ++j) {
+                    elements[j] = StrSpan(substitute(definitions.elemAt(varId, j)));
+                    StrSpan args[ExecutionParameters::MAX_ARITY];
+                    const int32_t argN = getArgsSpans(elements[j], args, ExecutionParameters::MAX_ARITY);
+                    for (int32_t k = 0; k < argN; ++k) {
+                        const int32_t other = witnesses.lookup(args[k]);
+                        if (other != 0 && other != id) return false;
+                    }
+                }
+                return admissionMemory.witnessValueKnownAtScope(memoryBlock, witnesses.token(id),
+                    elements, elementN, scopeId);
+            };
+            // Admit slot id through its first route: 0 no route, 1 admitted, 2 a
+            // route found while an enclosing slot neither is admitted nor fills a
+            // level of it (D-482). A route-1 admission of a witness whose value
+            // a known statement already names, directly or with a commutative
+            // operator's inputs exchanged, mints nothing: the slot is disabled
+            // (code 8), counts as covered and writes only its source's completed
+            // receipt (the final slot loop). Route 7 refuses a value already
+            // named itself (D-887) and records the
+            // value it admits as a size marker
+            // (D-888).
+            const auto admitSlot = [&](int32_t id) {
+                const TemporaryWitnessSlot value = witnesses.slot(id);
+                const int32_t varId = definitions.lookupVar(witnesses.token(id));
+                assert(varId != 0);
+                // The top of the names this admission brings along: the slot
+                // itself or its topmost enclosing slot not admitted before.
+                const int32_t top = admissionTop(id);
+                for (int32_t j = 0; j < definitions.elemCount(varId); ++j) {
+                    ScratchScope probeFrame(strings);
+                    const ScratchString candidate = substitute(definitions.elemAt(varId, j));
+                    const StrSpan variable = value.permanentId != 0
+                        ? witnesses.permanent(id) : witnesses.token(id);
+                    // A shot head that names no witness (I-333) is published with the
+                    // witness but has no witness position a demand could mark: it is
+                    // no admission route (D-793).
+                    if (!namesArgument(StrSpan(candidate), variable)) continue;
+                    const ScratchString marker = gl::DefinitionExpansion::makeMarkedExprScratch(strings, StrSpan(candidate), variable);
+                    StrSpan linked[kMaxLinked];
+                    const int32_t linkedN = linkedArguments(id, j, top, linked);
+                    WitnessAdmissionMetrics metrics = admissionMetrics(id, StrSpan(candidate));
+                    DoubleMarkerHit doubleHit;
+                    const int route = probeRoute(id, StrSpan(candidate), variable, StrSpan(marker), metrics,
+                        &doubleHit, linked, linkedN);
+                    if (route == 0) continue;
+                    if (!enclosingAdmitted(id, route, StrSpan(marker), linked, linkedN)) return 2;
+                    if (route == 1 && knownWitnessValue(id)) {
+                        disabled[id] = 8;
+                        return 0;
+                    }
+                    selectWitness(id, selectWitness);
+                    const ScratchString permanentCandidate = substitute(definitions.elemAt(varId, j));
+                    const ScratchString permanentMarker = gl::DefinitionExpansion::makeMarkedExprScratch(strings,
+                        StrSpan(permanentCandidate), witnesses.permanent(id));
+                    if (route == 1) {
+                        InductionScopeSink opened;
+                        opened.hypothesisDemands = &out.hypothesisDemands;
+                        const bool accepted = [&] {
+                            RT_SCOPE_HERE("ADMIT_ACCEPT");
+                            return admissionMemory.isAdmittedIncludingAncestors(memoryBlock,
+                                StrSpan(permanentCandidate), witnesses.permanent(id),
+                                StrSpan(permanentMarker), validityName, &metrics, true,
+                                originalAdmitsInduction, &opened, expr);
+                        }();
+                        assert(accepted);
+                        for (int32_t s = 0; s < opened.count; ++s) addInductionPass(top, opened.scopes[s], id);
+                    } else if (route == 3) {
+                        // A first fill of a premise-bound copy opens the copy's
+                        // int scope: the subtree of the names this admission brings
+                        // along is published there, unless an instruction that
+                        // opens none accepted the witness here as well
+                        // (D-578).
+                        InductionScopeSink opened;
+                        const bool accepted = [&] {
+                            RT_SCOPE_HERE("ADMIT_ACCEPT");
+                            return admissionMemory.isAdmittedIntegration(memoryBlock,
+                                StrSpan(permanentCandidate), witnesses.permanent(id),
+                                StrSpan(permanentMarker), validityName, true, 0, linked, linkedN, &expr, &opened);
+                        }();
+                        assert(accepted);
+                        if (!opened.publishedHere)
+                            for (int32_t s = 0; s < opened.count; ++s) addInductionPass(top, opened.scopes[s], id);
+                    } else if (route == 5 && (doubleHit.key == memoryBlock.inductionDoubleKey
+                            || doubleHit.key == memoryBlock.inductionProductKey)) {
+                        assert(doubleHit.key != 0 && "disintegrateExpr2: a route-5 admission names its key");
+                        addInductionPass(top, openStrongInductionScope(StrSpan(permanentCandidate), doubleHit), id);
+                    } else if (route == 7) {
+                        // A route-7 value is a function's value at k or s(k):
+                        // the induction bounds it, so every later key holding
+                        // it is connected (D-888).
+                        admissionMemory.recordSizeMarker(memoryBlock, witnesses.permanent(id));
+                    }
+                    return 1;
+                }
+                return 0;
+            };
+            {
+                RT_SCOPE_HERE("ADMIT_SLOTS");
                 for (int32_t k = 0; k < count; ++k) {
                     const int32_t id = visit[k];
-                    if (!blocked[id]) continue;
-                    const int result = admitSlot(id);
-                    blocked[id] = result == 2 ? 1 : 0;
-                    if (result == 1) progress = admitted = true;
+                    if (disabled[id]) continue;
+                    blocked[id] = admitSlot(id) == 2 ? 1 : 0;
                 }
             }
-            return admitted;
-        };
-        bool grew;
-        do {
-            grew = selectCounterexamples();
-            if (retryBlocked()) grew = true;
-            const int32_t passCount = selectedStatements.count();
-            for (int32_t i = 1; i <= passCount; ++i) {
-                StrSpan args[ExecutionParameters::MAX_ARITY];
-                const int32_t n = getArgsSpans(selectedStatements.keyAt(i), args, ExecutionParameters::MAX_ARITY);
-                bool hasSelected = false;
-                int32_t candidates[ExecutionParameters::MAX_ARITY];
-                int32_t pending = 0;
-                for (int32_t j = 0; j < n; ++j) {
-                    const int32_t id = witnesses.lookup(args[j]);
-                    if (id == 0 || disabled[id]) continue;
-                    if (witnesses.slot(id).permanentId != 0) hasSelected = true;
-                    else if (!doubleOnly[id]) candidates[pending++] = id;
+            // A blocked slot follows once its enclosing slots are admitted: probe
+            // the blocked slots again until a pass admits none.
+            const auto retryBlocked = [&]() {
+                bool admitted = false;
+                bool progress = true;
+                while (progress) {
+                    progress = false;
+                    for (int32_t k = 0; k < count; ++k) {
+                        const int32_t id = visit[k];
+                        if (!blocked[id]) continue;
+                        const int result = admitSlot(id);
+                        blocked[id] = result == 2 ? 1 : 0;
+                        if (result == 1) progress = admitted = true;
+                    }
                 }
-                if (!hasSelected) continue;
-                for (int32_t j = 0; j < pending; ++j) {
-                    if (witnesses.slot(candidates[j]).permanentId != 0) continue;
-                    selectWitness(candidates[j], selectWitness);
-                    grew = true;
-                }
+                return admitted;
+            };
+            {
+                RT_SCOPE_HERE("ADMIT_GROW");
+                bool grew;
+                do {
+                    grew = selectCounterexamples();
+                    if (retryBlocked()) grew = true;
+                    const int32_t passCount = selectedStatements.count();
+                    for (int32_t i = 1; i <= passCount; ++i) {
+                        StrSpan args[ExecutionParameters::MAX_ARITY];
+                        const int32_t n = getArgsSpans(selectedStatements.keyAt(i), args, ExecutionParameters::MAX_ARITY);
+                        bool hasSelected = false;
+                        int32_t candidates[ExecutionParameters::MAX_ARITY];
+                        int32_t pending = 0;
+                        for (int32_t j = 0; j < n; ++j) {
+                            const int32_t id = witnesses.lookup(args[j]);
+                            if (id == 0 || disabled[id]) continue;
+                            if (witnesses.slot(id).permanentId != 0) hasSelected = true;
+                            else if (!narrowRoutes[id]) candidates[pending++] = id;
+                        }
+                        if (!hasSelected) continue;
+                        for (int32_t j = 0; j < pending; ++j) {
+                            if (witnesses.slot(candidates[j]).permanentId != 0) continue;
+                            selectWitness(candidates[j], selectWitness);
+                            grew = true;
+                        }
+                    }
+                } while (grew);
             }
-        } while (grew);
+        }
     }
 
     // Reconstruct only selected paths using permanent names. This is the
@@ -2268,10 +2540,13 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
     witnesses.publishing = true;
     witnesses.nextSlot = 1;
     witnesses.setPublicationFilter(ownScopeSlots, 0);
-    disintegrateExprCore2(StrSpan(prefixed), instruction, memoryBlock, iteration,
-        published, definitions, validityName, trackHistoryLocal,
-        allowOrDisintegration, orSeedLevels, orSeedLevelCount, allowOrProbe,
-        StrSpan(), &witnesses, integrationPremise, conjecturePremise);
+    {
+        RT_SCOPE_HERE("DISINT_PUBLISH");
+        disintegrateExprCore2(StrSpan(prefixed), instruction, memoryBlock, iteration,
+            published, definitions, validityName, trackHistoryLocal,
+            allowOrDisintegration, orSeedLevels, orSeedLevelCount, allowOrProbe,
+            StrSpan(), &witnesses, integrationPremise, conjecturePremise);
+    }
     assert(witnesses.nextSlot == count + 1);
     ColdHashSet<BytesKeyStore> parentProducts(&arena, &dirty);
     ColdHashSet<BytesKeyStore> parentRules(&arena, &dirty);
@@ -2288,11 +2563,19 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         if (ownScopeSlots != nullptr || promotions.size() != 0) parentProducts.mint(text);
     });
     // A forced witness of a strong step block whose definition set is `(1)`
-    // demands its successor at the scope that minted it; the statement door
-    // files the demand once the products are in
-    // (D-571). A forced slot publishes at this
+    // demands its successor at the scope that minted it only when it indexes
+    // a structure of the same expansion: an element of a forced witness whose
+    // definition set is a power set `P(...)` (a sequence or a set) names it
+    // (D-571, D-739). The statement door files the
+    // demand once the products are in. A forced slot publishes at this
     // scope: no trial or induction scope holds one.
-    if (memoryBlock.inductionDoubleKey != 0) {
+    if (memoryBlock.inductionDoubleKey != 0 && count != 0) {
+        constexpr uint8_t kForcedNumber = 1;
+        constexpr uint8_t kForcedStructure = 2;
+        uint8_t* forcedKind = reinterpret_cast<uint8_t*>(arena.resolve(arena.alloc(count + 1, 1)));
+        uint8_t* indexing = reinterpret_cast<uint8_t*>(arena.resolve(arena.alloc(count + 1, 1)));
+        std::memset(forcedKind, 0, count + 1);
+        std::memset(indexing, 0, count + 1);
         for (int32_t id = 1; id <= count; ++id) {
             const TemporaryWitnessSlot value = witnesses.slot(id);
             if (value.kind != TemporaryWitnessKind::Forced || value.permanentId == 0) continue;
@@ -2308,17 +2591,66 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
                 const ScratchString part = substitute(definitions.elemAt(varId, k));
                 label = admissionMemory.witnessDefinitionSet(StrSpan(part), witness);
             }
-            if (equalSpans(label, StrSpan("(1)", 3)))
-                out.successorDemands.append(witness, validityName);
+            if (equalSpans(label, StrSpan("(1)", 3))) forcedKind[id] = kForcedNumber;
+            else if (label.len > 1 && label.ptr[0] == 'P' && label.ptr[1] == '(')
+                forcedKind[id] = kForcedStructure;
         }
+        // Every argument token of a structure witness's elements (flat or
+        // compound) that is a forced number witness of this expansion.
+        for (int32_t id = 1; id <= count; ++id) {
+            if (forcedKind[id] != kForcedStructure) continue;
+            const int32_t varId = definitions.lookupVar(witnesses.token(id));
+            assert(varId != 0);
+            for (int32_t k = 0; k < definitions.elemCount(varId); ++k) {
+                ScratchScope partScope(strings);
+                const ScratchString clean =
+                    gl::DefinitionExpansion::removeUPrefixScratch(strings, definitions.elemAt(varId, k));
+                const StrSpan text(clean);
+                int32_t start = -1;
+                for (int32_t i = 0; i <= text.len; ++i) {
+                    const char c = i < text.len ? text.ptr[i] : ',';
+                    const bool delimiter = c == '[' || c == ']' || c == '(' || c == ')' || c == ','
+                        || c == '!' || c == '&' || c == '>' || c == '|';
+                    if (!delimiter) {
+                        if (start < 0) start = i;
+                        continue;
+                    }
+                    if (start < 0) continue;
+                    const int32_t u = witnesses.lookup(StrSpan(text.ptr + start, i - start));
+                    if (u != 0 && u != id && forcedKind[u] == kForcedNumber) indexing[u] = 1;
+                    start = -1;
+                }
+            }
+        }
+        for (int32_t id = 1; id <= count; ++id)
+            if (forcedKind[id] == kForcedNumber && indexing[id] != 0)
+                out.successorDemands.append(witnesses.permanent(id), validityName);
     }
+    // Whether a slot inside a promoted source's subtree, below its top, opened
+    // its own scope: a later admission of a nested witness, the first fill of
+    // a premise-bound copy (D-578), publishes that witness's subtree there.
+    const auto nestedOwnScope = [&](int32_t top) {
+        if (inductionSlots == nullptr || inductionSlots[top]) return false;
+        for (int32_t s = top + 1; s < witnesses.slot(top).subtreeEnd; ++s)
+            if (inductionSlots[s]) return true;
+        return false;
+    };
+    // Whether the recorded expression `text` of kind `kind` is among the
+    // given products or rules.
+    const auto recordedIn = [](int32_t kind, StrSpan text, ColdHashSet<BytesKeyStore>& products,
+                               ColdHashSet<BytesKeyStore>& rules) {
+        return kind == kIntegrationTrialStatement ? products.lookup(text) != 0
+            : kind == kIntegrationTrialRule && rules.lookup(text) != 0;
+    };
     // A promoted trial admits here exactly what it listed: every recorded
     // statement and rule is published at this scope. A promoted source whose
     // admission opened its own scopes (an int scope's first fill,
     // D-578) is checked against each of those scopes
-    // below, after their passes.
+    // below, after their passes; one whose nested slots opened them is
+    // checked against this scope and those scopes together, after all passes.
     for (int32_t p = 0; p < promotions.size(); ++p) {
         if (inductionSlots != nullptr && inductionSlots[promotions[p].slot]) continue;
+        if (nestedOwnScope(promotions[p].slot)) continue;
         const IntegrationTrialRec record = promotions[p].record;
         for (int32_t i = record.witnessCount; i < record.witnessCount + record.expressionCount; ++i) {
             const int64_t* entry = memoryBlock.lbMemory.integrationTrialContents.find(
@@ -2326,9 +2658,36 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
             assert(entry != nullptr && "disintegrateExpr2: a passed trial's expression list is complete");
             const int32_t kind = static_cast<int32_t>(static_cast<uint64_t>(*entry) >> 32);
             const StrSpan text = memoryBlock.nameMap.decodeView(static_cast<NameId>(static_cast<uint32_t>(*entry)));
-            assert((kind == kIntegrationTrialStatement ? parentProducts.lookup(text) != 0
-                    : kind == kIntegrationTrialRule && parentRules.lookup(text) != 0)
+            assert(recordedIn(kind, text, parentProducts, parentRules)
                 && "disintegrateExpr2: a promoted trial publishes its recorded expressions at the parent");
+        }
+    }
+    // The recorded expressions of a promoted source whose nested slots opened
+    // their own scopes: found at the parent now, in those scopes during their
+    // passes; `nestedFoundStart` is -1 for every other promotion.
+    int32_t* nestedFoundStart = nullptr;
+    uint8_t* nestedFound = nullptr;
+    if (promotions.size() != 0) {
+        nestedFoundStart = reinterpret_cast<int32_t*>(arena.resolve(arena.alloc(
+            promotions.size() * static_cast<int32_t>(sizeof(int32_t)), static_cast<int32_t>(alignof(int32_t)))));
+        int32_t nestedTotal = 0;
+        for (int32_t p = 0; p < promotions.size(); ++p) {
+            nestedFoundStart[p] = nestedOwnScope(promotions[p].slot) ? nestedTotal : -1;
+            if (nestedFoundStart[p] >= 0) nestedTotal += promotions[p].record.expressionCount;
+        }
+        nestedFound = reinterpret_cast<uint8_t*>(arena.resolve(arena.alloc(nestedTotal + 1, 1)));
+        std::memset(nestedFound, 0, static_cast<std::size_t>(nestedTotal + 1));
+        for (int32_t p = 0; p < promotions.size(); ++p) {
+            if (nestedFoundStart[p] < 0) continue;
+            const IntegrationTrialRec record = promotions[p].record;
+            for (int32_t k = 0; k < record.expressionCount; ++k) {
+                const int64_t* entry = memoryBlock.lbMemory.integrationTrialContents.find(
+                    packInt32Pair(record.trialScope, record.witnessCount + k));
+                assert(entry != nullptr && "disintegrateExpr2: a passed trial's expression list is complete");
+                const int32_t kind = static_cast<int32_t>(static_cast<uint64_t>(*entry) >> 32);
+                const StrSpan text = memoryBlock.nameMap.decodeView(static_cast<NameId>(static_cast<uint32_t>(*entry)));
+                if (recordedIn(kind, text, parentProducts, parentRules)) nestedFound[nestedFoundStart[p] + k] = 1;
+            }
         }
     }
     // Each witness on trial: mint its trial scope, record the source's zoom
@@ -2486,14 +2845,33 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
                     && "disintegrateExpr2: a promoted trial publishes its recorded expressions in the scope it opened");
             }
         }
+        // A promoted source whose nested slot opened this scope: the recorded
+        // expressions published here are found.
+        for (int32_t q = 0; q < promotions.size(); ++q) {
+            if (nestedFoundStart[q] < 0) continue;
+            const int32_t top = promotions[q].slot;
+            if (pass.slot <= top || pass.slot >= witnesses.slot(top).subtreeEnd) continue;
+            const IntegrationTrialRec record = promotions[q].record;
+            for (int32_t k = 0; k < record.expressionCount; ++k) {
+                if (nestedFound[nestedFoundStart[q] + k]) continue;
+                const int64_t* entry = memoryBlock.lbMemory.integrationTrialContents.find(
+                    packInt32Pair(record.trialScope, record.witnessCount + k));
+                assert(entry != nullptr && "disintegrateExpr2: a passed trial's expression list is complete");
+                const int32_t kind = static_cast<int32_t>(static_cast<uint64_t>(*entry) >> 32);
+                const StrSpan text = memoryBlock.nameMap.decodeView(static_cast<NameId>(static_cast<uint32_t>(*entry)));
+                if (recordedIn(kind, text, passProducts, passRules)) nestedFound[nestedFoundStart[q] + k] = 1;
+            }
+        }
+    }
+    // Every recorded expression of a promoted source whose nested slots opened
+    // their own scopes reached the parent or one of those scopes.
+    for (int32_t p = 0; p < promotions.size(); ++p) {
+        if (nestedFoundStart[p] < 0) continue;
+        for (int32_t k = 0; k < promotions[p].record.expressionCount; ++k)
+            assert(nestedFound[nestedFoundStart[p] + k]
+                && "disintegrateExpr2: a promoted trial publishes its recorded expressions at the parent or in the scopes its nested admissions opened");
     }
     witnesses.setPublicationFilter(nullptr, 0);
-    // The induction hypothesis' own constructions: no recursion-owned
-    // template accepts them (I-286).
-    if (recursionHead)
-        for (int32_t id = 1; id <= count; ++id)
-            if (witnesses.slot(id).permanentId != 0)
-                memoryBlock.recursionHeadWitnesses.mint(witnesses.permanent(id));
     // A recursion block's constructions over constructed objects: no
     // recursion-owned compound binding accepts them
     // (I-292).
@@ -2502,9 +2880,9 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
             if (witnesses.slot(id).permanentId != 0
                 && !hasOnlyNumberArguments(witnesses.source(id)))
                 memoryBlock.hiddenArgumentWitnesses.mint(witnesses.permanent(id));
-    // A recursion block's constructions over a witness of either registry
+    // A recursion block's constructions over a witness of the registry
     // above: no implication subproof naming one of them is opened
-    // (I-293). Runs after both registries, so a
+    // (I-293). Runs after that registry, so a
     // nested witness sees the entries of the witnesses enclosing it; a
     // source names an enclosing witness by its temporary token.
     if (memoryBlock.isPartOfRecursion)
@@ -2523,8 +2901,7 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
                         && "disintegrateExpr2: a published witness's source names an unpublished witness");
                     name = witnesses.permanent(enclosing);
                 }
-                if (memoryBlock.recursionHeadWitnesses.lookup(name) != 0
-                    || memoryBlock.hiddenArgumentWitnesses.lookup(name) != 0) {
+                if (memoryBlock.hiddenArgumentWitnesses.lookup(name) != 0) {
                     memoryBlock.builtOnListedWitnesses.mint(witnesses.permanent(id));
                     break;
                 }
@@ -2550,61 +2927,96 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
             id = witnesses.slot(id).parent;
         return id;
     };
-    for (int32_t id = 1; id <= count; ++id) {
-        if (disabled[id]) continue;
-        // A blocked slot's demand is present already; it waits for its
-        // enclosing slots, whose own parks hold the source.
-        if (blocked != nullptr && blocked[id]) continue;
-        ScratchScope sourceFrame(strings);
-        const TemporaryWitnessSlot value = witnesses.slot(id);
-        if (value.permanentId != 0) {
-            const ScratchString source = substitute(witnesses.source(id));
-            assert(!temporary(StrSpan(source)));
-            const NameId scope = memoryBlock.nameMap.lookup(validityName);
-            assert(scope != 0);
-            const int64_t key = packOriginKey(rejectedSources.canonicalExistenceId(memoryBlock, StrSpan(source), scope), scope);
-            const int32_t* old = memoryBlock.existenceReplays.find(key);
-            const int32_t state = old ? *old : 0;
-            rejectedSources.writeExistenceState(memoryBlock, key, state | kindBit(id));
-            continue;
-        }
-        const int32_t root = highestUnresolved(id);
-        const ScratchString source = substitute(witnesses.source(root));
+    // A batch that admits no witness (`compressor_mode` or
+    // `ban_disintegration`: the admission pass above does not run) stores no
+    // parked source: such a source could never complete, and every demand
+    // would replay it again (D-661). Its keys
+    // still meet the rendezvous below, which offers them to the demand-built
+    // rules as before.
+    const bool parksSources = !parameters.compressor_mode && !parameters.ban_disintegration;
+    // The completed-construction receipt of slot id's source at this scope: a
+    // later delivery of the source finds the slot's kind completed (code 2)
+    // and is not replayed again.
+    const auto writeCompletedReceipt = [&](int32_t id) {
+        ScratchScope receiptFrame(strings);
+        const ScratchString source = substitute(witnesses.source(id));
         assert(!temporary(StrSpan(source)));
-        const int32_t flags = kindBit(root) | (allowOrDisintegration ? 4 : 0)
-            | (inheritedSource ? 8 : 0);
-        const int32_t varId = definitions.lookupVar(witnesses.token(id));
-        for (int32_t j = 0; j < definitions.elemCount(varId); ++j) {
-            ScratchScope elementFrame(strings);
-            const ScratchString candidate = substitute(definitions.elemAt(varId, j));
-            const ScratchString key = gl::DefinitionExpansion::makeMarkedExprScratch(strings, StrSpan(candidate), witnesses.token(id));
-            if (temporary(StrSpan(key))) continue;
-            const StrSpan core = extractExpressionSpan(StrSpan(candidate));
-            if (value.kind == TemporaryWitnessKind::Algebra) {
-                if (this->definitions.operatorNames().find(std::string_view(core.ptr, core.len)) == this->definitions.operatorNames().end()) continue;
-                rejectedSources.updateRejectedMap(StrSpan(key), StrSpan(source), value.generation, flags,
-                    levels, levelCount, memoryBlock.overallHashMemory, memoryBlock, validityName,
-                    nullptr, 0, integrationDepth);
-                algebraParks.mint(StrSpan(key));
-            } else if (!equalSpans(core, StrSpan("in", 2))) {
-                rejectedSources.updateRejectedMapIntegration(StrSpan(key), StrSpan(source), value.generation, flags,
-                    levels, levelCount, memoryBlock.overallHashMemory, memoryBlock, validityName,
-                    nullptr, 0, integrationDepth);
-                // The instructions under the key that the witness-link gate
-                // refuses for this route — through its linked arguments or
-                // its witness history — record the refusal, so the rendezvous
-                // below does not replay the source into them again
-                // (D-529, D-522); in a block that split identical goals by
-                // premise, so do the copies whose forbidden sets the source
-                // hits (D-579).
-                StrSpan linked[kMaxLinked];
-                const int32_t linkedN = linkedArguments(id, j, root, linked);
-                WitnessHistoryProbe history;
-                historyProbe(id, root, history);
-                if (linkedN > 0 || history.active() || memoryBlock.premiseSplitFiled)
-                    admissionMemory.markWitnessLinkRefusals(memoryBlock, StrSpan(key), validityName,
-                        linked, linkedN, StrSpan(source), &history);
-                integrationParks.mint(StrSpan(key));
+        const NameId scope = memoryBlock.nameMap.lookup(validityName);
+        assert(scope != 0);
+        const int64_t key = packOriginKey(rejectedSources.canonicalExistenceId(memoryBlock, StrSpan(source), scope), scope);
+        const int32_t* old = memoryBlock.existenceReplays.find(key);
+        const int32_t state = old ? *old : 0;
+        rejectedSources.writeExistenceState(memoryBlock, key, state | kindBit(id));
+    };
+    {
+        RT_SCOPE_HERE("DISINT_PARKS");
+        for (int32_t id = 1; id <= count; ++id) {
+            // A slot whose value a known statement names (code 8) completes its
+            // source at this scope as an admitted witness does, and mints, parks
+            // and records nothing else (D-680, D-804).
+            if (disabled[id] == 8) {
+                writeCompletedReceipt(id);
+                continue;
+            }
+            if (disabled[id]) continue;
+            // A blocked slot's demand is present already; it waits for its
+            // enclosing slots, whose own parks hold the source.
+            if (blocked != nullptr && blocked[id]) continue;
+            ScratchScope sourceFrame(strings);
+            const TemporaryWitnessSlot value = witnesses.slot(id);
+            if (value.permanentId != 0) {
+                writeCompletedReceipt(id);
+                continue;
+            }
+            const int32_t root = highestUnresolved(id);
+            const ScratchString source = substitute(witnesses.source(root));
+            assert(!temporary(StrSpan(source)));
+            const int32_t flags = kindBit(root) | (allowOrDisintegration ? 4 : 0)
+                | (inheritedSource ? 8 : 0);
+            const int32_t varId = definitions.lookupVar(witnesses.token(id));
+            for (int32_t j = 0; j < definitions.elemCount(varId); ++j) {
+                ScratchScope elementFrame(strings);
+                const ScratchString candidate = substitute(definitions.elemAt(varId, j));
+                // A shot head that names no witness (I-333) is published with the
+                // witness but has no witness position a demand could mark: it is
+                // no park key (D-793).
+                if (!namesArgument(StrSpan(candidate), witnesses.token(id))) continue;
+                const ScratchString key = gl::DefinitionExpansion::makeMarkedExprScratch(strings, StrSpan(candidate), witnesses.token(id));
+                if (temporary(StrSpan(key))) continue;
+                const StrSpan core = extractExpressionSpan(StrSpan(candidate));
+                if (value.kind == TemporaryWitnessKind::Algebra) {
+                    if (this->definitions.operatorNames().find(std::string_view(core.ptr, core.len)) == this->definitions.operatorNames().end()) continue;
+                    if (parksSources)
+                        rejectedSources.updateRejectedMap(StrSpan(key), StrSpan(source), value.generation, flags,
+                            levels, levelCount, memoryBlock.overallHashMemory, memoryBlock, validityName,
+                            nullptr, 0, integrationDepth);
+                    algebraParks.mint(StrSpan(key));
+                } else if (!equalSpans(core, StrSpan("in", 2))) {
+                    if (parksSources) {
+                        // A slot an exception of I-268 leaves to its narrow routes
+                        // keeps that route set on its park, so the replay check
+                        // asks those routes alone, as the split does (D-726,
+                        // D-887).
+                        const int32_t parkFlags = flags
+                            | ((narrowRoutes[id] & kNarrowDoubleMarker) != 0 ? kRejectedFlagDoubleMarkerOnly : 0)
+                            | ((narrowRoutes[id] & kNarrowStepValue) != 0 ? kRejectedFlagStepValueOnly : 0);
+                        rejectedSources.updateRejectedMapIntegration(StrSpan(key), StrSpan(source), value.generation, parkFlags,
+                            levels, levelCount, memoryBlock.overallHashMemory, memoryBlock, validityName,
+                            nullptr, 0, integrationDepth);
+                        // The instructions under the key that the witness-link gate
+                        // refuses for this route through its linked arguments record
+                        // the refusal, so the rendezvous below does not replay the
+                        // source into them again (D-529); in a block that split
+                        // identical goals by premise, so do the copies whose
+                        // forbidden sets the source hits (D-579).
+                        StrSpan linked[kMaxLinked];
+                        const int32_t linkedN = linkedArguments(id, j, root, linked);
+                        if (linkedN > 0 || memoryBlock.premiseSplitFiled)
+                            admissionMemory.markWitnessLinkRefusals(memoryBlock, StrSpan(key), validityName,
+                                linked, linkedN, StrSpan(source));
+                    }
+                    integrationParks.mint(StrSpan(key));
+                }
             }
         }
     }
@@ -2614,11 +3026,14 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
 
     // Whichever side arrives second completes the rendezvous, including a
     // demand already present in a descendant when an ancestor parks its source.
-    for (int32_t i = 1; i <= algebraParks.count(); ++i)
-        rejectedSourceReplay.revisitRejected2(algebraParks.keyAt(i), memoryBlock, validityName);
-    for (int32_t i = 1; i <= integrationParks.count(); ++i)
-        rejectedSourceReplay.revisitRejectedIntegration2(integrationParks.keyAt(i), memoryBlock, validityName);
-    rejectedSourceReplay.wakeParkedExistencesAtExistingDemands(memoryBlock, algebraParks, integrationParks);
+    {
+        RT_SCOPE_HERE("DISINT_REVISIT_PARKS");
+        for (int32_t i = 1; i <= algebraParks.count(); ++i)
+            rejectedSourceReplay.revisitRejected2(algebraParks.keyAt(i), memoryBlock, validityName);
+        for (int32_t i = 1; i <= integrationParks.count(); ++i)
+            rejectedSourceReplay.revisitRejectedIntegration2(integrationParks.keyAt(i), memoryBlock, validityName);
+        rejectedSourceReplay.wakeParkedExistencesAtExistingDemands(memoryBlock, algebraParks, integrationParks);
+    }
 
     ColdHashSet<BytesKeyStore> groups(&arena, &dirty);
     ColdHashSet<PodKeyStore<int32_t>> covered(&arena, &dirty);
@@ -2630,13 +3045,13 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         groupOf[id - 1] = disabled[id] == 1 ? 0 : groups.mint(witnesses.source(id));
         if (groupOf[id - 1] != 0
             && (witnesses.slot(id).permanentId != 0 || disabled[id] == 2 || disabled[id] == 5
-                || disabled[id] == 6))
+                || disabled[id] == 6 || disabled[id] == 8))
             covered.mint(groupOf[id - 1]);
     }
     const bool full = groups.count() == covered.count();
     if (!full) {
         for (int32_t id = 1; id <= count; ++id) {
-            if (disabled[id] != 0 || doubleOnly[id] || covered.contains(groupOf[id - 1])) continue;
+            if (disabled[id] != 0 || narrowRoutes[id] || covered.contains(groupOf[id - 1])) continue;
             const int32_t parent = witnesses.slot(id).parent;
             if (parent != 0 && !covered.contains(groupOf[parent - 1])) continue;
             ScratchScope relayFrame(strings);
@@ -2663,6 +3078,15 @@ bool DisintegrationProcessor::disintegrateExpr2(StrSpan expr, Memory& memoryBloc
         /// queued for the step's scope wipe right after the dry run
         /// (D-496), so no later class change
         /// visits it.
+        ///
+        /// Every goal types each input variable through itself with
+        /// `ScopeTypeResolver::definitionSetOf` (I-267): a goal with slot
+        /// types by its configured slots, a goal typed through its elements
+        /// (`ScopeTypeResolver::typesThroughElements`: an unnamed predicate of
+        /// a supplied row, or a compact whose configuration carries no
+        /// definition set) through all its parts as a whole. `=` only joins,
+        /// an unfixed variable takes `=`'s starting label (1), and every
+        /// argument of the goal is typed (asserted).
         ///
         /// @param expr         Expression being prepared (caller-stable span).
         /// @param memoryBlock  Owning block.
@@ -2777,64 +3201,38 @@ void DisintegrationProcessor::disintegrateExprHypothetically(StrSpan expr, Memor
     // contract: ExpressionWithValidity::operator< is (original, validityName)
     // lexicographic (mail_types.hpp), so reading `.original` in set order yields
     // the former std::set<std::string> order EXACTLY, with equal originals
-    // ADJACENT. Step 3's first-match goto = lex-smallest matching original in both
-    // forms; step 6 is order-immaterial (count>1 break); step 7 keys on the
+    // ADJACENT. Step 6 is order-immaterial (count>1 break); step 7 keys on the
     // CONSTANT newValidityName, so the first visit of each distinct original
     // registers (identical push_back + mint) and each adjacent duplicate hits the
     // now-registered probe and continues — the same registration sequence as the
     // deduped set. The transient EncodedExpression stays deleted (D25 doors).
 
-    // 3. Search for defSets for each input variable in the new statements (D20).
-    // targetVars is a first-seen-order StrSpan run over `expr` (spans into
-    // inputVars); the defSet value stays a std::string (a compiled-def config value).
+    // 3. Type each input variable (I-267): every goal types its own arguments
+    // (ScopeTypeResolver::definitionSetOf). A goal with slot types takes them
+    // from its configured slots, like every other reader of the rule; a goal
+    // typed through its elements (ScopeTypeResolver::typesThroughElements: an
+    // unnamed predicate of a supplied row, D-643, a compact whose
+    // configuration carries no definition set, or a generic compact) types
+    // them through all its
+    // parts together. `=` only joins, and the new statements' order plays no
+    // part. targetVars is a first-seen-order StrSpan run over `expr` (spans
+    // into inputVars, D20).
     StrSpan targetVars[ExecutionParameters::MAX_ARITY];
     int32_t targetVarN = 0;
-
     for (int32_t vi = 0; vi < inputVarN; ++vi) {
         const StrSpan var = inputVars[vi];
-        bool foundDef = false;
-        // foundDefSetVal is a span into the never-deloaded config (coreConfig,
-        // I-137), stable across the walk; a first-match guard reproduces the
-        // former `goto def_found` (the loop is a pure search, so full iteration
-        // with a first-match guard is byte-identical).
-        StrSpan foundDefSetVal;
-
-        out.statements.forEachSorted([&](StrSpan stmt, StrSpan /*v*/) {
-            if (foundDef) return;
-            const ce::CoreExpressionConfig* cfg =
-                this->definitions.coreConfig(extractExpressionSpan(stmt));
-
-            // "search for at least one expression which has entry in coreExpressionMap"
-            if (cfg != nullptr) {
-                StrSpan sArgs[ExecutionParameters::MAX_ARITY];
-                const int32_t sArgN = getArgsSpans(stmt, sArgs,
-                                                   ExecutionParameters::MAX_ARITY);
-
-                // Check if 'var' is an argument in this statement
-                for (int32_t k = 0; k < sArgN; ++k) {
-                    if (equalSpans(sArgs[k], var)) {
-                        // "there read defSet"
-                        const std::pair<std::string, bool>* ds =
-                            gl::CompiledDefinitionRegistry::findDefinitionSet(cfg, k + 1);
-                        if (ds != nullptr) {
-                            foundDefSetVal = StrSpan(ds->first);
-                            foundDef = true;
-                            return; // first match (== the former goto def_found)
-                        }
-                    }
-                }
-            }
-        });
-
-        // "assert u found def set for each var"
-        assert(foundDef);
+        // A span into the never-deloaded config (coreConfig, I-137), stable
+        // across the walk.
+        const StrSpan definitionSet = scopeTypes.definitionSetOf(expr, var);
+        assert(definitionSet.len > 0
+            && "disintegrateExprHypothetically: the goal types each of its arguments");
 
         // "if there is at least one eligible var proceed"
         // Eligible means defSet == "(1)" based on context.
         // Deduplicate: if expr has the same variable in multiple argument
         // positions (e.g. (f[v,v,w])), inputVars contains duplicates.
         // Each variable must appear in newValidityName only once.
-        if (equalSpans(foundDefSetVal, StrSpan("(1)", 3))) {
+        if (equalSpans(definitionSet, StrSpan("(1)", 3))) {
             bool present = false;
             for (int32_t t = 0; t < targetVarN; ++t)
                 if (equalSpans(targetVars[t], var)) { present = true; break; }

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Tests for the axed-variable deposit filter's flag-gated
@@ -33,18 +16,22 @@
 ///        the `prehandleAnchor` walk's recursion-subtree modes
 ///        (D-272,
 ///        I-188): set-only containment (axed
-///        names minted, no statement), the anchor-numeral exception (a
+///        names minted, no statement), the anchor-numeral mode (a
 ///        block-#1 root whose goal cites a `(1)`-typed slot value as a
-///        combinable argument leaves its subtree untouched; a fixed
-///        definition parameter does not count), the `_induction_` block-#2
+///        combinable argument mints and registers its own copied anchor
+///        behind an armed door, D-788;
+///        a fixed definition parameter does not count), the `_induction_` block-#2
 ///        marker override, and full mint+register outside recursion
 ///        subtrees.
 
 #include "../memory.hpp"
 #include <cstddef>
+#include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
 
@@ -194,6 +181,31 @@ TEST(axed_anchor_exception, set_only_recursion_subtree_mints_without_statement) 
     ASSERT_FALSE(knownAtMain(*deepLB, "(AnchorPeano[1,x2,3,4,5,6])"));
 }
 
+// The grid build runs the anchor pass only in a hash batch: there the middle
+// block holds the copied anchor and its x-name; a join batch mints no x-name
+// and writes no copied anchor, and a rule variable binds the anchor slot's
+// value directly (D-863).
+TEST(axed_anchor_exception, the_grid_build_copies_the_anchor_only_in_a_hash_batch) {
+    for (const bool anchorCopies : { true, false }) {
+        gl::tests::ProverFixture ea(std::string("Peano"));
+        ea.parameters.inference_engine = anchorCopies ? gl::InferenceEngine::hash : gl::InferenceEngine::join;
+        std::string conjecture = kConjNumeralHead;
+        ea.structuralCompiler.compileConjecture(conjecture);
+        std::vector<std::string> conjectures{ conjecture };
+        std::unordered_map<std::string, std::string> mapping;
+        ea.proofGridBuilder.prepareBatch(conjectures, mapping, ea.orTheoremBuilder,
+            ea.globalDependencies, ea.blockMailProcessor, ea.dormantLogicBlocksAtGridBuild,
+            ea.rollingMailHistoryEnabled);
+        gl::Memory* anchorLB = ea.simpleMapStore.findChild(
+            &ea.body, "(AnchorPeano[1,2,3,4,5,6])");
+        ASSERT_TRUE(anchorLB != nullptr);
+        gl::Memory* middleLB = ea.simpleMapStore.findChild(anchorLB, "(in2[2,7,3])");
+        ASSERT_TRUE(middleLB != nullptr);
+        ASSERT_EQ(knownAtMain(*middleLB, "(AnchorPeano[1,x2,3,4,5,6])"), anchorCopies);
+        ASSERT_EQ(((*middleLB).intAxedVariables).count() > 0, anchorCopies);
+    }
+}
+
 TEST(axed_anchor_exception, prehandle_registers_statement_outside_recursion) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     gl::Memory* middleLB = middleOf(ea, kConjNumeralHead);
@@ -206,7 +218,7 @@ TEST(axed_anchor_exception, prehandle_registers_statement_outside_recursion) {
     ASSERT_TRUE(knownAtMain(*deepLB, "(AnchorPeano[1,x2,3,4,5,6])"));
 }
 
-TEST(axed_anchor_exception, numeral_headed_recursion_root_left_untouched) {
+TEST(axed_anchor_exception, numeral_headed_recursion_root_holds_copied_anchor) {
     gl::tests::ProverFixture ea(std::string("Peano"));
     gl::Memory* middleLB = middleOf(ea, kConjNumeralHead);
     gl::Memory* deepLB = deepOf(ea, middleLB);
@@ -214,9 +226,23 @@ TEST(axed_anchor_exception, numeral_headed_recursion_root_left_untouched) {
 
     ea.proofGridBuilder.prehandleAnchor(&ea.body);
 
-    ASSERT_FALSE(axedHasX2(*deepLB));
-    ASSERT_FALSE(knownAtMain(*deepLB, "(AnchorPeano[1,x2,3,4,5,6])"));
+    ASSERT_TRUE(axedHasX2(*deepLB));
+    ASSERT_TRUE(knownAtMain(*deepLB, "(AnchorPeano[1,x2,3,4,5,6])"));
     ASSERT_TRUE(knownAtMain(*middleLB, "(AnchorPeano[1,x2,3,4,5,6])"));
+}
+
+// An anchor-numeral subtree keeps its x-names in the copied anchor: the
+// armed door refuses a derived statement citing one.
+TEST(axed_anchor_exception, door_armed_on_numeral_headed_recursion_lb) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    gl::Memory* middleLB = middleOf(ea, kConjNumeralHead);
+    gl::Memory* deepLB = deepOf(ea, middleLB);
+    ((*(deepLB)).isPartOfRecursion) = true;
+
+    ea.proofGridBuilder.prehandleAnchor(&ea.body);
+    deposit(ea, *deepLB, "(in[x2,1])");
+
+    ASSERT_FALSE(knownAtMain(*deepLB, "(in[x2,1])"));
 }
 
 TEST(axed_anchor_exception, induction_marker_root_stays_set_only) {
@@ -320,14 +346,70 @@ TEST(axed_anchor_exception, fixed_parameter_numeral_root_stays_set_only) {
     ea.proofGridBuilder.prehandleAnchor(&ea.body);
 
     ASSERT_TRUE(axedHasX7(*stepLB));
+    ASSERT_FALSE(knownAtMain(*stepLB, "(AnchorFTA[1,2,3,4,5,6,x7,8])"));
 }
 
-TEST(axed_anchor_exception, value_numeral_root_left_untouched) {
+TEST(axed_anchor_exception, value_numeral_root_holds_copied_anchor) {
     gl::tests::ProverFixture ea(std::string("FTA"));
     gl::Memory* stepLB = ftaStepOf(ea, kFtaValueHead);
     ((*(stepLB)).isPartOfRecursion) = true;
 
     ea.proofGridBuilder.prehandleAnchor(&ea.body);
 
-    ASSERT_FALSE(axedHasX7(*stepLB));
+    ASSERT_TRUE(axedHasX7(*stepLB));
+    ASSERT_TRUE(knownAtMain(*stepLB, "(AnchorFTA[1,2,3,4,5,6,x7,8])"));
+}
+
+namespace {
+    bool axedHas(gl::Memory& lb, const char* name) {
+        return ((lb).intAxedVariables).contains(((lb).nameMap).encode(name));
+    }
+}
+
+// The replacement map copies an element-typed slot (i0 = 2, i1 = 6 on the
+// Peano anchor) only when the trace cites its value; every element slot
+// value is reported for the anchor-numeral test; an x-name is never copied
+// again (D-665).
+TEST(axed_anchor_exception, axed_anchor_replacements_copy_only_cited_element_slots) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    std::set<std::string> slotValues{ "stale" };
+
+    const std::map<std::string, std::string> cited =
+        ea.proofGridBuilder.axedAnchorReplacements(
+            "(AnchorPeano[1,2,3,4,5,6])", { "2", "7", "3" }, slotValues);
+    ASSERT_EQ(cited.size(), static_cast<size_t>(1));
+    ASSERT_TRUE(cited.at("2") == "x2");
+    ASSERT_TRUE(slotValues == (std::set<std::string>{ "2", "6" }));
+
+    const std::map<std::string, std::string> none =
+        ea.proofGridBuilder.axedAnchorReplacements(
+            "(AnchorPeano[1,2,3,4,5,6])", { "7", "8" }, slotValues);
+    ASSERT_TRUE(none.empty());
+
+    const std::map<std::string, std::string> alreadyCopied =
+        ea.proofGridBuilder.axedAnchorReplacements(
+            "(AnchorPeano[1,x2,3,4,5,6])", { "x2" }, slotValues);
+    ASSERT_TRUE(alreadyCopied.empty());
+}
+
+// Registration mints the axed names; the statement is written only on
+// request and only once (D-665).
+TEST(axed_anchor_exception, register_axed_anchor_mints_and_registers_on_request) {
+    gl::tests::ProverFixture ea(std::string("Peano"));
+    gl::Memory* setOnly = innerOf(ea);
+    ea.proofGridBuilder.registerAxedAnchor(
+        *setOnly, "(AnchorPeano[1,2,3,4,5,6])", { { "2", "x2" } }, false);
+    ASSERT_TRUE(axedHas(*setOnly, "x2"));
+    ASSERT_FALSE(knownAtMain(*setOnly, "(AnchorPeano[1,x2,3,4,5,6])"));
+
+    gl::Memory& block = ea.body;
+    const std::size_t before = block.intEncodedStatements.size();
+    ea.proofGridBuilder.registerAxedAnchor(
+        block, "(AnchorPeano[1,2,3,4,5,6])", { { "2", "x2" }, { "6", "x6" } }, true);
+    ea.proofGridBuilder.registerAxedAnchor(
+        block, "(AnchorPeano[1,2,3,4,5,6])", { { "2", "x2" }, { "6", "x6" } }, true);
+    ASSERT_TRUE(axedHas(block, "x2"));
+    ASSERT_TRUE(axedHas(block, "x6"));
+    ASSERT_TRUE(knownAtMain(block, "(AnchorPeano[1,x2,3,4,5,x6])"));
+    ASSERT_EQ(block.intEncodedStatements.size(), before + 1);
 }

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 /// @file
 /// @brief Unit tests for the int scopes of premise-bound integrations
@@ -43,7 +26,7 @@
 #include "../memory.hpp"
 #include "test_harness.hpp"
 #include "prover_fixture.hpp"
-#include "../logical_block/derivation_tree.hpp"
+#include "compiled_definition_fixture.hpp"
 #include "../prover.hpp"
 
 #include <cstring>
@@ -134,6 +117,7 @@ namespace {
         mark = wi.elemMark();
         wi.commitEntity(sp("atomic"), gl::StrSpan(second), sp(""), 4, mark);
         wi.setMarkedGoal(sp("(goal74[1,2,3])"));
+        wi.setGoal(sp("(goal74[1,2,3])"));
         const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, validity);
         gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
         entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
@@ -147,11 +131,13 @@ namespace {
 
     /// @brief File under @p key at @p validity one unbound instruction
     ///        @p first (by default `(in2[u_2,marker,u_3])`) then @p second,
-    ///        with the marked goal @p goal; a fill of the first part keys the
-    ///        second part's open argument in the continuation.
+    ///        with the marked goal @p goal and the original goal
+    ///        @p originalGoal (by default @p goal, a root); a fill of the
+    ///        first part keys the second part's open argument in the
+    ///        continuation.
     void fileInstruction(gl::Memory& m, const std::string& key, const std::string& validity,
                          const std::string& second, const std::string& first = "(in2[u_2,marker,u_3])",
-                         const std::string& goal = "(goal74[1,2,3])") {
+                         const std::string& goal = "(goal74[1,2,3])", const std::string& originalGoal = "") {
         gl::ScratchArena& arena = pages();
         gl::ScratchScope frame(arena);
         gl::WorkInstruction wi(&arena);
@@ -160,6 +146,7 @@ namespace {
         mark = wi.elemMark();
         wi.commitEntity(sp("atomic"), gl::StrSpan(second), sp(""), 4, mark);
         wi.setMarkedGoal(gl::StrSpan(goal));
+        wi.setGoal(gl::StrSpan(originalGoal.empty() ? goal : originalGoal));
         const int64_t pk = gl::mintTemplateKey(m.templateInterner, m.nameMap, key, validity);
         gl::ArenaIntegrationMap entries(&arena, &m.valueInterner);
         entries.buildFromCold(m.overallHashMemory.admissionMapIntegration, pk);
@@ -188,19 +175,16 @@ namespace {
         std::vector<std::string> values;
         for (int32_t i = 0; i < entries.entries.size(); ++i) {
             if (entries.entries[i].forbidden.premiseLevel != premiseLevel) continue;
-            int32_t ids[gl::ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES];
-            const int32_t n = entries.valuesAt(i, ids, gl::ExecutionParameters::MAX_INTEGRATION_ENTRY_VALUES);
+            int32_t n = 0;
+            const int32_t* ids = entries.sortedValueArray(i, n);
             for (int32_t v = 0; v < n; ++v) values.push_back(m.valueInterner.decode(ids[v]));
         }
         return values;
     }
 
-    /// @brief An arriving-expression probe whose start is @p arriving.
-    gl::WitnessHistoryProbe arrival(const char* arriving) {
-        gl::WitnessHistoryProbe probe;
-        probe.start = sp(arriving);
-        probe.startScope = sp("main");
-        return probe;
+    /// @brief The arriving expression @p arriving as a span.
+    gl::StrSpan arrival(const char* arriving) {
+        return sp(arriving);
     }
 
     /// @brief One statement through the statement door at @p scope with
@@ -225,6 +209,7 @@ namespace {
         const int32_t mark = wi.elemMark();
         wi.commitEntity(sp("atomic"), sp("(in2[u_2,marker,u_3])"), sp(""), 3, mark);
         wi.setMarkedGoal(sp(goal));
+        wi.setGoal(sp(goal));
         wi.forbidden = copy;
     }
 } // namespace
@@ -318,11 +303,18 @@ TEST(int_scope, premise_copy_refusal) {
     ASSERT_TRUE(gl::premiseCopyRefuses(m, intScope, kCopyP, sp("(existence12[1,4,rec,force_lev_2_2,2])")));
 }
 
-// The promotion row's tag is the raw-only `int scope`, last in the table.
+// The promotion row's tag is the raw-only `int scope`; only `helper formulation`
+// and `table join` follow it, so every earlier tag keeps its number.
 TEST(int_scope, origin_tag_name) {
     ASSERT_EQ(std::string(gl::originTagName(gl::OriginTag::intScope)), std::string("int scope"));
     ASSERT_TRUE(gl::originTagFromString(std::string("int scope")) == gl::OriginTag::intScope);
-    ASSERT_EQ(static_cast<int>(gl::OriginTag::intScope) + 1, static_cast<int>(gl::OriginTag::COUNT));
+    ASSERT_EQ(static_cast<int>(gl::OriginTag::intScope) + 1, static_cast<int>(gl::OriginTag::helperFormulation));
+    ASSERT_EQ(std::string(gl::originTagName(gl::OriginTag::helperFormulation)), std::string("helper formulation"));
+    ASSERT_TRUE(gl::originTagFromString(std::string("helper formulation")) == gl::OriginTag::helperFormulation);
+    ASSERT_EQ(static_cast<int>(gl::OriginTag::helperFormulation) + 1, static_cast<int>(gl::OriginTag::tableJoin));
+    ASSERT_EQ(std::string(gl::originTagName(gl::OriginTag::tableJoin)), std::string("table join"));
+    ASSERT_TRUE(gl::originTagFromString(std::string("table join")) == gl::OriginTag::tableJoin);
+    ASSERT_EQ(static_cast<int>(gl::OriginTag::tableJoin) + 1, static_cast<int>(gl::OriginTag::COUNT));
 }
 
 // A route-3 commit that first fills a premise-bound copy at `main` opens the
@@ -335,7 +327,7 @@ TEST(int_scope, commit_opens_the_premise_scope_and_continues_there) {
     auto& gate = f.analyzer.admissionMemory;
     const std::string key = "(in2[u_2,marker,u_3])";
     fileTwoPartCopies(f.memory, key, "main", { kCopyP, kCopyQ });
-    const gl::WitnessHistoryProbe fromQ = arrival("(existence12[1,4,rec,12,2])");
+    const gl::StrSpan fromQ = arrival("(existence12[1,4,rec,12,2])");
     gl::InductionScopeSink opened;
     ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
         sp("main"), true, 0, nullptr, 0, &fromQ, &opened));
@@ -369,8 +361,7 @@ TEST(int_scope, commit_inside_an_int_scope_continues_in_place) {
     f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, f.memory.nameMap.lookup(gl::StrSpan(scope)));
     const std::string key = "(in2[u_2,marker,u_3])";
     fileTwoPartCopies(f.memory, key, scope, { kCopyQ });
-    gl::WitnessHistoryProbe forced = arrival("(existence12[1,4,rec,force_lev_2_2,2])");
-    forced.startScope = gl::StrSpan(scope);
+    const gl::StrSpan forced = arrival("(existence12[1,4,rec,force_lev_2_2,2])");
     gl::InductionScopeSink opened;
     ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,v,3])"), sp("v"), sp("(in2[2,marker,3])"),
         gl::StrSpan(scope), true, 0, nullptr, 0, &forced, &opened));
@@ -388,7 +379,7 @@ TEST(int_scope, unbound_instruction_admits_at_the_offering_scope) {
     auto& gate = f.analyzer.admissionMemory;
     const std::string key = "(in2[u_2,marker,u_3])";
     fileTwoPartCopies(f.memory, key, "main", { gl::IntegrationForbiddenSets{} });
-    const gl::WitnessHistoryProbe any = arrival("(existence12[1,4,rec,int_0_lev_3_0,2])");
+    const gl::StrSpan any = arrival("(existence12[1,4,rec,int_0_lev_3_0,2])");
     gl::InductionScopeSink opened;
     ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
         sp("main"), true, 0, nullptr, 0, &any, &opened));
@@ -857,6 +848,73 @@ TEST(strong_step_key, main_admits_only_through_connected_keys) {
     }
 }
 
+// The replay probe follows the route-3 probe: outside the induction scopes
+// of a strong step block a key that holds nothing connected is no demand for
+// a parked source, at `main` and in an `_if_` scope alike, since the replay
+// would be refused there and parked again, every burst. A connected key is a
+// demand there, a size marker recorded later connects the key, the key filed
+// at `main` is a demand at an induction scope it serves, and in another block
+// every key is a demand (D-602, D-529). In a weak step block a key is a demand
+// for a source that shares an input variable with the instruction's goal
+// (D-783).
+TEST(strong_step_key, replay_demand_only_through_admitting_keys) {
+    const std::string unconnected = "(in3[u_6,marker,u_7,u_5])";
+    const std::string connected = "(in3[u_6,marker,u_9,u_5])";
+    const gl::StrSpan unconnectedPark = sp("(in3[6,marker,7,5])");
+    const gl::StrSpan connectedPark = sp("(in3[6,marker,9,5])");
+    const gl::StrSpan source = sp("(preorder[1,5,6,7])");
+    {
+        IntScopeFixture f;
+        f.memory.strongStepBlock = true;
+        f.memory.premiseSplitFiled = false;
+        auto& gate = f.analyzer.admissionMemory;
+        fileInstruction(f.memory, unconnected, "main", "(in3[u_2,marker,pi_x,u_4])", unconnected);
+        fileInstruction(f.memory, connected, "main", "(in3[u_2,marker,pi_x,u_4])", connected);
+        ASSERT_FALSE(gate.integrationDemandOpen(f.memory, unconnectedPark, sp("main"), source));
+        ASSERT_TRUE(gate.integrationDemandOpen(f.memory, connectedPark, sp("main"), source));
+        gate.recordSizeMarker(f.memory, sp("7"));
+        ASSERT_TRUE(gate.integrationDemandOpen(f.memory, unconnectedPark, sp("main"), source));
+    }
+    {
+        IntScopeFixture f;
+        f.memory.strongStepBlock = true;
+        f.memory.premiseSplitFiled = false;
+        auto& gate = f.analyzer.admissionMemory;
+        const gl::NameId ifId = f.memory.nameMap.encodePush(gl::NameMap::MAIN_ID, std::string("if_(in[7,1])"));
+        f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, ifId);
+        const std::string scope = f.memory.nameMap.decode(ifId);
+        fileInstruction(f.memory, unconnected, scope, "(in3[u_2,marker,pi_x,u_4])", unconnected);
+        ASSERT_FALSE(gate.integrationDemandOpen(f.memory, unconnectedPark, gl::StrSpan(scope), source));
+        fileInstruction(f.memory, connected, scope, "(in3[u_2,marker,pi_x,u_4])", connected);
+        ASSERT_TRUE(gate.integrationDemandOpen(f.memory, connectedPark, gl::StrSpan(scope), source));
+        ASSERT_FALSE(gate.integrationDemandOpen(f.memory, unconnectedPark, gl::StrSpan(scope), source));
+    }
+    {
+        IntScopeFixture f;
+        f.memory.strongStepBlock = true;
+        f.memory.premiseSplitFiled = false;
+        auto& gate = f.analyzer.admissionMemory;
+        const gl::NameId inductionId = f.memory.nameMap.encodePush(gl::NameMap::MAIN_ID,
+            std::string("is_(in3[marker1,marker2,u_9,u_4])!(=[marker1,u_9])_m_x"));
+        f.analyzer.canonicalizer.initializeCanonicalScope(f.memory, inductionId);
+        const std::string scope = f.memory.nameMap.decode(inductionId);
+        fileInstruction(f.memory, unconnected, "main", "(in3[u_2,marker,pi_x,u_4])", unconnected);
+        ASSERT_TRUE(gate.integrationDemandOpen(f.memory, unconnectedPark, gl::StrSpan(scope), source));
+        ASSERT_FALSE(gate.integrationDemandOpen(f.memory, unconnectedPark, sp("main"), source));
+    }
+    for (const bool weak : { true, false }) {
+        IntScopeFixture f;
+        f.memory.weakStepBlock = weak;
+        f.memory.premiseSplitFiled = false;
+        auto& gate = f.analyzer.admissionMemory;
+        fileInstruction(f.memory, unconnected, "main", "(in3[u_2,marker,pi_x,u_4])", unconnected);
+        // The goal `(goal74[1,2,3])` holds 1, 2 and 3; `preorder` holds its
+        // last two arguments as inputs.
+        ASSERT_EQ(gate.integrationDemandOpen(f.memory, unconnectedPark, sp("main"), source), !weak);
+        ASSERT_TRUE(gate.integrationDemandOpen(f.memory, unconnectedPark, sp("main"), sp("(preorder[1,5,2,7])")));
+    }
+}
+
 // The statement fill records the value it fills as a size marker, and the
 // continuation key holding it is filed.
 TEST(weak_step_key, statement_fill_records_a_size_marker) {
@@ -868,6 +926,183 @@ TEST(weak_step_key, statement_fill_records_a_size_marker) {
     const int32_t value = f.memory.valueInterner.lookup(sp("t"));
     ASSERT_TRUE(value != 0 && f.memory.lbMemory.sizeMarkers.lookup(value) != 0);
     ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_t,marker,u_4])", "main"));
+}
+
+// The base variables of a goal are the names it holds at an input slot (in3:
+// its first two arguments; in2: its first), other than anchor arguments of
+// `(AnchorTest92[N,0,s])`, labels and the induction roles `rec` and 9, each
+// read through the scope's classes. A source connects when it holds one of
+// them at an input slot of one of its leaves; a name bound inside the source
+// holds nothing, and a goal that holds no connecting name refuses nothing
+// (D-783).
+TEST(weak_step_shared_input, goal_and_source_share_an_input) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    auto& gate = f.analyzer.admissionMemory;
+    const gl::NameId main = gl::NameMap::MAIN_ID;
+    const gl::StrSpan goal = sp("(in3[7,8,marker,+])");
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, goal, sp("(in3[7,5,6,+])"), main, 0));
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, goal, sp("(in2[8,5,s])"), main, 0));
+    // 7 only at an output slot.
+    ASSERT_TRUE(gate.sharedInputRefuses(f.memory, goal, sp("(in3[5,6,7,+])"), main, 0));
+    ASSERT_TRUE(gate.sharedInputRefuses(f.memory, goal, sp("(in2[5,7,s])"), main, 0));
+    // Roles, labels and anchor arguments connect nothing.
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, sp("(in3[rec,9,marker,s])"), sp("(in3[5,6,7,+])"), main, 0));
+    ASSERT_TRUE(gate.sharedInputRefuses(f.memory, sp("(in3[rec,7,marker,+])"), sp("(in3[rec,9,6,+])"), main, 0));
+    ASSERT_TRUE(gate.sharedInputRefuses(f.memory, sp("(in3[0,7,marker,+])"), sp("(in3[0,5,6,+])"), main, 0));
+    // A name bound inside the source holds nothing; a free one holds.
+    ASSERT_TRUE(gate.sharedInputRefuses(f.memory, goal, sp("!(>[7](in3[7,5,6,+])!(in2[7,5,s]))"), main, 0));
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, goal, sp("!(>[w](in3[7,5,w,+])!(in2[w,5,s]))"), main, 0));
+    // The classes of the scope read the names.
+    ASSERT_TRUE(gate.sharedInputRefuses(f.memory, goal, sp("(in3[10,5,6,+])"), main, 0));
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    addAt(f.analyzer, "(=[10,7])", "main", 3, out);
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, goal, sp("(in3[10,5,6,+])"), main, 0));
+}
+
+// A goal without a base variable connects through the names it holds at its
+// output slots (in3: its third argument; in2: its second): `(in3[rec,9,7,s])`
+// holds the induction roles at its inputs, 7 at its output and the anchor
+// argument s, so a source must hold 7, at any slot. A slot that is neither
+// input nor output (in3's fourth, in2's third) connects nothing, and a goal
+// that holds no connecting name refuses nothing
+// (D-783).
+TEST(weak_step_shared_input, goal_without_base_variable_connects_through_its_outputs) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    auto& gate = f.analyzer.admissionMemory;
+    const gl::NameId main = gl::NameMap::MAIN_ID;
+    const gl::StrSpan goal = sp("(in3[rec,9,7,s])");
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, goal, sp("(in3[5,6,7,s])"), main, 0));
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, goal, sp("(in2[7,5,s])"), main, 0));
+    ASSERT_TRUE(gate.sharedInputRefuses(f.memory, goal, sp("(in3[5,6,8,s])"), main, 0));
+    // A name bound inside the source holds nothing.
+    ASSERT_TRUE(gate.sharedInputRefuses(f.memory, goal, sp("!(>[7](in3[5,6,7,s])!(in2[7,5,s]))"), main, 0));
+    // Roles, labels and anchor arguments only: nothing to connect.
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, sp("(in3[rec,9,marker,s])"), sp("(in3[5,6,8,s])"), main, 0));
+    // A name at a slot that is neither input nor output connects nothing.
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, sp("(in3[rec,9,marker,+])"), sp("(in3[5,6,8,s])"), main, 0));
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, sp("(in2[rec,marker,7])"), sp("(in3[5,6,8,s])"), main, 0));
+    // The classes of the scope read the names.
+    ASSERT_TRUE(gate.sharedInputRefuses(f.memory, goal, sp("(in3[5,6,10,s])"), main, 0));
+    gl::DirtyState dirty = gl::DirtyState::Clean;
+    gl::PagedVector<gl::IntEncodedExpr> out(&gl::genScratchArenas().forSlot(0), &dirty);
+    addAt(f.analyzer, "(=[10,7])", "main", 3, out);
+    ASSERT_FALSE(gate.sharedInputRefuses(f.memory, goal, sp("(in3[5,6,10,s])"), main, 0));
+}
+
+// A route-3 admission from a disintegration reaches an instruction only when
+// the disintegrated source shares an input variable with the instruction's
+// goal `(preorder[1,5,7,8])` (inputs 7 and 8); without an arriving expression
+// nothing is checked (D-783).
+TEST(weak_step_shared_input, route3_admission_needs_a_shared_input) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    f.memory.premiseSplitFiled = false;
+    auto& gate = f.analyzer.admissionMemory;
+    const std::string key = "(in2[u_2,marker,u_3])";
+    fileInstruction(f.memory, key, "main", "(in3[u_2,marker,pi_x,u_4])", key, "(preorder[1,5,7,8])");
+    const gl::StrSpan unshared = arrival("(in3[5,6,w,+])");
+    const gl::StrSpan shared = arrival("(in3[7,6,w,+])");
+    gl::InductionScopeSink opened;
+    ASSERT_FALSE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), false, 0, nullptr, 0, &unshared));
+    ASSERT_FALSE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), true, 0, nullptr, 0, &unshared, &opened));
+    ASSERT_FALSE(keyFiled(f.memory, "(in3[u_2,u_w,marker,u_4])", "main"));
+    ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), false));
+    ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), false, 0, nullptr, 0, &shared));
+    ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), true, 0, nullptr, 0, &shared, &opened));
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_w,marker,u_4])", "main"));
+}
+
+// The statement fill reaches an instruction only when the arriving
+// expression shares an input variable with the instruction's goal
+// `(preorder[1,5,7,8])` (inputs 7 and 8); without an arriving expression
+// nothing is checked (D-783).
+TEST(weak_step_shared_input, statement_fill_needs_a_shared_input) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    f.memory.premiseSplitFiled = false;
+    auto& gate = f.analyzer.admissionMemory;
+    const std::string key = "(in2[u_2,marker,u_3])";
+    fileInstruction(f.memory, key, "main", "(in3[u_2,marker,pi_x,u_4])", key, "(preorder[1,5,7,8])");
+    const gl::StrSpan unshared = arrival("(in3[5,6,t,+])");
+    gate.updateAdmissionMapIntegration(sp("(in2[2,t,3])"), f.memory, sp("main"), 0, 0, true, true, &unshared);
+    ASSERT_FALSE(keyFiled(f.memory, "(in3[u_2,u_t,marker,u_4])", "main"));
+    const gl::StrSpan shared = arrival("(in3[8,6,u,+])");
+    gate.updateAdmissionMapIntegration(sp("(in2[2,u,3])"), f.memory, sp("main"), 0, 0, true, true, &shared);
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_u,marker,u_4])", "main"));
+    gate.updateAdmissionMapIntegration(sp("(in2[2,v,3])"), f.memory, sp("main"), 0, 0, true);
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_v,marker,u_4])", "main"));
+}
+
+// A nested instruction connects through its original integration goal, not
+// its own marked goal: with the marked goal `(preorder[1,9,5,6])` (inputs 5
+// and 6) and the original goal `(preorder[1,5,7,8])` (inputs 7 and 8), a
+// route-3 admission from a source holding 7 reaches it and one holding only 5
+// and 6 does not (D-777).
+TEST(weak_step_shared_input, route3_admission_reads_the_original_goal) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    f.memory.premiseSplitFiled = false;
+    auto& gate = f.analyzer.admissionMemory;
+    const std::string key = "(in2[u_2,marker,u_3])";
+    fileInstruction(f.memory, key, "main", "(in3[u_2,marker,pi_x,u_4])", key, "(preorder[1,9,5,6])",
+        "(preorder[1,5,7,8])");
+    const gl::StrSpan markedOnly = arrival("(in3[5,6,w,+])");
+    const gl::StrSpan original = arrival("(in3[7,7,w,+])");
+    gl::InductionScopeSink opened;
+    ASSERT_FALSE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), false, 0, nullptr, 0, &markedOnly));
+    ASSERT_FALSE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), true, 0, nullptr, 0, &markedOnly, &opened));
+    ASSERT_FALSE(keyFiled(f.memory, "(in3[u_2,u_w,marker,u_4])", "main"));
+    ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), false, 0, nullptr, 0, &original));
+    ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+        sp("main"), true, 0, nullptr, 0, &original, &opened));
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_w,marker,u_4])", "main"));
+}
+
+// The statement fill reads the original goal as the admission does
+// (D-777).
+TEST(weak_step_shared_input, statement_fill_reads_the_original_goal) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    f.memory.premiseSplitFiled = false;
+    auto& gate = f.analyzer.admissionMemory;
+    const std::string key = "(in2[u_2,marker,u_3])";
+    fileInstruction(f.memory, key, "main", "(in3[u_2,marker,pi_x,u_4])", key, "(preorder[1,9,5,6])",
+        "(preorder[1,5,7,8])");
+    const gl::StrSpan markedOnly = arrival("(in3[5,6,t,+])");
+    gate.updateAdmissionMapIntegration(sp("(in2[2,t,3])"), f.memory, sp("main"), 0, 0, true, true, &markedOnly);
+    ASSERT_FALSE(keyFiled(f.memory, "(in3[u_2,u_t,marker,u_4])", "main"));
+    const gl::StrSpan original = arrival("(in3[8,8,u,+])");
+    gate.updateAdmissionMapIntegration(sp("(in2[2,u,3])"), f.memory, sp("main"), 0, 0, true, true, &original);
+    ASSERT_TRUE(keyFiled(f.memory, "(in3[u_2,u_u,marker,u_4])", "main"));
+}
+
+// A parked source's replay demand reads the original goal too: under the
+// original goal `(goal74[4,7,8])` the source `(preorder[1,5,6,7])` (inputs 6
+// and 7) is a demand and `(preorder[1,5,2,3])` (inputs 2 and 3), which the
+// marked goal `(goal74[1,2,3])` would connect, is none
+// (D-777).
+TEST(weak_step_shared_input, replay_demand_reads_the_original_goal) {
+    IntScopeFixture f;
+    f.memory.weakStepBlock = true;
+    f.memory.premiseSplitFiled = false;
+    auto& gate = f.analyzer.admissionMemory;
+    const std::string key = "(in3[u_6,marker,u_7,u_5])";
+    fileInstruction(f.memory, key, "main", "(in3[u_2,marker,pi_x,u_4])", key, "(goal74[1,2,3])",
+        "(goal74[4,7,8])");
+    const gl::StrSpan park = sp("(in3[6,marker,7,5])");
+    ASSERT_TRUE(gate.integrationDemandOpen(f.memory, park, sp("main"), sp("(preorder[1,5,6,7])")));
+    ASSERT_FALSE(gate.integrationDemandOpen(f.memory, park, sp("main"), sp("(preorder[1,5,2,3])")));
 }
 
 // Outside the step blocks a key is connected to its goal through a head
@@ -1009,6 +1244,33 @@ TEST(one_way, commit_records_its_witness) {
     ASSERT_TRUE(witness != 0);
     ASSERT_EQ(f.memory.lbMemory.oneWayWitnesses.count(), 1);
     ASSERT_TRUE(f.memory.lbMemory.oneWayWitnesses.lookup(witness) != 0);
+}
+
+// A route-3 commit into an instruction of a compound operator's integration
+// whose root entity still holds its output open records its witness as an
+// inner witness, once; a commit whose key fills the root's output, or into an
+// instruction whose goal is no compound operator, records nothing
+// (D-886).
+TEST(compound_depth, commit_records_an_inner_witness) {
+    for (const int shape : { 0, 1, 2 }) {
+        IntScopeFixture f;
+        gl::CompiledDefinitionFixture::addCompoundOperator(f.analyzer.definitions, "zzop");
+        auto& gate = f.analyzer.admissionMemory;
+        const std::string root = shape == 1 ? "(zzop[u_2,u_3,u_4,marker])" : "(zzop[u_2,u_3,u_4,pi_e])";
+        const std::string goal = shape == 2 ? "(goal74[1,2,3])" : "(zzop[2,3,4,marker])";
+        fileInstruction(f.memory, "(in2[u_2,marker,u_3])", "main", "(in2[u_2,marker,u_3])", root, goal);
+        gl::InductionScopeSink opened;
+        ASSERT_TRUE(gate.isAdmittedIntegration(f.memory, sp("(in2[2,w,3])"), sp("w"), sp("(in2[2,marker,3])"),
+            sp("main"), true, 0, nullptr, 0, nullptr, &opened));
+        const auto& inner = f.memory.lbMemory.compoundInternalWitnesses;
+        ASSERT_EQ(inner.count(), shape == 0 ? 1 : 0);
+        if (shape != 0) continue;
+        const int32_t witness = f.memory.valueInterner.lookup(sp("w"));
+        ASSERT_TRUE(witness != 0);
+        ASSERT_TRUE(inner.lookup(witness) != 0);
+        gate.recordCompoundInternalWitness(f.memory, sp("w"));
+        ASSERT_EQ(inner.count(), 1);
+    }
 }
 
 // The statement fill tries no recorded witness as the marker: its key gains no
@@ -1212,4 +1474,459 @@ TEST(twin_second_goal, statement_fill_in_the_twin_case) {
     gate.updateAdmissionMapIntegration(sp("(in2[2,rec2,3])"), f.memory, gl::StrSpan(zeroCase), 0, 0, false, true);
     ASSERT_TRUE(copyValues(f.memory, key, zeroCase, 2).empty());
     ASSERT_EQ(f.memory.lbMemory.intScopes.count(), 1);
+}
+
+namespace {
+    /// @brief A weak step block (the FTA fixture's body, level 2) below the
+    ///        anchor block, with the recursion hypothesis `(in2[rec,9,3])`
+    ///        (k = 9, s = 3), `main` registered and its canonical scope
+    ///        initialized, and the slot of a sequence's values
+    ///        (`sequence`, zero-based 4) marked single-valued
+    ///        (D-887).
+    struct StepValueFixture {
+        gl::tests::ProverFixture analyzer{"FTA"};
+        gl::Memory root;
+        gl::Memory anchor;
+        gl::Memory& memory;
+
+        StepValueFixture() : memory(analyzer.body) {
+            analyzer.parameters.trackHistory = true;
+            anchor.parentMemory = &root;
+            memory.parentMemory = &anchor;
+            anchor.setExprKey("(AnchorFTA[1,2,3,4,5,6,7,8])");
+            memory.level = 2;
+            memory.isActive = true;
+            memory.weakStepBlock = true;
+            memory.nameMap.encode(sp("main"));
+            memory.recursionHypothesisId = memory.nameMap.encode(sp("(in2[rec,9,3])"));
+            memory.inductionZeroId = memory.nameMap.encode(sp("2"));
+            analyzer.canonicalizer.initializeCanonicalScope(memory, gl::NameMap::MAIN_ID);
+            analyzer.definitions.recordSingleValuedSlot("sequence", 4);
+        }
+
+        /// @brief Register @p statement as a row at @p scope without taking
+        ///        it apart.
+        void row(const std::string& statement, const std::string& scope = "main") {
+            const int levels[1] = { 2 };
+            const gl::TransientOrigin origin{ true, gl::OriginTag::taskFormulation, nullptr, 0 };
+            analyzer.statementMemory.addExprToMemoryBlock(gl::StrSpan(statement), memory, 0, 1, levels, 1,
+                origin, -1, -1, gl::StrSpan(scope), true);
+        }
+
+        /// @brief Route 7's answer for @p candidate with the slot @p variable
+        ///        at @p scope.
+        bool admits(const char* candidate, const char* variable, const std::string& scope = "main") {
+            return analyzer.admissionMemory.stepFunctionValueAdmits(memory, sp(candidate), sp(variable),
+                gl::StrSpan(scope));
+        }
+
+        /// @brief Take @p source apart at @p scope and return the statements
+        ///        the split publishes.
+        std::vector<std::string> split(const std::string& source, const std::string& scope = "main") {
+            gl::ScratchArena& arena = gl::genScratchArenas().forSlot(gl::genScratchArenas().slotCount() - 1);
+            gl::DisintProducts out(&arena);
+            const int levels[2] = { 0, 2 };
+            analyzer.disintegrationProcessor.disintegrateExpr2(gl::StrSpan(source), memory, 0, false,
+                gl::StrSpan(scope), out, true, false, levels, 2, false);
+            std::vector<std::string> statements;
+            out.statements.forEachSorted([&](gl::StrSpan text, gl::StrSpan) {
+                statements.push_back(text.toStdString());
+            });
+            return statements;
+        }
+
+        /// @brief The integration park records that only route 7 may admit.
+        int32_t stepValueParks() {
+            auto& parks = memory.overallHashMemory.rejectedMapIntegration;
+            int32_t flagged = 0;
+            for (int32_t id = 1; id <= parks.count(); ++id)
+                for (const auto& record : gl::rejectedIntegrationRecordsAt(parks, parks.keyAt(id), memory.valueInterner))
+                    if ((record.flags & gl::kRejectedFlagStepValueOnly) != 0) ++flagged;
+            return flagged;
+        }
+
+        /// @brief A child scope of `main`, registered and initialized.
+        std::string child() {
+            const std::string scope = memory.nameMap.decode(memory.nameMap.encodePush(gl::NameMap::MAIN_ID,
+                std::string("(implication3[1,2])")));
+            analyzer.canonicalizer.initializeCanonicalScope(memory, memory.nameMap.lookup(gl::StrSpan(scope)));
+            return scope;
+        }
+
+        /// @brief Whether the same-iteration internal mail stages @p expr at
+        ///        @p scope.
+        bool staged(const std::string& expr, const std::string& scope) {
+            for (const auto& entry : gl::decodeInternalMailStatements(memory.sameIterationInternalMail, memory.nameMap))
+                if (entry.first.original == expr && entry.first.validityName == scope) return true;
+            return false;
+        }
+    };
+} // namespace
+
+// Route 7 admits the value of a function a known row marks single-valued at
+// the induction variable and at its known successor, with the slot's name at
+// the value position only, in a weak step block only
+// (D-887).
+TEST(step_function_values, value_at_the_index_and_its_successor) {
+    StepValueFixture f;
+    // No row marks 13 as a function yet.
+    ASSERT_FALSE(f.admits("(in2[9,marker,13])", "marker"));
+    f.row("(sequence[1,4,2,10,13])");
+    ASSERT_TRUE(f.admits("(in2[9,marker,13])", "marker"));
+    ASSERT_TRUE(f.admits("(in2[9,it_0_lev_2_5,13])", "it_0_lev_2_5"));
+    ASSERT_TRUE(f.admits("(in2[u_9,marker,u_13])", "marker"));
+    // rec and an index unrelated to 9 are no step index.
+    ASSERT_FALSE(f.admits("(in2[rec,marker,13])", "marker"));
+    ASSERT_FALSE(f.admits("(in2[y,marker,13])", "marker"));
+    // The successor of 9 once known; a successor link the other way is none.
+    f.row("(in2[9,y,3])");
+    ASSERT_TRUE(f.admits("(in2[y,marker,13])", "marker"));
+    f.row("(in2[z,9,3])");
+    ASSERT_FALSE(f.admits("(in2[z,marker,13])", "marker"));
+    // Only the value position: the index or the relation as the slot is no
+    // route 7, nor is another operator.
+    ASSERT_FALSE(f.admits("(in2[marker,y,13])", "marker"));
+    ASSERT_FALSE(f.admits("(in3[9,marker,13,4])", "marker"));
+    // A block that is no weak step block admits nothing.
+    f.memory.weakStepBlock = false;
+    ASSERT_FALSE(f.admits("(in2[9,marker,13])", "marker"));
+    f.memory.weakStepBlock = true;
+}
+
+// The function must sit at a marked slot of a row known at the scope or above:
+// an unmarked definition is no function, a row known only at a child scope
+// marks the function there only, and an index equal to 9 up to the classes
+// counts.
+TEST(step_function_values, function_rows_and_index_classes) {
+    StepValueFixture f;
+    f.row("(inSequence[1,9,14])");
+    ASSERT_FALSE(f.admits("(in2[9,marker,14])", "marker"));
+    const std::string child = f.child();
+    f.row("(sequence[1,4,2,10,15])", child);
+    ASSERT_FALSE(f.admits("(in2[9,marker,15])", "marker"));
+    ASSERT_TRUE(f.admits("(in2[9,marker,15])", "marker", child));
+    f.row("(sequence[1,4,2,10,13])");
+    ASSERT_FALSE(f.admits("(in2[x,marker,13])", "marker"));
+    f.row("(=[x,9])");
+    ASSERT_TRUE(f.admits("(in2[x,marker,13])", "marker"));
+}
+
+// Once a value of the function at the index is named at the scope or above,
+// route 7 admits no second name for it: there, at main, and at a child scope;
+// a value named only at a child scope leaves main open.
+TEST(step_function_values, a_named_value_takes_no_second_name) {
+    StepValueFixture f;
+    f.row("(sequence[1,4,2,10,13])");
+    const std::string child = f.child();
+    ASSERT_TRUE(f.admits("(in2[9,marker,13])", "marker"));
+    f.row("(in2[9,a,13])", child);
+    ASSERT_FALSE(f.admits("(in2[9,marker,13])", "marker", child));
+    ASSERT_TRUE(f.admits("(in2[9,marker,13])", "marker"));
+    f.row("(in2[9,b,13])");
+    ASSERT_FALSE(f.admits("(in2[9,marker,13])", "marker"));
+    ASSERT_FALSE(f.admits("(in2[9,marker,13])", "marker", child));
+    // Another index of the same function is still open.
+    f.row("(in2[9,y,3])");
+    ASSERT_TRUE(f.admits("(in2[y,marker,13])", "marker"));
+}
+
+// A batch whose probe marked no slot has no route 7.
+TEST(step_function_values, no_marks_no_route) {
+    gl::tests::ProverFixture analyzer{"FTA"};
+    gl::Memory& memory = analyzer.body;
+    memory.weakStepBlock = true;
+    memory.nameMap.encode(sp("main"));
+    memory.recursionHypothesisId = memory.nameMap.encode(sp("(in2[rec,9,3])"));
+    analyzer.canonicalizer.initializeCanonicalScope(memory, gl::NameMap::MAIN_ID);
+    ASSERT_TRUE(analyzer.definitionRegistry().singleValuedSlotList().empty());
+    ASSERT_FALSE(analyzer.admissionMemory.stepFunctionValueAdmits(memory, sp("(in2[9,marker,13])"),
+        sp("marker"), sp("main")));
+}
+
+// The wake replays a parked value existence (an integration park) once its
+// function's row is known, and leaves a park route 7 does not admit (index
+// rec) alone.
+TEST(step_function_values, wake_replays_a_parked_value) {
+    StepValueFixture f;
+    const char* const value = "(existence0[1,9,13])";
+    const char* const other = "(existence0[1,rec,13])";
+    // A parked source came through the statement door, which wrote its
+    // history row; a same-scope replay carries that history along.
+    f.row(value);
+    f.row(other);
+    const int levels[2] = { 0, 2 };
+    f.analyzer.rejectedSources.updateRejectedMapIntegration(sp("(in2[9,marker,13])"), sp(value), 0, 2, levels, 2,
+        f.memory.overallHashMemory, f.memory, sp("main"));
+    f.analyzer.rejectedSources.updateRejectedMapIntegration(sp("(in2[rec,marker,13])"), sp(other), 0, 2, levels, 2,
+        f.memory.overallHashMemory, f.memory, sp("main"));
+    // Without the function's row the wake replays nothing.
+    f.analyzer.admissionMemory.wakeStepFunctionValues(f.memory);
+    ASSERT_FALSE(f.staged(value, "main"));
+    f.row("(sequence[1,4,2,10,13])");
+    f.analyzer.admissionMemory.wakeStepFunctionValues(f.memory);
+    ASSERT_TRUE(f.staged(value, "main"));
+    ASSERT_FALSE(f.staged(other, "main"));
+}
+
+// Route 7 in an induction's zero block (D-889): the
+// induction variable is the first argument of the hypothesis (=[9,2]) and
+// equals the zero 2; the value of a function is admitted at the variable, at
+// the zero by its own name and at the zero's successor once that row is known
+// (through the recorded successor function); a block that is neither a weak
+// step block nor a zero block admits nothing; the wake replays a park keyed
+// with the zero's name and one keyed with its successor.
+TEST(step_function_values, zero_block_reads_the_zero_and_its_successor) {
+    StepValueFixture f;
+    f.memory.weakStepBlock = false;
+    f.memory.inductionZeroId = 0;
+    f.memory.recursionHypothesisId = f.memory.nameMap.encode(sp("(=[9,2])"));
+    f.row("(=[9,2])");
+    f.row("(sequence[1,4,2,10,13])");
+    ASSERT_FALSE(f.admits("(in2[2,marker,13])", "marker"));
+    f.memory.inductionSuccessorId = f.memory.nameMap.encode(sp("3"));
+    ASSERT_TRUE(f.admits("(in2[2,marker,13])", "marker"));
+    ASSERT_TRUE(f.admits("(in2[9,marker,13])", "marker"));
+    ASSERT_TRUE(f.admits("(in2[u_2,marker,u_13])", "marker"));
+    ASSERT_FALSE(f.admits("(in2[y,marker,13])", "marker"));
+    f.row("(in2[2,y,3])");
+    ASSERT_TRUE(f.admits("(in2[y,marker,13])", "marker"));
+    // Only the value position, as in a step block.
+    ASSERT_FALSE(f.admits("(in2[marker,y,13])", "marker"));
+
+    const char* const atZero = "(existence0[1,2,13])";
+    const char* const atOne = "(existence0[1,y,13])";
+    f.row(atZero);
+    f.row(atOne);
+    const int levels[2] = { 0, 2 };
+    f.analyzer.rejectedSources.updateRejectedMapIntegration(sp("(in2[2,marker,13])"), sp(atZero), 0, 2, levels, 2,
+        f.memory.overallHashMemory, f.memory, sp("main"));
+    f.analyzer.rejectedSources.updateRejectedMapIntegration(sp("(in2[y,marker,13])"), sp(atOne), 0, 2, levels, 2,
+        f.memory.overallHashMemory, f.memory, sp("main"));
+    f.analyzer.admissionMemory.wakeStepFunctionValues(f.memory);
+    ASSERT_TRUE(f.staged(atZero, "main"));
+    ASSERT_TRUE(f.staged(atOne, "main"));
+}
+
+// The split names the value of a function at the step index by an
+// integration witness: route 7 is a route of the integration slot, so the
+// request gates do not count the name as a secondary variable; the algebra
+// slot of the same existence finds no route
+// (D-887).
+TEST(step_function_values, the_split_names_the_value_by_an_integration_witness) {
+    StepValueFixture f;
+    f.row("(sequence[1,4,2,10,13])");
+    bool named = false;
+    for (const std::string& statement : f.split("(existence0[1,9,13])")) {
+        if (statement.rfind("(in2[9,int_0_lev_2_", 0) == 0) named = true;
+        ASSERT_TRUE(statement.find("it_") == std::string::npos);
+    }
+    ASSERT_TRUE(named);
+    ASSERT_EQ(f.memory.startInt, 1);
+}
+
+// The value route 7 names is a size marker of the weak step block: a later key
+// holding it is connected to the induction, a key holding an unrelated name is
+// not (D-888).
+TEST(step_function_values, the_named_value_is_a_size_marker) {
+    StepValueFixture f;
+    f.row("(sequence[1,4,2,10,13])");
+    ASSERT_TRUE(f.memory.lbMemory.sizeMarkers.empty());
+    const std::string prefix = "(in2[9,";
+    std::string value;
+    for (const std::string& statement : f.split("(existence0[1,9,13])"))
+        if (statement.rfind("(in2[9,int_0_lev_2_", 0) == 0)
+            value = statement.substr(prefix.size(), statement.find(',', prefix.size()) - prefix.size());
+    ASSERT_FALSE(value.empty());
+    const int32_t valueId = f.memory.valueInterner.lookup(gl::StrSpan(value));
+    ASSERT_TRUE(valueId != 0);
+    ASSERT_EQ(f.memory.lbMemory.sizeMarkers.count(), 1);
+    ASSERT_TRUE(f.memory.lbMemory.sizeMarkers.lookup(valueId) != 0);
+    auto& gate = f.analyzer.admissionMemory;
+    const std::string held = "(in3[u_" + value + ",u_q,marker,u_4])";
+    ASSERT_TRUE(gate.stepKeyConnected(f.memory, gl::StrSpan(held), sp("main")));
+    ASSERT_FALSE(gate.stepKeyConnected(f.memory, sp("(in3[u_p,u_q,marker,u_4])"), sp("main")));
+}
+
+// A source whose one algebra-witness input is the index is left to route 7
+// alone, the I-268 exception of route 7: with the index known as the successor
+// of 9 the value is named by an integration witness; without that fact the
+// source parks with the route-7-only flag and the wake replays it once the
+// fact is known. Outside a weak step block I-268 disables the slot: no name,
+// no integration park.
+TEST(step_function_values, an_algebra_index_leaves_the_slot_to_route_7) {
+    const char* const source = "(existence0[1,it_0_lev_1_7,13])";
+    {
+        StepValueFixture f;
+        f.row("(sequence[1,4,2,10,13])");
+        f.row("(in2[9,it_0_lev_1_7,3])");
+        bool named = false;
+        for (const std::string& statement : f.split(source))
+            if (statement.rfind("(in2[it_0_lev_1_7,int_0_lev_2_", 0) == 0) named = true;
+        ASSERT_TRUE(named);
+        ASSERT_EQ(f.memory.startInt, 1);
+    }
+    {
+        StepValueFixture f;
+        f.row("(sequence[1,4,2,10,13])");
+        f.row(source);
+        f.split(source);
+        ASSERT_EQ(f.memory.startInt, 0);
+        ASSERT_EQ(f.stepValueParks(), 1);
+        f.analyzer.admissionMemory.wakeStepFunctionValues(f.memory);
+        ASSERT_FALSE(f.staged(source, "main"));
+        f.row("(in2[9,it_0_lev_1_7,3])");
+        f.analyzer.admissionMemory.wakeStepFunctionValues(f.memory);
+        ASSERT_TRUE(f.staged(source, "main"));
+    }
+    {
+        StepValueFixture f;
+        f.memory.weakStepBlock = false;
+        f.row("(sequence[1,4,2,10,13])");
+        f.row("(in2[9,it_0_lev_1_7,3])");
+        f.split(source);
+        ASSERT_EQ(f.memory.startInt, 0);
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.empty());
+    }
+}
+
+// Route 7 is a route of the integration slot and of the two route sets the
+// I-268 exceptions leave: asked by the integration set after routes 3 to 6,
+// by the route-7-only set alone and by the set of both exceptions after route
+// 5; the algebra set and the route-5-only set never ask it
+// (D-887).
+TEST(step_function_values, route_7_belongs_to_the_integration_route_sets) {
+    StepValueFixture f;
+    f.row("(sequence[1,4,2,10,13])");
+    const std::string sourceText = "(existence0[1,9,13])";
+    const gl::StrSpan source(sourceText);
+    gl::OriginalInductionGates gates;
+    gl::InstructionRoutesGate split;
+    split.arriving = &source;
+    gl::WitnessAdmissionMetrics metrics{0, 0};
+    const auto route = [&](gl::SlotRoutes routes) {
+        return f.analyzer.admissionMemory.slotConstituentRoute(f.memory, routes, gates, sp("(in2[9,v,13])"),
+            sp("v"), sp("(in2[9,marker,13])"), sp("main"), &metrics, nullptr, split);
+    };
+    ASSERT_EQ(route(gl::SlotRoutes::integration), 7);
+    ASSERT_EQ(route(gl::SlotRoutes::stepValueOnly), 7);
+    ASSERT_EQ(route(gl::SlotRoutes::doubleMarkerOrStepValue), 7);
+    ASSERT_EQ(route(gl::SlotRoutes::doubleMarkerOnly), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::algebra), 0);
+    // A value already named: no route at all.
+    f.row("(in2[9,a,13])");
+    ASSERT_EQ(route(gl::SlotRoutes::integration), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::stepValueOnly), 0);
+}
+
+// The induction's successor function, by name: in a weak step block the third
+// argument of the recursion hypothesis (in2[rec,9,3]), in a zero block the
+// recorded successor; the u_ spelling of a fixed argument counts, any other
+// name does not (D-887).
+TEST(step_function_values, the_induction_successor_function_by_name) {
+    StepValueFixture f;
+    using gl::AdmissionMemory;
+    ASSERT_TRUE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("3")));
+    ASSERT_TRUE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("u_3")));
+    ASSERT_FALSE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("13")));
+    ASSERT_FALSE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("33")));
+    ASSERT_FALSE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("9")));
+    ASSERT_FALSE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("rec")));
+    // A zero block reads the recorded successor, not a hypothesis argument.
+    f.memory.weakStepBlock = false;
+    f.memory.inductionZeroId = 0;
+    f.memory.recursionHypothesisId = f.memory.nameMap.encode(sp("(=[9,2])"));
+    f.memory.inductionSuccessorId = f.memory.nameMap.encode(sp("5"));
+    ASSERT_TRUE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("5")));
+    ASSERT_TRUE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("u_5")));
+    ASSERT_FALSE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("3")));
+    ASSERT_FALSE(AdmissionMemory::isInductionSuccessorFunction(f.memory, sp("2")));
+}
+
+// Route 7 never takes the induction's successor function 3 as its function,
+// although a known row holds 3 at a marked slot: no value of 3 at the index
+// 9 nor at 9's successor y; the marked function 13 at the same indices is
+// still admitted, through the route sets of the split and the replay check
+// as well (D-887).
+TEST(step_function_values, the_successor_function_is_no_function_of_route_7) {
+    StepValueFixture f;
+    f.row("(sequence[1,4,2,10,3])");
+    f.row("(sequence[1,4,2,10,13])");
+    ASSERT_FALSE(f.admits("(in2[9,marker,3])", "marker"));
+    ASSERT_FALSE(f.admits("(in2[u_9,marker,u_3])", "marker"));
+    ASSERT_FALSE(f.admits("(in2[9,int_0_lev_2_5,3])", "int_0_lev_2_5"));
+    ASSERT_TRUE(f.admits("(in2[9,marker,13])", "marker"));
+    gl::OriginalInductionGates gates;
+    const std::string sourceText = "(existence0[1,9,3])";
+    const gl::StrSpan source(sourceText);
+    gl::InstructionRoutesGate split;
+    split.arriving = &source;
+    gl::WitnessAdmissionMetrics metrics{0, 0};
+    const auto route = [&](gl::SlotRoutes routes, const char* candidate, const char* marker) {
+        return f.analyzer.admissionMemory.slotConstituentRoute(f.memory, routes, gates, sp(candidate),
+            sp("v"), sp(marker), sp("main"), &metrics, nullptr, split);
+    };
+    ASSERT_EQ(route(gl::SlotRoutes::integration, "(in2[9,v,3])", "(in2[9,marker,3])"), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::stepValueOnly, "(in2[9,v,3])", "(in2[9,marker,3])"), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::doubleMarkerOrStepValue, "(in2[9,v,3])", "(in2[9,marker,3])"), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::integration, "(in2[9,v,13])", "(in2[9,marker,13])"), 7);
+    // At 9's successor y: 3 is refused, 13 admitted.
+    f.row("(in2[9,y,3])");
+    ASSERT_FALSE(f.admits("(in2[y,marker,3])", "marker"));
+    ASSERT_FALSE(f.admits("(in2[u_y,marker,u_3])", "marker"));
+    ASSERT_TRUE(f.admits("(in2[y,marker,13])", "marker"));
+    ASSERT_EQ(route(gl::SlotRoutes::stepValueOnly, "(in2[y,v,3])", "(in2[y,marker,3])"), 0);
+    ASSERT_EQ(route(gl::SlotRoutes::stepValueOnly, "(in2[y,v,13])", "(in2[y,marker,13])"), 7);
+    // The same in a zero block, whose recorded successor is 3.
+    f.memory.weakStepBlock = false;
+    f.memory.inductionZeroId = 0;
+    f.memory.recursionHypothesisId = f.memory.nameMap.encode(sp("(=[9,2])"));
+    f.memory.inductionSuccessorId = f.memory.nameMap.encode(sp("3"));
+    f.row("(=[9,2])");
+    ASSERT_FALSE(f.admits("(in2[2,marker,3])", "marker"));
+    ASSERT_TRUE(f.admits("(in2[2,marker,13])", "marker"));
+}
+
+// A source whose one algebra-witness input is the index of a value of the
+// successor function 3 is not left to route 7: I-268 disables its slot as in
+// a batch without marked slots, so nothing is named and nothing parks with or
+// without the successor fact; the same source with the marked function 13 is
+// still left to route 7 (an_algebra_index_leaves_the_slot_to_route_7). The
+// wake passes over a park of a value of 3 and replays one of 13
+// (D-887).
+TEST(step_function_values, the_successor_function_leaves_no_slot_to_route_7) {
+    const char* const source = "(existence0[1,it_0_lev_1_7,3])";
+    {
+        StepValueFixture f;
+        f.row("(sequence[1,4,2,10,3])");
+        f.row("(in2[9,it_0_lev_1_7,3])");
+        f.split(source);
+        ASSERT_EQ(f.memory.startInt, 0);
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.empty());
+    }
+    {
+        StepValueFixture f;
+        f.row("(sequence[1,4,2,10,3])");
+        f.row(source);
+        f.split(source);
+        ASSERT_EQ(f.memory.startInt, 0);
+        ASSERT_EQ(f.stepValueParks(), 0);
+        ASSERT_TRUE(f.memory.overallHashMemory.rejectedMapIntegration.empty());
+    }
+    {
+        StepValueFixture f;
+        const char* const successor = "(existence0[1,9,3])";
+        const char* const value = "(existence0[1,9,13])";
+        f.row(successor);
+        f.row(value);
+        const int levels[2] = { 0, 2 };
+        f.analyzer.rejectedSources.updateRejectedMapIntegration(sp("(in2[9,marker,3])"), sp(successor), 0, 2,
+            levels, 2, f.memory.overallHashMemory, f.memory, sp("main"));
+        f.analyzer.rejectedSources.updateRejectedMapIntegration(sp("(in2[9,marker,13])"), sp(value), 0, 2,
+            levels, 2, f.memory.overallHashMemory, f.memory, sp("main"));
+        f.row("(sequence[1,4,2,10,3])");
+        f.row("(sequence[1,4,2,10,13])");
+        f.analyzer.admissionMemory.wakeStepFunctionValues(f.memory);
+        ASSERT_FALSE(f.staged(successor, "main"));
+        ASSERT_TRUE(f.staged(value, "main"));
+    }
 }

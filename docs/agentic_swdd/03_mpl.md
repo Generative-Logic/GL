@@ -1,8 +1,9 @@
 <!--
 Generative Logic: A deterministic reasoning and knowledge generation engine.
 Copyright (C) 2025-2026 Generative Logic UG (haftungsbeschränkt).
-Dual-licensed under the GNU Affero General Public License v3 or later
-and a commercial license — see https://generative-logic.com/license.
+Licensed under the Business Source License 1.1 — see the LICENSE file.
+Production use requires a commercial license — see https://generative-logic.com/license.
+Contributions require CLA — see CONTRIBUTING.md.
 -->
 
 <!-- GL-AGENT-BANNER -->
@@ -13,14 +14,14 @@ and a commercial license — see https://generative-logic.com/license.
 
 > MPL is the one language the entire GL pipeline speaks. Every definition file, every theorem, every row of the processed proof graph, every row of a `simple_facts` table, every rule installed in an LB's hash memory — all of it is MPL strings. This chapter is a dedicated reference for MPL: the formal grammar, the variable-naming conventions, the type-label vocabulary, the shape patterns that recur across the codebase, and the common reading exercises.
 
-Before writing MPL, read the [MPL cookbook](03b_mpl_cookbook.md). Its first rule splits an AND conclusion into separate conjectures with the same premises and one conclusion per head.
+Before writing MPL, read the [MPL cookbook](03b_mpl_cookbook.md). Its first rule: past its batch's anchor a supplied conjecture may take any form Compile accepts; an AND conclusion is one goal, so a result needed from each part is supplied as its own conjecture with the same premises.
 
 ---
 
 ## Chapter map
 
 - [Design goals](#design-goals)
-- [Formal grammar](#formal-grammar)
+- [Formal grammar](#formal-grammar) (with the [interface line](#interface-line) of definition files)
 - [Core primitives](#core-primitives)
 - [Variable conventions](#variable-conventions)
 - [Type-label vocabulary](#type-label-vocabulary)
@@ -75,6 +76,19 @@ No whitespace is permitted **anywhere** inside an expression. `(in3[a, b, c, +])
 
 The grammar is context-free enough to parse left-to-right with a small state machine. `compiler.hpp` implements the parse; `process_proof_graphs.py` and `verifier.py` each have their own independent parse (the verifier by design — see [I-16](30_invariants.md#i-16)).
 
+### Interface line
+
+Every definition file `files/definitions/<Name>.mpl` starts with its interface line, in the form of the paper:
+
+```
+(fold[N,s,+,op,f,n,m,p]) :=
+!(>[M]
+	(interval[N,+,n,m,M])
+	...
+```
+
+The line names the MPL and its slots in order, so the file defines its own signature: `(<Name>[<args>]):=` on the first line, `<Name>` equal to the file name, the arguments free of brackets and parentheses; whitespace is ignored as in the body. The body follows on the next lines and is parsed as before. Both readers check and strip the line: `isMplInterfaceLine` / `stripMplInterfaceLine` in [`compiler.hpp`](../../GL_Quick_VS/GL_Quick/src/compiler.hpp) (used by `readTreeFromFile`) and `configuration_reader.split_mpl_definition`; a missing or foreign interface line asserts. The MPL folder's `interfaces.json` attaches each slot's type (computed from the body: the atomic MPLs fix the types of their slots), combinable flag and role to these names, and optionally marks a slot as never inducted on (`"induction": false`, the editor's Induction column; a variable at such a slot anywhere in a conjecture is no induction variable, [D-795](40_decisions.md#d-795)) (the MPL editor keeps it in step with the interface lines, and its Compile, `python/configurator/mpl_check.py`, checks the line and the grammar below for every MPL of the folder) — its compiler asserts that an interface names exactly the slots of the line and builds the configs' `short_mpl` from them ([`04_configs.md`](04_configs.md#runs-mpl-folders-and-the-run-configurator)). The atomic MPLs (`in`, `=`, `in2`, `in3`) have no file; their interfaces are fixed.
+
 ---
 
 ## Core primitives
@@ -96,7 +110,7 @@ Examples:
 
 ### Conjunction — `(&expr1 expr2)`
 
-Binary conjunction. Each node has exactly two sub-expressions, with no comma separator. Larger conjunctions nest binary nodes, as in the definition bodies. Both `ce::parseExpr` in [`compiler.cpp`](../../GL_Quick_VS/GL_Quick/src/compiler.cpp) and `parse_expr` in [`expression_utils.py`](../../expression_utils.py) read one left child and one right child. `ExpressionParser::parseSubtree` (behind `ce::parseExpr`) asserts it: a conjunction with one or with three children aborts. A longer conjunction may nest either way; the or compile collects the conjuncts of either nesting into one or ([D-504](40_decisions.md#d-504)).
+Binary conjunction. Each node has exactly two sub-expressions, with no comma separator. Larger conjunctions nest binary nodes, as in the definition bodies. Both `ce::parseExpr` in [`compiler.cpp`](../../GL_Quick_VS/GL_Quick/src/compiler.cpp) and `parse_expr` in [`expression_utils.py`](../../python/expression_utils.py) read one left child and one right child. `ExpressionParser::parseSubtree` (behind `ce::parseExpr`) asserts it: a conjunction with one or with three children aborts. A longer conjunction may nest either way; the or compile collects the conjuncts of either nesting into one or ([D-504](40_decisions.md#d-504)).
 
 ```text
 (&
@@ -105,7 +119,7 @@ Binary conjunction. Each node has exactly two sub-expressions, with no comma sep
 )
 ```
 
-Empty and unary conjunctions are outside this authoring contract; do not assume a malformed form will be compiled away. A conjunction may occur in a definition, but an AND conclusion is authored as separate conjectures: see the [first cookbook rule](03b_mpl_cookbook.md#1-split-an-and-head-into-separate-conjectures).
+Empty and unary conjunctions are outside this authoring contract; do not assume a malformed form will be compiled away. A conjunction may occur in a definition; as a conjecture's conclusion it is one goal, so when each part is a result you need, each is supplied as its own conjecture: see the [first cookbook rule](03b_mpl_cookbook.md#1-any-form-past-the-anchor-one-conjecture-per-result-you-need).
 
 ### Implication — `(>[bound-vars](premise)(body))`
 
@@ -150,6 +164,8 @@ Schematic fully bound form: `(>[1,2,3,4,5,6](AnchorPeano[1,2,3,4,5,6])(>[7](in2[
 
 Raw form. Each integer is a fresh bound variable within the theorem's scope. Anchor slots are also given integer placeholders — the outer `(AnchorPeano[1,2,3,4,5,6])` pins them to indices, which the renamer later translates.
 
+Supplied conjectures are written with named variables instead, in a conjectures file `<name>.conjectures` of the MPL folder — the schematic form above as `(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[b](in2[i0,b,s])(in3[i0,i1,b,+])))`, laid out as the definition files are ([Pretty-printing](#pretty-printing)) — and the run's compile numbers them the same way: 1, 2, 3, … in the order the conjecture binds them ([`04_configs.md`](04_configs.md#runs-mpl-folders-and-the-run-configurator), *Supplied conjectures*).
+
 ### `v<k>` — renamed bound variables
 
 After `process_proof_graphs.py` runs its four-priority renaming scheme (see [`10_pipeline/06_process_proof_graph.md`](10_pipeline/06_process_proof_graph.md)), non-anchor bound variables become `v1`, `v2`, `v3`, …:
@@ -158,7 +174,7 @@ Schematic fully bound form: `(>[N,i0,s,+,*,i1](AnchorPeano[N,i0,s,+,*,i1])(>[v1]
 
 The `v<k>` numbering is seeded from the theorem expression's left-to-right scan, so chapters and `global_theorem_list.txt` share a v-numbering (see [I-10](30_invariants.md#i-10)).
 
-### Anchor-slot names — `N`, `i0`, `s`, `+`, `*`, `i1`, `i2`, `id`, `i3`..`i8`
+### Anchor-slot names — `N`, `i0`, `s`, `+`, `*`, `i1`, `i2`, `id`, `i3`..`i11`
 
 Canonical names for anchor slots. Set by the anchor's definition and preserved through renaming. The digit-indexed `i<k>` naming denotes the natural number `k` (`i0 = 0`, `i1 = 1`, etc.). Symbolic names (`N`, `s`, `+`, `*`, `id`) denote sets / functions.
 
@@ -194,22 +210,22 @@ Every argument position in a config's `definition_sets` carries a type label —
 
 | Label | Meaning | Example slot |
 |---|---|---|
-| `(1)` | An element of `N` (the base set) | `i0`, `i1`, `v1` |
-| `P(1)` | A subset of `N` (a set) | `N`, `M` |
-| `P(x(1)(1))` | A relation on `N × N` — used as a function on `N` | `s` (successor), `id` (identity) |
-| `P(x(1)(x(1)(1)))` | A relation on `N × N × N` — used as a binary function on `N` | `+`, `*` |
+| `(1)` | An element of the universe the definitions range over; `N` is a subset of it (the universe can be, for example, the real numbers) | `i0`, `i1`, `v1` |
+| `P(1)` | A subset of the universe (a set) | `N`, `M` |
+| `P(x(1)(1))` | A relation on pairs of universe elements — used as a function (on `N` for `s`) | `s` (successor), `id` (identity) |
+| `P(x(1)(x(1)(1)))` | A relation on triples of universe elements — used as a binary function (on `N` for `+`, `*`) | `+`, `*` |
 
 The syntax reads recursively: `P(X)` is "power set of X" (i.e. subsets of X), and `x(A)(B)` is "Cartesian product of A and B". So:
 
-- `P(1)` = subsets of the domain = sets.
-- `x(1)(1)` = `1 × 1` = pairs of domain elements.
+- `P(1)` = subsets of the universe = sets.
+- `x(1)(1)` = `1 × 1` = pairs of universe elements.
 - `P(x(1)(1))` = subsets of pairs = relations.
 - `x(1)(x(1)(1))` = `1 × (1 × 1)` = triples.
 - `P(x(1)(x(1)(1)))` = subsets of triples = ternary relations (binary functions).
 
-New type labels can be constructed using the same operators. `P(x(x(1)(1))(1))` would be "a relation between pairs and single elements" — not currently used but grammatically valid.
+New type labels can be written with the same operators. `P(x(x(1)(1))(1))` would be "a relation between pairs and single elements" — grammatically valid but not supported: the conjecturer's `parseDefSet` accepts no `P` nested in `P`, the compiler ties membership to `in` / `in2` / `in3` (`ArgumentAnalyzer::isMembershipClause`), and the Lean export's `TYPE_LABELS` (`python/proof_export/types.py`) holds exactly the four labels above. A set of sets, `P(P(1))`, therefore needs these sites extended, not only the prover.
 
-The `[<label>, <combinable>]` pair in `definition_sets` has the label first and a boolean second. The boolean decides whether the argument can participate in conjecturer combination (some arguments are "fixed" and should not be generalised).
+The `[<label>, <combinable>]` pair in `definition_sets` has the label first and a boolean second. The boolean decides whether the argument can participate in conjecturer combination (some arguments are "fixed" and should not be generalised). The prover reads it too: a `(1)` slot with the flag off is a fixed element parameter (`CoreExpressionConfig::fixedElementIndices`), and the class closure leaves it unchanged while it holds one of the anchor's own variables (D-774). A wrong flag therefore changes proof search as well as conjecturing.
 
 ### `=` is typed by its arguments
 
@@ -217,6 +233,8 @@ The `[<label>, <combinable>]` pair in `definition_sets` has the label first and 
 - a slot of any other operator fixes its argument's label;
 - `(=[a,b])` only joins `a` and `b`;
 - a group that nothing fixes is `(1)`.
+
+A `(1)` label places a variable in the universe, not in `N`: no slot labelled `(1)`, `=` included, makes its argument a natural number (maintainer, 2026-11-10: "= is not typing anything. it is general and defined over (1). (1) can be real numbers and N is a subset of it"). Membership in `N` is a statement, `in[x,N]`, or follows from a slot of an operator on `N` (`in3[x,y,z,+]` through the operator's `fXYZ` structure).
 
 In `(>[..](AnchorFTA[..])(>[9,10](interval[1,4,2,9,10])(>[11](interval[1,4,2,9,11])(=[10,11]))))`, `interval`'s fifth slot types 10 and 11 as `P(1)`, so this `=` is an equality of sets. A digit equality types `(1)` exactly as before. Joining a set with a number is a type error and asserts.
 
@@ -307,9 +325,10 @@ Canonical indentation convention (as seen in definition files):
 
 - Each new level of nesting indents by one tab.
 - `&` opens on its own line; sub-expressions follow one per line.
-- `>[...]` stays on the opening line with the bound-var list; the two body-slots go to separate lines (or stay inline if short).
+- `(>[...]` opens a line with its bound variables; its premise and its conclusion follow on lines of their own, one tab deeper.
+- The `)` that closes a conjunction or an implication stands on a line of its own, at the indentation of the line that opened it; an atom, negated or not, stays on one line (a short compound occasionally does too).
 
-There is no reformat tool in the repo today — indentation is hand-maintained.
+Supplied conjectures files follow the same convention (`fta.conjectures`, `peano.conjectures`). The MPL editor's Lay out lays a definition or conjectures file out so (`mpl_check.lay_out`, `mpl_check.layout_lines`), and `.scripts/gui_mpl_editor.py --conjectures … --lay-out` types a text in that layout key by key into the editor, whose Enter indents by the open brackets.
 
 ---
 
@@ -330,7 +349,7 @@ Read right-to-left through slots:
 - Slot 4 = `+` (addition).
 - Slot 3 = `s` (successor function).
 - Slot 2 = `0_copy` (a fresh copy of `i0` — post-anchor-handling). Originally `i0`.
-- Slot 1 = `N` (the base set).
+- Slot 1 = `N` (the natural numbers, a subset of the universe `(1)`).
 
 Semantic: the Peano anchor with the zero slot duplicated into a `_copy` variable. Produced by the anchor-handling step of some chapter.
 
@@ -387,12 +406,12 @@ gates in `ArgumentAnalyzer::isSetDefinition` and `TheoremPublisher::reformulateT
 
 ## Common mistakes
 
-- **Writing an AND head.** Split the conclusions into separate conjectures with the same premises; do not rely on the supplied-input loader to split the row. See the [MPL cookbook](03b_mpl_cookbook.md).
+- **Expecting an AND head to report its parts.** An AND or OR conclusion is valid input, but the batch proves the conjunction as one goal and the supplied-input loader does not split the row; supply one conjecture per part when each part is a result you need. See the [MPL cookbook](03b_mpl_cookbook.md), rule 1.
 - **Inserting spaces after commas.** `(in3[a, b, c, +])` — invalid. Use `(in3[a,b,c,+])`. Parser rejects.
 - **Omitting the `!` for structural operators.** `(&...` is a conjunction; `!(&...)` is "not (conjunction)" which the compiler rewrites to `or<N>`. Omitting the `!` silently changes the semantics.
 - **Anchor-slot names in `>[...]`.** No longer forbidden — [I-11](30_invariants.md#i-11) was inverted by [D-75](40_decisions.md#d-75). Every theorem now binds every anchor slot it references in its outer `>[...]` (a theorem has no `u_` formal parameters; one binder rule everywhere — [I-4](30_invariants.md#i-4)). The anchor atom still pins the slots positionally.
 - **Using `(=[x,x])` in a head.** Trivial equality is forbidden as a conclusion but allowed as a premise ([I-8](30_invariants.md#i-8)). Conjecturer filters for this.
-- **Miscounting parentheses.** Each opening `(` must match a closing `)`. No auto-closing. When a MPL string gets corrupted, it's usually because a `)` was lost during manual editing. `verifier.py`'s `_find_matching_paren` at [`verifier.py`](../../verifier.py) is the reference parenthesis-matcher; use it as a mental model.
+- **Miscounting parentheses.** Each opening `(` must match a closing `)`. No auto-closing. When a MPL string gets corrupted, it's usually because a `)` was lost during manual editing. `verifier.py`'s `_find_matching_paren` at [`verifier.py`](../../python/verifier.py) is the reference parenthesis-matcher; use it as a mental model.
 - **Forgetting that `!` is a prefix, not a wrap.** `!(P)` is correct; `(!(P))` is not a valid MPL expression (the extra parens surround the negation itself, turning it into a malformed expression).
 
 ---
@@ -401,8 +420,8 @@ gates in `ArgumentAnalyzer::isSetDefinition` and `TheoremPublisher::reformulateT
 
 Adding a new operator or predicate:
 
-1. Add a per-expression entry to every relevant `Config<Tag>.json` — see [`04_configs.md`](04_configs.md).
-2. Add a definition file to `files/definitions/` (or use inline `full_mpl` if the body is small).
+1. Add a definition file `files/definitions/<Name>.mpl` that starts with its [interface line](#interface-line).
+2. Give it an interface and use it in the batches through the run configurator, which compiles the per-expression entries of every `Config<Tag>.json` — see [`04_configs.md`](04_configs.md#adding-a-new-config).
 3. If the operator has `output_args`, it joins the `CompiledDefinitionRegistry::operatorNames` set at [`compiler/compiled_definition_registry.cpp`](../../GL_Quick_VS/GL_Quick/src/compiler/compiled_definition_registry.cpp), `CompiledDefinitionRegistry::configure`, automatically (the set is recomputed from `coreExpressionMap` every run).
 4. Ensure the GL binary's `category` is correctly inferred — `atomic` for leaves, `and` / `existence` / `implication` / `or` for compound. See `compiler.cpp` loading logic.
 5. Verify that `process_proof_graphs.py`'s anchor-mapping and HTML-export's `rename_expr_peano` / `rename_expr_gauss` handle the new name (they may default-through, which is OK for auxiliary operators).
@@ -418,7 +437,7 @@ Adding a new structural operator (a new shape like `@`, `|`,...):
 ### Known & tracked
 
 - **Grammar not formally specified.** The BNF above is my reconstruction, not an authoritative reference. A drift between what the C++ parser accepts and what `verifier.py` accepts would be hard to spot. A published formal grammar (possibly ANTLR-compatible) is on the long-term list.
-- **No canonical reformatter.** Definition files are hand-indented. A bulk reformat would improve readability; no tool exists.
+- **Short compounds inline.** A few definition files keep short compounds on one line; the MPL editor's Lay out (`mpl_check.lay_out`) gives them the full layout when pressed, file by file.
 
 ### Suspected fragility
 
@@ -435,9 +454,10 @@ Adding a new structural operator (a new shape like `@`, `|`,...):
 
 ## Open questions
 
-- **OPEN-MPL-1 — RESOLVED (partial normalisation).** Double-negation `!!X` is cancelled at specific prover sites, not globally. Explicit cancellation:
- - [`compiler/definition_expansion.cpp`](../../GL_Quick_VS/GL_Quick/src/compiler/definition_expansion.cpp), `DefinitionExpansion::expandSignature` — during existence rewriting: *"`!(existence2[args]) =!!(>[bound](left)!(right)) = (>[bound](left)!(right))`"* — a structural-operator simplification where the `!` on existence cancels with the `!` inside the compiled definition.
- - [`compiler/definition_expansion.cpp`](../../GL_Quick_VS/GL_Quick/src/compiler/definition_expansion.cpp), `DefinitionExpansion::expandSignature`, contains the corresponding span-based double-negation cancellation.
+- **OPEN-MPL-1 — RESOLVED (partial normalisation).** Double-negation `!!X` is cancelled at specific expansion sites, not globally. Explicit cancellation, all in [`compiler/definition_expansion.cpp`](../../GL_Quick_VS/GL_Quick/src/compiler/definition_expansion.cpp):
+ - `DefinitionExpansion::expandToBaseForm` — a negated structural operator `!(name[...])` whose expansion starts with `!` loses that `!` (`!(or0[...])` with `or0` expanding to `!(&!a!b)` gives `(&!a!b)`); a negated existence head and the conjuncts of a negated conjunction are negated with the same cancellation.
+ - `DefinitionExpansion::expandSignature` — the span-based existence form negates its head with the same cancellation.
+ - `DefinitionExpansion::negate` — the shared toggle of one leading `!`.
  
  There is **no universal normaliser** that scans an arbitrary expression and collapses every `!!X` to `X`. The conjecturer does not emit `!!` by construction; the verifier does not specifically test for it. A manually-authored external theorem containing raw `!!X` would be passed through unchanged in most paths and would hash distinctly from `X` — potentially preventing hash-matches that should succeed. Hardening: either canonicalise at the load boundary (precompile phase) or forbid `!!` in external theorems.
 - **OPEN-MPL-2.** `(>[])` with no sub-expressions — parser behaviour not tested. It is not emitted by the conjecturer and appears in no checked-in definition file. Low priority — if the shape never enters the pipeline, behaviour is moot. (`(&X)`, a single-element conjunction, is closed: the C++ parser asserts two children, [D-504](40_decisions.md#d-504).)
@@ -457,4 +477,4 @@ Adding a new structural operator (a new shape like `@`, `|`,...):
 ---
 
 <!-- GL-PAGE-FOOTER -->
-**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Dual-licensed under the [GNU Affero General Public License v3 or later](https://www.gnu.org/licenses/agpl-3.0.html) and a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)
+**Generative Logic** — © 2025-2026 Generative Logic UG (haftungsbeschränkt). Licensed under the Business Source License 1.1; production use requires a [commercial license](https://generative-logic.com/license). Source: [github.com/Generative-Logic/GL](https://github.com/Generative-Logic/GL) · Paper: [arxiv.org/abs/2508.00017](https://arxiv.org/abs/2508.00017)

@@ -1,0 +1,32 @@
+(=[M,L])	main	implication	(>[](subset[M,L])(>[](subset[L,M])(=[M,L])))	main	(subset[M,L])	main	(subset[L,M])	main
+(subset[M,L])	main	validity name	(in[x,L])	main_boundary_(=[M,L])_subproof_(subset[M,L])
+(subset[L,M])	main	validity name	(in[y,M])	main_boundary_(=[M,L])_subproof_(subset[L,M])
+(>[](subset[M,L])(>[](subset[L,M])(=[M,L])))	main	expansion	(implication7770[M,L])	main
+(implication7770[M,L])	main	reformulation for integration and	(&(subset[M,L])(subset[L,M]))_integration_goal	main
+(&(subset[M,L])(subset[L,M]))_integration_goal	main	expansion for integration	(=[M,L])_integration_goal	main
+(in[x,L])	main_boundary_(=[M,L])_subproof_(subset[M,L])	implication	(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,m])(in[m̃,L])))	main	(preorder[N,+,i0,x])	main_boundary_(=[M,L])_subproof_(subset[M,L])	(preorder[N,+,x,m])	main_boundary_(=[M,L])_subproof_(subset[M,L])
+(preorder[N,+,i0,x])	main_boundary_(=[M,L])_subproof_(subset[M,L])	implication	(>[m̃](in[m̃,M])(preorder[N,+,i0,m̃]))	main	(in[x,M])	main_boundary_(=[M,L])_subproof_(subset[M,L])
+(preorder[N,+,x,m])	main_boundary_(=[M,L])_subproof_(subset[M,L])	implication	(>[ñ](in[ñ,M])(preorder[N,+,ñ,m]))	main	(in[x,M])	main_boundary_(=[M,L])_subproof_(subset[M,L])
+(in[x,M])	main_boundary_(=[M,L])_subproof_(subset[M,L])	premise element	(>[x](in[x,M])(in[x,L]))_integration_goal	main
+(>[x](in[x,M])(in[x,L]))_integration_goal	main	expansion for integration	(subset[M,L])_integration_goal	main
+(in[y,M])	main_boundary_(=[M,L])_subproof_(subset[L,M])	implication	(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,m])(in[m̃,M])))	main	(preorder[N,+,i0,y])	main_boundary_(=[M,L])_subproof_(subset[L,M])	(preorder[N,+,y,m])	main_boundary_(=[M,L])_subproof_(subset[L,M])
+(preorder[N,+,i0,y])	main_boundary_(=[M,L])_subproof_(subset[L,M])	implication	(>[m̃](in[m̃,L])(preorder[N,+,i0,m̃]))	main	(in[y,L])	main_boundary_(=[M,L])_subproof_(subset[L,M])
+(preorder[N,+,y,m])	main_boundary_(=[M,L])_subproof_(subset[L,M])	implication	(>[ñ](in[ñ,L])(preorder[N,+,ñ,m]))	main	(in[y,L])	main_boundary_(=[M,L])_subproof_(subset[L,M])
+(in[y,L])	main_boundary_(=[M,L])_subproof_(subset[L,M])	premise element	(>[y](in[y,L])(in[y,M]))_integration_goal	main
+(>[y](in[y,L])(in[y,M]))_integration_goal	main	expansion for integration	(subset[L,M])_integration_goal	main
+(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,m])(in[m̃,L])))	main	expansion	(implication43[N,+,i0,m,L])	main
+(implication43[N,+,i0,m,L])	main	disintegration	(&(&(&(&(implication41[L,N,+,i0])(implication42[L,N,+,m]))(implication43[N,+,i0,m,L]))(in[i0,N]))(in[m,N]))	main
+(>[m̃](in[m̃,L])(preorder[N,+,i0,m̃]))	main	expansion	(implication41[L,N,+,i0])	main
+(implication41[L,N,+,i0])	main	disintegration	(&(&(&(&(implication41[L,N,+,i0])(implication42[L,N,+,m]))(implication43[N,+,i0,m,L]))(in[i0,N]))(in[m,N]))	main
+(>[ñ](in[ñ,L])(preorder[N,+,ñ,m]))	main	expansion	(implication42[L,N,+,m])	main
+(implication42[L,N,+,m])	main	disintegration	(&(&(&(&(implication41[L,N,+,i0])(implication42[L,N,+,m]))(implication43[N,+,i0,m,L]))(in[i0,N]))(in[m,N]))	main
+(&(&(&(&(implication41[L,N,+,i0])(implication42[L,N,+,m]))(implication43[N,+,i0,m,L]))(in[i0,N]))(in[m,N]))	main	expansion	(interval[N,+,i0,m,L])	main
+(>[m̃](in[m̃,M])(preorder[N,+,i0,m̃]))	main	expansion	(implication41[M,N,+,i0])	main
+(implication41[M,N,+,i0])	main	disintegration	(&(&(&(&(implication41[M,N,+,i0])(implication42[M,N,+,m]))(implication43[N,+,i0,m,M]))(in[i0,N]))(in[m,N]))	main
+(>[ñ](in[ñ,M])(preorder[N,+,ñ,m]))	main	expansion	(implication42[M,N,+,m])	main
+(implication42[M,N,+,m])	main	disintegration	(&(&(&(&(implication41[M,N,+,i0])(implication42[M,N,+,m]))(implication43[N,+,i0,m,M]))(in[i0,N]))(in[m,N]))	main
+(>[m̃](preorder[N,+,i0,m̃])(>[](preorder[N,+,m̃,m])(in[m̃,M])))	main	expansion	(implication43[N,+,i0,m,M])	main
+(implication43[N,+,i0,m,M])	main	disintegration	(&(&(&(&(implication41[M,N,+,i0])(implication42[M,N,+,m]))(implication43[N,+,i0,m,M]))(in[i0,N]))(in[m,N]))	main
+(&(&(&(&(implication41[M,N,+,i0])(implication42[M,N,+,m]))(implication43[N,+,i0,m,M]))(in[i0,N]))(in[m,N]))	main	expansion	(interval[N,+,i0,m,M])	main
+(interval[N,+,i0,m,L])	main	task formulation
+(interval[N,+,i0,m,M])	main	task formulation

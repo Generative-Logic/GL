@@ -1,25 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 // OriginalsHeadIndex -- the derived head-operator side-index for the per-LB
 // rule-chain map `HashMemory::originals` (`TypedColdBlobMap<IdVecKey,
@@ -37,8 +21,7 @@
 // on the LB's deloadable `LbArena` (pool-backed, zero heap) but is NEVER
 // enrolled in `LbMemory::visitContainers`, NEVER in the canonical deload
 // stream, and NEVER dumped -- it is rebuilt lazily from the chain map after a
-// canonical reload, exactly as `ReverseArgsIndex` is rebuilt for the
-// remaining-args map. The v4 RAW eviction image captures its arena pages
+// canonical reload. The v4 RAW eviction image captures its arena pages
 // verbatim, so a raw round-trip restores it without a rebuild.
 #include "cold_hash_map.hpp"
 #include "paged_vector.hpp"
@@ -80,7 +63,7 @@ namespace gl {
     /// and keeps the key until the end-of-apply compaction
     /// (`eraseOwnerlessEntries`, `eraseBlobIf`) drops the owner-less keys and
     /// RENUMBERS the survivors — that sweep marks this index stale
-    /// (@ref markUnbuilt) exactly as it rebuilds `ReverseArgsIndex`. So a built
+    /// (@ref markUnbuilt). So a built
     /// index stays exact while the map only grows, @ref ensureBuilt extends it
     /// from `builtCount() + 1` to the current count, and a rebuild from chain 1
     /// follows every sweep; the retired walk visited owner-less chains too (they
@@ -107,7 +90,7 @@ namespace gl {
     /// the probes is disjoint (a key fixes its set of masked slots) and the
     /// consumer merges it into ascending id order.
     ///
-    /// **Lifecycle (mirrors `ReverseArgsIndex`).**
+    /// **Lifecycle.**
     /// - Built and extended lazily by @ref ensureBuilt at the consumer
     ///   (single-threaded LB work: phase 1 absorb and phase 3 processing hold
     ///   the LB's worker claim, I-83).
@@ -132,7 +115,7 @@ namespace gl {
     ///            build and the next teardown or sweep — the chain map never
     ///            shrinks in place except through the sweep, which marks the
     ///            index stale first; @ref ensureBuilt asserts it.
-    /// @see `ReverseArgsIndex`, `checkNecessityForEquality`, `flushOwnerSection`,
+    /// @see `checkNecessityForEquality`, `flushOwnerSection`,
     ///      `removeOwnerFromRun`, I-154, I-221.
     class OriginalsHeadIndex {
     public:

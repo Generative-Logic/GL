@@ -1,20 +1,8 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
- ------------------------------------------------------------------------------
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 /// @file
 /// @brief Differential tests for the rule-index staging
 ///        (D-333): every staging twin plus its flush
@@ -27,16 +15,10 @@
 /// 2. Owner runs: random (key, owner) sequences through `addOwnerToRun`
 ///    versus `stageOwnerToRun` + `flushOwnerSection`, in two rounds so the
 ///    second flush merges into existing runs.
-/// 3. LMV runs: `appendLmvIdsRecord` versus `stageLmvIdsRecord` +
-///    `flushLmvSection` (arrival order kept).
-/// 4. Subkey records: `ensureEmptySubkeyRecord` / `mergeSubkeySignatures` versus
-///    the staging twins + `flushSubkeySection` (loose byte, sorted-unique
-///    signatures, renumbered sorted-unique pairs).
-/// 5. Remaining-args runs: `insertRemainingArgsNormKeyBatch` versus
-///    `stageRemainingArgsNormKeyBatch` + `flushRemArgsSection` /
-///    `flushOwnerSection` — forward runs, edge owners and reverse-index
-///    answers.
 /// 6. An empty staging flushes as a no-op (nothing dirtied, nothing minted).
+/// 7. The premise-pattern indexes of the rule pools: each pool names its
+///    index and flag, the stagings bind per index, the index flush and the
+///    owner-less sweep act on that index alone.
 ///
 /// Every corpus comes from a fixed-seed linear congruential sequence, so the
 /// tests are byte-reproducible across hosts and runs.
@@ -49,6 +31,7 @@
 
 #include "hash_request_generator_fixture.hpp"
 #include "hash_rule_index_fixture.hpp"
+#include "premise_pattern_fixture.hpp"
 
 #include "../memory.hpp"
 #include "../prover.hpp"
@@ -95,11 +78,49 @@ namespace {
         return out;
     }
 
-    // A NormKey's cold key bytes for a small synthetic payload.
-    int32_t normKeyBytes(int32_t numberExpressions, const gl::NameId* data, int32_t len,
-                         char* buf) {
-        return gl::encodeNormKeyInto(numberExpressions, data, len, buf,
-                                     gl::ExecutionParameters::kMaxNormKeyBytes);
+    // Byte image of the join records in one pool of a block's store, in
+    // record order: each record's owner, rule owner and whether that rule
+    // owns the copy in the pool, scope, premise and variable counts, premise
+    // atoms and rule data. Two pools with equal images hold the same rules,
+    // owned by the same rules, in the same order.
+    std::vector<char> poolImage(const gl::JoinRuleStore& store, int32_t pool) {
+        std::vector<char> out;
+        const auto put = [&](const void* p, std::size_t n) {
+            const char* c = static_cast<const char*>(p);
+            out.insert(out.end(), c, c + n);
+        };
+        for (int32_t i = 0; i < store.rules.size(); ++i) {
+            const gl::JoinRuleRecord r = store.rules[i];
+            if (!store.inPool(r, pool)) continue;
+            put(&r.owner, sizeof(r.owner));
+            put(&r.ruleOwner, sizeof(r.ruleOwner));
+            const bool owned = store.ownedIn(r, pool);
+            put(&owned, sizeof(owned));
+            put(&r.validityId, sizeof(r.validityId));
+            put(&r.premiseCount, sizeof(r.premiseCount));
+            put(&r.variableCount, sizeof(r.variableCount));
+            std::vector<gl::JoinAtom> atoms(static_cast<std::size_t>(r.premiseCount));
+            store.copyPremises(r, atoms.data());
+            put(atoms.data(), atoms.size() * sizeof(gl::JoinAtom));
+            std::vector<char> data(static_cast<std::size_t>(r.dataLength));
+            store.copyData(r, data.data());
+            put(data.data(), data.size());
+        }
+        return out;
+    }
+
+    // The number of join records in one pool of a block's store.
+    int32_t poolSize(const gl::JoinRuleStore& store, int32_t pool) {
+        int32_t n = 0;
+        for (int32_t i = 0; i < store.rules.size(); ++i)
+            if (store.inPool(store.rules[i], pool)) ++n;
+        return n;
+    }
+
+    // An `IdVecKey`'s cold key bytes (the key form of the owner-run maps) for
+    // a small synthetic id run; @p buf holds at least 16 bytes.
+    int32_t idVecKeyBytes(const int32_t* ids, int32_t n, char* buf) {
+        return gl::encodeIdVecKeyInto(ids, n, buf, 16);
     }
 
 }  // namespace
@@ -135,7 +156,7 @@ TEST(rule_index_staging, compressor_setup_windows_match_per_install_flushes) {
                     chain[count++] = premise;
                 });
             analyzer.hashRuleInstaller.addToHashMemory(chain, count, head, nullptr, 0,
-                block, ((block).overallHashMemory), derived, 1, gl::StrSpan(rule),
+                block, gl::JoinRuleStore::kPoolAll, derived, 1, gl::StrSpan(rule),
                 analyzer.parameters.maxIterationNumberVariable,
                 analyzer.parameters.standardMaxSecondaryNumber, false,
                 analyzer.parameters.minNumOperatorsKey, gl::StrSpan("implication", 11),
@@ -154,32 +175,17 @@ TEST(rule_index_staging, compressor_setup_windows_match_per_install_flushes) {
         ASSERT_TRUE(gl::ruleStagings().slotIsEmpty(gl::HashRuleIndex::currentGenSlot()));
     };
     const auto compare = [&]() {
-        const gl::HashMemory* left[] = {&((*(sequential)).overallHashMemory),
-            &((*(sequential)).localHashMemory), &((*(sequential)).localHashMemoryDelta),
-            &((*(sequential)).workingMemory)};
-        const gl::HashMemory* right[] = {&((*(batched)).overallHashMemory),
-            &((*(batched)).localHashMemory), &((*(batched)).localHashMemoryDelta),
-            &((*(batched)).workingMemory)};
-        for (int i = 0; i < 4; ++i) {
-            for (const gl::HashMemory* memory : {left[i], right[i]}) {
-                const auto& subkeys = ((*(memory)).normalizedEncodedSubkeys);
-                for (int32_t id = 1; id <= subkeys.count(); ++id) {
-                    if (subkeys.decodeKey(id).numberExpressions >= 3) continue;
-                    const gl::OwnerSet value = subkeys.recordAt(id, 0);
-                    ASSERT_FALSE(value.hasLooseOwner);
-                    ASSERT_TRUE(value.owners.empty() && value.uSignatures.empty());
-                    ASSERT_EQ(gl::Codec<gl::OwnerSet>::serialize(value).size(), 9u);
-                }
-            }
-            ASSERT_TRUE(imageOf(((*(left[i])).encodedMap).inner()) == imageOf(((*(right[i])).encodedMap).inner()));
-            ASSERT_TRUE(imageOf(((*(left[i])).normalizedEncodedKeys).inner()) == imageOf(((*(right[i])).normalizedEncodedKeys).inner()));
-            ASSERT_TRUE(imageOf(((*(left[i])).normalizedEncodedSubkeys).inner()) == imageOf(((*(right[i])).normalizedEncodedSubkeys).inner()));
-            ASSERT_TRUE(imageOf(((*(left[i])).remainingArgsNormalizedEncodedMap).inner()) == imageOf(((*(right[i])).remainingArgsNormalizedEncodedMap).inner()));
-            ASSERT_TRUE(imageOf(((*(left[i])).originals).inner()) == imageOf(((*(right[i])).originals).inner()));
-            ASSERT_TRUE(imageOf(((*(left[i])).copyOwners).inner()) == imageOf(((*(right[i])).copyOwners).inner()));
-            ASSERT_TRUE(imageOf(((*(left[i])).remainingArgsOwners).inner()) == imageOf(((*(right[i])).remainingArgsOwners).inner()));
-            ASSERT_EQ(((*(left[i])).maxKeyLength), ((*(right[i])).maxKeyLength));
+        const int32_t pools[] = {gl::JoinRuleStore::kPoolAll, gl::JoinRuleStore::kPoolLocal,
+            gl::JoinRuleStore::kPoolNewLocal, gl::JoinRuleStore::kPoolMailed};
+        for (const int32_t pool : pools) {
+            ASSERT_TRUE(poolImage((*(sequential)).joinRules, pool)
+                == poolImage((*(batched)).joinRules, pool));
+            if (pool == gl::JoinRuleStore::kPoolMailed) continue;
+            ASSERT_TRUE(imageOf((*(sequential)).lbMemory.premisePatternsOfPool(pool).inner())
+                == imageOf((*(batched)).lbMemory.premisePatternsOfPool(pool).inner()));
         }
+        ASSERT_TRUE(imageOf(((*(sequential)).overallHashMemory.originals).inner())
+            == imageOf(((*(batched)).overallHashMemory.originals).inner()));
         ASSERT_TRUE(gl::decodeOriginMapSorted(((*(sequential)).exprOriginMap), ((*(sequential)).originInterner))
             == gl::decodeOriginMapSorted(((*(batched)).exprOriginMap), ((*(batched)).originInterner)));
     };
@@ -235,20 +241,18 @@ TEST(rule_index_staging, compound_initial_deposit_matches_per_install_flushes) {
         ASSERT_EQ(((*(block)).ruleStagingArmDepth), 0);
         ASSERT_TRUE(gl::ruleStagings().slotIsEmpty(gl::HashRuleIndex::currentGenSlot()));
     }
-    const gl::HashMemory* left[] = {&((*(sequential)).overallHashMemory),
-        &((*(sequential)).localHashMemory), &((*(sequential)).localHashMemoryDelta), &((*(sequential)).workingMemory)};
-    const gl::HashMemory* right[] = {&((*(batched)).overallHashMemory),
-        &((*(batched)).localHashMemory), &((*(batched)).localHashMemoryDelta), &((*(batched)).workingMemory)};
-    ASSERT_TRUE(((((*(sequential)).overallHashMemory)).encodedMap).count() > 1);
-    for (int i = 0; i < 4; ++i) {
-        ASSERT_TRUE(imageOf(((*(left[i])).encodedMap).inner()) == imageOf(((*(right[i])).encodedMap).inner()));
-        ASSERT_TRUE(imageOf(((*(left[i])).normalizedEncodedKeys).inner()) == imageOf(((*(right[i])).normalizedEncodedKeys).inner()));
-        ASSERT_TRUE(imageOf(((*(left[i])).normalizedEncodedSubkeys).inner()) == imageOf(((*(right[i])).normalizedEncodedSubkeys).inner()));
-        ASSERT_TRUE(imageOf(((*(left[i])).remainingArgsNormalizedEncodedMap).inner()) == imageOf(((*(right[i])).remainingArgsNormalizedEncodedMap).inner()));
-        ASSERT_TRUE(imageOf(((*(left[i])).originals).inner()) == imageOf(((*(right[i])).originals).inner()));
-        ASSERT_TRUE(imageOf(((*(left[i])).copyOwners).inner()) == imageOf(((*(right[i])).copyOwners).inner()));
-        ASSERT_TRUE(imageOf(((*(left[i])).remainingArgsOwners).inner()) == imageOf(((*(right[i])).remainingArgsOwners).inner()));
+    const int32_t pools[] = {gl::JoinRuleStore::kPoolAll, gl::JoinRuleStore::kPoolLocal,
+        gl::JoinRuleStore::kPoolNewLocal, gl::JoinRuleStore::kPoolMailed};
+    ASSERT_TRUE(poolSize((*(sequential)).joinRules, gl::JoinRuleStore::kPoolAll) > 1);
+    for (const int32_t pool : pools) {
+        ASSERT_TRUE(poolImage((*(sequential)).joinRules, pool)
+            == poolImage((*(batched)).joinRules, pool));
+        if (pool == gl::JoinRuleStore::kPoolMailed) continue;
+        ASSERT_TRUE(imageOf((*(sequential)).lbMemory.premisePatternsOfPool(pool).inner())
+            == imageOf((*(batched)).lbMemory.premisePatternsOfPool(pool).inner()));
     }
+    ASSERT_TRUE(imageOf(((*(sequential)).overallHashMemory.originals).inner())
+        == imageOf(((*(batched)).overallHashMemory.originals).inner()));
     ASSERT_TRUE(gl::decodeOriginMapSorted(((*(sequential)).exprOriginMap), ((*(sequential)).originInterner))
         == gl::decodeOriginMapSorted(((*(batched)).exprOriginMap), ((*(batched)).originInterner)));
     analyzer.lbStore.destroy(sequential);
@@ -342,17 +346,16 @@ TEST(rule_index_staging, owner_section_flush_matches_sequential_doors) {
     gl::LbArena scratch(&g);
     gl::DirtyState dA = gl::DirtyState::Clean;
     gl::DirtyState dB = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::RuleOwnerRec> mapA(&lbA, &dA);
-    gl::TypedColdBlobMap<gl::NormKey, gl::RuleOwnerRec> mapB(&lbB, &dB);
+    gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec> mapA(&lbA, &dA);
+    gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec> mapB(&lbB, &dB);
     gl::RuleIndexStagingSection section(&lbB);
 
     uint32_t seed = 20260904u;
-    char keyBufs[6][gl::ExecutionParameters::kMaxNormKeyBytes];
+    char keyBufs[6][16];
     int32_t keyLens[6];
     for (int32_t k = 0; k < 6; ++k) {
-        gl::NameId data[4] = { static_cast<gl::NameId>(10 + k), 0,
-                               static_cast<gl::NameId>(1 + (k % 3)), 0 };
-        keyLens[k] = normKeyBytes(1 + (k % 2), data, 2 + 2 * (k % 2), keyBufs[k]);
+        const int32_t ids[2] = { 10 + k, 1 + (k % 3) };
+        keyLens[k] = idVecKeyBytes(ids, 1 + (k % 2), keyBufs[k]);
     }
     for (int round = 0; round < 2; ++round) {
         for (int t = 0; t < 150; ++t) {
@@ -373,208 +376,6 @@ TEST(rule_index_staging, owner_section_flush_matches_sequential_doors) {
     ASSERT_EQ(mapB.count(), 6);
 }
 
-// 3. LMV runs: the staged records land in staging order behind the existing
-//    run, byte-identical to the sequential appends.
-TEST(rule_index_staging, lmv_section_flush_keeps_arrival_order) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
-    gl::LbArena lbA(&g);
-    gl::LbArena lbB(&g);
-    gl::LbArena scratch(&g);
-    gl::DirtyState dA = gl::DirtyState::Clean;
-    gl::DirtyState dB = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> mapA(&lbA, &dA);
-    gl::TypedColdBlobMap<gl::NormKey, gl::LocalMemoryValue> mapB(&lbB, &dB);
-    gl::RuleIndexStagingSection section(&lbB);
-
-    uint32_t seed = 20260905u;
-    for (int round = 0; round < 2; ++round) {
-        for (int t = 0; t < 120; ++t) {
-            const int32_t k = static_cast<int32_t>(nextRandom(seed) % 5u);
-            gl::NameId data[2] = { static_cast<gl::NameId>(20 + k), 0 };
-            const int32_t valueId = static_cast<int32_t>(1 + nextRandom(seed) % 50u);
-            const bool isMarker = (nextRandom(seed) % 2u) == 1u;
-            int32_t keyIds[3];
-            const int32_t keyN = static_cast<int32_t>(nextRandom(seed) % 4u);
-            for (int32_t i = 0; i < keyN; ++i) keyIds[i] = static_cast<int32_t>(nextRandom(seed) % 90u);
-            int32_t remIds[2];
-            const int32_t remN = static_cast<int32_t>(nextRandom(seed) % 3u);
-            for (int32_t i = 0; i < remN; ++i) remIds[i] = static_cast<int32_t>(nextRandom(seed) % 90u);
-            int levels[2];
-            const int32_t levelN = static_cast<int32_t>(nextRandom(seed) % 3u);
-            for (int32_t i = 0; i < levelN; ++i) levels[i] = 2 * i + static_cast<int>(nextRandom(seed) % 2u);
-            const int32_t origId = static_cast<int32_t>(1 + nextRandom(seed) % 30u);
-            const gl::NameId vid = static_cast<gl::NameId>(1 + nextRandom(seed) % 4u);
-            const gl::RuleJustification just = (nextRandom(seed) % 2u) == 0u
-                ? gl::RuleJustification::none : gl::RuleJustification::integration;
-            const bool productOf = (nextRandom(seed) % 2u) == 1u;
-            const bool disint = (nextRandom(seed) % 2u) == 1u;
-            const bool ordisOnly = (nextRandom(seed) % 2u) == 1u;
-            const bool subsetExcl = (nextRandom(seed) % 2u) == 1u;
-            const bool ordis2 = (nextRandom(seed) % 2u) == 1u;
-            gl::appendLmvIdsRecord(mapA, 1, data, 2, valueId, isMarker, keyIds, keyN,
-                remIds, remN, origId, vid, scratch, levels, levelN, just, productOf,
-                disint, ordisOnly, subsetExcl, ordis2);
-            gl::stageLmvIdsRecord(section, 1, data, 2, valueId, isMarker, keyIds, keyN,
-                remIds, remN, origId, vid, scratch, levels, levelN, just, productOf,
-                disint, ordisOnly, subsetExcl, ordis2);
-        }
-        gl::tests::HashRuleIndexFixture::flushLmvSection(mapB, section, scratch);
-        section.clear();
-        ASSERT_TRUE(imageOf(mapA.inner()) == imageOf(mapB.inner()));
-    }
-    ASSERT_EQ(mapB.count(), 5);
-    ASSERT_TRUE(mapB.inner().blobCount() == 240);
-}
-
-// 4. Subkey records: short (loose) and long (signature) contributions on
-//    distinct keys, two rounds; the merged record equals the sequential one.
-TEST(rule_index_staging, subkey_section_flush_matches_sequential_merges) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
-    gl::LbArena lbA(&g);
-    gl::LbArena lbB(&g);
-    gl::LbArena scratch(&g);
-    gl::DirtyState dA = gl::DirtyState::Clean;
-    gl::DirtyState dB = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::OwnerSet> mapA(&lbA, &dA);
-    gl::TypedColdBlobMap<gl::NormKey, gl::OwnerSet> mapB(&lbB, &dB);
-    gl::RuleIndexStagingSection section(&lbB);
-
-    uint32_t seed = 20260906u;
-    gl::IntEncodedExpr pool[8];
-    for (int p = 0; p < 8; ++p) {
-        gl::IntEncodedExpr e{};
-        e.nameId = static_cast<gl::NameId>(10 + p);
-        e.arity = 1 + static_cast<int32_t>(nextRandom(seed) % 3u);
-        for (int32_t j = 0; j < e.arity; ++j) {
-            e.argId[j] = static_cast<gl::NameId>(100 + nextRandom(seed) % 4u);
-            e.argUnchangeable[j] = (nextRandom(seed) % 3u) == 0u ? 1 : 0;
-            e.argFullId[j] = static_cast<gl::NameId>(200 + nextRandom(seed) % 5u);
-        }
-        pool[p] = e;
-    }
-    // Keys 0..2 are short (one or two premises), keys 3..5 long (three or four):
-    // a key's premise count is part of its identity, so the two doors never
-    // meet on one key.
-    const int32_t countOfKey[6] = { 1, 2, 2, 3, 4, 3 };
-    char keyBufs[6][gl::ExecutionParameters::kMaxNormKeyBytes];
-    int32_t keyLens[6];
-    for (int32_t k = 0; k < 6; ++k) {
-        gl::NameId data[2] = { static_cast<gl::NameId>(30 + k), 0 };
-        keyLens[k] = normKeyBytes(countOfKey[k], data, 2, keyBufs[k]);
-    }
-    for (int round = 0; round < 2; ++round) {
-        for (int t = 0; t < 200; ++t) {
-            const int32_t k = static_cast<int32_t>(nextRandom(seed) % 6u);
-            const gl::NameId count = static_cast<gl::NameId>(countOfKey[k]);
-            gl::IntEncodedExpr exprs[4];
-            for (gl::NameId i = 0; i < count; ++i) exprs[i] = pool[nextRandom(seed) % 8u];
-            const gl::RuleOwner owner = gl::packRuleOwner(
-                static_cast<int32_t>(1 + nextRandom(seed) % 10u), 1);
-            gl::NameId data[2] = { static_cast<gl::NameId>(30 + k), 0 };
-            if (count < gl::HashRuleIndex::kSubkeyUCheckMinElements) {
-                gl::tests::HashRuleInstallerFixture::ensureEmptySubkeyRecord(mapA, count, data, 2);
-                gl::HashRuleIndex::stageEmptySubkeyRecord(section, count, data, 2);
-            } else {
-                gl::tests::HashRuleInstallerFixture::mergeSubkeySignatures(mapA, count, data, 2,
-                                                              exprs, count, owner);
-                gl::HashRuleIndex::stageSubkeySignatures(section, count, data, 2,
-                                                              exprs, count, owner);
-            }
-        }
-        gl::tests::HashRuleIndexFixture::flushSubkeySection(mapB, section, scratch);
-        section.clear();
-        ASSERT_TRUE(imageOf(mapA.inner()) == imageOf(mapB.inner()));
-    }
-    ASSERT_EQ(mapB.count(), 6);
-    for (int32_t id = 1; id <= 6; ++id) ASSERT_EQ(mapB.runLen(id), 1);
-    (void)keyLens;
-}
-
-// 5. Remaining-args runs: per-copy batches through the door versus the
-//    staged twin; forward runs, edge owners and reverse-index answers agree.
-TEST(rule_index_staging, remargs_section_flush_matches_batch_door) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
-    gl::LbArena lbA(&g);
-    gl::LbArena lbB(&g);
-    gl::LbArena scratch(&g);
-    gl::DirtyState dA = gl::DirtyState::Clean;
-    gl::DirtyState dB = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::Int16SetKey, gl::NormKey> mapA(&lbA, &dA);
-    gl::TypedColdBlobMap<gl::Int16SetKey, gl::NormKey> mapB(&lbB, &dB);
-    gl::ReverseArgsIndex revA(&lbA);
-    gl::ReverseArgsIndex revB(&lbB);
-    gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec> ownersA(&lbA, &dA);
-    gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec> ownersB(&lbB, &dB);
-    gl::RuleIndexStagingSection secRemArgs(&lbB);
-    gl::RuleIndexStagingSection secOwners(&lbB);
-
-    uint32_t seed = 20260907u;
-    std::vector<gl::NormKey> poolKeys;
-    for (int p = 0; p < 12; ++p) {
-        gl::NormKey nk;
-        nk.numberExpressions = 1 + static_cast<int32_t>(nextRandom(seed) % 3u);
-        const int32_t n = 1 + static_cast<int32_t>(nextRandom(seed) % 3u);
-        for (int32_t i = 0; i < n; ++i)
-            nk.data.push_back(static_cast<gl::NameId>(5 + nextRandom(seed) % 9u));
-        poolKeys.push_back(nk);
-    }
-    const std::vector<std::vector<gl::NameId>> argSets = { { 1, 2 }, { 2, 5, 7 }, { 9 } };
-
-    const auto flushB = [&]() {
-        gl::tests::HashRuleIndexFixture::flushRemArgsSection(mapB, revB, secRemArgs, scratch);
-        gl::tests::HashRuleIndexFixture::flushOwnerSection(ownersB, secOwners, scratch);
-        secRemArgs.clear();
-        secOwners.clear();
-    };
-    for (int copy = 0; copy < 60; ++copy) {
-        const std::vector<gl::NameId>& argSet = argSets[nextRandom(seed) % 3u];
-        gl::NameId argArr[3];
-        for (std::size_t i = 0; i < argSet.size(); ++i) argArr[i] = argSet[i];
-        const int32_t argN = static_cast<int32_t>(argSet.size());
-        const gl::RuleOwner owner = gl::packRuleOwner(
-            static_cast<int32_t>(1 + nextRandom(seed) % 5u), 1);
-        const int32_t batchN = 1 + static_cast<int32_t>(nextRandom(seed) % 6u);
-        const gl::ArenaOffset bMark = scratch.cursor();
-        {
-            gl::DirtyState bDirty = gl::DirtyState::Clean;
-            gl::PagedVector<gl::RemArgsBatchBlob> batch(&scratch, &bDirty);
-            for (int32_t i = 0; i < batchN; ++i) {
-                const std::vector<char> bytes =
-                    gl::Codec<gl::NormKey>::serialize(poolKeys[nextRandom(seed) % 12u]);
-                const int32_t bl = static_cast<int32_t>(bytes.size());
-                const gl::ArenaOffset off = scratch.alloc(bl, 1);
-                std::memcpy(scratch.resolve(off), bytes.data(), static_cast<std::size_t>(bl));
-                batch.push_back(gl::RemArgsBatchBlob{ off, bl });
-            }
-            gl::HashRuleIndex::insertRemainingArgsNormKeyBatch(
-                mapA, revA, ownersA, argArr, argN, batch, owner, scratch);
-            gl::HashRuleIndex::stageRemainingArgsNormKeyBatch(
-                secRemArgs, secOwners, argArr, argN, batch, owner, scratch);
-        }
-        scratch.popTo(bMark);
-        if (copy == 29) flushB();
-    }
-    flushB();
-
-    ASSERT_TRUE(imageOf(mapA.inner()) == imageOf(mapB.inner()));
-    ASSERT_TRUE(imageOf(ownersA.inner()) == imageOf(ownersB.inner()));
-    ASSERT_EQ(mapB.count(), 3);
-    for (const gl::NormKey& nk : poolKeys) {
-        const std::vector<char> b = gl::Codec<gl::NormKey>::serialize(nk);
-        std::vector<int32_t> oa, ob;
-        revA.reverseIndexRunOf(gl::StrSpan(b.data(), static_cast<int32_t>(b.size())),
-            [&](int32_t id) { oa.push_back(id); });
-        revB.reverseIndexRunOf(gl::StrSpan(b.data(), static_cast<int32_t>(b.size())),
-            [&](int32_t id) { ob.push_back(id); });
-        std::sort(oa.begin(), oa.end());
-        std::sort(ob.begin(), ob.end());
-        ASSERT_TRUE(oa == ob);
-    }
-}
-
 // 6. An empty staging flushes as a no-op: nothing minted, nothing dirtied.
 TEST(rule_index_staging, empty_flush_is_a_no_op) {
     gl::GlobalMemoryManager g;
@@ -587,24 +388,25 @@ TEST(rule_index_staging, empty_flush_is_a_no_op) {
     ASSERT_TRUE(st.empty());
     gl::HashRuleIndex::flushRuleIndexStaging(hm, st);
     ASSERT_TRUE(d == gl::DirtyState::Clean);
-    ASSERT_EQ(((hm).encodedMap).count(), 0);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), 0);
-    ASSERT_EQ(((hm).normalizedEncodedSubkeys).count(), 0);
-    ASSERT_EQ(((hm).remainingArgsNormalizedEncodedMap).count(), 0);
+    ASSERT_EQ(((hm).originals).count(), 0);
+    ASSERT_EQ(((hm).premisePatterns).count(), 0);
 
-    // One staged owner: the flush mints the key, writes the run, empties the
-    // staging and keeps its binding (a window close releases it).
-    gl::NameId data[2] = { 7, 0 };
+    // One staged chain owner: the flush mints the key, writes the run,
+    // empties the staging and keeps its binding (a window close releases it).
+    const int32_t ids[2] = { 7, 0 };
+    char key[16];
+    const int32_t keyLength = idVecKeyBytes(ids, 2, key);
     st.boundTo = &hm;
-    gl::HashRuleIndex::stageWholeKeyOwner(st.wholeKeys, 1, data, 2,
-                                               gl::packRuleOwner(3, 1));
+    gl::HashRuleIndex::stageOwnerToRun(st.originals, gl::StrSpan(key, keyLength),
+                                       gl::packRuleOwner(3, 1));
     ASSERT_FALSE(st.empty());
     gl::HashRuleIndex::flushRuleIndexStaging(hm, st);
     ASSERT_TRUE(st.empty());
     ASSERT_TRUE(st.boundTo == &hm);   // a flush keeps the binding; only a window close releases it
-    ASSERT_EQ(((hm).normalizedEncodedKeys).count(), 1);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).runLen(1), 1);
-    ASSERT_EQ(((hm).normalizedEncodedKeys).recordAt(1, 0).owner, gl::packRuleOwner(3, 1));
+    ASSERT_EQ(((hm).originals).count(), 1);
+    ASSERT_EQ(((hm).originals).runLen(1), 1);
+    ASSERT_EQ(((hm).originals).recordAt(1, 0).owner, gl::packRuleOwner(3, 1));
+    ASSERT_EQ(((hm).premisePatterns).count(), 0);
     hm.releaseAllCold();
 }
 
@@ -618,25 +420,24 @@ TEST(rule_index_staging, flush_scales_past_one_block) {
     gl::LbArena lb(&g);
     gl::LbArena scratch(&g);
     gl::DirtyState d = gl::DirtyState::Clean;
-    gl::TypedColdBlobMap<gl::NormKey, gl::RuleOwnerRec> map(&lb, &d);
+    gl::TypedColdBlobMap<gl::IdVecKey, gl::RuleOwnerRec> map(&lb, &d);
     gl::RuleIndexStagingSection section(&lb);
 
     // 70,000 distinct keys, one owner each: more plan-table entries than a
     // 256 KiB block holds.
     constexpr int32_t kKeys = 70000;
     for (int32_t k = 0; k < kKeys; ++k) {
-        gl::NameId data[2] = { static_cast<gl::NameId>(k & 0xFFFF),
-                               static_cast<gl::NameId>(k >> 16) };
-        gl::HashRuleIndex::stageWholeKeyOwner(section, 2, data, 2,
-                                                   gl::packRuleOwner(k + 1, 1));
+        const int32_t ids[2] = { k & 0xFFFF, k >> 16 };
+        char key[16];
+        const int32_t keyLength = idVecKeyBytes(ids, 2, key);
+        gl::HashRuleIndex::stageOwnerToRun(section, gl::StrSpan(key, keyLength),
+                                           gl::packRuleOwner(k + 1, 1));
     }
     gl::tests::HashRuleIndexFixture::flushOwnerSection(map, section, scratch);
     section.clear();
     ASSERT_EQ(map.count(), kKeys);
     for (int32_t k = 0; k < kKeys; k += 9973) {
-        gl::NameId data[2] = { static_cast<gl::NameId>(k & 0xFFFF),
-                               static_cast<gl::NameId>(k >> 16) };
-        const int32_t id = map.lookup(gl::NormKey{ 2, { data[0], data[1] } });
+        const int32_t id = map.lookup(gl::IdVecKey{ { k & 0xFFFF, k >> 16 } });
         ASSERT_EQ(id, k + 1);
         ASSERT_EQ(map.runLen(id), 1);
         ASSERT_EQ(map.recordAt(id, 0).owner, gl::packRuleOwner(k + 1, 1));
@@ -647,12 +448,14 @@ TEST(rule_index_staging, flush_scales_past_one_block) {
     // sorted-unique union with the key's existing owner.
     uint32_t seed = 20260908u;
     std::set<gl::RuleOwner> oracle{ gl::packRuleOwner(1, 1) };
-    gl::NameId first[2] = { 0, 0 };
+    const int32_t first[2] = { 0, 0 };
+    char firstKey[16];
+    const int32_t firstKeyLength = idVecKeyBytes(first, 2, firstKey);
     for (int32_t i = 0; i < 140000; ++i) {
         const gl::RuleOwner o = gl::packRuleOwner(
             static_cast<int32_t>(2 + nextRandom(seed) % 50000u), 1);
         oracle.insert(o);
-        gl::HashRuleIndex::stageWholeKeyOwner(section, 2, first, 2, o);
+        gl::HashRuleIndex::stageOwnerToRun(section, gl::StrSpan(firstKey, firstKeyLength), o);
     }
     gl::tests::HashRuleIndexFixture::flushOwnerSection(map, section, scratch);
     section.clear();
@@ -694,74 +497,6 @@ TEST(rule_index_staging, inplace_rebuild_carries_empty_trailing_runs) {
         ASSERT_EQ(blob.size(),1u);
         ASSERT_EQ(blob[0],grow ? 'y' : 'x');
     }
-}
-
-
-TEST(rule_index_staging, short_keys_stay_empty_through_many_installs_and_removal) {
-    gl::GlobalMemoryManager g;
-    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
-    gl::LbArena lb(&g);
-    gl::LbArena stagingArena(&g);
-    gl::LbArena scratch(&g);
-    gl::DirtyState dirty = gl::DirtyState::Clean;
-    gl::HashMemory hm(&lb, &dirty);
-    gl::RuleIndexStagingSection section(&stagingArena);
-    const gl::NameId data[2] = { 17, 23 };
-    for (int repeat = 0; repeat < 40000; ++repeat) {
-        gl::HashRuleIndex::stageEmptySubkeyRecord(section, 1, data, 2);
-        gl::HashRuleIndex::stageEmptySubkeyRecord(section, 2, data, 2);
-    }
-    ASSERT_EQ(section.keyCount(), 2);
-    ASSERT_EQ(section.itemCount(), 2);
-    for (int32_t ord = 1; ord <= section.keyCount(); ++ord) {
-        section.forEachItem(ord, [&](const gl::StagedRuleItem& item) {
-            ASSERT_EQ(item.owner, 0);
-            ASSERT_EQ(item.len, 0);
-            ASSERT_EQ(item.flag, 0);
-        });
-    }
-    gl::tests::HashRuleIndexFixture::flushSubkeySection(
-        ((hm).normalizedEncodedSubkeys), section, scratch);
-    const auto firstImage = imageOf(((hm).normalizedEncodedSubkeys).inner());
-    section.clear();
-    for (int repeat = 0; repeat < 40000; ++repeat) {
-        gl::HashRuleIndex::stageEmptySubkeyRecord(section, 1, data, 2);
-        gl::HashRuleIndex::stageEmptySubkeyRecord(section, 2, data, 2);
-    }
-    ASSERT_EQ(section.itemCount(), 2);
-    gl::tests::HashRuleIndexFixture::flushSubkeySection(
-        ((hm).normalizedEncodedSubkeys), section, scratch);
-    ASSERT_TRUE(imageOf(((hm).normalizedEncodedSubkeys).inner()) == firstImage);
-    section.clear();
-    gl::ColdHashSet<gl::BytesKeyStore> visited(&scratch, &dirty);
-    gl::RuleIndexOp removal;
-    removal.kind = gl::RuleIndexOp::Kind::Remove;
-    removal.visited = &visited;
-    for (gl::NameId count = 1; count <= 2; ++count) {
-        gl::HashRuleIndex::removeRuleSubkeyEntry(
-            hm, removal, count, data, 2, gl::packRuleOwner(7, 1), scratch);
-    }
-    ASSERT_EQ(visited.count(), 0);
-    // A long key with no remaining owners is still erased by cleanup.
-    ((hm).normalizedEncodedSubkeys).assignRun(
-        gl::NormKey{ 3, { 17, 23 } }, std::vector<gl::OwnerSet>{ gl::OwnerSet{} });
-    ((hm).ownerlessPending) = true;
-    gl::HashRuleIndex::eraseOwnerlessEntries(hm, scratch);
-    ASSERT_EQ(((hm).normalizedEncodedSubkeys).count(), 2);
-    for (gl::NameId count = 1; count <= 2; ++count) {
-        const int32_t id = gl::HashRuleIndex::normKeyLookup(
-            ((hm).normalizedEncodedSubkeys), data, 2, count);
-        ASSERT_TRUE(id != 0);
-        const gl::OwnerSet value = ((hm).normalizedEncodedSubkeys).recordAt(id, 0);
-        ASSERT_FALSE(value.hasLooseOwner);
-        ASSERT_TRUE(value.uSignatures.empty());
-        ASSERT_TRUE(value.owners.empty());
-        ASSERT_EQ(gl::Codec<gl::OwnerSet>::serialize(value).size(), 9u);
-        ASSERT_TRUE(gl::tests::HashRequestGeneratorFixture::subkeyUSatisfied(
-            ((hm).normalizedEncodedSubkeys), data, 2, nullptr, count));
-    }
-    ASSERT_EQ(gl::HashRuleIndex::normKeyLookup(
-        ((hm).normalizedEncodedSubkeys), data, 2, 3), 0);
 }
 
 // 9. releaseSlotScratch returns exactly one slot's string-scratch and
@@ -840,9 +575,11 @@ TEST(rule_index_staging, release_slot_scratch_nonempty_staging_asserts) {
     gl::RuleStagingRegistry stagings;
     stagings.init(gen);
     gl::RuleIndexStaging& st = stagings.acquire(0, &hm);
-    gl::NameId data[2] = { 7, 0 };
-    gl::HashRuleIndex::stageWholeKeyOwner(st.wholeKeys, 1, data, 2,
-                                               gl::packRuleOwner(3, 1));
+    const int32_t ids[2] = { 7, 0 };
+    char key[16];
+    const int32_t keyLength = idVecKeyBytes(ids, 2, key);
+    gl::HashRuleIndex::stageOwnerToRun(st.originals, gl::StrSpan(key, keyLength),
+                                       gl::packRuleOwner(3, 1));
     ASSERT_FALSE(stagings.slotIsEmpty(0));
     gl::releaseSlotScratch(strings, gen, stagings, 0);   // asserts
 }
@@ -872,4 +609,210 @@ TEST(rule_index_staging, sorted_unique_iterator_replays_and_reports_exhaustion) 
     empty.reset();
     ASSERT_FALSE(empty.next(untouched));
     ASSERT_EQ(untouched, 99);
+}
+
+// Each rule pool with premise patterns names its index and its owner-less
+// flag: the pool of all rules the overall memory's, the local and the new
+// local pool their own (LbMemory::premisePatternsOfPool,
+// LbMemory::premisePatternsOwnerlessPending).
+TEST(rule_index_staging, pool_premise_pattern_indexes_name_each_pool) {
+    gl::Memory m;
+    gl::LbMemory& lb = m.lbMemory;
+    using S = gl::JoinRuleStore;
+    ASSERT_TRUE(&lb.premisePatternsOfPool(S::kPoolAll) == &m.overallHashMemory.premisePatterns);
+    ASSERT_TRUE(&lb.premisePatternsOfPool(S::kPoolLocal) == &lb.localPremisePatterns);
+    ASSERT_TRUE(&lb.premisePatternsOfPool(S::kPoolNewLocal) == &lb.localDeltaPremisePatterns);
+    ASSERT_TRUE(&lb.premisePatternsOwnerlessPending(S::kPoolAll) == &m.overallHashMemory.ownerlessPending);
+    ASSERT_TRUE(&lb.premisePatternsOwnerlessPending(S::kPoolLocal)
+        == &lb.localPremisePatternsOwnerlessPending);
+    ASSERT_TRUE(&lb.premisePatternsOwnerlessPending(S::kPoolNewLocal)
+        == &lb.localDeltaPremisePatternsOwnerlessPending);
+    // The two indexes start empty and unflagged.
+    ASSERT_EQ(lb.localPremisePatterns.count(), 0);
+    ASSERT_EQ(lb.localDeltaPremisePatterns.count(), 0);
+    ASSERT_FALSE(lb.localPremisePatternsOwnerlessPending);
+    ASSERT_FALSE(lb.localDeltaPremisePatternsOwnerlessPending);
+}
+
+// eraseEmptyRuns erases exactly the keys whose owner run is empty, keeps the
+// survivors in their order, leaves a map without an empty run as it is, and
+// returns the scratch it used.
+TEST(rule_index_staging, erase_empty_runs_keeps_the_survivors_in_order) {
+    gl::GlobalMemoryManager g;
+    g.init(gl::StaticMemoryConfig{ 16 << 20, 1 << 18 });
+    gl::LbArena lb(&g);
+    gl::DirtyState d = gl::DirtyState::Clean;
+    gl::PremisePatternMap map(&lb, &d);
+    gl::ScratchArena& scratch = gl::genScratchArenas().forSlot(gl::HashRuleIndex::currentGenSlot());
+    char keys[3][16];
+    int32_t lengths[3];
+    for (int32_t k = 0; k < 3; ++k) {
+        const int32_t ids[1] = { k + 1 };
+        lengths[k] = idVecKeyBytes(ids, 1, keys[k]);
+        ASSERT_TRUE(gl::HashRuleIndex::addOwnerToRun(map, gl::StrSpan(keys[k], lengths[k]),
+            gl::packRuleOwner(k + 1, 1), scratch));
+    }
+    const gl::ArenaOffset before = scratch.cursor();
+    gl::HashRuleIndex::eraseEmptyRuns(map, scratch);
+    ASSERT_EQ(map.count(), 3);
+    ASSERT_TRUE(scratch.cursor() == before);
+    ASSERT_EQ(gl::HashRuleIndex::removeOwnerFromRun(map, gl::StrSpan(keys[1], lengths[1]),
+        gl::packRuleOwner(2, 1), scratch), 0);
+    ASSERT_EQ(map.count(), 3);
+    gl::HashRuleIndex::eraseEmptyRuns(map, scratch);
+    ASSERT_TRUE(scratch.cursor() == before);
+    ASSERT_EQ(map.count(), 2);
+    ASSERT_EQ(map.inner().lookup(gl::StrSpan(keys[1], lengths[1])), 0);
+    ASSERT_EQ(map.inner().lookup(gl::StrSpan(keys[0], lengths[0])), 1);
+    ASSERT_EQ(map.inner().lookup(gl::StrSpan(keys[2], lengths[2])), 2);
+    ASSERT_EQ(map.recordAt(1, 0).owner, gl::packRuleOwner(1, 1));
+    ASSERT_EQ(map.recordAt(2, 0).owner, gl::packRuleOwner(3, 1));
+    map.release();
+}
+
+// The owner-less sweep of a premise-pattern index runs only when a removal
+// flagged the index, and clears the flag.
+TEST(rule_index_staging, owner_less_premise_pattern_sweep_runs_only_when_flagged) {
+    gl::Memory m;
+    gl::PremisePatternMap& patterns = m.lbMemory.localPremisePatterns;
+    bool& pending = m.lbMemory.localPremisePatternsOwnerlessPending;
+    gl::ScratchArena& scratch = gl::genScratchArenas().forSlot(gl::HashRuleIndex::currentGenSlot());
+    char key[16];
+    const int32_t ids[1] = { 4 };
+    const int32_t length = idVecKeyBytes(ids, 1, key);
+    ASSERT_TRUE(gl::HashRuleIndex::addOwnerToRun(patterns, gl::StrSpan(key, length),
+        gl::packRuleOwner(4, 1), scratch));
+    ASSERT_EQ(gl::HashRuleIndex::removeOwnerFromRun(patterns, gl::StrSpan(key, length),
+        gl::packRuleOwner(4, 1), scratch), 0);
+    ASSERT_FALSE(pending);
+    gl::HashRuleIndex::eraseOwnerlessPremisePatterns(patterns, pending, scratch);
+    ASSERT_EQ(patterns.inner().lookup(gl::StrSpan(key, length)), 1);
+    pending = true;
+    gl::HashRuleIndex::eraseOwnerlessPremisePatterns(patterns, pending, scratch);
+    ASSERT_FALSE(pending);
+    ASSERT_EQ(patterns.inner().lookup(gl::StrSpan(key, length)), 0);
+    ASSERT_EQ(patterns.count(), 0);
+}
+
+// A staging's premise-pattern writes flush into the premise-pattern index it
+// is bound to, merged sorted-unique; the staging empties and keeps its
+// binding; an empty staging flushes as a no-op.
+TEST(rule_index_staging, premise_pattern_index_flush_merges_and_keeps_the_binding) {
+    gl::Memory m;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    gl::PremisePatternMap& patterns = m.lbMemory.localDeltaPremisePatterns;
+    gl::LbArena arena(&gl::staticMemory());
+    gl::RuleIndexStaging st(&arena);
+    gl::HashRuleIndex::flushRuleIndexStaging(patterns, st);
+    ASSERT_EQ(patterns.count(), 0);
+    st.boundTo = &patterns;
+    const auto premise = gl::tests::premiseRowAt(nm, "(p[u_k,x])", mainId);
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, 0, nullptr, mainId, 9);
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, 0, nullptr, mainId, 5);
+    gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, 0, nullptr, mainId, 5);
+    gl::HashRuleIndex::flushRuleIndexStaging(patterns, st);
+    ASSERT_TRUE(st.empty());
+    ASSERT_TRUE(st.boundTo == &patterns);
+    char key[gl::kMaxPremisePatternKeyBytes];
+    const int32_t shapeLength = gl::premiseShapeKeyInto(premise, key, gl::kMaxPremisePatternKeyBytes);
+    const int32_t shapeId = patterns.inner().lookup(gl::StrSpan(key, shapeLength));
+    ASSERT_TRUE(shapeId != 0);
+    ASSERT_EQ(patterns.runLen(shapeId), 1);
+    ASSERT_EQ(gl::premisePatternRunValueAt(patterns, shapeId, 0), gl::packPremiseMaskRecord(1, 0));
+    const int32_t patternLength = gl::premisePatternKeyInto(premise, 1, 0, nullptr, key,
+        gl::kMaxPremisePatternKeyBytes);
+    const int32_t patternId = patterns.inner().lookup(gl::StrSpan(key, patternLength));
+    ASSERT_TRUE(patternId != 0);
+    ASSERT_EQ(patterns.runLen(patternId), 2);
+    ASSERT_EQ(gl::premisePatternRunValueAt(patterns, patternId, 0), gl::packPremisePatternOwner(mainId, 5));
+    ASSERT_EQ(gl::premisePatternRunValueAt(patterns, patternId, 1), gl::packPremisePatternOwner(mainId, 9));
+    // The other indexes received nothing.
+    ASSERT_EQ(m.lbMemory.localPremisePatterns.count(), 0);
+    ASSERT_EQ(m.overallHashMemory.premisePatterns.count(), 0);
+    st.clear();
+}
+
+// acquireStagingOfPool binds the overall memory's staging for the pool of all
+// rules and each premise-pattern index's own for the local and the new local
+// pool, and hands back the bound staging on a repeat; flushRuleIndexStagingFor
+// flushes the staging bound to an index on this slot and keeps its binding.
+TEST(rule_index_staging, pool_stagings_bind_per_index_and_flush_for_the_index) {
+    gl::Memory m;
+    using S = gl::JoinRuleStore;
+    gl::NameMap& nm = m.nameMap;
+    const gl::NameId mainId = nm.encode("main");
+    const unsigned slot = gl::HashRuleIndex::currentGenSlot();
+    ASSERT_TRUE(gl::ruleStagings().boundTo(slot, &m.lbMemory.localPremisePatterns) == nullptr);
+    // No staging bound to the index: the flush is a no-op.
+    gl::HashRuleIndex::flushRuleIndexStagingFor(m.lbMemory.localPremisePatterns);
+    ASSERT_EQ(m.lbMemory.localPremisePatterns.count(), 0);
+    gl::RuleIndexStaging& all = gl::HashRuleIndex::acquireStagingOfPool(m, S::kPoolAll, slot);
+    gl::RuleIndexStaging& local = gl::HashRuleIndex::acquireStagingOfPool(m, S::kPoolLocal, slot);
+    gl::RuleIndexStaging& delta = gl::HashRuleIndex::acquireStagingOfPool(m, S::kPoolNewLocal, slot);
+    ASSERT_TRUE(all.boundTo == &m.overallHashMemory);
+    ASSERT_TRUE(local.boundTo == &m.lbMemory.localPremisePatterns);
+    ASSERT_TRUE(delta.boundTo == &m.lbMemory.localDeltaPremisePatterns);
+    ASSERT_TRUE(&all != &local && &local != &delta && &all != &delta);
+    ASSERT_TRUE(&gl::HashRuleIndex::acquireStagingOfPool(m, S::kPoolLocal, slot) == &local);
+    const auto premise = gl::tests::premiseRowAt(nm, "(q[u_k,x])", mainId);
+    gl::HashRuleIndex::stagePremisePattern(local.premisePatterns, premise, 0, nullptr, mainId, 7);
+    ASSERT_FALSE(local.empty());
+    gl::HashRuleIndex::flushRuleIndexStagingFor(m.lbMemory.localPremisePatterns);
+    ASSERT_TRUE(local.empty());
+    ASSERT_TRUE(local.boundTo == &m.lbMemory.localPremisePatterns);
+    ASSERT_EQ(m.lbMemory.localPremisePatterns.count(), 2);   // the shape key and the pattern key
+    ASSERT_EQ(m.lbMemory.localDeltaPremisePatterns.count(), 0);
+    ASSERT_EQ(m.overallHashMemory.premisePatterns.count(), 0);
+    all.clear();
+    local.clear();
+    delta.clear();
+    ASSERT_TRUE(gl::ruleStagings().boundTo(slot, &m.lbMemory.localPremisePatterns) == nullptr);
+    ASSERT_TRUE(gl::ruleStagings().slotIsEmpty(slot));
+}
+
+// Negative coverage of the premise-pattern index doors, run as a subprocess
+// by .scripts/tests/test_native_premise_pattern_index.py with the variable
+// GL_TEST_INVALID_PREMISE_PATTERN_INDEX naming the invalid use. Without the
+// variable the test is a no-op.
+TEST(rule_index_staging, premise_pattern_index_doors_assert_on_invalid_use) {
+    std::string mode;
+#ifdef _WIN32
+    char* value = nullptr; size_t length = 0;
+    ASSERT_EQ(_dupenv_s(&value, &length, "GL_TEST_INVALID_PREMISE_PATTERN_INDEX"), 0);
+    if (value != nullptr) { mode = value; std::free(value); }
+#else
+    if (const char* value = std::getenv("GL_TEST_INVALID_PREMISE_PATTERN_INDEX")) mode = value;
+#endif
+    if (mode.empty()) return;
+    gl::Memory m;
+    const gl::NameId mainId = m.nameMap.encode("main");
+    const auto premise = gl::tests::premiseRowAt(m.nameMap, "(p[u_k,x])", mainId);
+    gl::ScratchArena& scratch = gl::genScratchArenas().forSlot(gl::HashRuleIndex::currentGenSlot());
+    gl::LbArena arena(&gl::staticMemory());
+    gl::RuleIndexStaging st(&arena);
+    if (mode == "mailed_pool") {
+        m.lbMemory.premisePatternsOfPool(gl::JoinRuleStore::kPoolMailed);   // asserts
+    } else if (mode == "mailed_flag") {
+        m.lbMemory.premisePatternsOwnerlessPending(gl::JoinRuleStore::kPoolMailed);   // asserts
+    } else if (mode == "staged_sweep") {
+        gl::RuleIndexStaging& bound = gl::HashRuleIndex::acquireStagingOfPool(m,
+            gl::JoinRuleStore::kPoolLocal, gl::HashRuleIndex::currentGenSlot());
+        gl::HashRuleIndex::stagePremisePattern(bound.premisePatterns, premise, 0, nullptr, mainId, 3);
+        gl::HashRuleIndex::eraseOwnerlessPremisePatterns(m.lbMemory.localPremisePatterns,
+            m.lbMemory.localPremisePatternsOwnerlessPending, scratch);   // asserts
+    } else if (mode == "foreign_flush") {
+        st.boundTo = &m.overallHashMemory;
+        gl::HashRuleIndex::stagePremisePattern(st.premisePatterns, premise, 0, nullptr, mainId, 3);
+        gl::HashRuleIndex::flushRuleIndexStaging(m.lbMemory.localPremisePatterns, st);   // asserts
+    } else {
+        ASSERT_TRUE(mode == "chain_flush");
+        st.boundTo = &m.lbMemory.localPremisePatterns;
+        char key[16];
+        const int32_t ids[1] = { 7 };
+        const int32_t keyLength = idVecKeyBytes(ids, 1, key);
+        gl::HashRuleIndex::stageOwnerToRun(st.originals, gl::StrSpan(key, keyLength),
+                                           gl::packRuleOwner(7, 1));
+        gl::HashRuleIndex::flushRuleIndexStaging(m.lbMemory.localPremisePatterns, st);   // asserts
+    }
 }

@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
 // Hash-engine rule installation and request operations.
 
@@ -50,65 +33,6 @@
 #include <vector>
 
 namespace gl {
-
-    // Out-of-line IntEncodedExpr recordUSignature (declared in memory.hpp).
-    // Heap-free: builds the (slot, argFullId) pairs on the per-slot gen-scratch
-    // byte-bump tier, then range-constructs the signature vector INSIDE the set
-    // node via emplace(first, last) — no function-local std::vector. Out-of-line
-    // because it reaches genScratchArenas() + gl::WorkerContext::coreId(),
-    // which an inline header body cannot see (the encodePush(StrSpan) precedent).
-    void recordUSignature(OwnerSet& os,
-                          const IntEncodedExpr* encList, NameId count) {
-        using Pair = std::pair<int32_t, NameId>;
-        // Single-threaded install (mergeOwnerRecord, I-83): workers publish
-        // gl::WorkerContext::coreId(); -1 (setup contexts) maps to the reserved last slot.
-        const unsigned uSlot = (gl::WorkerContext::coreId() >= 0)
-            ? static_cast<unsigned>(gl::WorkerContext::coreId())
-            : genScratchArenas().slotCount() - 1;
-        ScratchArena& a = genScratchArenas().forSlot(uSlot);
-        const ArenaOffset mark = a.cursor();
-
-        // Worst-case run length = total arg slots = Sum arity <= count*MAX_ARITY;
-        // count is not tightly bounded, so an arena run (cap-free) not a stack
-        // array. The assert below is the Rule-19 tripwire on the derivation.
-        const int32_t cap = static_cast<int32_t>(count)
-            * static_cast<int32_t>(ExecutionParameters::MAX_ARITY);
-        Pair* sig = (cap > 0)
-            ? reinterpret_cast<Pair*>(a.resolve(a.alloc(
-                  cap * static_cast<int32_t>(sizeof(Pair)),
-                  static_cast<int32_t>(alignof(Pair)))))
-            : nullptr;
-
-        int32_t n = 0;
-        int32_t slot = 0;
-        bool hasUArg = false;
-        for (NameId e = 0; e < count; ++e) {
-            const IntEncodedExpr& expr = encList[e];
-            const int32_t arity = std::min<int32_t>(expr.arity,
-                static_cast<int32_t>(ExecutionParameters::MAX_ARITY));
-            for (int32_t j = 0; j < arity; ++j) {
-                if (expr.argUnchangeable[j] != 0) {
-                    hasUArg = true;
-                    assert(n < cap);
-                    sig[n++] = Pair(slot, expr.argFullId[j]);
-                }
-                ++slot;
-            }
-        }
-        if (!hasUArg) os.hasLooseOwner = true;
-        else os.uSignatures.emplace(sig, sig + n);
-        a.popTo(mark);
-    }
-
-
-
-
-
-
-
-
-
-
 
     /// @brief Whether an application equivalence class at a scope or at one of
     ///        its strict ancestors holds a name.
@@ -280,7 +204,7 @@ namespace gl {
     /// @return Nothing.
     /// @invariant Survivor bytes and filter mint order equal sequential wipes.
     /// @invariant Saved goal levels leave only when their cohort parent closes.
-    /// @see Memory::wipeSubtree, NameMap::parentOf, wipeEncodedMapForClosed.
+    /// @see Memory::wipeSubtree, NameMap::parentOf.
     void Memory::wipeSubtrees(const NameId* closedRoots, int32_t rootCount) {
         assert(rootCount >= 0 && (rootCount == 0 || closedRoots != nullptr)
             && "wipeSubtrees: invalid root run");
@@ -376,6 +300,11 @@ namespace gl {
         intToBeProved.eraseSetIf([&](const StatementKey& k) {
             return inClosedBit(k.validity);
         });
+        // The variable-copy check's equality-introduction requests live at
+        // their goal's scope and leave with it.
+        equalityIntroductionRequests.eraseIf([&](int64_t k) {
+            return inClosedBit(Codec<StatementKey>::decode(k).validity);
+        });
         // The watch ledgers mirror the registries wiped here: their keys
         // carry the scope id in the high half.
         negationLedger.eraseSetIf([&](int64_t k) {
@@ -457,6 +386,23 @@ namespace gl {
         // A hypothesis shot leaves with its scope
         // (D-572).
         lbMemory.hypothesisShots.eraseIf([&](NameId id) { return inClosedBit(id); });
+        // A marked premise group and its served mark leave with the trigger
+        // key's scope (D-740).
+        lbMemory.markedPremiseGroups.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
+        lbMemory.markedPremiseGroupsWoken.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
+        // A forced bracket head and an opened bracket leave with their scope;
+        // the witnesses forced bracket heads minted stay, a witness name is
+        // never reused (D-881).
+        lbMemory.bracketForcedHeads.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
+        lbMemory.bracketsOpened.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
         // An int scope's record leaves with its scope; its group's levels and
         // promoted mark stay. A first finish leaves with its scope while its
         // group is not promoted: the premise has no finished scope left, and
@@ -476,11 +422,6 @@ namespace gl {
         }
         for (int32_t i = 0; i < staleFirstFinishes.size(); ++i)
             lbMemory.intScopeFirstFinish.erase(staleFirstFinishes[i]);
-        // A forced product leaves with its scope
-        // (D-522).
-        lbMemory.forcedProducts.eraseIf([&](int64_t key) {
-            return inClosedBit(Codec<StatementKey>::decode(key).validity);
-        });
         // A contradiction scope leaves the demand's registry with its scope;
         // its parked candidates leave with the park wipe
         // (D-560).
@@ -535,6 +476,21 @@ namespace gl {
         // owner maps keep their owners — I-49).
         compactExpansions.eraseBlobIf([&](int64_t k) {
             return inClosedBit(Codec<StatementKey>::decode(k).validity);
+        });
+        // An integration rule's goal leaves with the rule's install scope
+        // (D-777).
+        lbMemory.integrationRuleGoals.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
+        // A fired goal shot leaves with its firing scope: no rerun installs
+        // a rule there (D-892).
+        lbMemory.goalShots.eraseIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
+        });
+        // A catch permission leaves with its firing scope
+        // (D-880).
+        lbMemory.catchPermissions.eraseSetIf([&](int64_t key) {
+            return inClosedBit(static_cast<NameId>(key));
         });
         // Packed template-space twins — same low-16-bits validity
         // predicate as the other packed sweeps.
@@ -612,32 +568,18 @@ namespace gl {
                 return inClosedBit(static_cast<NameId>(k.validityId));
             });
 
-        // ---- 10. HashMemory wipe (overall / local / delta) ----
+        // ---- 10. HashMemory wipe (the overall memory) ----
         auto wipeHashMem = [&](HashMemory& hm) {
-            // 10a. encodedMap LMVs: filter each key's run by the LMV's
-            //      scope (a fixed-offset byte peek, no record decode);
-            //      drop the key when its run empties. Verbatim two-pass
-            //      blob splice through the raw doors — survivor key order,
-            //      per-key blob order, and blob bytes identical to the
-            //      former decode-erase-reencode rebuild.
-            wipeEncodedMapForClosed(hm.encodedMap, closedBits, nameHighWater,
-                                    gArena);
-
-            // 10b. Premise patterns: the owners stay (a later rule removal
+            // 10a. Premise patterns: the owners stay (a later rule removal
             //      still finds its own); each closed scope is recorded below,
             //      in the scope-filter order, so the request statement filter
-            //      skips the owners whose rules 10a just removed. The install
+            //      skips the owners whose rules the join records' scope kill
+            //      (below) removes. The install
             //      staging is empty here: the windows closed inside
             //      standardProcessing, before its wipe.
             assert((ruleStagings().boundTo(slot, &hm) == nullptr
                     || ruleStagings().boundTo(slot, &hm)->empty())
                 && "wipeSubtrees: staged rule-index writes reached the wipe");
-
-            // The two normalized-key indexes and the remaining-args index are
-            // NOT scope-wiped (D-303, I-49): they carry no owner record, so
-            // there is nothing to filter, and a stale key is a sound
-            // over-approximation — its request reaches the firing site, whose
-            // encodedMap lookup (wiped in 10a) misses and skips it.
 
             // Cold admission/rejection containers
             // (D-172, D-173)
@@ -667,7 +609,6 @@ namespace gl {
             // a dead scope — the key's validity half is the preparing scope
             // (D-406).
             hm.rejectedMapSubproof.eraseBlobIf(coldScopeWipe);
-            hm.revisitInProgress.eraseIf(coldScopeWipe);
             hm.ordisRevisitInProgress.eraseIf(coldScopeWipe);
             hm.ordis2RevisitInProgress.eraseIf(coldScopeWipe);
             hm.subproofRevisitInProgress.eraseIf(coldScopeWipe);
@@ -678,13 +619,23 @@ namespace gl {
             hm.admissionMapIntegrationDouble.eraseIf(coldScopeWipe);
         };
         wipeHashMem(overallHashMemory);
-        wipeHashMem(localHashMemory);
-        wipeHashMem(localHashMemoryDelta);
+        // 10a for the local and the new local premise patterns: their owners
+        // stay too, and their closed scopes are recorded below; no staged
+        // write of either waits here.
+        assert((ruleStagings().boundTo(slot, &lbMemory.localPremisePatterns) == nullptr
+                || ruleStagings().boundTo(slot, &lbMemory.localPremisePatterns)->empty())
+            && "wipeSubtrees: staged rule-index writes reached the wipe");
+        assert((ruleStagings().boundTo(slot, &lbMemory.localDeltaPremisePatterns) == nullptr
+                || ruleStagings().boundTo(slot, &lbMemory.localDeltaPremisePatterns)->empty())
+            && "wipeSubtrees: staged rule-index writes reached the wipe");
+        // The join records of a closed scope leave every pool, the mailed
+        // pool included: a join firing reads the record itself.
+        joinRules.killScopes([&](NameId v) { return inClosedBit(v); });
 
         // Scope filters follow the original root order, then ascending name
         // identifiers within each root. Overlaps belong to their first root;
         // existing entries retain their positions through ordinary deduplication.
-        // The closed-scope records of the three wiped hash memories (step
+        // The closed-scope records of the three premise-pattern indexes (step
         // 10b) follow the same order, so a bulk wipe leaves the bytes a
         // sequence of single-root wipes leaves.
         const auto insertionLess = [&](int32_t a, int32_t b) {
@@ -698,112 +649,13 @@ namespace gl {
         for (int32_t index = 0; index < closedScopes.size(); ++index) {
             const NameId closed = closedScopes[insertionOrder.next()].id;
             intValidityNamesToFilter.mint(closed);
-            gl::HashRuleIndex::recordClosedPremiseScope(overallHashMemory, closed, gArena);
-            gl::HashRuleIndex::recordClosedPremiseScope(localHashMemory, closed, gArena);
-            gl::HashRuleIndex::recordClosedPremiseScope(localHashMemoryDelta, closed, gArena);
+            gl::HashRuleIndex::recordClosedPremiseScope(overallHashMemory.premisePatterns, closed,
+                                                        gArena);
+            gl::HashRuleIndex::recordClosedPremiseScope(lbMemory.localPremisePatterns, closed,
+                                                        gArena);
+            gl::HashRuleIndex::recordClosedPremiseScope(lbMemory.localDeltaPremisePatterns, closed,
+                                                        gArena);
         }
-    }
-
-    // ------------------------------------------------------------------
-    // Memory::cloneFactsTemplate — a fresh single-use CE LB from a facts
-    // template. See the Doxygen block above the declaration in memory.hpp
-    // for the value-copy / reset rationale and the empty-template contract.
-    // ------------------------------------------------------------------
-    Memory* Memory::cloneFactsTemplate(LbStore& store) const {
-        assert(overallHashMemory.encodedMap.empty()
-            && "cloneFactsTemplate: template must carry no hash rules "
-               "(facts load via the status-4 statement path)");
-        // Parked implication subproofs are not cloned (like the ordis parks);
-        // a facts template never prepares an integration, so it holds none.
-        assert(overallHashMemory.rejectedMapSubproof.empty()
-            && "cloneFactsTemplate: template must carry no parked implication subproofs");
-        // Nor any integration trial: a facts template mints no witness.
-        assert(lbMemory.integrationTrials.count() == 0
-            && "cloneFactsTemplate: template must carry no integration trials");
-        assert(lbMemory.integrationTrialContents.count() == 0
-            && "cloneFactsTemplate: template must carry no integration trial contents");
-        // Nor any induction eat: a facts template admits no witness.
-        assert(lbMemory.inductionEats.count() == 0
-            && "cloneFactsTemplate: template must carry no induction eats");
-        // Nor any induction firing or settled tree.
-        assert(lbMemory.inductionFirings.count() == 0
-            && "cloneFactsTemplate: template must carry no induction firings");
-        assert(lbMemory.inductionSettledRoots.count() == 0
-            && "cloneFactsTemplate: template must carry no settled induction trees");
-        // Nor any contradiction scope: a facts template opens no reductio.
-        assert(lbMemory.contradictionScopes.count() == 0
-            && "cloneFactsTemplate: template must carry no contradiction scopes");
-        // Nor any int scope: a facts template files no premise-bound
-        // integration.
-        assert(lbMemory.intScopes.count() == 0 && lbMemory.intScopeGroups.count() == 0
-            && lbMemory.intScopeFirstFinish.count() == 0
-            && "cloneFactsTemplate: template must carry no int scopes");
-
-        Memory* out = store.create<Memory>();
-
-        // Fact-statement containers — the outputs of the status-4 load. All
-        // pure value types (EncodedExpression / IntEncodedExpr / packed keys),
-        // so copy-assignment is a safe deep copy.
-        out->intEncodedStatements           = intEncodedStatements;
-        out->intLocalEncodedStatementsSet.copyFrom(intLocalEncodedStatementsSet);
-        out->intLocalEncodedStatements      = intLocalEncodedStatements;
-        out->intLocalEncodedStatementsDelta = intLocalEncodedStatementsDelta;
-        out->intStatementLevelsMap.copyFrom(intStatementLevelsMap);
-        out->intKnownStatements.copyFrom(intKnownStatements);
-        out->orImplications.copyFrom(orImplications);
-        out->equivalenceClassesMap.copyFrom(equivalenceClassesMap);
-        out->canonicalEquivalenceClassesMap.copyFrom(canonicalEquivalenceClassesMap);
-        out->lbMemory.canonicalMemberRepresentatives.copyFrom(lbMemory.canonicalMemberRepresentatives);
-        out->lbMemory.canonicalClassChanges.copyFrom(lbMemory.canonicalClassChanges);
-        out->intWeakVariables.copyFrom(intWeakVariables);
-        for (int32_t i = 1; i <= existenceReplays.count(); ++i) {
-            const int64_t key = existenceReplays.keyAt(i);
-            const int32_t completed = *existenceReplays.find(key) & 3;
-            if (completed != 0) out->existenceReplays.insert(key, completed);
-        }
-        // A facts clone starts with empty mail and demand work. Preserve source
-        // context and completed constructions, while pending replay may be
-        // requested afresh by this clone's own demands.
-        out->lbMemory.templateStrings.copyFrom(lbMemory.templateStrings);
-        out->lbMemory.valueStrings.copyFrom(lbMemory.valueStrings);
-        out->lbMemory.originStrings.copyFrom(lbMemory.originStrings);
-        out->exprOriginMap.copyFrom(exprOriginMap);
-        const auto copySources = [](HashMemory& target, const HashMemory& source) {
-            target.rejectedMap.copyFrom(source.rejectedMap);
-            target.rejectedMapIntegration.copyFrom(source.rejectedMapIntegration);
-            target.varsInRejectedMapIntegrationKeys.copyFrom(source.varsInRejectedMapIntegrationKeys);
-        };
-        copySources(out->overallHashMemory, overallHashMemory);
-        copySources(out->localHashMemory, localHashMemory);
-        copySources(out->localHashMemoryDelta, localHashMemoryDelta);
-        copySources(out->workingMemory, workingMemory);
-
-        // Name dictionary — independent copy so the clone mints the conjecture's
-        // names without touching the shared template. The façade copies via
-        // copyFrom: the cold tables re-intern in id order onto the CLONE's
-        // manager (every id matches the template's), the id-form metadata
-        // copies as plain containers.
-        out->nameMap.copyFrom(nameMap);
-        // The negation ledger travels with the facts it mirrors (a clone's
-        // contradiction gate must see the template's negated facts).
-        out->negationLedger.copyFrom(negationLedger);
-        // `goalLedger` is derived from the goal registry, which a clone does
-        // not inherit; it stays stale and rebuilds on first probe.
-
-        // Scalars the template carries from its load (everything else stays
-        // Memory()-default).
-        out->level        = level;
-        out->startInt     = startInt;
-        out->startIntRepl = startIntRepl;
-        out->startIntPi   = startIntPi;
-
-        // Hash rules, demands, mail, flags and goals
-        // stay at their Memory() defaults:
-        // empty containers, isActive=true,
-        // contradictionIndex=-1, primedForContradiction=false. intToBeProved is
-        // now a persistent-pool member (its own fresh persistentArena), so the
-        // clone starts it empty automatically — no copyFrom, by design.
-        return out;
     }
 
     /// @brief The process-wide, never-deloaded skeleton string interner. See
@@ -1019,9 +871,9 @@ namespace gl {
             // Every write below is the v3 canonical stream.
             deloadKind = DeloadKind::Canonical;
             // Current totals (tag order) and the appended-row volume relative to
-            // the counts recorded at the LAST deload. The four HashMemory
-            // instances ride lbMemory.visitContainers now
-            // (D-147), so their tags 51..450 enter the counts
+            // the counts recorded at the LAST deload. The overall HashMemory
+            // rides lbMemory.visitContainers now
+            // (D-147), so its tags 51..150 enter the counts
             // AND the dump through the one enumeration.
             std::vector<int32_t> currentCounts;
             lbMemory.visitContainers(
@@ -1097,25 +949,17 @@ namespace gl {
             [](LbMemory::ContainerTag, auto& container) {
                 container.release();
             });
-        // The four HashMemory instances now ride lbMemory.visitContainers
-        // (D-147), so the walk above releases their cold
-        // containers too -- the former manual per-instance release (needed while
-        // they lived outside LbMemory) is retired.
-        // The derived reverse membership indexes are NOT enrolled in
-        // visitContainers, so the walk above did not free their throw-away pages.
-        // Free them now, while the arena is still resident, BEFORE releaseAll
-        // returns the blocks -- else their stale vids would double-free at the
-        // next canonical reload's rebuild (I-154). The raw
-        // release path (releaseStaticBlocksRaw) deliberately skips this: the raw
-        // image carries these pages verbatim.
-        lbMemory.overallHashMemory.remainingArgsReverseIndex.clear();
-        lbMemory.localHashMemory.remainingArgsReverseIndex.clear();
-        lbMemory.localHashMemoryDelta.remainingArgsReverseIndex.clear();
-        lbMemory.workingMemory.remainingArgsReverseIndex.clear();
+        // The overall HashMemory and the local and new local premise
+        // patterns ride lbMemory.visitContainers (D-147),
+        // so the walk above releases their cold containers too -- the former
+        // manual per-instance release (needed while they lived outside
+        // LbMemory) is retired.
+        // The derived head indexes are NOT enrolled in visitContainers, so
+        // the walk above did not free their throw-away pages. Free them now,
+        // while the arena is still resident, BEFORE releaseAll returns the
+        // blocks. The raw release path (releaseStaticBlocksRaw) deliberately
+        // skips this: the raw image carries these pages verbatim.
         lbMemory.overallHashMemory.originalsHeadIndex.clear();
-        lbMemory.localHashMemory.originalsHeadIndex.clear();
-        lbMemory.localHashMemoryDelta.originalsHeadIndex.clear();
-        lbMemory.workingMemory.originalsHeadIndex.clear();
         lbMemory.sharedNativeKeys.release();
         orImplicationMatches.clear();
         lbMemory.existenceLookups.clear();
@@ -1164,7 +1008,8 @@ namespace gl {
         const bool haveRawBase = useExtent
             ? haveExtentSlab
             : (!deloadFiles.empty() && deloadKind == DeloadKind::Raw);
-        if (lbMemory.dirty == DirtyState::Clean && !lbMemory.canonicalUses.hasRawChanges() && haveRawBase) {
+        if (lbMemory.dirty == DirtyState::Clean && !lbMemory.canonicalUses.hasRawChanges()
+            && haveRawBase) {
             // Skip: the on-disk raw image already equals the in-memory content.
             deloadStats().evictSkippedClean.fetch_add(
                 1, std::memory_order_relaxed);
@@ -1305,6 +1150,19 @@ namespace gl {
                "barrier of the LB's last active iteration");
         assert(!dischargedForever
             && "dischargeStatementContent ran twice on one LB");
+        // The block left its burst with no bound phase-3 exclusion context
+        // and no staged admission, integration or demand records: standard
+        // processing releases the context on every non-counterexample return,
+        // also when it ends after registering a contradiction
+        // (D-816), and every phase-2
+        // finalize clears the staged records. Everything else that skipped
+        // work leaves is emptied below or rides the image unread (the
+        // internal mail, I-102).
+        assert(phase3IgnoredOrRoots == nullptr
+            && "dischargeStatementContent: a phase-3 exclusion context is still bound");
+        assert(admissionKeysAlgebra.empty() && deferredIntegrationPreps.empty()
+            && admissionKeysOrdis2.empty() && catchPermissionRecords.empty()
+            && "dischargeStatementContent: staged admission or integration records remain");
         dischargedForever = true;
         // A raw-evicted LB being discharged flips Raw->Canonical (the next dump
         // is v3) and never raw-reloads again, so its extent slab is returned to
@@ -1334,6 +1192,7 @@ namespace gl {
         // intToBeProved again (it is !isActive; ensureLoaded asserts the flag).
         intToBeProved.resetToFresh();
         pendingDisprovedGoals.resetToFresh();
+        retiredGoalHeads.resetToFresh();
         pendingDeadOrBranches.resetToFresh();
         orRetiredDisjuncts.resetToFresh();
         pendingOrReleases.resetToFresh();
@@ -1345,6 +1204,8 @@ namespace gl {
         pendingWatchArrivals.clear();
         pendingDeferredOrEvents.clear();
         deferredOrWaiting.resetToFresh();
+        equalityIntroductionRequests.resetToFresh();
+        equalityIntroductionLevels.resetToFresh();
         pendingWatchRechecks.clear();
         pendingSubproofArrivals.clear();
         pendingSubproofRechecks.clear();
@@ -1352,7 +1213,6 @@ namespace gl {
         pendingContradictionDemands.clear();
         orLiveBranches.resetToFresh();
         frozenOrBranches.resetToFresh();
-        recursionHeadWitnesses.resetToFresh();
         hiddenArgumentWitnesses.resetToFresh();
         builtOnListedWitnesses.resetToFresh();
         subproofGoals.resetToFresh();
@@ -1404,15 +1264,9 @@ namespace gl {
     /// @param directory The deload directory the image lives in.
     void Memory::ensureLoadedForRead(const std::string& directory) {
         if (lbMemory.manager.resident()) return;
-        // No request generation follows a read-only reload — every consumer of
-        // this door reads origin history only (the chapter export's walk and
-        // `repairTierCitationOrigins`). The reverse membership indexes exist
-        // solely for the firing-check candidate probe, so rebuilding them here
-        // is pure cost; on the contradiction-twin probe it dominated the whole
-        // chapter export. They are marked unbuilt instead, which turns any
-        // future reader on this path into an assert rather than a silent
-        // empty-candidate answer.
-        reloadFromImage(directory, /*rebuildDerivedIndexes=*/false);
+        // Every consumer of this door reads origin history only (the chapter
+        // export's walk and `repairTierCitationOrigins`).
+        reloadFromImage(directory);
     }
 
     // Export-phase reload sink (declared in memory.hpp). Null except during
@@ -1427,16 +1281,7 @@ namespace gl {
     ///        asserts.
     ///
     /// @param directory The deload directory the image lives in.
-    /// @param rebuildDerivedIndexes When true (the default, and every
-    ///        work-path caller), the canonical branch re-derives the four
-    ///        `ReverseArgsIndex` membership indexes, which the canonical
-    ///        stream deliberately omits (`I-117` / `I-154`). When false — the
-    ///        read-only door — the rebuild is skipped and each index is marked
-    ///        unbuilt, because no request generation follows. The RAW branch
-    ///        ignores this: its whole-arena image restores the indexes
-    ///        verbatim, so there is nothing to rebuild or to skip.
-    void Memory::reloadFromImage(const std::string& directory,
-                                 bool rebuildDerivedIndexes) {
+    void Memory::reloadFromImage(const std::string& directory) {
         // The image reference is the extent slab on the raw-extent path, the
         // recorded file set otherwise.
         const bool extentRaw = deloadKind == DeloadKind::Raw
@@ -1464,59 +1309,19 @@ namespace gl {
             }
         }
         else {
-            // The four HashMemory instances reload through
-            // lbMemory.visitContainers (D-147), so loadLbMemory rebuilds their
-            // tags 51..450 alongside LbMemory's own -- no extra-column list.
+            // The overall HashMemory reloads through
+            // lbMemory.visitContainers (D-147), so loadLbMemory rebuilds its
+            // tags 51..150 alongside LbMemory's own -- no extra-column list.
             lbdeload::loadLbMemory(lbMemory, deloadChain, deloadFiles,
                                    directory);
-            // The derived reverse membership indexes are NOT in the canonical
-            // deload stream (I-117 pattern), so a canonical reload restores an
-            // empty index -- rebuild each from its now-resident forward map, the
-            // twin of the cold-map family's KeysView -> rebuildIndex reload hook.
-            // The RAW branch above needs no rebuild (the whole-arena image
-            // restored these pages verbatim, I-154).
-            //
-            // A read-only reload skips this: it is proportional to hash-memory
-            // size and only request generation ever reads the result.
-            if (!rebuildDerivedIndexes) {
-                lbMemory.overallHashMemory.remainingArgsReverseIndex.markUnbuilt();
-                lbMemory.localHashMemory.remainingArgsReverseIndex.markUnbuilt();
-                lbMemory.localHashMemoryDelta.remainingArgsReverseIndex.markUnbuilt();
-                lbMemory.workingMemory.remainingArgsReverseIndex.markUnbuilt();
-                lbMemory.overallHashMemory.originalsHeadIndex.markUnbuilt();
-                lbMemory.localHashMemory.originalsHeadIndex.markUnbuilt();
-                lbMemory.localHashMemoryDelta.originalsHeadIndex.markUnbuilt();
-                lbMemory.workingMemory.originalsHeadIndex.markUnbuilt();
-            } else {
             // The head index is lazy: the canonical image carries no derived
             // pages, so mark it stale and let the next consumer rebuild it.
+            // The RAW branch above needs nothing (the whole-arena image
+            // restored these pages verbatim).
             lbMemory.overallHashMemory.originalsHeadIndex.markUnbuilt();
-            lbMemory.localHashMemory.originalsHeadIndex.markUnbuilt();
-            lbMemory.localHashMemoryDelta.originalsHeadIndex.markUnbuilt();
-            lbMemory.workingMemory.originalsHeadIndex.markUnbuilt();
-            const unsigned revSlot =
-                (gl::WorkerContext::coreId() >= 0)
-                    ? static_cast<unsigned>(gl::WorkerContext::coreId())
-                    : genScratchArenas().slotCount() - 1;
-            ScratchArena& revArena = genScratchArenas().forSlot(revSlot);
-            const ArenaOffset revMark = revArena.cursor();
-            lbMemory.overallHashMemory.remainingArgsReverseIndex.rebuildReverseIndex(
-                lbMemory.overallHashMemory.remainingArgsNormalizedEncodedMap,
-                revArena);
-            lbMemory.localHashMemory.remainingArgsReverseIndex.rebuildReverseIndex(
-                lbMemory.localHashMemory.remainingArgsNormalizedEncodedMap,
-                revArena);
-            lbMemory.localHashMemoryDelta.remainingArgsReverseIndex.rebuildReverseIndex(
-                lbMemory.localHashMemoryDelta.remainingArgsNormalizedEncodedMap,
-                revArena);
-            lbMemory.workingMemory.remainingArgsReverseIndex.rebuildReverseIndex(
-                lbMemory.workingMemory.remainingArgsNormalizedEncodedMap,
-                revArena);
-            revArena.popTo(revMark);
-            }
         }
-        // The rebuild's clear()+push_back escalate the dirty state, but
-        // reload by definition re-establishes RAM == disk: reset so an
+        // Reload by definition re-establishes RAM == disk: reset the dirty
+        // state so an
         // unchanged LB skips its next dump.
         lbMemory.dirty = DirtyState::Clean;
         // Export-phase reload tracking (G-53): the
@@ -1526,9 +1331,6 @@ namespace gl {
         // pressure reloads in proveKernel.
         if (g_exportReloadSink != nullptr) g_exportReloadSink->push_back(this);
     }
-
-    // Explicit instantiation of the request-generator member template for the
-    // streaming consumer (the only consumer; see BurstSink in prover.hpp).
 
 
     // ---- NameMap::encodePush (span overload) --------------------------------

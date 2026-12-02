@@ -1,26 +1,9 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
-
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 #pragma once
 #include "../project_paths.hpp"
 #include "../infra/hashburst_dump.hpp"
@@ -38,7 +21,7 @@
 #include "../inference/hash_rule_classifier.hpp"
 #include "../inference/hash_request_generator.hpp"
 #include "../inference/hash_rule_evaluator.hpp"
-#include "../inference/burst_sink.hpp"
+#include "../inference/burst_stop_line.hpp"
 #include "../logical_block/logic_block_identity.hpp"
 #include "../logical_block/statement_knowledge.hpp"
 #include "../logical_block/deferred_ancestor_admission.hpp"
@@ -117,7 +100,6 @@ public:
 /// @details Construction stores explicit references; block storage and all invocation lifetimes remain with their owners.
 /// @param blockIdentity Borrowed LogicBlockIdentity interface or state; must outlive this component.
 /// @param canonicalizer Borrowed Canonicalizer interface or state; must outlive this component.
-/// @param ceFilteringActive Borrowed bool interface or state; must outlive this component.
 /// @param definitions Borrowed CompiledDefinitionRegistry interface or state; must outlive this component.
 /// @param hashRuleClassifier Borrowed HashRuleClassifier interface or state; must outlive this component.
 /// @param parameters Borrowed ProverParameters interface or state; must outlive this component.
@@ -127,7 +109,7 @@ public:
 /// @param proofHistory Borrowed ProofHistory interface or state; must outlive this component.
 /// @param watchProcessor Borrowed WatchProcessor interface or state; must outlive this component.
 /// @return None; construction binds the supplied references.
-OrImplicationProcessor(LogicBlockIdentity& blockIdentity, Canonicalizer& canonicalizer, const bool& ceFilteringActive, const CompiledDefinitionRegistry& definitions, HashRuleClassifier& hashRuleClassifier, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, DisintegrationProcessor& disintegrationProcessor, ProofHistory& proofHistory, WatchProcessor& watchProcessor);
+OrImplicationProcessor(LogicBlockIdentity& blockIdentity, Canonicalizer& canonicalizer, const CompiledDefinitionRegistry& definitions, HashRuleClassifier& hashRuleClassifier, const ProverParameters& parameters, CaseLedger& caseLedger, CaseProcessor& caseProcessor, DisintegrationProcessor& disintegrationProcessor, ProofHistory& proofHistory, WatchProcessor& watchProcessor);
 
 private:
 /// @brief Retire symmetric duplicate exclusion sources before matching.
@@ -231,11 +213,73 @@ public:
 /// recycling. Parent scopes are considered before their descendants; new
 /// canonical twins are reconciled in the next pass through the same drain.
 /// Each pass deduplicates its current events, but a later fact or class change
-/// can require evaluating the same source and scope again.
+/// can require evaluating the same source and scope again. After each
+/// preparation the sources that scopes respell publish their refutation
+/// compacts in that spelling (`drainRespelledOrSources`,
+/// D-844).
 /// @param mb Owning block and staged OR state.
 /// @param output Caller-selected live internal-mail output.
 /// @return Void.
 void drainOrImplications(Memory& mb, ColdMail& output);
+
+private:
+/// @brief Publish the refutation compacts the staged respelled sources owe.
+///
+/// @details
+/// `bindOrSourceViews` stages a source and a strict-descendant scope whose
+/// classes give the source another spelling than its own whenever it binds
+/// the source's leaf views there anew or in a changed spelling. Each staged
+/// pair is served once, in the drain's order (source text, source scope,
+/// scope depth, scope text): an active source publishes, through
+/// `publishRespelledOrRefutations`, the compacts of the spelling its views
+/// at the scope hold now; a source retired since it was staged owes nothing,
+/// and neither does a scope whose spelling is the source's own again
+/// (D-844). The staging set
+/// is empty on return.
+///
+/// @param mb     Owning block and its derived OR state.
+/// @param output Caller-selected live internal-mail output.
+/// @return Void.
+/// @invariant An active staged source keeps live leaf views at its staged
+///            scope (asserted); heap-free.
+/// @see bindOrSourceViews, publishRespelledOrRefutations.
+void drainRespelledOrSources(Memory& mb, ColdMail& output);
+
+private:
+/// @brief Publish a visible OR source's refutation compacts in the spelling
+///        a descendant scope's classes give it.
+///
+/// @details
+/// The source's conjunct-refutation compacts exist at its own scope in its
+/// own spelling (`DisintegrationProcessor::activateDirectOrRefutations`). In
+/// a strict-descendant scope whose classes respell the source, a refuted
+/// conjunct is known only in the scope's spelling, so those compacts never
+/// fire there and the exclusion drain never sees the row refuted
+/// (D-844). This
+/// publishes, at @p scopeId, the compacts of @p canonical, the source's
+/// form at that scope, that the scope does not see yet
+/// (`DisintegrationProcessor::unknownOrRefutations`), into @p output: each
+/// with an `expansion` row citing @p canonical at @p scopeId, whose own
+/// `equality1` row derives it from the source at its scope and the
+/// equalities that rewrite it (`WatchProcessor::canonicalWatchFormAt`). The
+/// compacts carry the source's levels and the equalities' levels. Nothing is
+/// published when the scope already sees every compact, under
+/// `ban_disintegration`, or for a scope phase 3 ignores.
+///
+/// @param mb        Owning block.
+/// @param sourceKey Active source: original OR and source scope.
+/// @param scopeId   A strict descendant of the source scope.
+/// @param canonical The source's canonical form at @p scopeId, not its own
+///                  spelling.
+/// @param output    Caller-selected live internal-mail output.
+/// @return Void.
+/// @invariant @p canonical differs from the source's spelling and
+///            @p scopeId lies strictly below the source scope (asserted);
+///            heap-free.
+/// @see DisintegrationProcessor::publishOrRefutations,
+///      materializeOrImplication (the same `equality1` bridge).
+void publishRespelledOrRefutations(Memory& mb, int64_t sourceKey, NameId scopeId,
+            NameId canonical, ColdMail& output);
 
 private:
 /// @brief Seed class-scope token postings for canonical OR lookup.
@@ -354,6 +398,10 @@ private:
 /// @details Canonicalizing the parent rewrites all argument occurrences,
 /// including equality leaves; refuter views use the same equality opt-in.
 /// The compiled registry supplies the existing ordered flattening operation.
+/// A binding at a strict-descendant scope, new or in a changed leaf
+/// spelling, whose canonical form is not the source's own spelling stages
+/// the pair for `drainRespelledOrSources`
+/// (D-844).
 /// @param mb Owning block and admitted source store.
 /// @param index Derived matching state.
 /// @param sourceKey Active original OR and source validity.
@@ -383,7 +431,7 @@ private:
 /// unchanged form settles in place; a moved form moves every user to the
 /// entry of the new form, merging with a live one, and its sources rebind
 /// their leaves. Decoded ordering makes canonical-name creation independent
-/// of posting order. No stored known fact or GPU premise registry is changed.
+/// of posting order. No stored known fact or premise registry is changed.
 /// @param mb Owning block, equivalence classes and interners.
 /// @param index Derived matching state and its deduplicated pending work.
 /// @return Number of dirty entries sent through the shared canonical chooser.
@@ -393,7 +441,6 @@ private:
 
 LogicBlockIdentity& blockIdentity;
 Canonicalizer& canonicalizer;
-const bool& ceFilteringActive;
 const CompiledDefinitionRegistry& definitions;
 HashRuleClassifier& hashRuleClassifier;
 const ProverParameters& parameters;

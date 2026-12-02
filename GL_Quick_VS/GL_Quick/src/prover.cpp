@@ -1,29 +1,15 @@
 /* Generative Logic : A deterministic reasoning and knowledge generation engine.
  Copyright(C) 2025-2026 Generative Logic UG(haftungsbeschränkt)
 
- This program is free software : you can redistribute it and /or modify
- it under the terms of the GNU Affero General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
+ Licensed under the Business Source License 1.1 — see the LICENSE file.
+ Production use requires a commercial license — see https://generative-logic.com/license.
+ Contributions require CLA — see CONTRIBUTING.md.*/
 
- This program is distributed in the hope that it will be useful,
- but WITHOUT ANY WARRANTY; without even the implied warranty of
- MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.See the
- GNU Affero General Public License for more details.
-
- You should have received a copy of the GNU Affero General Public License
- along with this program.If not, see < https://www.gnu.org/licenses/>.
-
- ------------------------------------------------------------------------------
-
- This software is also available under a commercial license.For details,
- see: https://generative-logic.com/license
-
- Contributions to this project must be made under the terms of the
- Contributor License Agreement(CLA).See the project's CONTRIBUTING.md file.*/
-
+#include <climits>
+#include "logical_block/theorem_store.hpp"
 #include "project_paths.hpp"
 #include "prover.hpp"
+#include "compressor.hpp"
 #include "infra/peak_heap.hpp"
 #include "infra/phase2_trace.hpp"
 #include "infra/diagnostics_log.hpp"
@@ -36,11 +22,6 @@
 #include "memory_infra/scratch_arena.hpp"
 #include "memory_infra/lb_deload.hpp"
 #include "memory_infra/deload_stats.hpp"
-#include "gpu/phase2_projection.hpp"
-#ifdef GL_CUDA
-#include "gpu/phase2_cuda.hpp"
-#include "gpu/phase2_sealing.hpp"
-#endif
 #include <iostream>
 #include <fstream>
 #include <array>
@@ -50,6 +31,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <sstream>
+#include <set>
 #include <unordered_set>
 #include <thread>
 #include <atomic>
@@ -81,7 +63,7 @@ namespace gl {
 /// 1. Default-initialize the per-batch state slots (parameters, body LB,
 ///    permutation/mapping caches, dependency tracker, mailboxes,
 ///    contradiction table, etc.) via the member initialiser list.
-/// 2. Locate `files/config/Config<anchorID>.json` via a search-path walk
+/// 2. Locate the batch config `gl::batchConfigPath(anchorID)` via a search-path walk
 ///    (the default search list covers typical run environments).
 /// 3. Load the JSON config into `coreExpressionMap` via
 ///    `ce::modifyCoreExpressionMap` and build `anchorInfo` via
@@ -92,9 +74,8 @@ namespace gl {
 ///    `andCounter`, `orCounter`, `variableCounter`) from
 ///    `ProverParameters` defaults; these get bumped on every fresh
 ///    expression-name mint during the run.
-/// 6. Build `allMappingsAna` and `allPermutationsAna` for the fixed
-///    arity range so the static request pipeline does not have to
-///    enumerate at runtime.
+/// 6. Build `allMappingsAna` for the fixed arity range so the static
+///    request pipeline does not have to enumerate at runtime.
 ///
 /// Construction does **not** run the pipeline — it only loads
 /// configuration and prepares the per-batch state. The pipeline is
@@ -103,15 +84,14 @@ namespace gl {
 /// @param anchorID Short anchor name (e.g. `"Peano"`, `"Gauss"`,
 ///                 `"IncubatorPeano"`). The `"Anchor"` prefix is added
 ///                 internally by `ce::initAnchor`.
-/// @param selectedPhase2Backend Explicit Phase 2 execution backend retained
-///                              for every proof iteration in this batch.
-/// @pre  `files/config/Config<anchorID>.json` exists and is well-formed.
+/// @pre  The batch config `gl::batchConfigPath(anchorID)` exists and is well-formed.
 /// @post `coreExpressionMap`, `anchorInfo`, `operators`,
 ///       `expressionsFromConfig`, and the per-batch counters are
 ///       populated. The body LB tree is empty (no theorem loaded yet).
 /// @invariant [I-1](../../docs/agentic_swdd/30_invariants.md#i-1) — every
 ///            theorem-load path must call
-///            `precompileStructuralOperators` before disintegration.
+///            `StructuralCompiler::compileLoadedTheorem` (which runs
+///            `precompileStructuralOperators`) before disintegration.
 ///            That call is in the per-theorem load site, not the
 ///            constructor.
 /// @see [`ce::modifyCoreExpressionMap`](compiler.hpp#modifycoreexpressionmap),
@@ -119,19 +99,16 @@ namespace gl {
 // Default constructor definition
 Prover::Prover(
     std::string anchorID,
-    std::optional<Phase2Backend> selectedPhase2Backend,
     std::optional<std::filesystem::path> glBinaryFile,
     const PrecompiledDefinitions* precompiledDefinitions)
     :parameters(),
-    phase2Backend(Phase2Backend::cpu),
     body(),
     allMappingsAna(),
-    allPermutationsAna(),
     globalDependencies(),
     inductionMemoryBlocks(),
     contradictionTable()
 {
-    proverInitialization.initialize(anchorID, selectedPhase2Backend, glBinaryFile, precompiledDefinitions);
+    proverInitialization.initialize(anchorID, glBinaryFile, precompiledDefinitions);
 }
 
 
@@ -177,11 +154,14 @@ Prover::Prover(
 /// (Rule 14 — relocated here unchanged, follows its bracketed code)
 /// and runs the pre-burst
 /// `standardProcessing` (`PRE_FIXPOINT_MAIL_ABSORB`): empties the
-/// per-burst `workingMemory` / `intExternalStatements` staging and
+/// per-burst mailed rule pool / `intExternalStatements` staging and
 /// refills them from this cycle's
 /// `mailIn` + `nextIterationInternalMail`. After this phase the LB's
 /// request-generation inputs are current; the phase may discharge the
-/// LB (flip `isActive`) via the absorb's `dischargeToBeProved`.
+/// LB (flip `isActive`) via the absorb's `dischargeToBeProved` or
+/// contradiction sweep. A contradiction block whose contradiction the
+/// sweep registers does no further work in this burst
+/// (D-816).
 ///
 /// `PHASE13_DEEP_TIMING` attributes claim/load, routing pull, external
 /// and internal origin/statement absorption, equivalence processing,
@@ -206,8 +186,8 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
     const auto recordPhase1Detail =
         [this, coreId](Phase13TimingSlot slot,
                        std::chrono::steady_clock::time_point started) {
-            // No rows bound = the defined no-measurement state (unit tests /
-            // CE clones run phase helpers outside proveKernel's binding) —
+            // No rows bound = the defined no-measurement state (unit tests
+            // run phase helpers outside proveKernel's binding) —
             // same contract as standardProcessing's recordPhase13Detail.
             if (phase13TimingRows == nullptr) return;
             assert(coreId < phase13TimingWorkers
@@ -226,9 +206,7 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
     // (I-114). It reloads a cold LB, making room first
     // via the load<->evict exchange, and bounds its `Busy` wait with the
     // stuck-assert (I-113). The claim is released at the end
-    // of the body so the steward may reclaim the LB once done. CE-filter
-    // clones run with NO steward (always resident, never deloaded) and skip
-    // the handshake entirely.
+    // of the body so the steward may reclaim the LB once done.
     {
         RT_SCOPE("PH1_CLAIM_LOAD");
         if (steward)
@@ -289,8 +267,8 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
     //
     // Mail arriving at this PK is absorbed FIRST, so the resulting
     // rules/facts are visible to THIS burst's request generation and
-    // fixpoint. The persistent per-LB fields
-    // workingMemory/externalStatements/intExternalStatements serve as
+    // fixpoint. The persistent per-LB fields (the mailed rule pool,
+    // externalStatements, intExternalStatements) serve as
     // same-burst staging: cleared and refilled by this absorb, read by
     // the request-gen blocks below. D-76 deferred compact-form broadcast
     // and the Mail::implications deletion stay unchanged.
@@ -299,7 +277,7 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
     // Empty the per-burst external scratch, then refill from THIS cycle's
     // fresh mail below. These are NOT persistent across bursts (unlike the
     // local-premise containers); this absorb is their sole writer.
-    body.workingMemory.resetToFresh();
+    body.joinRules.resetPool(JoinRuleStore::kPoolMailed);
     body.intExternalStatements.clear();
 #if PHASE13_DEEP_TIMING
     recordPhase1Detail(Phase13TimingSlot::burstSetup, burstSetupStarted);
@@ -336,12 +314,36 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
     // batch into mailIn before this absorb drains it. The pull reads ancestors'
     // frozen logs and writes only this LB's own cursor row and its own mailIn —
     // parallel-safe, because commits happen only at the single-threaded
-    // post-join seam. CE / compressor LBs are isolated/flat and never registered,
+    // post-join seam. Compressor LBs are isolated/flat and never registered,
     // so they are gated out.
     int64_t trackedMailInBlocks = 0;
-    if (!ceFilteringActive && !parameters.compressor_mode) {
+    if (!parameters.compressor_mode) {
         RT_SCOPE("PH1_MAIL_PULL");
+        // The pull takes every commit of the block's stream, so the block's
+        // theorem-store window this burst ends at the stream's latest segment
+        // (D-663).
+        if (body.theoremStore != nullptr) {
+            body.theoremStoreCursorBefore = body.theoremStoreCursor;
+            body.theoremStoreCursor = body.theoremStore->latestSegment(*body.theoremStoreStream);
+            body.theoremStore->refreshReaderPremisesAfterRefill(body);
+        }
+        // Rules the pull made visible may compute a compound operator whose
+        // definition an earlier preparation opened: the instructions filed
+        // inside it leave before the absorb can fill them
+        // (D-893).
+        integrationProcessor.retireInstructionsInsideComputedCompounds(body);
         this->mailLog.pull(&body, body.mailIn);
+        // The anchor facts this block needs arrive like pulled mail: their
+        // blobs are decoded into the inbox the absorb below drains
+        // (D-868).
+        if (body.readsSharedFacts) {
+            RT_SCOPE("PH1_SHARED_FACT_INTAKE");
+            // A block whose last burst changed nothing and that pulled no
+            // mail is as its last intake saw it: only the facts and the store
+            // rules that came since can give it something to take in.
+            const bool unchanged = !body.hasWork && body.mailIn.empty();
+            sharedFactIntake.run(body, coreId, unchanged);
+        }
         trackedMailInBlocks = body.mailIn.blocksHeld();
         const int64_t simultaneousMailInBlocks =
             routingMailInBlocksInFlight.fetch_add(
@@ -374,7 +376,7 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
         std::chrono::steady_clock::now();
 #endif
     body.mailIn.clear();
-    if (!ceFilteringActive && !parameters.compressor_mode) {
+    if (!parameters.compressor_mode) {
         const int64_t beforeRelease = routingMailInBlocksInFlight.fetch_sub(
             trackedMailInBlocks, std::memory_order_relaxed);
         assert(beforeRelease >= trackedMailInBlocks
@@ -386,29 +388,33 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
 #endif
     } // RT_SCOPE PRE_FIXPOINT_MAIL_ABSORB
 
-    body.lbMemory.sharedNativeKeys.collect(compactionScratchArenas().forSlot(coreId));
+    {
+        RT_SCOPE("PH1_SHARED_KEYS_COLLECT");
+        body.lbMemory.sharedNativeKeys.collect(compactionScratchArenas().forSlot(coreId));
+    }
     // Rows nominated before the last barrier now find their bytes in the batch
-    // dictionary; counterexample clones are short-lived and skipped.
-    if (!ceFilteringActive)
+    // dictionary.
+    {
+        RT_SCOPE("PH1_SHARE_BATCH_BYTES");
         body.lbMemory.shareBatchBytesAfterPhase1(genScratchArenas().forSlot(coreId));
-    body.lbMemory.originStrings.keyStore().packPrefixes(genScratchArenas().forSlot(coreId));
+    }
+    {
+        RT_SCOPE("PH1_PACK_ORIGIN_PREFIXES");
+        body.lbMemory.originStrings.keyStore().packPrefixes(genScratchArenas().forSlot(coreId));
+    }
 
     // Return whole blocks of freed pages before phase 2 reads this LB (the
     // per-burst resets above free pages the refill may not reuse). The page
     // pack is content-invisible (I-107) and runs under this worker's
-    // exclusive claim; counterexample clones are short-lived and skipped.
-    if (!ceFilteringActive)
+    // exclusive claim.
+    {
+        RT_SCOPE("PH1_COMPACT_IF_FRAGMENTED");
         steward::compactIfFragmented(body.lbMemory,
                                      compactionScratchArenas().forSlot(coreId));
-
-    // CUDA route: record this LB's Phase 2 read image while it is still
-    // claimed and resident; the chunk packing reads the record instead of the
-    // LB (D-409). A discharged LB gets no task.
-    if (phase2Backend == Phase2Backend::cuda && body.isActive)
-        phase2Executor.recordPhase2Measurement(body);
+    }
 
     // Release the claim — phase 1 is done with this LB, so it is deloadable
-    // again (the steward may now reclaim it). CE clones have no steward.
+    // again (the steward may now reclaim it).
 #if PHASE13_DEEP_TIMING
     const auto releaseClaimStarted = std::chrono::steady_clock::now();
 #endif
@@ -444,10 +450,20 @@ void Prover::performElemPhase1(Memory& body, unsigned coreId) {
 /// reaction, each sanitize/drain seam, quiescence bookkeeping, and the
 /// working-set claim/release into contention-free per-worker rows.
 ///
+/// A contradiction block whose contradiction is registered
+/// (`Memory::contradictionRegistered`) does no further proof work
+/// (D-816): when phase 1 registered it,
+/// this phase binds no exclusion and runs neither standard processing nor the
+/// joint-park revival; when this phase's standard processing registers it,
+/// that call returns after the contradiction sweep and the revival and the
+/// excluded branches' wipe check are skipped. The maintenance steps and the
+/// EXIT dump run in every case.
+///
 /// @param body   The LB being stepped.
 /// @param coreId Worker core id (routes `standardProcessing`).
 /// @return (void)
 /// @see `performElemPhase1`, `performElemPhase2` — the other phases.
+/// @see `Memory::contradictionRegistered`.
 void Prover::performElemPhase3(Memory& body, unsigned coreId) {
     FtaBlowupAudit audit;
     static const bool auditEnabled = [] {
@@ -494,7 +510,7 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
     // sanitize drains are attributed down to their atomic sections.
     RT_TRACKER_DECL(body);
     // Unified working-set handshake (all phases equivalent): claim + load
-    // this LB before phase 3 reads it; CE clones run with no steward.
+    // this LB before phase 3 reads it.
     {
         RT_SCOPE("PH3_CLAIM_LOAD");
         if (steward)
@@ -511,30 +527,61 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
     DirtyState phase3Dirty = DirtyState::Clean;
     ColdHashSet<PodKeyStore<NameId>> ignoredOrRoots(&phase3Arena, &phase3Dirty);
     PagedVector<NameId> ignoredLiveRoots(&phase3Arena, &phase3Dirty);
-    caseProcessor.collectPhase3IgnoredOrRoots(body, ignoredOrRoots);
-    for (int32_t id = 1; id <= ignoredOrRoots.count(); ++id) {
-        const NameId root = ignoredOrRoots.decode(id);
-        if (body.orLiveBranches.lookup(root) != 0)
-            ignoredLiveRoots.push_back(root);
+    // A contradiction block that registered its contradiction in this burst's
+    // phase 1 does no further proof work
+    // (D-816): no exclusion context, no
+    // standard processing and no revival of joint-parked premises or of
+    // output-parked instructions. The maintenance steps below and the EXIT
+    // dump still run; the barrier discharge of this burst empties what the
+    // skipped work leaves.
+    if (!body.contradictionRegistered()) {
+        {
+            RT_SCOPE("PH3_COLLECT_IGNORED_OR_ROOTS");
+            caseProcessor.collectPhase3IgnoredOrRoots(body, ignoredOrRoots);
+        }
+        for (int32_t id = 1; id <= ignoredOrRoots.count(); ++id) {
+            const NameId root = ignoredOrRoots.decode(id);
+            if (body.orLiveBranches.lookup(root) != 0)
+                ignoredLiveRoots.push_back(root);
+        }
+        body.phase3IgnoredOrRoots = ignoredOrRoots.empty() ? nullptr : &ignoredOrRoots;
+
+        { RT_SCOPE_HERE("POST_FIXPOINT_MAIL_FLUSH");
+        logicBlockOperations.standardProcessing(body,
+                                 /*externalMailIn=*/nullptr,
+                                 /*internalMailIn =*/body.sameIterationInternalMail,
+                                 /*internalMailOut=*/body.nextIterationInternalMail,
+                                 coreId);
+
+        // mailOut is no longer flushed here. It accumulates this step's fillMailOut
+        // output (phase 1 + phase 3) and is drained once, single-threaded, by the
+        // commit barrier in proveKernel (D-137). Clearing it here
+        // would leave that commit nothing to ship.
+        } // RT_SCOPE POST_FIXPOINT_MAIL_FLUSH
     }
-    body.phase3IgnoredOrRoots = ignoredOrRoots.empty() ? nullptr : &ignoredOrRoots;
 
-    { RT_SCOPE_HERE("POST_FIXPOINT_MAIL_FLUSH");
-    logicBlockOperations.standardProcessing(body,
-                             /*externalMailIn=*/nullptr,
-                             /*internalMailIn =*/body.sameIterationInternalMail,
-                             /*internalMailOut=*/body.nextIterationInternalMail,
-                             coreId);
+    // A call that registered the contradiction just now returned after the
+    // contradiction sweep, before the scope cleanup: its block skips the
+    // revivals and the wipe check of the excluded live branches; the barrier
+    // discharge removes the block's statements with the rest of its work.
+    if (!body.contradictionRegistered()) {
+        // Joint-parked premises (D-730,
+        // D-731) are revived here, once per burst, in
+        // phase 3, a parallel worker phase: a preparation whose admission seeds
+        // an ancestor block is deferred to the post-join drain (I-28).
+        { RT_SCOPE_HERE("PH3_REVIVE_JOINT_PARKS");
+          integrationProcessor.reviveJointParkedPremises(body); }
 
-    // mailOut is no longer flushed here. It accumulates this step's fillMailOut
-    // output (phase 1 + phase 3) and is drained once, single-threaded, by the
-    // commit barrier in proveKernel (D-137). Clearing it here
-    // would leave that commit nothing to ship.
-    } // RT_SCOPE POST_FIXPOINT_MAIL_FLUSH
+        // Instructions parked until the operator output their consumers wait
+        // for is known are prepared again here, once per burst, in phase 3
+        // (D-784).
+        { RT_SCOPE_HERE("PH3_REVIVE_OUTPUT_PARKS");
+          integrationProcessor.reviveUnprovedOutputParks(body); }
 
-    for (int32_t id = 0; id < ignoredLiveRoots.size(); ++id) {
-        assert(body.intValidityNamesToFilter.lookup(ignoredLiveRoots[id]) != 0
-            && "an excluded live OR branch must close and be wiped in this phase");
+        for (int32_t id = 0; id < ignoredLiveRoots.size(); ++id) {
+            assert(body.intValidityNamesToFilter.lookup(ignoredLiveRoots[id]) != 0
+                && "an excluded live OR branch must close and be wiped in this phase");
+        }
     }
 
 #if PHASE13_DEEP_TIMING
@@ -630,20 +677,33 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
     }
 #endif
 
-    body.lbMemory.sharedNativeKeys.collect(compactionScratchArenas().forSlot(coreId));
+    {
+        RT_SCOPE("PH3_SHARED_KEYS_COLLECT");
+        body.lbMemory.sharedNativeKeys.collect(compactionScratchArenas().forSlot(coreId));
+    }
     // Rows minted this iteration share bytes the batch dictionary holds; the
-    // rest is nominated for the barrier. Counterexample clones are skipped.
-    if (!ceFilteringActive)
+    // rest is nominated for the barrier.
+    {
+        RT_SCOPE("PH3_SHARE_BATCH_BYTES");
         body.lbMemory.shareBatchBytesAfterPhase3(batchByteCandidates(),
                                                  genScratchArenas().forSlot(coreId));
-    body.lbMemory.originStrings.keyStore().packPrefixes(genScratchArenas().forSlot(coreId));
+    }
+    {
+        RT_SCOPE("PH3_PACK_ORIGIN_PREFIXES");
+        body.lbMemory.originStrings.keyStore().packPrefixes(genScratchArenas().forSlot(coreId));
+    }
     // Scope cleanup and shared-key collection can leave whole blocks of free
     // pages. Pack them while this worker still owns the block exclusively;
     // virtual page identities and proof content remain unchanged.
-    if (!ceFilteringActive)
+    {
+        RT_SCOPE("PH3_COMPACT_IF_FRAGMENTED");
         steward::compactIfFragmented(body.lbMemory,
                                      compactionScratchArenas().forSlot(coreId));
-    body.sampleParkedSourceStorage();
+    }
+    {
+        RT_SCOPE("PH3_SAMPLE_PARKED_SOURCES");
+        body.sampleParkedSourceStorage();
+    }
 
 
     // EXIT trap — delegate to hashburst_dump (relocated here from the inline
@@ -671,7 +731,7 @@ void Prover::performElemPhase3(Memory& body, unsigned coreId) {
     }
 
     // Release the claim — phase 3 is done with this LB; deloadable again
-    // (the steward may now reclaim it). CE clones have no steward.
+    // (the steward may now reclaim it).
 #if PHASE13_DEEP_TIMING
     recordPhase3Detail(Phase13TimingSlot::quiescenceAndDumps,
                        quiescenceAndDumpsStarted);
@@ -737,6 +797,169 @@ static int countOrDisjuncts(const std::string& expr) {
 
 
 
+/// @brief Run one burst of a join batch in two sweeps: phase 1 of every
+///        block, then phase 2 and phase 3 of each block back to back.
+///
+/// @details
+/// The barriered burst sweeps the active blocks four times (phase 1, the
+/// phase-2 executor, the phase-2 finalize, phase 3), so under a low RAM limit
+/// a block evicted behind one sweep is loaded again for each later one, and
+/// the firing records of all blocks exist at once. A block of a join batch
+/// fires as one unsplit part that reads only its own block, so its phase 2
+/// needs no sweep of its own: the second sweep here fires the block, applies
+/// its records and runs its phase 3 on one worker
+/// (`Phase2Executor::runJoinBlock`, then `performElemPhase3`). A block is
+/// loaded twice per burst and only the records of the blocks in work exist.
+///
+/// Phase 1 of every block ends before any block's phase 2, and the demand-built rule
+/// registry is read in phase 2 up to its count after phase 1. Every other
+/// state a phase reads is the block's own or is written only at the barrier
+/// (I-28), so the result equals the barriered burst's.
+///
+/// The two sweeps have one wall time each. The second is split into phase 2
+/// and phase 3 by the worker time each took, so the batch's phase figures
+/// stay comparable with the barriered burst's.
+///
+/// @param active        The burst's active blocks, in burst order; not empty.
+/// @param workers       Number of worker threads; worker `s` uses slot `s`.
+/// @param phase1Seconds Receives the wall time of the first sweep.
+/// @param phase2Seconds Receives phase 2's share of the second sweep's wall
+///                      time.
+/// @param phase3Seconds Receives phase 3's share of the second sweep's wall
+///                      time.
+/// @param tailStarted   Receives the moment the second sweep began.
+/// @param ph1           Per-block phase-1 time (runtime measurement builds).
+/// @param ph2           Per-block firing time (runtime measurement builds).
+/// @param fin           Per-block finalize time (runtime measurement builds).
+/// @param ph3           Per-block phase-3 time (runtime measurement builds).
+/// @return Nothing.
+/// @invariant The batch runs the join engine on the processor and is no
+///            compressor; every worker has joined on return; the phase-2
+///            totals (`phase2CumulativeSeconds`, `phase2MeasuredIterations`)
+///            advanced by one burst.
+/// @see proveKernel, Phase2Executor::runJoinBlock.
+void Prover::executeJoinBurst(const std::vector<Memory*>& active, unsigned workers,
+    double& phase1Seconds, double& phase2Seconds, double& phase3Seconds,
+    std::chrono::steady_clock::time_point& tailStarted
+#if RT_MEASUREMENT
+    , std::vector<int64_t>& ph1, std::vector<int64_t>& ph2,
+    std::vector<int64_t>& fin, std::vector<int64_t>& ph3
+#endif
+) {
+    assert(parameters.inference_engine == InferenceEngine::join
+        && !parameters.compressor_mode
+        && "executeJoinBurst: a join batch outside compression");
+    assert(!active.empty() && workers >= 1 && "executeJoinBurst: blocks and workers");
+    const auto elapsedNs = [](std::chrono::steady_clock::time_point from) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - from).count();
+    };
+    // One work-stealing sweep over the active blocks: worker `s` uses slot `s`.
+    const auto sweep = [&active, workers](std::atomic<std::size_t>& next, const auto& job) {
+        const auto worker = [&active, &next, &job](unsigned slot) {
+            for (;;) {
+                const std::size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= active.size()) break;
+                job(i, slot);
+            }
+        };
+        std::vector<std::thread> pool;
+        pool.reserve(workers);
+        for (unsigned t = 0; t < workers; ++t) pool.emplace_back(worker, t);
+        for (std::thread& th : pool) th.join();
+    };
+
+    const auto started = std::chrono::steady_clock::now();
+    {
+        std::atomic<std::size_t> cursor{ 0 };
+        gl::memory_census::markPhase(gl::PoolPhase::Phase1);
+        steward->beginPhaseWindow(/*phase=*/1, &cursor, &active, workers,
+                                  lbdeload::kDeloadDirectory);
+        sweep(cursor, [&](std::size_t i, unsigned slot) {
+            Memory& b = *active[i];
+#if RT_MEASUREMENT
+            const auto began = std::chrono::steady_clock::now();
+#endif
+            gl::WorkerContext::setParallelWorkerPhase(true);
+            this->performElemPhase1(b, slot);
+            gl::WorkerContext::setParallelWorkerPhase(false);
+            releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), slot);
+#if RT_MEASUREMENT
+            ph1[i] += elapsedNs(began);
+#endif
+        });
+        steward->endPhaseWindow();
+    }
+    // The registry boundary of this burst: phase 2 reads the demand-built
+    // rules registered up to here, whatever another block's phase 3 adds.
+    const int32_t registryLimit = DemandBuiltRuleRegistry::instance().count();
+    tailStarted = std::chrono::steady_clock::now();
+    phase1Seconds = std::chrono::duration<double>(tailStarted - started).count();
+
+    // Worker time of the second sweep's three steps, per slot.
+    std::vector<int64_t> fireNs(workers, 0), finalizeNs(workers, 0), phase3Ns(workers, 0);
+    {
+        std::atomic<std::size_t> cursor{ 0 };
+        gl::memory_census::markPhase(gl::PoolPhase::Phase3);
+        steward->beginPhaseWindow(/*phase=*/3, &cursor, &active, workers,
+                                  lbdeload::kDeloadDirectory);
+        sweep(cursor, [&](std::size_t i, unsigned slot) {
+            Memory& b = *active[i];
+            int64_t fire = 0, finalize = 0;
+            phase2Executor.runJoinBlock(b, slot, registryLimit, fire, finalize);
+            gl::WorkerContext::setParallelWorkerPhase(true);
+            const auto phase3Began = std::chrono::steady_clock::now();
+            this->performElemPhase3(b, slot);
+            const int64_t phase3 = elapsedNs(phase3Began);
+            gl::WorkerContext::setParallelWorkerPhase(false);
+            releaseSlotScratch(scratchArenas(), genScratchArenas(), ruleStagings(), slot);
+            fireNs[slot] += fire;
+            finalizeNs[slot] += finalize;
+            phase3Ns[slot] += phase3;
+#if RT_MEASUREMENT
+            ph2[i] += fire;
+            fin[i] += finalize;
+            ph3[i] += phase3;
+#endif
+        });
+        steward->endPhaseWindow();
+        for (gl::GlobalMemoryManager* manager : { &gl::staticMemory(),
+                &gl::persistentMemory(), &gl::mailMemory(), &gl::lbMemory() })
+            manager->trimRecycledBlocks(gl::kRecycledWarmBytes);
+        gl::memory_census::markPhase(gl::PoolPhase::Barrier);
+    }
+    const double tailSeconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - tailStarted).count();
+    int64_t fireTotal = 0, finalizeTotal = 0, phase3Total = 0;
+    for (unsigned s = 0; s < workers; ++s) {
+        fireTotal += fireNs[s];
+        finalizeTotal += finalizeNs[s];
+        phase3Total += phase3Ns[s];
+    }
+    // Split the sweep's wall time by the worker time of its steps.
+    const int64_t workerTotal = fireTotal + finalizeTotal + phase3Total;
+    assert(workerTotal > 0 && "executeJoinBurst: the second sweep took no time");
+    const double perWorkerNs = tailSeconds / static_cast<double>(workerTotal);
+    const double finalizeSeconds = perWorkerNs * static_cast<double>(finalizeTotal);
+    phase2Seconds = perWorkerNs * static_cast<double>(fireTotal) + finalizeSeconds;
+    phase3Seconds = perWorkerNs * static_cast<double>(phase3Total);
+    phase2CumulativeSeconds += phase2Seconds;
+    ++phase2MeasuredIterations;
+    diagnosticsLog() << "[PHASE2-TIMING] iteration_seconds=" << phase2Seconds
+        << " cumulative_seconds=" << phase2CumulativeSeconds
+        << " iterations=" << phase2MeasuredIterations
+        << " active_logical_blocks=" << active.size() << '\n';
+    diagnosticsLog() << "[JOIN-BURST] blocks=" << active.size() << " workers=" << workers
+        << " phase1_seconds=" << phase1Seconds << " tail_seconds=" << tailSeconds
+        << " fire_worker_seconds=" << static_cast<double>(fireTotal) / 1e9
+        << " finalize_worker_seconds=" << static_cast<double>(finalizeTotal) / 1e9
+        << " phase3_worker_seconds=" << static_cast<double>(phase3Total) / 1e9 << std::endl;
+#if RT_MEASUREMENT
+    gl::rt_tracker::addRtPhaseWallSeconds(2, phase2Seconds);
+    gl::rt_tracker::addRtFinalizeWallSeconds(finalizeSeconds);
+#endif
+}
+
 /// @brief Drive one outer iteration over every LB in `bodies` — the
 /// prover's main parallel hash-burst loop.
 ///
@@ -789,8 +1012,8 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
         },
         [](void* context) {
             auto& analyzer=*static_cast<Prover*>(context);
-            GlobalMemoryManager* managers[]={&staticMemory(),&persistentMemory(),&mailMemory(),&lbMemory(),&gpuHostMemory()};
-            const char* poolNames[]={"Main","Persistent","Mail","LogicBlockBodies","GpuHost"};
+            GlobalMemoryManager* managers[]={&staticMemory(),&persistentMemory(),&mailMemory(),&lbMemory(),&runMemory()};
+            const char* poolNames[]={"Main","Persistent","Mail","LogicBlockBodies","ContiguousRuns"};
             for(std::size_t index=0;index<std::size(managers);++index) {
                 peak_snapshot::Scope pools("Pools");
                 peak_snapshot::Scope pool(poolNames[index]);
@@ -817,7 +1040,7 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
                   }
                 }
             };
-            observe(analyzer.body);observe(analyzer.ceBody);
+            observe(analyzer.body);
             analyzer.lbStore.observeLiveSlots([&](void* slot){observe(*static_cast<Memory*>(slot));});
             { peak_snapshot::Scope owner("MailLog");
               analyzer.mailArena.observeResidentRanges();
@@ -831,11 +1054,6 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
               analyzer.simpleMapArena.observeResidentRanges();
               peak_snapshot::measure("edges",analyzer.simpleMapStore.edges,[&]{return analyzer.simpleMapStore.edges.liveBytes();});
               peak_snapshot::measure("heads",analyzer.simpleMapStore.heads,[&]{return analyzer.simpleMapStore.heads.liveBytes();});
-            }
-            { peak_snapshot::Scope owner("CounterexampleSimpleMapStore");
-              analyzer.ceSimpleMapArena.observeResidentRanges();
-              peak_snapshot::measure("edges",analyzer.ceSimpleMapStore.edges,[&]{return analyzer.ceSimpleMapStore.edges.liveBytes();});
-              peak_snapshot::measure("heads",analyzer.ceSimpleMapStore.heads,[&]{return analyzer.ceSimpleMapStore.heads.liveBytes();});
             }
             { peak_snapshot::Scope owner("skeletonInterner"); skeletonInterner().liveBytes(); }
             { peak_snapshot::Scope owner("mailInterner"); mailInterner().liveBytes(); }
@@ -861,9 +1079,7 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
                 peak_snapshot::field("pendingTwinDeactivations",analyzer.pendingTwinDeactivations);
                 peak_snapshot::field("pendingSubtreeDeactivations",analyzer.pendingSubtreeDeactivations);
                 peak_snapshot::field("allMappingsAna",analyzer.allMappingsAna);
-                peak_snapshot::field("allPermutationsAna",analyzer.allPermutationsAna);
                 peak_snapshot::field("permanentBodies",analyzer.permanentBodies);
-                peak_snapshot::field("permanentBodiesCE",analyzer.permanentBodiesCE);
                 peak_snapshot::field("pendingCompactionQueue",analyzer.pendingCompactionQueue);
                 peak_snapshot::field("pendingDischarge",analyzer.pendingDischarge);
                 peak_snapshot::field("stewardEvictionPlan",analyzer.stewardEvictionPlan);
@@ -874,6 +1090,9 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
 
 
     if (bodies.empty()) return;
+    // Observation-only kernel seams (KernelTiming): entry to phase 1 and the
+    // post-phase-3 barrier, written as one [KERNEL-SEAMS] line per call.
+    const auto kernelStarted = std::chrono::steady_clock::now();
 
     // Every deactivateUnnecessary walk runs in this kernel's theorem drains
     // or in the in-run or seam, and is settled there; an owed sweep at entry
@@ -909,10 +1128,11 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
     active.reserve(bodies.size());
     // Quiescent-burst skip (D-194): sweep an active LB iff it
     // may produce work this burst. `skipEnabled` gates the whole filter off during
-    // warm-up (belt), when the config disables it, and in compressor mode (LBs
-    // unregistered in the mail log, so mailPeek would be invalid — gated out). An
-    // eligible LB is skipped only when it has NO producer-side work (hasWork clear)
-    // AND NO un-ingested ancestor mail (mailPeek false). mailPeek is polled fresh
+    // warm-up (belt) and when the config disables it. An eligible LB is
+    // skipped only when it has NO producer-side
+    // work (hasWork clear) AND NO un-ingested ancestor mail (mailPeek false); a
+    // compressor node, a root unregistered in the mail log, is skipped on hasWork
+    // alone (D-664). mailPeek is polled fresh
     // each iteration, so a cross-LB commit at iteration N wakes the recipient at
     // the N+1 active-build — the identical iteration the reference would pull, so
     // no mail latency is added (I-55). The predicate reads ONLY never-deloaded
@@ -921,22 +1141,34 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
     // doctrine. A skipped LB stays isActive and keeps its claim/pager state
     // untouched: it is unswept this round, not deactivated, so the pager's sweep
     // window never includes it and it evicts and stays evicted at 4 GiB.
-    // One burst stamp for the Phase 2 measurements recorded in this call's
-    // phase 1 (recordPhase2Measurement).
-    ++phase2MeasurementEpoch;
 
+    // A compressor node is a root that receives no mail: it is not registered
+    // in the mail log, and only its own hasWork can wake it
+    // (D-664).
     const bool skipEnabled = parameters.enable_quiesce_skip
-        && !parameters.compressor_mode && !ceFilteringActive && !warmUpPhase;
+        && !warmUpPhase;
+    const auto quiescent = [this](Memory* b) {
+        if (parameters.compressor_mode) {
+            assert(b->parentMemory == nullptr
+                && "proveKernel: a compressor node is a root without mail");
+            return !b->hasWork;
+        }
+        // A block that reads shared anchor facts wakes when the store grew
+        // since its last intake, as the anchor's mail woke it before the
+        // facts left it (D-868).
+        if (b->readsSharedFacts && gl::sharedFactStore().count() > b->sharedFactsSeen) return false;
+        return !b->hasWork && !mailLog.mailPeek(b);
+    };
     int skipped = 0;
     for (Memory* b : bodies) {
         if (!(b && b->isActive)) continue;
 #ifdef QUIESCE_SHADOW_CHECK
         // Shadow: record the predicate's verdict but NEVER actually skip — the LB
         // is swept and performElemPhase3 asserts its "quiescent" burst was a no-op.
-        b->shadowWouldSkip = skipEnabled && !b->hasWork && !mailLog.mailPeek(b);
+        b->shadowWouldSkip = skipEnabled && quiescent(b);
         active.push_back(b);
 #else
-        if (skipEnabled && !b->hasWork && !mailLog.mailPeek(b)) { ++skipped; continue; }
+        if (skipEnabled && quiescent(b)) { ++skipped; continue; }
         active.push_back(b);
 #endif
     }
@@ -1093,13 +1325,39 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
         };
 #endif
 
+    double phase1IterationSeconds = 0.0, phase3IterationSeconds = 0.0;
+    // Phase starts of the kernel record ([KERNEL-SEAMS], D-614), set at the
+    // phase starts.
+    auto phase1Started = std::chrono::steady_clock::now();
+    auto phase2Started = phase1Started;
+    auto phase3Started = phase1Started;
+    if (parameters.inference_engine == InferenceEngine::join
+        && !parameters.compressor_mode && !active.empty()) {
+        // A join batch: phase 1 of every block, then each block's phase 2 and
+        // phase 3 back to back (D-865).
+        double phase2IterationSeconds = 0.0;
+        executeJoinBurst(active, workers, phase1IterationSeconds, phase2IterationSeconds,
+            phase3IterationSeconds, phase2Started
+#if RT_MEASUREMENT
+            , trapPh1Ns, trapPh2Ns, trapFinNs, trapPh3Ns
+#endif
+        );
+        // The second sweep runs phases 2 and 3 together; the kernel record
+        // takes phase 2's share of its wall time.
+        phase3Started = phase2Started
+            + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                  std::chrono::duration<double>(phase2IterationSeconds));
+#ifdef USE_MIMALLOC
+        mi_collect(true);
+#endif
+    } else {
     // Phase 1 opens a working-set window over its dispatch cursor
     // (D-161, I-114): the steward
     // prefetches the upcoming LBs and, above the watermarks, drains the
     // deloadable rest. Every LB's handshake (claimAndLoadForWork) makes it
     // resident before its body and releases the claim after, so the steward
     // can reclaim it once done.
-    const auto phase1Started = std::chrono::steady_clock::now();
+    phase1Started = std::chrono::steady_clock::now();
     {
         std::atomic<std::size_t> phase1Cursor{ 0 };
 #if PHASE13_DEEP_TIMING
@@ -1128,25 +1386,26 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
         phase13TimingWorkers = 0;
 #endif
     }
-    const double phase1IterationSeconds = std::chrono::duration<double>(
+    phase1IterationSeconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - phase1Started).count();
 
     // The always-on Phase 2 measurement starts after the phase-1 barrier and
-    // stops before phase 3. It includes scheduler setup, processor or CUDA
-    // execution, projection/transfers, sealing, finalization, and split stats.
-    const auto phase2Started = std::chrono::steady_clock::now();
+    // stops before phase 3. It includes scheduler setup, the parts' execution,
+    // sealing, finalization, and split stats.
+    phase2Started = std::chrono::steady_clock::now();
     static std::atomic<uint64_t> phase2TraceSequence{0};
     const uint64_t phase2TraceCall = gl::phase2TraceEnabled()
         ? phase2TraceSequence.fetch_add(1, std::memory_order_relaxed) + 1 : 0;
     gl::Phase2TraceScope phase2Trace("GL.Phase2", phase2TraceCall, gl::phase2TraceEnabled(), true);
-    const bool mainPath = phase2Executor.execute(active, workers, phase2TraceCall, phase2Started, phase2Trace
+    phase2Executor.execute(active, workers, phase2TraceCall, phase2Started, phase2Trace
 #if RT_MEASUREMENT
         , trapPh2Ns, trapFinNs, trapWork
 #endif
     );
 
+
     // Phase 3 opens the same working-set window (all phases equivalent).
-    const auto phase3Started = std::chrono::steady_clock::now();
+    phase3Started = std::chrono::steady_clock::now();
     {
         std::atomic<std::size_t> phase3Cursor{ 0 };
 #if PHASE13_DEEP_TIMING
@@ -1179,8 +1438,9 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
         phase13TimingWorkers = 0;
 #endif
     }
-    const double phase3IterationSeconds = std::chrono::duration<double>(
+    phase3IterationSeconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - phase3Started).count();
+    }
     diagnosticsLog() << "[PHASE13-TIMING] phase1_seconds="
               << phase1IterationSeconds
               << " phase3_seconds=" << phase3IterationSeconds
@@ -1207,7 +1467,10 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
     // Written to `.rt/burst_phases.log`, never stdout: this is measurement the
     // acceleration campaigns read, and the main run log stays free of it. The
     // per-batch / per-section split lives beside it in `.rt/_aggregate_<tag>.log`.
-    if (mainPath && !active.empty()) {
+    // Each block's line carries its statement count after the burst
+    // (`statements=`, read without reloading a deloaded block) beside its
+    // phase times: the first suspect of a slow block is its expression count.
+    if (!active.empty()) {
         auto trapSec = [](int64_t ns) {
             return static_cast<double>(ns) / 1e9; };
         std::filesystem::create_directories(".rt");
@@ -1246,12 +1509,25 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
                       << "s fin=" << trapSec(trapFinNs[li])
                       << "s ph3=" << trapSec(trapPh3Ns[li])
                       << "s work=" << trapWork[li]
+                      << " statements=" << active[li]->intEncodedStatementsCount()
                       << " chain=" << chain << "\n";
         }
     }
 #endif
 
-    proofBarrier.finish(bodies, active, workers, seamScratchSlot);
+    const gl::BarrierTiming barrierTiming =
+        proofBarrier.finish(bodies, active, workers, seamScratchSlot);
+    lastKernelTiming.setup =
+        std::chrono::duration<double>(phase1Started - kernelStarted).count();
+    lastKernelTiming.phase1 = phase1IterationSeconds;
+    lastKernelTiming.phase2 =
+        std::chrono::duration<double>(phase3Started - phase2Started).count();
+    lastKernelTiming.phase3 = phase3IterationSeconds;
+    lastKernelTiming.barrier = barrierTiming;
+    lastKernelTiming.total = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - kernelStarted).count();
+    diagnosticsLog() << gl::formatKernelSeamsLine(lastKernelTiming, active.size())
+                     << std::endl;
 }
 
 
@@ -1282,25 +1558,36 @@ void Prover::proveKernel(const std::vector<Memory*>& bodies) {
 // Turn optimizations OFF for just this section
 //#pragma optimize("", off)
 
-void Prover::prove(int numberIterations,
-    const std::vector<Memory*>& bodies) {
+/// @brief Execute complete proof iterations and optionally yield for compression.
+/// @details The readiness predicate runs at the post-barrier iteration seam.
+/// Steward teardown completes before the caller can compress or resume. Auxiliary
+/// compressor runs retain their uninterrupted execution contract.
+/// @param numberIterations Number of iterations available in this call.
+/// @param bodies Participating logical blocks.
+/// @param compressionReady Optional normal-batch compression readiness predicate.
+/// @param startingIteration Diagnostic index restored when continuing a proof stage.
+/// @return Completed iteration count and the compression request verdict.
+/// @invariant The batch proof-burst counter counts only actual normal iterations.
+Prover::ProofProgress Prover::prove(int numberIterations,
+    const std::vector<Memory*>& bodies, const std::function<bool()>& compressionReady,
+    int startingIteration) {
+    assert(numberIterations >= 0 && startingIteration >= 0
+        && numberIterations <= INT_MAX - startingIteration
+        && "prove requires a valid iteration range");
+    assert((!compressionReady || !parameters.compressor_mode)
+        && "compression readiness belongs only to the normal batch");
 
     // Steward scope (D-159): the background memory
     // custodian lives exactly as long as this iteration loop. Started
     // parked; every kernel barrier quiesces it before reading state;
     // the guard quiesces + stops + destroys it before prove() returns,
-    // so destroyGrid, the CE filter, and every post-prove reader see a
-    // steward-free world.
+    // so destroyGrid and every post-prove reader see a steward-free world.
     assert(!steward && "nested prove() steward scopes");
     // Plans never cross prove scopes: a plan computed at a previous
     // scope's final barrier was never armed and is dropped here (the
     // kernel re-plans from live state at its next pressured barrier).
     stewardEvictionPlan.clear();
-    // Counterexample-filter clones (the CUDA filter proves them in batches
-    // through this scope) are destroyed right after it, so their steward is
-    // resident-only: no clone is ever written to SSD.
-    steward = std::make_unique<MemorySteward>(
-        parameters.allow_ssd_deload && !ceFilteringActive);
+    steward = std::make_unique<MemorySteward>(parameters.allow_ssd_deload);
     // The worker count sizes the I/O executor pool (steward::ioThreadCountFor
     // — 4 executors at 32 workers).
     steward->start(logicalCores);
@@ -1315,15 +1602,18 @@ void Prover::prove(int numberIterations,
         [&bodies, s = steward.get()](int64_t inUse, int64_t total) {
             printExhaustionCensus(bodies, s, inUse, total);
         });
-    // GRANT BACKPRESSURE (D-422): a grant that would
-    // leave fewer free blocks than the emergency floor first evicts one idle
-    // logic block behind the open window's cursor, so growth inside claimed
-    // blocks cannot outrun the SSD evictions. Cleared with the reporter
-    // below, while the steward still lives.
+    // GRANT BACKPRESSURE (D-422): a grant from any pool that would leave
+    // fewer free bytes of the shared RAM budget than the emergency floor first
+    // evicts one idle logic block behind the open window's cursor, so growth
+    // inside claimed blocks (and of the never-deloaded pools) cannot outrun
+    // the SSD evictions. Cleared with the reporter below, while the steward
+    // still lives.
     if (steward->allowsSsdDeload())
-        staticMemory().setPressureValve(
-            [s = steward.get()] { s->relieveGrantPressure(lbdeload::kDeloadDirectory); },
-            steward->emergencyFloorBlocks());
+        ramBudget().setPressureValve(
+            [s = steward.get()] {
+                return s->relieveGrantPressure(lbdeload::kDeloadDirectory);
+            },
+            steward->emergencyFloorBlocks() * staticMemory().blockBytes());
     struct StewardScope {
         std::unique_ptr<MemorySteward>& s;
         ~StewardScope() {
@@ -1354,16 +1644,16 @@ void Prover::prove(int numberIterations,
             // this guard) and the steward pointer (alive until the reset
             // below) — both outlive every possible invocation.
             staticMemory().setExhaustionReporter(nullptr);
-            staticMemory().setPressureValve(nullptr, 0);
+            ramBudget().setPressureValve(nullptr, 0);
             s.reset();
         }
     } stewardScope{ steward };
 
-    for (int it = 0; it < numberIterations; ++it) {
-        // The batch's proof bursts, warm-up included; the counterexample
-        // filter's bursts on its clones do not count
-        // (D-521).
-        if (!ceFilteringActive) ++proofBurstNumber;
+    for (int completed = 0; completed < numberIterations; ++completed) {
+        const int it = startingIteration + completed;
+        // Count only the batch's proof bursts, including warm-up. Auxiliary
+        // compressor bursts leave induction-test ages intact.
+        if (!parameters.compressor_mode) ++proofBurstNumber;
         // Debug: count total expressions across all active bodies
         std::size_t totalExprs = 0;
         std::size_t activeBodies = 0;
@@ -1415,9 +1705,10 @@ void Prover::prove(int numberIterations,
         // state (intToBeProved persistent I-108, isActive + tree edges on
         // the LB slab I-109/I-110).
         scopeLifecycle.deactivateRecursively();
-
+        if (compressionReady && compressionReady())
+            return ProofProgress{completed + 1, true};
     }
-
+    return ProofProgress{numberIterations, false};
 }
 
 
@@ -1432,22 +1723,295 @@ void Prover::prove(int numberIterations,
 
 
 
+/// @brief Load the batch's mirror pairs into `mirrorPartnerMap` for the
+///        counterexample filter's mirror-refutation pass (D-229).
+///
+/// @details
+/// Reads `mirror_pairs.txt` from the counterexample filter's folder,
+/// `filteredConjecturesDirectory`: the batch's theorems folder below the
+/// output root, where its conjecturer writes the file. A shortcut's output
+/// root is the run's shortcut folder, where the capture and the replayed
+/// batch's preparation put the file. `loadMirrorPairs` asserts that the file
+/// exists. The map is replaced with both directions of every pair and the
+/// number of partner keys is printed. `runCeFilterOnly` calls it once, before
+/// its fact-file passes, only when the filter runs (`!skip_ce_filter`) and
+/// `parameters.mirror_refutation` is on; the map is read-only afterwards.
+///
+/// @return No value; a missing file asserts in `loadMirrorPairs`.
+/// @see runCeFilterOnly, loadMirrorPairs, applyMirrorRefutations
+void Prover::loadMirrorPartners() {
+    mirrorPartnerMap = loadMirrorPairs(filteredConjecturesDirectory / "mirror_pairs.txt");
+    std::cout << "CE filter: " << mirrorPartnerMap.size()
+              << " mirror-partner keys loaded." << std::endl;
+}
+
+/// @brief Name the batch's protected conjectures (D-770).
+///
+/// @details Replaces the protected set; `runCeFilterOnly` checks that every
+/// protected row is one of the batch's conjectures, and `analyzeExpressions`
+/// records the registered spelling of every protected row that reaches the
+/// grid. See the declaration for what the protection covers.
+/// @param rows The protected rows, spelled as the batch's conjectures.
+/// @return No value.
+/// @see runCeFilterOnly, runIntermittentConjectureFilter,
+///      runIntermittentEquivalenceMerge.
+void Prover::setProtectedConjectures(const std::vector<std::string>& rows) {
+    protectedConjectures_ = std::unordered_set<std::string>(rows.begin(), rows.end());
+    protectedRegistered_.clear();
+}
+
+/// @brief Name the batch's lemmas added only as bridges
+///        (D-770).
+///
+/// @details Replaces the set; `analyzeExpressions` checks that each row is
+/// protected and hands the spellings of its proof to the publisher. See the
+/// declaration.
+/// @param rows The lemmas added only as bridges, spelled as the batch's
+///        conjectures.
+/// @return No value.
+/// @see analyzeExpressions, TheoremPublisher::bridgeOnlyConjectures.
+void Prover::setBridgeOnlyConjectures(const std::vector<std::string>& rows) {
+    bridgeOnlyConjectures_ = std::unordered_set<std::string>(rows.begin(), rows.end());
+}
+
+/// @brief The bridge-only lemmas the session proved, each once, sorted.
+///
+/// @details The proved-not-broadcast rows whose text is a bridge-only
+/// spelling (`TheoremPublisher::bridgeOnlyConjectures`) and the bridge-only
+/// lemmas an induction proved (`TheoremPublisher::bridgeOnlyInductionProofs`),
+/// read under the theorem-list lock (D-770). `fullRun`
+/// writes them to `compressed_out_theorems.txt` after the vacuity
+/// certificate; see the declaration for the file's readers.
+/// @return The proved bridge-only lemmas.
+/// @see publishedProvedRows, run_modes::fullRun.
+std::vector<std::string> Prover::provedBridgeOnlyRows() {
+    std::vector<std::string> rows;
+    {
+        std::lock_guard<std::mutex> lock(theoremListMutex);
+        for (const auto& row : globalTheoremList)
+            if (std::get<1>(row) == "proved not broadcast"
+                && theoremPublisher.bridgeOnlyConjectures.count(std::get<0>(row)) != 0)
+                rows.push_back(std::get<0>(row));
+    }
+    rows.insert(rows.end(), theoremPublisher.bridgeOnlyInductionProofs.begin(),
+        theoremPublisher.bridgeOnlyInductionProofs.end());
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    return rows;
+}
+
+/// @brief Hand the prover the equivalence merge of a batch's main run
+///        (D-770).
+///
+/// @details `analyzeExpressions` then asks @p rules after every burst
+/// (`equivalenceMergeDue`) and, when a merge rule is new, stops the prove
+/// loop after that burst for `runIntermittentEquivalenceMerge` with @p step.
+/// @param rules The rule check; not empty.
+/// @param step The merge step; not empty.
+/// @return No value.
+/// @invariant Both are callable (asserted).
+/// @see runIntermittentEquivalenceMerge, publishedProvedRows.
+void Prover::setEquivalenceMerge(EquivalenceRuleCheck rules, EquivalenceMergeStep step) {
+    assert(rules && step && "setEquivalenceMerge: a callable rule check and merge step");
+    equivalenceRuleCheck_ = std::move(rules);
+    equivalenceMergeStep_ = std::move(step);
+}
+
+/// @brief The rows a merge counts as proved.
+///
+/// @details Every row of the published list except the `proved not
+/// broadcast` tier (I-198), read under the theorem-list lock, and the
+/// bridge-only lemmas the session proved without broadcast
+/// (`provedBridgeOnlyRows`): they are proved for the merge alone. Sorted and
+/// unique; the spelling of the round's theorems file
+/// (`run_modes::writeRoundTheorems`), so the merge keys the session's proofs
+/// as it keys the round's (D-770).
+/// @return The proved rows.
+/// @see runIntermittentEquivalenceMerge, analyzeExpressions.
+std::vector<std::string> Prover::publishedProvedRows() {
+    std::vector<std::string> proved = provedBridgeOnlyRows();
+    {
+        std::lock_guard<std::mutex> lock(theoremListMutex);
+        for (const auto& row : globalTheoremList)
+            if (std::get<1>(row) != "proved not broadcast") proved.push_back(std::get<0>(row));
+    }
+    std::sort(proved.begin(), proved.end());
+    proved.erase(std::unique(proved.begin(), proved.end()), proved.end());
+    return proved;
+}
+
+/// @brief Record the spellings the grid and the publisher give the batch's
+///        protected, supplied and bridge-only survivors
+///        (D-770).
+///
+/// @details See the declaration. Runs before the grid build, so the direct
+/// proofs the grid build publishes (`TheoremPublisher::publishDirectProof`)
+/// already see the bridge-only spellings. The registered spelling is the one
+/// `ProofGridBuilder::prepareBatch` registers: `canonicalConjecture` of the
+/// compiled row, for a head-switched mirror as for its source.
+///
+/// @param survivors The survivors of the conjecture filter, compiled.
+/// @param protectedRows Per survivor, whether it is protected.
+/// @param suppliedRows Per survivor, whether it is supplied.
+/// @param bridgeOnlyRows Per survivor, whether it was added only as a bridge.
+/// @return No value.
+/// @invariant One flag per survivor in each vector; a bridge-only survivor is
+///            protected (both asserted).
+/// @see analyzeExpressions, ProofGridBuilder::canonicalConjecture,
+///      OrTheoremBuilder::headSwitchOne.
+void Prover::recordSurvivorSpellings(const std::vector<std::string>& survivors,
+    const std::vector<bool>& protectedRows, const std::vector<bool>& suppliedRows,
+    const std::vector<bool>& bridgeOnlyRows) {
+    assert(protectedRows.size() == survivors.size() && suppliedRows.size() == survivors.size()
+        && bridgeOnlyRows.size() == survivors.size()
+        && "recordSurvivorSpellings: one flag per survivor");
+    protectedRegistered_.clear();
+    suppliedRegistered_.clear();
+    theoremPublisher.bridgeOnlyConjectures.clear();
+    theoremPublisher.bridgeOnlyInductionProofs.clear();
+    const auto addPublicationSpellings = [&](const std::string& compiled) {
+        const std::string registered = proofGridBuilder.canonicalConjecture(compiled);
+        std::vector<std::tuple<std::string, std::vector<std::string>, std::set<std::string>>> chain;
+        const std::string head = ce::disintegrateImplication(registered, chain, definitions.configurations());
+        std::vector<std::string> ky;
+        for (const auto& link : chain) ky.push_back(std::get<0>(link));
+        theoremPublisher.bridgeOnlyConjectures.insert(compiled);
+        theoremPublisher.bridgeOnlyConjectures.insert(registered);
+        theoremPublisher.bridgeOnlyConjectures.insert(
+            gl::ImplicationBuilder::reconstructImplicationFullBind(ky, head));
+    };
+    for (std::size_t i = 0; i < survivors.size(); ++i) {
+        assert((!bridgeOnlyRows[i] || protectedRows[i])
+            && "recordSurvivorSpellings: a lemma added only as a bridge is protected");
+        if (protectedRows[i]) protectedRegistered_.insert(proofGridBuilder.canonicalConjecture(survivors[i]));
+        if (suppliedRows[i]) suppliedRegistered_.insert(proofGridBuilder.canonicalConjecture(survivors[i]));
+        if (!bridgeOnlyRows[i]) continue;
+        addPublicationSpellings(survivors[i]);
+        const std::string mirror = orTheoremBuilder.headSwitchOne(survivors[i]);
+        if (!mirror.empty()) addPublicationSpellings(mirror);
+    }
+}
+
+/// @brief Whether the session's proofs completed a merge rule since the last
+///        check (D-770).
+///
+/// @details See the declaration. The rule check runs on every call; its wall
+/// time and count go to the batch's report line.
+/// @param knownRules The rules known so far, ascending; replaced by the rules
+///        found.
+/// @return Whether a rule outside @p knownRules was found.
+/// @invariant The rule check is set (asserted).
+/// @see setEquivalenceMerge, publishedProvedRows.
+bool Prover::equivalenceMergeDue(std::vector<std::size_t>& knownRules) {
+    assert(equivalenceRuleCheck_ && "equivalenceMergeDue: the rule check is set");
+    const auto started = std::chrono::steady_clock::now();
+    std::vector<std::size_t> rules = equivalenceRuleCheck_(publishedProvedRows());
+    const bool grew = !std::includes(knownRules.begin(), knownRules.end(), rules.begin(), rules.end());
+    knownRules = std::move(rules);
+    ++equivalenceRuleChecks;
+    equivalenceRuleCheckSeconds += std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
+    return grew;
+}
+
+/// @brief The rows that are not protected, in order.
+/// @details See the declaration.
+/// @param rows The rows to sift.
+/// @return The rows of @p rows outside `protectedConjectures_`.
+/// @see rejoinProtectedRows, runCeFilterOnly.
+std::vector<std::string> Prover::unprotectedRows(const std::vector<std::string>& rows) const {
+    std::vector<std::string> judged;
+    for (const std::string& row : rows)
+        if (protectedConjectures_.count(row) == 0) judged.push_back(row);
+    return judged;
+}
+
+/// @brief Put the protected rows back beside the rows a filter kept.
+/// @details See the declaration.
+/// @param before The rows before the filter ran on their unprotected part.
+/// @param kept The unprotected rows the filter kept.
+/// @return The rows of @p before that are protected or kept, in the order of
+///         @p before.
+/// @see unprotectedRows, runCeFilterOnly.
+std::vector<std::string> Prover::rejoinProtectedRows(const std::vector<std::string>& before,
+    const std::vector<std::string>& kept) const {
+    const std::unordered_set<std::string> keptRows(kept.begin(), kept.end());
+    std::vector<std::string> rows;
+    for (const std::string& row : before)
+        if (protectedConjectures_.count(row) != 0 || keptRows.count(row) != 0) rows.push_back(row);
+    return rows;
+}
+
+/// @brief The protected rows a counterexample refuted.
+/// @details See the declaration.
+/// @param theorems The batch's conjectures.
+/// @param survivors The rows the counterexample filter kept.
+/// @return The protected rows of @p theorems missing from @p survivors, in
+///         the order of @p theorems.
+/// @see runCeFilterOnly.
+std::vector<std::string> Prover::refutedProtectedRows(const std::vector<std::string>& theorems,
+    const std::vector<std::string>& survivors) const {
+    const std::unordered_set<std::string> kept(survivors.begin(), survivors.end());
+    std::vector<std::string> refuted;
+    for (const std::string& row : theorems)
+        if (protectedConjectures_.count(row) != 0 && kept.count(row) == 0) refuted.push_back(row);
+    return refuted;
+}
+
+/// @brief Run the counterexample filter, the never-fired rule and the
+///        conjecture filter on a batch's conjectures and save the survivors.
+///
+/// @details The conjecture filter runs when `redundancy_filter_hash_bursts`
+/// is positive, after the never-fired rule and before the survivors are
+/// saved (D-757): first its check blocks (`filterRedundantConjectures`),
+/// then its fewer-premise test on their survivors
+/// (`dropSubsumedConjectures`, D-766), which never
+/// drops a row of @p suppliedConjectures; an anchor bridge takes no part in
+/// it. The supplied rows are checked against @p theorems before any check
+/// block runs. A protected conjecture (`setProtectedConjectures`, a bridge
+/// or a lemma row of the equivalence round, D-770) leaves
+/// only by a counterexample or by the forced test of the check blocks
+/// (D-765): the never-fired rule never sees it, the check blocks' other
+/// verdicts keep it, and the fewer-premise test keeps it like a supplied
+/// row. A protected row that leaves is logged as `[CONJ-BRIDGE]
+/// batch=<tag> refuted <row>` or `[CONJ-BRIDGE] batch=<tag> forced <a> <c>
+/// <row>`.
+/// @param theorems The batch's conjectures (raw MPL).
+/// @param provedTheorems The earlier batches' proved theorems.
+/// @param externalTheorems The batch's external theorems.
+/// @param suppliedConjectures The batch's supplied conjectures (the rows of
+///        its `external_conjectures_file`), spelled as @p theorems spells
+///        them.
+/// @return The surviving conjectures.
+/// @invariant Every protected conjecture is one of @p theorems (asserted).
+///            With the conjecture filter on, the batch is no incubator, has
+///            a proved or external theorem, and every supplied conjecture is
+///            one of @p theorems (asserted).
+/// @see filterRedundantConjectures, dropSubsumedConjectures.
 std::vector<std::string> Prover::runCeFilterOnly(
-    const std::vector<std::string>& theorems) {
+    const std::vector<std::string>& theorems,
+    const std::vector<std::string>& provedTheorems,
+    const std::vector<std::string>& externalTheorems,
+    const std::vector<std::string>& suppliedConjectures) {
 
     auto t0 = std::chrono::high_resolution_clock::now();
     std::cout << "Counter example based filtering started." << std::endl;
+    // The filters run with the public names frozen, as in `analyzeExpressions`
+    // (which froze them already); the `--ce-only` path arrives unfrozen.
+    compilationReuse.freezePublicNames();
 
     std::vector<std::string> filteredConjectures = theorems;
-
+    {
+        const std::unordered_set<std::string> batchConjectures(theorems.begin(), theorems.end());
+        for (const std::string& row : protectedConjectures_)
+            assert(batchConjectures.count(row) != 0
+                && "runCeFilterOnly: every protected conjecture is one of the batch's conjectures");
+    }
     if (!parameters.skip_ce_filter) {
+        ceFiringsByConjecture.clear();
+        ceHeldOutConjectures.clear();
         if (parameters.mirror_refutation) {
-            const auto mirrorPairsPath =
-                gl::projectRoot() / "files" / "theorems"
-                    / "mirror_pairs.txt";
-            mirrorPartnerMap = loadMirrorPairs(mirrorPairsPath);
-            std::cout << "CE filter: " << mirrorPartnerMap.size()
-                      << " mirror-partner keys loaded." << std::endl;
+            loadMirrorPartners();
         }
         std::vector<std::vector<std::string>> simpleFactsLists = counterexampleFilter.readSimpleFacts();
         std::cout << "CE filter: " << filteredConjectures.size() << " conjectures, "
@@ -1456,6 +2020,93 @@ std::vector<std::string> Prover::runCeFilterOnly(
         {
             filteredConjectures = filterConjecturesWithCE(filteredConjectures, simpleFacts);
             std::cout << "CE filter: " << filteredConjectures.size() << " survived." << std::endl;
+        }
+        // A protected conjecture a counterexample refutes is false: it goes,
+        // logged.
+        for (const std::string& row : refutedProtectedRows(theorems, filteredConjectures))
+            diagnosticsLog() << "[CONJ-BRIDGE] batch=" << anchorID_ << " refuted " << row << '\n';
+        // The never-fired filter (D-714): a survivor
+        // over the batch's covered definition sets whose rule fired no
+        // conclusion has no fact instance of its premises. A conjecture the
+        // fact join held out (one it does not read) is not judged
+        // (D-855). The dropped rows go to the run diagnostics
+        // log. The protected conjectures sit out the rule and rejoin the
+        // survivors in list order (D-770).
+        if (parameters.neverFiredDefinitionSetCount > 0) {
+            std::vector<std::string> dropped;
+            filteredConjectures = rejoinProtectedRows(filteredConjectures,
+                dropNeverFiredSurvivors(unprotectedRows(filteredConjectures), ceFiringsByConjecture,
+                    ceHeldOutConjectures, parameters, definitions.configurations(), dropped));
+            for (const std::string& row : dropped)
+                diagnosticsLog() << "[CE-NEVER-FIRED] batch=" << anchorID_ << ' ' << row << '\n';
+            std::cout << "CE filter: never-fired survivors dropped " << dropped.size()
+                      << ", kept " << filteredConjectures.size() << "." << std::endl;
+        }
+        // The conjecture filter (D-757): check blocks
+        // with the earlier batches' theorems and the batch's anchor bridges as
+        // rules drop every conjecture with a premise its other premises
+        // derive, every conjecture whose premises force a variable to an
+        // anchor value unless its head is that equality
+        // (D-765) and every conjecture whose premises
+        // make two variables equal. The fewer-premise test then drops every
+        // survivor another survivor with fewer premises and the same
+        // conclusion subsumes (D-766).
+        if (parameters.redundancy_filter_hash_bursts > 0) {
+            assert(!parameters.incubator_mode
+                && !(provedTheorems.empty() && externalTheorems.empty())
+                && "the conjecture filter runs in a main batch with earlier theorems");
+            // The supplied conjectures (the batch's supplied file: the
+            // commutative laws, FTA2's supplied lemmas), which the
+            // fewer-premise test never drops. Each must be spelled as the
+            // batch's conjecture list spells it, or the protection would
+            // miss it: checked before any check block runs.
+            const std::unordered_set<std::string> batchConjectures(theorems.begin(), theorems.end());
+            std::unordered_set<std::string> supplied;
+            for (const std::string& row : suppliedConjectures) {
+                assert(batchConjectures.count(row) != 0
+                    && "every supplied conjecture is one of the batch's conjectures");
+                supplied.insert(row);
+            }
+            const auto& configurations = definitions.configurations();
+            std::vector<std::string> rules;
+            std::unordered_set<std::string> seenRules;
+            const auto appendRule = [&](const std::string& input, bool compile) {
+                std::string rule = input;
+                if (compile) structuralCompiler.compileLoadedTheorem(rule);
+                if (seenRules.insert(rule).second) rules.push_back(std::move(rule));
+            };
+            for (const auto& theorem : provedTheorems) appendRule(theorem, true);
+            for (const auto& theorem : externalTheorems) appendRule(theorem, true);
+            for (const auto& theorem : theorems)
+                if (isAnchorBridge(theorem, configurations)) appendRule(theorem, false);
+            std::vector<RedundantConjecture> dropped;
+            std::vector<std::vector<ForcedValue>> forced;
+            // A protected conjecture leaves by the forced test alone: a
+            // forced lemma is an instance of an anchor value and, proved,
+            // a rule that fires on every object equal to it (D-765).
+            filteredConjectures = filterRedundantConjectures(*this, filteredConjectures, rules,
+                parameters.redundancy_filter_hash_bursts, dropped, forced, protectedConjectures_);
+            for (const RedundantConjecture& row : dropped) {
+                diagnosticsLog() << "[CONJ-FILTER] batch=" << anchorID_ << " reason=" << row.reason
+                                 << ' ' << row.conjecture << '\n';
+                if (protectedConjectures_.count(row.conjecture) != 0)
+                    diagnosticsLog() << "[CONJ-BRIDGE] batch=" << anchorID_ << ' ' << row.reason
+                                     << ' ' << row.conjecture << '\n';
+            }
+
+            // The fewer-premise test; an anchor bridge takes no part in it
+            // (no premise after its anchor). It keeps the supplied and the
+            // protected rows, which may subsume others.
+            const std::vector<int16_t> commutativePositions(parameters.commutativeAnchorPositions,
+                parameters.commutativeAnchorPositions + parameters.commutativeAnchorPositionCount);
+            std::unordered_set<std::string> spared = supplied;
+            spared.insert(protectedConjectures_.begin(), protectedConjectures_.end());
+            std::vector<RedundantConjecture> subsumed;
+            filteredConjectures = dropSubsumedConjectures(filteredConjectures, spared, configurations,
+                commutativePositions, subsumed);
+            for (const RedundantConjecture& row : subsumed)
+                diagnosticsLog() << "[CONJ-FILTER] batch=" << anchorID_ << " reason=" << row.reason
+                                 << ' ' << row.conjecture << '\n';
         }
         counterexampleFilter.saveFilteredConjectures(filteredConjectures);
     }
@@ -1468,13 +2119,380 @@ std::vector<std::string> Prover::runCeFilterOnly(
     return filteredConjectures;
 }
 
+/// @brief Pass 2 of the conjecture filter at one compression seam: retire
+///        every open conjecture the batch's lemmas so far show to be useless.
+///
+/// @details See the declaration for the full contract
+/// (D-758).
+/// @param pool The theorems the compressor received at this seam,
+///        structural operators precompiled; not empty.
+/// @param registered The batch's conjectures as the grid registered them,
+///        each once, in registration order.
+/// @param anchorBridges The batch's anchor bridges (raw MPL).
+/// @param seam The seam's number in the batch, from 1.
+/// @return The number of retired conjectures.
+/// @invariant Single-threaded between `prove` calls of a main batch with the
+///            filter on; no owed sweep on entry or exit (asserted).
+/// @see TheoremPublisher::conjectureOpen,
+///      TheoremPublisher::retireUselessConjecture, filterRedundantConjectures.
+std::size_t Prover::runIntermittentConjectureFilter(const std::vector<std::string>& pool,
+    const std::vector<std::string>& registered,
+    const std::vector<std::string>& anchorBridges, uint32_t seam) {
+    assert(steward == nullptr && !parameters.compressor_mode && !parameters.incubator_mode
+        && parameters.redundancy_filter_hash_bursts > 0 && seam > 0 && !pool.empty()
+        && !deactivationSweepOwed
+        && "runIntermittentConjectureFilter: a main batch's compression seam with the filter on");
+    const auto started = std::chrono::steady_clock::now();
+
+    // The open conjectures; the protected ones (D-770) are
+    // not judged, but stay open beside the others.
+    std::vector<std::string> openAll;
+    std::vector<std::string> open;
+    for (const std::string& conjecture : registered) {
+        if (!theoremPublisher.conjectureOpen(conjecture)) continue;
+        assert(theoremPublisher.retiredConjectures.count(conjecture) == 0
+            && "runIntermittentConjectureFilter: a retired conjecture is never open");
+        openAll.push_back(conjecture);
+        if (protectedRegistered_.count(conjecture) == 0) open.push_back(conjecture);
+    }
+
+    // The rules: the whole pool the compressor received (earlier lemmas, the
+    // batch's proved rows, externals) and the batch's anchor bridges.
+    std::vector<std::string> rules;
+    std::unordered_set<std::string> seenRules;
+    for (const std::string& theorem : pool)
+        if (seenRules.insert(theorem).second) rules.push_back(theorem);
+    for (const std::string& bridge : anchorBridges)
+        if (seenRules.insert(bridge).second) rules.push_back(bridge);
+
+    std::vector<RedundantConjecture> dropped;
+    std::vector<std::vector<ForcedValue>> forced;
+    (void)filterRedundantConjectures(*this, open, rules,
+        parameters.redundancy_filter_hash_bursts, dropped, forced);
+    assert(forced.size() == open.size()
+        && "runIntermittentConjectureFilter: one forced list per open conjecture");
+
+    // A verdict belongs to the premise set; a forced set keeps the heads that
+    // equate a variable with an anchor value and the negations of those kept
+    // heads that stay open (D-758, D-765); a conjecture whose negated-head
+    // sibling stays open, a protected one included, stays open too (D-279).
+    std::size_t retired = 0;
+    for (const RedundantConjecture& row : keepNegatedSiblingsOpen(openAll,
+             premiseSetRetirements(open, dropped, forced, definitions.configurations()),
+             definitions.configurations())) {
+        theoremPublisher.retireUselessConjecture(row.conjecture);
+        diagnosticsLog() << "[CONJ-FILTER] batch=" << anchorID_ << " pass=2 seam=" << seam
+                         << " reason=" << row.reason << ' ' << row.conjecture << '\n';
+        ++retired;
+    }
+    // The retirement walks owe the tree-wide prune; settle it before the next
+    // burst, as the theorem drains and the in-run or seam do (D-451).
+    if (deactivationSweepOwed) {
+        deactivationSweepOwed = false;
+        scopeLifecycle.deactivateRecursively();
+    }
+
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
+    intermittentConjectureFilterSeconds += seconds;
+    intermittentConjecturesRetired += retired;
+    std::cout << "[CONJ-FILTER] pass=2 seam=" << seam << " open=" << openAll.size()
+              << " judged=" << open.size()
+              << " dropped=" << dropped.size() << " retired=" << retired
+              << " seconds=" << seconds << std::endl;
+    return retired;
+}
+
+/// @brief The equivalence merge after a proof event: retire the open
+///        conjectures a merge rule the session completed makes twins of a
+///        kept row (D-770).
+///
+/// @details See the declaration for the full contract. The merge step sees
+/// the open conjectures other than the protected and the supplied ones and
+/// the session's proved rows (`publishedProvedRows`). Each row it names must
+/// be one it was given. The rows whose retirement would settle an open
+/// negated-head sibling as disproved stay (`keepNegatedSiblingsOpen`); the
+/// others retire.
+/// @param registered The batch's conjectures as the grid registered them,
+///        each once, in registration order.
+/// @param point The merge's place in the batch for the logs; not empty.
+/// @return The number of retired conjectures.
+/// @invariant Single-threaded between `prove` calls of a main batch with a
+///            merge step; no owed sweep on entry or exit; every row the step
+///            names is an open conjecture neither protected nor supplied,
+///            named once (asserted).
+/// @see setEquivalenceMerge, keepNegatedSiblingsOpen,
+///      TheoremPublisher::retireUselessConjecture.
+std::size_t Prover::runIntermittentEquivalenceMerge(const std::vector<std::string>& registered,
+                                                    const std::string& point) {
+    assert(steward == nullptr && !parameters.compressor_mode && !parameters.incubator_mode
+        && equivalenceMergeStep_ && !point.empty() && !deactivationSweepOwed
+        && "runIntermittentEquivalenceMerge: a main batch between prove calls with a merge step");
+    const auto started = std::chrono::steady_clock::now();
+
+    std::vector<std::string> openAll;
+    std::vector<std::string> open;
+    for (const std::string& conjecture : registered) {
+        if (!theoremPublisher.conjectureOpen(conjecture)) continue;
+        assert(theoremPublisher.retiredConjectures.count(conjecture) == 0
+            && "runIntermittentEquivalenceMerge: a retired conjecture is never open");
+        openAll.push_back(conjecture);
+        // A supplied row is never merged, as before the run (D-763).
+        if (protectedRegistered_.count(conjecture) == 0 && suppliedRegistered_.count(conjecture) == 0)
+            open.push_back(conjecture);
+    }
+    const std::vector<std::string> proved = publishedProvedRows();
+
+    const std::unordered_set<std::string> candidates(open.begin(), open.end());
+    std::vector<RedundantConjecture> wanted;
+    for (const auto& [row, reason, cited] : equivalenceMergeStep_(open, proved)) {
+        assert(candidates.count(row) != 0
+            && "runIntermittentEquivalenceMerge: the merge retires open conjectures neither protected nor supplied only");
+        wanted.push_back(RedundantConjecture{ row,
+            reason + (reason == "twin" ? " kept=" : " class=") + cited });
+    }
+
+    std::size_t retired = 0;
+    for (const RedundantConjecture& row :
+         keepNegatedSiblingsOpen(openAll, wanted, definitions.configurations())) {
+        theoremPublisher.retireUselessConjecture(row.conjecture);
+        diagnosticsLog() << "[CONJ-MERGE] batch=" << anchorID_ << ' ' << point
+                         << " reason=" << row.reason << ' ' << row.conjecture << '\n';
+        ++retired;
+    }
+    // The retirement walks owe the tree-wide prune; settle it before the next
+    // burst, as pass 2 does (D-451).
+    if (deactivationSweepOwed) {
+        deactivationSweepOwed = false;
+        scopeLifecycle.deactivateRecursively();
+    }
+
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
+    ++intermittentEquivalenceMerges;
+    intermittentEquivalenceMergeSeconds += seconds;
+    intermittentEquivalenceRetired += retired;
+    std::cout << "[CONJ-MERGE] " << point << " open=" << open.size()
+              << " proved=" << proved.size() << " wanted=" << wanted.size()
+              << " retired=" << retired << " seconds=" << seconds << std::endl;
+    return retired;
+}
+
 
 
 // Turn optimizations OFF for just this section
 //#pragma optimize("", off)
+/// @brief Run the compile stage a batch runs on its definitions before
+///        its first hash burst.
+///
+/// @details
+/// The definition half of the supplied-conjecture check
+/// (`run_modes::checkConjecturesRun`, before it reports ready). A
+/// batch freezes the public names when its proof starts
+/// (`analyzeExpressions`) and closes the reduced ors of every or of
+/// its registry before its first burst (`proveKernel` calls
+/// `OrRuleCompiler::preMintReducedOrs`, which also compiles the
+/// subset exclusions). The prover's constructor has compiled the
+/// batch's definitions; this runs the same two steps on them, so a
+/// definition the batch would stop on (an or without its K-rule
+/// compacts) stops the check at the same assertion, before any
+/// conjecture is named.
+///
+/// @return None.
+/// @invariant Every or of the registry has its K-rule compacts
+///            (asserted by `OrRuleCompiler::preMintReducedOrs`).
+/// @see checkSuppliedConjectures, proveKernel,
+///      OrRuleCompiler::preMintReducedOrs.
+void Prover::checkDefinitionCompile() {
+    compilationReuse.freezePublicNames();
+    orRuleCompiler.preMintReducedOrs();
+}
+
+/// @brief Compile supplied conjectures exactly as the batch compiles them,
+///        naming each conjecture once it has compiled.
+///
+/// @details
+/// The supplied-conjecture check of the MPL editor's Compile and of
+/// the start of every run (`run_modes::checkConjecturesRun`, reached
+/// through `gl_quick.exe --check-conjectures`). Like
+/// `analyzeExpressions`, it freezes the public names and compiles
+/// each conjecture through `StructuralCompiler::compileConjecture`;
+/// it then runs the batch's later compile stages on it: the spelling
+/// the grid registers (`ProofGridBuilder::canonicalConjecture`), the
+/// head-switched mirror the grid adds to the pool
+/// (`OrTheoremBuilder::headSwitchOne`) with its spelling, and the
+/// reduced-or closure of the registry the first burst runs
+/// (`OrRuleCompiler::preMintReducedOrs`). After each conjecture it
+/// writes `[check-conjectures] compiled <k>` (k counted from 1) and
+/// flushes, so a reader learns which conjecture stopped the compiler:
+/// a conjecture a batch would stop on stops the process at the same
+/// assertion, before its line.
+///
+/// @param conjectures The conjectures, numbered as a batch reads them,
+///        in order.
+/// @param out Receives one line per compiled conjecture.
+/// @return None.
+/// @invariant At least one conjecture (asserted).
+/// @see analyzeExpressions, StructuralCompiler::compileConjecture,
+///      ProofGridBuilder::prepareBatch, checkDefinitionCompile.
+void Prover::checkSuppliedConjectures(const std::vector<std::string>& conjectures, std::ostream& out) {
+    assert(!conjectures.empty() && "checkSuppliedConjectures: at least one conjecture");
+    compilationReuse.freezePublicNames();
+    for (std::size_t k = 0; k < conjectures.size(); ++k) {
+        std::string conjecture = conjectures[k];
+        structuralCompiler.compileConjecture(conjecture);
+        proofGridBuilder.canonicalConjecture(conjecture);
+        const std::string mirror = orTheoremBuilder.headSwitchOne(conjecture);
+        if (!mirror.empty()) proofGridBuilder.canonicalConjecture(mirror);
+        orRuleCompiler.preMintReducedOrs();
+        out << "[check-conjectures] compiled " << (k + 1) << "\n";
+        out.flush();
+    }
+}
+
+/// @brief Name anonymous definition bodies through the batch's own
+///        compiler: the compact of a definition the registry holds, or a new
+///        numbered entity with its complete rule lists.
+///
+/// @details
+/// The naming step of the reverse compiler (`run_modes::reverseNamesRun`,
+/// reached through `gl_quick.exe --reverse-names`). A body is an anonymous MPL
+/// definition body whose free variables are its parameters: the truth table of
+/// a recovered gate (a negated conjunction, compiled as an or), the gate
+/// structure of a recovered module (a chain of existences, one witness each),
+/// a conjunction or an implication. Like `checkSuppliedConjectures` it freezes
+/// the public names; then it compiles each body through
+/// `StructuralCompiler::compileExpression`. A body canonically equal to a
+/// definition of the registry returns that definition's compact, its arguments
+/// mapped onto the body's variables, the first public name before any numbered
+/// one (`CompilationReuse::excludeRepetitions`, I-226, I-323); any other body
+/// mints a numbered entity (`or<N>`, `and<N>`, `existence<N>`,
+/// `implication<N>`) with the rules its mint compiles. The reduced-or closure,
+/// the subset exclusions and the supporting families a batch adds before its
+/// first burst follow at once (`OrRuleCompiler::preMintReducedOrs`, I-185), so
+/// every entity of the registry is complete after each body. A later body may
+/// apply a name an earlier body returned.
+///
+/// After each body it writes the line `<k>\t<status>\t<compact>` (k counted
+/// from 1) and flushes. The status is `existing` when the compact's operator
+/// was in the registry before the first body was compiled, `new` otherwise. A
+/// body the compiler cannot compile stops the process at the compiler's
+/// assertion, before its line, so a reader learns which body stopped it.
+///
+/// @param bodies The anonymous bodies, in order.
+/// @param out Receives one line per compiled body.
+/// @return None.
+/// @invariant At least one body (asserted). Each body compiles to one positive
+///            compact naming a registered entity, and applies only operators
+///            the registry holds: compiling it registers no new atomic
+///            operator (asserted).
+/// @see checkSuppliedConjectures, checkDefinitionCompile,
+///      StructuralCompiler::compileExpression,
+///      CompilationReuse::excludeRepetitions,
+///      OrRuleCompiler::preMintReducedOrs.
+void Prover::reverseNames(const std::vector<std::string>& bodies, std::ostream& out) {
+    assert(!bodies.empty() && "reverseNames: at least one body");
+    compilationReuse.freezePublicNames();
+    // The compiler registers an operator it does not know as a new atomic
+    // operator, so the atomic count stays fixed exactly when every body
+    // applies registered operators only.
+    const auto atomicOperatorCount = [this] {
+        std::size_t count = 0;
+        for (const auto& entry : definitions.entries())
+            if (entry.second.category == "atomic") ++count;
+        return count;
+    };
+    std::set<std::string> namesBefore;
+    for (const auto& entry : definitions.entries()) namesBefore.insert(entry.first);
+    const std::size_t atomicOperators = atomicOperatorCount();
+    for (std::size_t k = 0; k < bodies.size(); ++k) {
+        const std::string compact = structuralCompiler.compileExpression(bodies[k]);
+        assert(!compact.empty() && compact.front() == '(' && ce::expressionIsSimple(compact)
+            && "reverseNames: a body compiles to one positive compact");
+        assert(atomicOperatorCount() == atomicOperators
+            && "reverseNames: a body applies an operator the registry does not hold");
+        orRuleCompiler.preMintReducedOrs();
+        const std::string name = extractExpressionUniversalSpan(StrSpan(compact)).toStdString();
+        assert(definitions.compiledEntity(StrSpan(name)) != nullptr
+            && "reverseNames: the compact names a registered entity");
+        out << (k + 1) << '\t' << (namesBefore.count(name) != 0 ? "existing" : "new")
+            << '\t' << compact << '\n';
+        out.flush();
+    }
+}
+
+/// @brief Find and mark the single-valued relation slots of the batch's
+///        configured definitions (D-891).
+///
+/// @details Runs the batch's uniqueness probes together for
+/// `kUniquenessProbeBursts` bursts (the probe blocks read no theorem source),
+/// and records every slot a probe found single-valued on its definition's
+/// entity, then
+/// writes one line to the run log: `Uniqueness probe: N relation slots, M
+/// single-valued: <name>:<slot> ..., seconds T.`, slots counted from 1.
+/// @return The number of slots marked.
+/// @invariant Single-threaded seam before any burst of the batch;
+///            compression mode is off on entry and on exit.
+/// @see uniquenessProbes, runUniquenessProbes,
+///      CompiledDefinitionRegistry::recordSingleValuedSlot.
+int Prover::markSingleValuedSlots() {
+    const auto started = std::chrono::steady_clock::now();
+    const std::vector<UniquenessProbe> probes = uniquenessProbes(definitions);
+    const std::vector<char> singleValued = runUniquenessProbes(*this, probes, kUniquenessProbeBursts);
+    assert(singleValued.size() == probes.size()
+        && "markSingleValuedSlots: one verdict per probe");
+    std::string marked;
+    int count = 0;
+    for (std::size_t p = 0; p < probes.size(); ++p) {
+        if (singleValued[p] == 0) continue;
+        definitions.recordSingleValuedSlot(probes[p].definition, probes[p].slot);
+        marked += ' ' + probes[p].definition + ':' + std::to_string(probes[p].slot + 1);
+        ++count;
+    }
+    std::cout << "Uniqueness probe: " << probes.size() << " relation slots, " << count
+              << " single-valued:" << marked << ", seconds "
+              << std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()
+              << "." << std::endl;
+    return count;
+}
+
+/// @brief Prove the standard batch, pausing only between complete bursts for
+///        a compression seam, an equivalence merge or both.
+/// @details Each pool snapshot matches the batch-end eligible input selection,
+/// without changing live publication order or archived proof rows. Removed inputs
+/// are retired in the shared source before the remaining proof iterations resume.
+/// With an equivalence merge set (`setEquivalenceMerge`), the rule check runs
+/// after every burst and a new merge rule pauses the loop for
+/// `runIntermittentEquivalenceMerge` (D-770).
+/// @param theorems Batch conjectures.
+/// @param provedTheorems Earlier-batch proved inputs.
+/// @param externalTheorems External input lemmas.
+/// @param suppliedConjectures The batch's supplied conjectures, which the
+///        conjecture filter's fewer-premise test never drops
+///        (`runCeFilterOnly`).
+/// @param compressionStep Driver-owned compressor operation, or empty when disabled.
+/// @return Nothing.
 void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
     const std::vector<std::string>& provedTheorems,
-    const std::vector<std::string>& externalTheorems) {
+    const std::vector<std::string>& externalTheorems,
+    const std::vector<std::string>& suppliedConjectures,
+    const CompressionStep& compressionStep) {
+    assert(!compressionStep || theoremStoreMode() == 1);
+    assert(provedTheorems.size() <= SIZE_MAX - externalTheorems.size());
+    CompressionThreshold schedule(provedTheorems.size() + externalTheorems.size(),
+        parameters.compression_min_threshold);
+    compressionThresholdValue = schedule.value();
+    intermittentCompressionSeconds = 0.0;
+    intermittentCompressionCount = 0;
+    intermittentConjectureFilterSeconds = 0.0;
+    intermittentConjecturesRetired = 0;
+    intermittentEquivalenceMerges = 0;
+    intermittentEquivalenceMergeSeconds = 0.0;
+    intermittentEquivalenceRetired = 0;
+    // No commutative law is in force before the broadcast below: grid
+    // seeding, the counterexample filter and the warm-up read the known
+    // witness values without exchanged inputs (D-804).
+    parameters.commutativeLawPositionCount = 0;
 
     compilationReuse.freezePublicNames();
 
@@ -1493,40 +2511,114 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
     lbdeload::purgeDeloadDirectory(lbdeload::kDeloadDirectory);
     staticMemory().resetDeloadRegistry();
     if (parameters.allow_ssd_deload && parameters.enable_extent_deload) {
-        // Preallocate 1.5x the pool: live extent bytes are the Dumped (non-
-        // resident) LBs' slabs, so the extent legitimately exceeds pool size
-        // (disk > RAM is the point of deload). Growth covers under-estimates.
-        const int64_t initialBytes =
-            staticMemory().totalBlocks() * staticMemory().blockBytes() * 3 / 2;
+        // Start at one growth chunk: the extent then holds only the SSD space
+        // the evicted logic blocks need (counted against the run's SSD deload
+        // limit), growing in kExtentGrowChunkBytes steps as slabs pass its end.
         staticMemory().openExtentFile(
             std::filesystem::path(lbdeload::kDeloadDirectory) / "extent.bin",
-            initialBytes);
+            kExtentGrowChunkBytes);
     }
     pendingDischarge.clear();
     stewardEvictionPlan.clear();
+    // The single-valued relation slots, which the weak step block's value
+    // witnesses read (D-891).
+    const auto probeStarted = std::chrono::steady_clock::now();
+    if (parameters.weak_induction) (void)markSingleValuedSlots();
     const auto ceFilterStarted = std::chrono::steady_clock::now();
 
     // 1. CE Filtering — extracted to `runCeFilterOnly` so the `--ce-only`
     // fast-iteration entry point can reuse the exact same code path. Returns
     // the surviving conjectures (== `theorems` when `skip_ce_filter` is true).
-    std::vector<std::string> filteredConjectures = runCeFilterOnly(theorems);
+    std::vector<std::string> filteredConjectures =
+        runCeFilterOnly(theorems, provedTheorems, externalTheorems, suppliedConjectures);
     const auto preparationStarted = std::chrono::steady_clock::now();
+
+    // The protected, the supplied and the bridge-only survivors, by position,
+    // before compilation respells them.
+    for (const std::string& row : bridgeOnlyConjectures_)
+        assert(protectedConjectures_.count(row) != 0
+            && "analyzeExpressions: a lemma added only as a bridge is a protected conjecture");
+    const std::unordered_set<std::string> supplied(suppliedConjectures.begin(), suppliedConjectures.end());
+    std::vector<bool> protectedSurvivor(filteredConjectures.size(), false);
+    std::vector<bool> suppliedSurvivor(filteredConjectures.size(), false);
+    std::vector<bool> bridgeOnlySurvivor(filteredConjectures.size(), false);
+    for (std::size_t i = 0; i < filteredConjectures.size(); ++i) {
+        protectedSurvivor[i] = protectedConjectures_.count(filteredConjectures[i]) != 0;
+        suppliedSurvivor[i] = supplied.count(filteredConjectures[i]) != 0;
+        bridgeOnlySurvivor[i] = bridgeOnlyConjectures_.count(filteredConjectures[i]) != 0;
+    }
+
+    // The grid builder takes compiled conjectures only: every premise and
+    // the head a simple atom. A supplied conjecture may take any form past
+    // its anchor (an AND or OR head, an existence or conjunction premise).
+    for (std::string& conjecture : filteredConjectures)
+        structuralCompiler.compileConjecture(conjecture);
+
+    // Pass 2 and the equivalence merge name the protected and the supplied
+    // rows in their registered spelling; a lemma added only as a bridge is
+    // proved without broadcast, so every route that publishes its proof,
+    // the grid build's direct proofs included, must know its spellings
+    // before the grid build (D-770).
+    recordSurvivorSpellings(filteredConjectures, protectedSurvivor, suppliedSurvivor, bridgeOnlySurvivor);
+
+    // A conjecture that restates a theorem the batch loaded as proved opens no
+    // goal block: it would be proved through that theorem alone
+    // (D-809). The drop follows the spellings'
+    // record, whose flags go by the survivors' positions.
+    for (const auto& [conjecture, theorem] :
+         proofGridBuilder.dropKnownTheorems(filteredConjectures, provedTheorems)) {
+        std::cout << "[KNOWN-THEOREM] batch=" << anchorID_ << " conjecture " << conjecture
+                  << " restates the proved theorem " << theorem << "; no goal block" << std::endl;
+    }
 
     // =========================================================================
     // Helper: compile existence heads and register conjectures into grid
     // =========================================================================
-    // Maps raw (uncompiled) conjecture string → compiled form (for existence heads)
+    // Maps a compiled conjecture to its canonical spelling where the two differ.
     std::unordered_map<std::string, std::string> rawToCompiled;
 
     proofGridBuilder.prepareBatch(filteredConjectures, rawToCompiled,
-        structuralCompiler, orTheoremBuilder, globalDependencies,
+        orTheoremBuilder, globalDependencies,
         blockMailProcessor, dormantLogicBlocksAtGridBuild, rollingMailHistoryEnabled);
     const auto preparationDone = std::chrono::steady_clock::now();
-    startupTimings.extentPurgeSeconds = startupSeconds(purgeStarted, ceFilterStarted);
+    startupTimings.extentPurgeSeconds = startupSeconds(purgeStarted, probeStarted);
+    startupTimings.uniquenessProbeSeconds = startupSeconds(probeStarted, ceFilterStarted);
     startupTimings.ceFilterSeconds = startupSeconds(ceFilterStarted, preparationStarted);
     startupTimings.batchPreparationSeconds = startupSeconds(preparationStarted, preparationDone);
     std::cout << "Runtime batch preparation: " << startupTimings.batchPreparationSeconds
               << " seconds" << std::endl;
+
+    // Pass 2 of the conjecture filter judges, at each compression seam, the
+    // conjectures as the grid registered them (the canonical spelling where
+    // it differs, the head-switched mirrors included), each once, with the
+    // batch's anchor bridges among the rules as pass 1 has them
+    // (D-758).
+    // The equivalence merge (D-770) reads the same
+    // registered list; the protected and the supplied rows are named in
+    // their registered spelling (`recordSurvivorSpellings`). The merge is
+    // bound to proof events, not to compression.
+    const bool intermittentConjectureFilter =
+        compressionStep && parameters.redundancy_filter_hash_bursts > 0;
+    const bool intermittentEquivalenceMerge = static_cast<bool>(equivalenceMergeStep_);
+    assert(intermittentEquivalenceMerge == static_cast<bool>(equivalenceRuleCheck_)
+        && "analyzeExpressions: the merge step comes with its rule check");
+    std::vector<std::string> registeredConjectures;
+    std::vector<std::string> anchorBridges;
+    if (intermittentConjectureFilter || intermittentEquivalenceMerge) {
+        std::unordered_set<std::string> seenRegistered;
+        for (const std::string& conjecture : filteredConjectures) {
+            const auto canonical = rawToCompiled.find(conjecture);
+            const std::string& registered =
+                canonical == rawToCompiled.end() ? conjecture : canonical->second;
+            if (seenRegistered.insert(registered).second)
+                registeredConjectures.push_back(registered);
+        }
+    }
+    if (intermittentConjectureFilter) {
+        for (const std::string& theorem : theorems)
+            if (isAnchorBridge(theorem, definitions.configurations()))
+                anchorBridges.push_back(theorem);
+    }
 
     int64_t initialWitnessCounterSum = 0;
     const size_t initialBodyCount = permanentBodies.size();
@@ -1546,6 +2638,109 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
     // for run_modes.cpp's OR-theorem construction. See D-24.
     // =========================================================================
 
+    std::vector<std::string> compressionPool;
+    const auto compressionDue = [&] {
+        // The upper bound avoids compiling inputs before compression can be due.
+        const size_t received = provedTheorems.size() + externalTheorems.size();
+        assert(globalTheoremList.size() <= SIZE_MAX - received);
+        if (!schedule.ready(received + globalTheoremList.size())) return false;
+        const auto vacuous = theoremPublisher.classifyVacuousPremisePairs(false);
+        std::unordered_set<std::string> excludedVacuous;
+        for (const auto& row : vacuous) excludedVacuous.insert(std::get<0>(row));
+        auto published = globalTheoremList;
+        std::sort(published.begin(), published.end());
+        std::unordered_set<std::string> variants;
+        for (const auto& row : published) if (std::get<1>(row) == "or elimination") {
+            variants.insert(std::get<2>(row));
+            variants.insert(std::get<3>(row));
+        }
+        compressionPool.clear();
+        std::unordered_set<std::string> seen;
+        const auto append = [&](const std::string& input, bool compile) {
+            std::string theorem = input;
+            if (compile) structuralCompiler.compileLoadedTheorem(theorem);
+            if (!theoremStore.inputRetired(StrSpan(theorem)) && seen.insert(theorem).second)
+                compressionPool.push_back(std::move(theorem));
+        };
+        for (const auto& theorem : provedTheorems) append(theorem, true);
+        for (const auto& row : published) {
+            const auto& theorem = std::get<0>(row);
+            if (std::get<1>(row) == "proved not broadcast" || variants.count(theorem)
+                || excludedVacuous.count(theorem)) continue;
+            append(theorem, false);
+        }
+        for (const auto& theorem : externalTheorems) append(theorem, true);
+        return schedule.ready(compressionPool.size());
+    };
+    // The proof event of the equivalence merge: a burst whose proofs make a
+    // member a merge rule that was none (D-770). The rules
+    // are asked after every burst (`equivalenceMergeDue`). Known from the
+    // start are the rules the merge before the run applied: the rule check
+    // over no session row (the round's and the earlier batches' lemmas). A
+    // rule the grid build's direct proofs completed is new at the first
+    // check.
+    std::vector<std::size_t> knownMergeRules;
+    if (intermittentEquivalenceMerge)
+        knownMergeRules = equivalenceRuleCheck_(std::vector<std::string>());
+    // The prove loop stops after a burst for a compression, for the
+    // equivalence merge, or for both.
+    bool compressionRequested = false;
+    bool equivalenceMergeRequested = false;
+    std::function<bool()> compressionReady;
+    if (compressionStep || intermittentEquivalenceMerge) compressionReady = [&] {
+        equivalenceMergeRequested = intermittentEquivalenceMerge && equivalenceMergeDue(knownMergeRules);
+        compressionRequested = compressionStep && compressionDue();
+        return compressionRequested || equivalenceMergeRequested;
+    };
+    const auto proveStage = [&](int iterations) {
+        int completed = 0;
+        while (completed < iterations) {
+            const ProofProgress progress = prove(iterations - completed, permanentBodies,
+                compressionReady, completed);
+            assert(progress.completedIterations > 0
+                && progress.completedIterations <= iterations - completed);
+            completed += progress.completedIterations;
+            if (!progress.compressionRequested) continue;
+            assert((compressionRequested || equivalenceMergeRequested) && steward == nullptr
+                && !parameters.compressor_mode);
+            if (equivalenceMergeRequested)
+                runIntermittentEquivalenceMerge(registeredConjectures,
+                    "proof=" + std::to_string(intermittentEquivalenceMerges + 1));
+            if (!compressionRequested) continue;
+            const auto started = std::chrono::steady_clock::now();
+            const size_t threshold = schedule.value();
+            const auto survivors = compressionStep(compressionPool);
+            std::unordered_set<std::string> input(compressionPool.begin(), compressionPool.end());
+            std::unordered_set<std::string> kept;
+            for (const auto& theorem : survivors) {
+                const bool unique = kept.insert(theorem).second;
+                assert(input.count(theorem) != 0 && unique
+                    && "compression survivors must be unique members of their input pool");
+            }
+            std::vector<std::string> removed;
+            for (const auto& theorem : compressionPool)
+                if (!kept.count(theorem)) removed.push_back(theorem);
+            theoremStore.retireInputs(removed, hashRuleInstaller);
+            for (Memory* block : permanentBodies) if (block->theoremStore == &theoremStore) {
+                block->storeGoalScanChainMark = 0;
+                block->storeContradictionChainMark = 0;
+            }
+            // Pass 2 of the conjecture filter: its check blocks run on their
+            // own compression store.
+            if (intermittentConjectureFilter)
+                runIntermittentConjectureFilter(compressionPool, registeredConjectures,
+                    anchorBridges, intermittentCompressionCount + 1);
+            schedule.record(compressionPool.size(), survivors.size());
+            compressionThresholdValue = schedule.value();
+            intermittentCompressionSeconds += std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - started).count();
+            ++intermittentCompressionCount;
+            std::cout << "[COMPRESS] burst=" << proofBurstNumber
+                      << " pool=" << compressionPool.size() << " kept=" << survivors.size()
+                      << " T=" << threshold << " next_T=" << schedule.value() << std::endl;
+        }
+    };
+
     // ----- PROVE (warm-up + main) -----
     {
         int preIterations = 2;
@@ -1557,18 +2752,19 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
             // Quiescence: warm-up bursts never skip (D-194) —
             // they are productive priming and the belt keeps every active LB swept.
             this->warmUpPhase = true;
-            this->prove(preIterations, permanentBodies);
+            proveStage(preIterations);
             this->warmUpPhase = false;
         }
 
         int remainingIterations = parameters.maxIterationNumberProof - preIterations;
 
-        // Precompile structural operators in proved theorems before broadcasting.
-        // Proved theorems from previous batches may contain !(&...) (OR) or
-        // !(>[...]) (existence) that need compilation BEFORE disintegration.
+        // Compile the proved theorems for loading before broadcasting (I-1):
+        // a theorem of an earlier batch may contain !(&...) (OR) or !(>[...])
+        // (existence) that need compilation BEFORE disintegration, and an AND
+        // conclusion compiles to the and<N> its proving batch installed.
         std::vector<std::string> compiledProved = provedTheorems;
         for (auto& pt : compiledProved) {
-            structuralCompiler.precompileStructuralOperators(pt);
+            structuralCompiler.compileLoadedTheorem(pt);
         }
 
         if (!compiledProved.empty()) {
@@ -1583,12 +2779,12 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
         }
 
         if (!externalTheorems.empty()) {
-            // Same precompile treatment as provedTheorems — externals may
-            // carry raw !(&...) / !(>...) that would otherwise reach LB
-            // memory uncompiled.
+            // Same load compile as provedTheorems — externals may carry raw
+            // !(&...) / !(>...) that would otherwise reach LB memory
+            // uncompiled, or an AND conclusion.
             std::vector<std::string> compiledExternals = externalTheorems;
             for (auto& et : compiledExternals) {
-                structuralCompiler.precompileStructuralOperators(et);
+                structuralCompiler.compileLoadedTheorem(et);
             }
             // Keep the compiled twins for the post-run registry export —
             // base-form externals are registry-independent on the wire, but
@@ -1604,20 +2800,58 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
             Memory& externalsStore = parameters.incubator_mode
                 ? *blockMailProcessor.incubatorAnchorLb()
                 : this->body;
-            blockMailProcessor.broadcastTheorems(compiledExternals, "externally provided theorem",
+            const std::vector<std::string> installedExternals =
+                blockMailProcessor.broadcastTheorems(compiledExternals, "externally provided theorem",
                                     externalsStore, nullptr);
+            // A fired external is cited by its installed spelling, the rule
+            // of the compact it compiled to. Where the compile reused an
+            // entry of another premise order (an earlier batch's own
+            // conjecture), that spelling is not the twin; the export lists
+            // it too, so the processed graph's external registry holds every
+            // spelling a chapter can cite.
+            for (const std::string& installed : installedExternals) {
+                if (std::find(this->precompiledExternalsExport.begin(), this->precompiledExternalsExport.end(),
+                        installed) == this->precompiledExternalsExport.end())
+                    this->precompiledExternalsExport.push_back(installed);
+            }
         }
+
+        // A declared commutative operator whose law the batch was not supplied
+        // was proved by an earlier batch (D-735, I-369): its law is a line of
+        // `theorems.txt`, which the broadcast above installs in every block,
+        // or the compressor removed it as derivable from the kept theorems the
+        // broadcast installs. From here on the known witness value check also
+        // reads a known statement with that operator's two inputs exchanged
+        // (`AdmissionMemory::witnessValueKnownAtScope`,
+        // D-804). The list rests on exact text
+        // equality with the law rows the run compile supplied; the line
+        // printed here is the only sign of a drift.
+        const std::vector<int16_t> lawsInForce = ce::commutativePositionsWithoutSuppliedLaw(
+            anchorInfo.name, anchorInfo.arity, parameters.commutativeAnchorPositions,
+            parameters.commutativeAnchorPositionCount, theorems);
+        assert(static_cast<int32_t>(lawsInForce.size()) <= ProverParameters::kMaxCommutativeAnchorPositions
+            && "analyzeExpressions: more commutative laws in force than anchor arguments");
+        std::cout << "[INIT] commutative laws in force, anchor positions:";
+        for (std::size_t i = 0; i < lawsInForce.size(); ++i) {
+            assert(std::binary_search(parameters.commutativeAnchorPositions,
+                    parameters.commutativeAnchorPositions + parameters.commutativeAnchorPositionCount,
+                    lawsInForce[i])
+                && "analyzeExpressions: a commutative law in force is a declared commutative operator");
+            parameters.commutativeLawPositions[i] = lawsInForce[i];
+            std::cout << ' ' << lawsInForce[i];
+        }
+        parameters.commutativeLawPositionCount = static_cast<int32_t>(lawsInForce.size());
+        std::cout << std::endl;
 
         if (remainingIterations > 0) {
             std::cout << "Phase 2: Running remaining " << remainingIterations << " iterations..." << std::endl;
-            this->prove(remainingIterations, permanentBodies);
+            proveStage(remainingIterations);
         }
     }
 
 
-    // Compression is invoked from run_modes.cpp post-analyzeExpressions,
-    // gated by skipCompression (true under incubator_mode / ban_disintegration).
-    // See D-25.
+    // The batch-end compression remains with the driver after proof export
+    // preparation. Intermittent passes leave all published and archived rows intact.
 
     // ----- HEAD SWITCH (orPairsFromHeadSwitch only) -----
     // The mirrors themselves are already in the conjecture pool (pre-emit
@@ -1645,6 +2879,20 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
         }
     }
     proofRunReporter.reportCompletion(initialBodyCount, initialWitnessCounterSum, t0);
+    if (intermittentCompressionCount != 0)
+        std::cout << "Runtime intermittent compression (included in prover): "
+                  << intermittentCompressionSeconds << " seconds" << std::endl;
+    if (intermittentConjectureFilter && intermittentCompressionCount != 0)
+        std::cout << "Runtime intermittent conjecture filter (included in intermittent compression): "
+                  << intermittentConjectureFilterSeconds << " seconds, "
+                  << intermittentConjecturesRetired << " conjectures retired" << std::endl;
+    if (intermittentEquivalenceMerge)
+        std::cout << "Runtime equivalence merge (included in prover): "
+                  << intermittentEquivalenceMergeSeconds << " seconds, "
+                  << intermittentEquivalenceMerges << " merges, "
+                  << intermittentEquivalenceRetired << " conjectures retired; rule checks "
+                  << equivalenceRuleCheckSeconds << " seconds over "
+                  << equivalenceRuleChecks << " bursts" << std::endl;
 }
 
 
@@ -1664,5 +2912,17 @@ void Prover::analyzeExpressions(const std::vector<std::string>& theorems,
 
 
 
+
+/// @brief Create an independent source for one compressor pool.
+/// @details The normal native source remains intact and serves the batch again
+/// when it resumes.
+/// @return An empty source owned by the caller, with explicit clear at teardown.
+/// @invariant Called during compressor mode after all prior execution has joined.
+std::unique_ptr<TheoremStore> Prover::createCompressionTheoremStore() {
+    assert(parameters.compressor_mode && theoremStoreMode() == 1
+        && "shared compressor source requires active shared-store compression");
+    return std::make_unique<TheoremStore>(lbStore, statementMemory,
+        integrationProcessor, parameters, proofBurstNumber);
+}
 
 } // namespace gl
